@@ -347,6 +347,26 @@ const char *SPH_Describe( void ) {
 }
 
 
+/*
+================
+SPH_SetInterpolation
+
+How the binaural effect picks the HRTF between measured directions.
+Bilinear blends the four nearest; in Steam Audio 4.8.1 that removes most of
+the interaural time difference (SADIE II D1, 90 degrees: about 50 us left
+of 790 us; #3's motion test). Nearest keeps it and steps between measured
+directions. Read on every SPH_Process, so it can change while sound plays.
+================
+*/
+// a setting, not library state: kept out of sa, which SPH_Shutdown clears
+// (and SPH_Init calls SPH_Shutdown first)
+static qboolean sa_nearest;
+
+void SPH_SetInterpolation( qboolean nearest ) {
+	sa_nearest = nearest;
+}
+
+
 void *SPH_CreateVoice( void ) {
 	IPLBinauralEffectSettings es;
 	IPLBinauralEffect effect = NULL;
@@ -403,7 +423,7 @@ void SPH_Process( void *voice, float *mono, const vec3_t dir, float *outL, float
 	params.direction.x = -dir[1];
 	params.direction.y = dir[2];
 	params.direction.z = -dir[0];
-	params.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
+	params.interpolation = sa_nearest ? IPL_HRTFINTERPOLATION_NEAREST : IPL_HRTFINTERPOLATION_BILINEAR;
 	params.spatialBlend = 1.0f;
 	params.hrtf = sa.hrtf;
 	params.peakDelays = NULL;

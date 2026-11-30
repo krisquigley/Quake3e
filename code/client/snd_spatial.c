@@ -261,6 +261,7 @@ static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
+static cvar_t		*s_hrtfInterpolation;
 static cvar_t		*s_occlusion;
 static cvar_t		*s_occlusionStrength;
 static cvar_t		*s_occlusionMaxLoss;
@@ -2196,11 +2197,31 @@ static void SP_Idle( void ) {
 		sp_cursor = sp_soundtime;
 }
 
+/*
+================
+SP_ApplyHRTFInterpolation
+
+Hands s_hrtfInterpolation to the HRTF provider. Main thread: from
+S_Spatial_Update under the mixer lock, or at init before mixing starts.
+================
+*/
+static void SP_ApplyHRTFInterpolation( void ) {
+	const char *v = s_hrtfInterpolation->string;
+	if ( Q_stricmp( v, "nearest" ) && Q_stricmp( v, "bilinear" ) )
+		Com_Printf( S_COLOR_YELLOW "s_hrtfInterpolation: \"%s\" is neither nearest nor bilinear, using bilinear\n", v );
+	SPH_SetInterpolation( !Q_stricmp( v, "nearest" ) );
+	s_hrtfInterpolation->modified = qfalse;
+}
+
+
 static void S_Spatial_Update( int msec ) {
 	int i;
 
 	if ( !sp_started || sp_muted )
 		return;
+
+	if ( s_hrtfInterpolation->modified )
+		SP_ApplyHRTFInterpolation();
 
 	if ( s_show->integer == 2 ) {
 		int total = 0;
@@ -2382,7 +2403,8 @@ static void S_Spatial_SoundInfo( void ) {
 		Com_Printf( "sound system not started\n" );
 	} else {
 		Com_Printf( "backend: spatial\n" );
-		Com_Printf( "HRTF: %s%s\n", SPH_Describe(), ( SPH_Active() && !s_spatialHRTF->integer ) ? " (disabled by s_spatialHRTF 0)" : "" );
+		Com_Printf( "HRTF: %s%s%s\n", SPH_Describe(), SPH_Active() ? va( ", %s interpolation", s_hrtfInterpolation->string ) : "",
+			( SPH_Active() && !s_spatialHRTF->integer ) ? " (disabled by s_spatialHRTF 0)" : "" );
 		Com_Printf( "reflections: %s\n", SPH_ReflectionsDescribe() );
 		Com_Printf( "%5d channels\n", dma.channels );
 		Com_Printf( "%5d samples\n", dma.samples );
@@ -2795,6 +2817,9 @@ static void S_Spatial_SweepTest_f( void ) {
 	updateHz = atof( Cmd_Argv( 4 ) );
 	chunk = ( Cmd_Argc() > 5 ) ? atoi( Cmd_Argv( 5 ) ) : SP_DEVICE_FRAMES;
 	deviceMix = ( Cmd_Argc() > 6 && !Q_stricmp( Cmd_Argv( 6 ), "device" ) );
+	// a "set s_hrtfInterpolation" in the same frame has not reached S_Spatial_Update yet
+	if ( s_hrtfInterpolation->modified )
+		SP_ApplyHRTFInterpolation();
 	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 ) {
 		Com_Printf( "s_spatialSweepTest: rate, updateHz and chunk must be positive\n" );
 		return;
@@ -2874,7 +2899,7 @@ static void S_Spatial_SweepTest_f( void ) {
 		FS_FCloseFile( f );
 		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i, %i frames at %i Hz, %s)\n",
 			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead, total, dma.speed,
-			( SPH_Active() && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan" );
+			( SPH_Active() && s_spatialHRTF->integer ) ? va( "HRTF, %s interpolation", s_hrtfInterpolation->string ) : "stereo pan" );
 	}
 
 	free( pcm );
@@ -3375,6 +3400,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionSources, "Spatial backend: most sound positions with their own reflections (each costs CPU); further sounds share the nearest one." );
 	s_hrtfFile = Cvar_Get( "s_hrtfFile", "", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_hrtfFile, "Spatial backend: path to an HRTF in SOFA format (SimpleFreeFieldHRIR), e.g. a full-sphere dataset such as SADIE II. Empty uses Steam Audio's built-in HRTF, which has no data below about 45 degrees down. Requires snd_restart." );
+	s_hrtfInterpolation = Cvar_Get( "s_hrtfInterpolation", "bilinear", CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_hrtfInterpolation, "Spatial backend: how the HRTF is taken between measured directions.\n"
+		" bilinear - blend of the four nearest; Steam Audio 4.8.1 then keeps little of the time difference between the ears\n"
+		" nearest  - the nearest measured direction; keeps the time difference and steps between directions (small steps with dense sets such as SADIE II)\n"
+		"Takes effect at once." );
 
 	// ask the device for a high rate and a small buffer; ignored by drivers that can't
 	dmaHints.minSpeed = 48000;
@@ -3407,6 +3437,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Com_Memset( &sp_leadLast, 0, sizeof( sp_leadLast ) );
 	SP_LimiterReset();
 
+	// before SPH_FrontResponse, so the loudness calibration uses the chosen interpolation
+	SP_ApplyHRTFInterpolation();
 	if ( dma.channels == 2 && SPH_Init( s_steamAudioLib->string, s_hrtfFile->string, dma.speed, SP_BLOCK ) ) {
 		const float response = SPH_FrontResponse();
 		int i;

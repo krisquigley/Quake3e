@@ -32,7 +32,8 @@ driver opens a 320x240 window for each run. Checks:
   motion      With Steam Audio, s_spatialSweepTest renders a turning listener
               and a passing source with the timing of live play, at several
               update rates, with the game thread's and the mixer thread's
-              schedules. Reports how the interaural time and level
+              schedules, and with s_hrtfInterpolation bilinear and nearest.
+              Reports how the interaural time and level
               differences follow the movement: the largest step between
               10 ms windows, the deviation from a smoothed track, and the
               spectral change at mix block boundaries. Reported, not checked,
@@ -118,6 +119,7 @@ DOOR_SOURCE = (-1950, -2420, 60)
 MOTION_RUNS = (("yaw", 90), ("yaw", 360), ("yaw", 720), ("pass", 320))
 MOTION_UPDATE_HZ = (60, 125, 250)
 MOTION_SCHEDULES = ("frame", "device")     # game thread, mixer thread
+MOTION_INTERPOLATIONS = ("bilinear", "nearest")    # s_hrtfInterpolation
 ITD_WINDOW = 0.010                         # seconds
 TRACK_HOP = 0.0025                         # seconds between windows
 ITD_MAX_FREQ = 1500.0                      # GCC-PHAT band
@@ -773,15 +775,21 @@ def test_motion(args, work, results, variant):
     home = os.path.join(work, f"motion-{variant}")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    renders = [(mode, rate, hz, sched) for mode, rate in MOTION_RUNS for hz in MOTION_UPDATE_HZ for sched in MOTION_SCHEDULES]
-    name = lambda r: "sweep-%s-%g-%g-%s" % r
-    sweep = lambda stem, r: f"s_spatialSweepTest {stem}.wav {r[0]} {r[1]} {r[2]} {DEVICE_FRAMES} {r[3]}"
+    # (interpolation, mode, rate, updates per second, schedule)
+    renders = [(interp, mode, rate, hz, sched) for interp in MOTION_INTERPOLATIONS for mode, rate in MOTION_RUNS
+               for hz in MOTION_UPDATE_HZ for sched in MOTION_SCHEDULES]
+    name = lambda r: "sweep-%s-%s-%g-%g-%s" % r
     first = renders[0]
-    cmds = [sweep(name(r), r) for r in renders] + [sweep(name(first) + "-repeat", first)]
+    sweeps = [(name(r), r) for r in renders] + [(name(first) + "-repeat", first)]
+    cmds = [line for stem, r in sweeps for line in (
+        f"set s_hrtfInterpolation {r[0]}",
+        f"s_spatialSweepTest {stem}.wav {r[1]} {r[2]} {r[3]} {DEVICE_FRAMES} {r[4]}")]
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"]
                      + exec_script(home, "motion", cmds) + ["+quit"])
-    if out.count("sweeptest: wrote") != len(cmds):
-        results.add(f"[{variant}] motion render", "FAIL", "missing output; engine log:\n" + out[-2000:])
+    used = dict(re.findall(r"sweeptest: wrote (\S+)\.wav \(.*, (\w+) interpolation\)", out))
+    if any(used.get(stem) != r[0] for stem, r in sweeps):
+        results.add(f"[{variant}] motion render", "FAIL",
+                    "missing output or wrong interpolation; engine log:\n" + out[-2000:])
         return
     wav = lambda stem: os.path.join(home, "baseq3", stem + ".wav")
     same = md5(wav(name(first))) == md5(wav(name(first) + "-repeat"))
@@ -797,12 +805,13 @@ def test_motion(args, work, results, variant):
         ild_step, ild_rms, _ = track_stats(ild_track(audio, rate), TRACK_HOP)
         share = float((np.abs(itd_dev) > ITD_DEVIATION_US).mean())
         flux = boundary_flux_db(audio, rate)
-        unit = "deg/s" if r[0] == "yaw" else "u/s"
-        results.add(f"[{variant}] motion {r[0]} {r[1]} {unit}, {r[2]} updates/s, {r[3]}", "INFO",
+        unit = "deg/s" if r[1] == "yaw" else "u/s"
+        results.add(f"[{variant}] motion {r[0]}: {r[1]} {r[2]} {unit}, {r[3]} updates/s, {r[4]}", "INFO",
                     "ITD 95th percentile %.0f us, max step %.0f us, RMS deviation %.1f us, %.0f%% of windows > %.0f us; "
                     "ILD max step %.2f dB, RMS deviation %.2f dB; block-boundary flux %+.2f dB"
                     % (itd_peak, itd_step, itd_rms, 100 * share, ITD_DEVIATION_US, ild_step, ild_rms, flux))
-        report.append(dict(mode=r[0], rate=r[1], update_hz=r[2], schedule=r[3], itd_p95_us=itd_peak, itd_max_step_us=itd_step,
+        report.append(dict(interpolation=r[0], mode=r[1], rate=r[2], update_hz=r[3], schedule=r[4],
+                           itd_p95_us=itd_peak, itd_max_step_us=itd_step,
                            itd_rms_dev_us=itd_rms, itd_share_over=share, ild_max_step_db=ild_step,
                            ild_rms_dev_db=ild_rms, boundary_flux_db=flux))
     with open(os.path.join(work, f"motion-{variant}.json"), "w") as f:
