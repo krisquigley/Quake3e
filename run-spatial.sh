@@ -7,23 +7,37 @@
 #   Q3_PROFILE=hrtf ./run-spatial.sh     another sound profile: classic, pan, hrtf,
 #                                        reflections-low, reflections, reflections-high
 #
-# Paths can be overridden with Q3_BASEPATH, STEAMAUDIO_LIB and HRTF_FILE.
+# Works on Linux and macOS. Paths can be overridden with ENGINE, Q3_BASEPATH,
+# STEAMAUDIO_LIB and HRTF_FILE.
 #
 # Bots: see run-bots.sh.
 
 set -e
 cd "$(dirname "$0")"
 
-ENGINE=build/release-linux-x86_64/quake3e.x64
+# the Makefile's naming: build/release-<platform>-<arch>/quake3e.<ext>
+PLATFORM=$(uname | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m)
+[ "$ARCH" = arm64 ] && ARCH=aarch64
+EXT=$ARCH
+[ "$PLATFORM" = linux ] && [ "$ARCH" = x86_64 ] && EXT=x64
+ENGINE=${ENGINE:-build/release-$PLATFORM-$ARCH/quake3e.$EXT}
+if [ "$PLATFORM" = darwin ]; then
+    PHONON=osx/libphonon.dylib
+    NCPU=$(sysctl -n hw.ncpu)
+else
+    PHONON=linux-x64/libphonon.so
+    NCPU=$(nproc)
+fi
 Q3_BASEPATH=${Q3_BASEPATH:-$HOME/Downloads/q3a}
 Q3_GAME=${Q3_GAME:-cpma}
 Q3_PROFILE=${Q3_PROFILE:-reflections}
-STEAMAUDIO_LIB=${STEAMAUDIO_LIB:-$HOME/workspace/steamaudio-4.8.1/steamaudio/lib/linux-x64/libphonon.so}
+STEAMAUDIO_LIB=${STEAMAUDIO_LIB:-$HOME/workspace/steamaudio-4.8.1/steamaudio/lib/$PHONON}
 HRTF_FILE=${HRTF_FILE:-$HOME/workspace/hrtf-sadie2/D1_HRIR_SOFA/D1_48K_24bit_256tap_FIR_SOFA.sofa}
 
 if [ ! -x "$ENGINE" ]; then
     echo "Building the engine first..."
-    make -j"$(nproc)" release
+    make -j"$NCPU" release
 fi
 for f in "$Q3_BASEPATH/baseq3/pak0.pk3" "$STEAMAUDIO_LIB" "$HRTF_FILE"; do
     [ -e "$f" ] || { echo "Missing: $f (see the comments at the top of $0)" >&2; exit 1; }
