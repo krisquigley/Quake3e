@@ -10,7 +10,8 @@
 #   Q3_STRAFEJUMP=1 ./run-bots.sh        experimental bot strafe-jumping
 #
 # Starts through run-spatial.sh (spatial sound) when it is there, otherwise
-# the engine directly. The game data path can be overridden with Q3_BASEPATH.
+# the engine directly. Works on Linux and macOS; ENGINE and Q3_BASEPATH can
+# be overridden.
 
 set -e
 cd "$(dirname "$0")"
@@ -31,13 +32,19 @@ if [ -x run-spatial.sh ]; then
     exec ./run-spatial.sh "${BOT_ARGS[@]}" "$@"
 fi
 
-ENGINE=build/release-linux-x86_64/quake3e.x64
+# the Makefile's naming: build/release-<platform>-<arch>/quake3e.<ext>
+PLATFORM=$(uname | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m)
+[ "$ARCH" = arm64 ] && ARCH=aarch64
+EXT=$ARCH
+[ "$PLATFORM" = linux ] && [ "$ARCH" = x86_64 ] && EXT=x64
+ENGINE=${ENGINE:-build/release-$PLATFORM-$ARCH/quake3e.$EXT}
 Q3_BASEPATH=${Q3_BASEPATH:-$HOME/Downloads/q3a}
 Q3_GAME=${Q3_GAME:-cpma}
 
 if [ ! -x "$ENGINE" ]; then
     echo "Building the engine first..."
-    make -j"$(nproc)" release
+    make -j"$( (nproc || sysctl -n hw.ncpu) 2>/dev/null )" release
 fi
 [ -e "$Q3_BASEPATH/baseq3/pak0.pk3" ] || { echo "Missing: $Q3_BASEPATH/baseq3/pak0.pk3 (set Q3_BASEPATH)" >&2; exit 1; }
 
