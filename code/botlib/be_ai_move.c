@@ -83,6 +83,8 @@ typedef struct bot_movestate_s
 	//
 	bot_avoidspot_t avoidspots[MAX_AVOIDSPOTS];	//spots to avoid
 	int numavoidspots;
+	//
+	int strafejumping;							//in the air from a strafe jump
 } bot_movestate_t;
 
 //used to avoid reachability links for some time after being used
@@ -111,6 +113,7 @@ static libvar_t *entitytypemissile;
 static libvar_t *offhandgrapple;
 static libvar_t *cmd_grappleoff;
 static libvar_t *cmd_grappleon;
+static libvar_t *bot_strafejump;
 //type of model, func_plat or func_bobbing
 static int modeltypes[MAX_MODELS];
 
@@ -2999,6 +3002,300 @@ static bot_moveresult_t BotMoveInGoalArea(bot_movestate_t *ms, bot_goal_t *goal)
 	return result;
 } //end of the function BotMoveInGoalArea
 //===========================================================================
+// Strafe-jumping
+//
+// Stock bots never go faster than ground speed (320 ups). Along straight,
+// gap-free stretches of a walking route they now jump, steer in the air at
+// the angle to their velocity that gains the most speed, and jump again the
+// moment they land, the way players strafe-jump.
+//
+// Quake 3 air acceleration only adds speed while velocity . wishdir stays
+// below wishspeed - accel, so the best wishdir keeps it just under that:
+// cos(angle) = (wishspeed - accel) / speed.
+//===========================================================================
+#define SJ_MAXROUTEPOINTS	32
+#define SJ_MAXROUTELINKS	12
+#define SJ_LOOKAHEAD		768		//route distance checked for a straight run
+#define SJ_MINRUN			200		//shortest straight run checked
+#define SJ_AIRTIME			0.675f	//seconds in the air per jump (2 * 270 / 800)
+#define SJ_LANDMARGIN		48		//straight run needed beyond the landing point
+#define SJ_STARTRUN			1.5f	//jumps of straight run needed to start jumping
+#define SJ_AIRLOOKAHEAD		160		//aim point when the run is not straight
+#define SJ_LINETOLERANCE	40		//how far the route may stray from the straight line
+#define SJ_SAMPLESTEP		48		//spacing of the floor checks along the run
+#define SJ_JUMPHEIGHT		48		//headroom needed above the run
+#define SJ_MINJUMPSPEED		260		//horizontal speed before the first jump
+#define SJ_WISHSPEED		320		//pm_maxspeed
+//The game turns the bot's move direction into forward/side input relative to
+//where the bot looks, and a diagonal input moves at only 0.71 x pm_maxspeed.
+//The view belongs to the game AI and swings around, so the strafe angle is
+//chosen to gain speed even in that worst case.
+#define SJ_MINWISHSPEED		(SJ_WISHSPEED * 0.7071f)
+#define SJ_AIRACCEL			1.0f	//pm_airaccelerate (VQ3, and CPM forward + strafe)
+#define SJ_FRAMETIME		0.025f	//bot physics frame (sv_fps 40); too long costs less than too short
+#define SJ_MAXALIGN			45		//degrees between velocity and run to jump again
+
+static float Distance2D(const vec3_t p1, const vec3_t p2)
+{
+	float dx = p2[0] - p1[0], dy = p2[1] - p1[1];
+	return sqrt(dx * dx + dy * dy);
+} //end of the function Distance2D
+
+// Collects the bot's route as points, following walking links only. The
+// route stops at the first link of another kind (jump pads, ledges, ladders)
+// and at the goal.
+static int BotStrafeJumpRoute(bot_movestate_t *ms, bot_goal_t *goal, int travelflags,
+								int reachnum, vec3_t *points)
+{
+	aas_reachability_t reach;
+	int numpoints, lastareanum, i;
+	float dist;
+
+	numpoints = 0;
+	dist = 0;
+	lastareanum = ms->lastareanum;
+	for (i = 0; reachnum && i < SJ_MAXROUTELINKS && numpoints + 3 <= SJ_MAXROUTEPOINTS; i++)
+	{
+		AAS_ReachabilityFromNum(reachnum, &reach);
+		VectorCopy(reach.start, points[numpoints]); numpoints++;
+		if (numpoints > 1) dist += Distance2D(points[numpoints - 2], points[numpoints - 1]);
+		if ((reach.traveltype & TRAVELTYPE_MASK) != TRAVEL_WALK) break;
+		VectorCopy(reach.end, points[numpoints]); numpoints++;
+		dist += Distance2D(points[numpoints - 2], points[numpoints - 1]);
+		if (reach.areanum == goal->areanum)
+		{
+			VectorCopy(goal->origin, points[numpoints]); numpoints++;
+			break;
+		} //end if
+		if (dist > SJ_LOOKAHEAD * 2) break;
+		reachnum = BotGetReachabilityToGoal(reach.end, reach.areanum,
+						ms->lastgoalareanum, lastareanum,
+						ms->avoidreach, ms->avoidreachtimes, ms->avoidreachtries,
+						goal, travelflags, NULL, 0, NULL);
+		lastareanum = reach.areanum;
+	} //end for
+	return numpoints;
+} //end of the function BotStrafeJumpRoute
+
+// Finds the point lookahead units along the route from the bot (or the end
+// of the route) and returns the length of the straight line to it. With
+// check set, returns 0 unless the route stays close to that line and the
+// line has floor under it and room to jump.
+static float BotStrafeJumpRun(bot_movestate_t *ms, vec3_t *points, int numpoints,
+								float lookahead, int check, vec3_t target)
+{
+	int i, best, last;
+	float bestdist, frac, d, len, remaining, run, x, y, lx, ly;
+	vec3_t cur, start, end, p, base;
+	aas_trace_t trace;
+
+	if (numpoints < 2) return 0;
+	//find where the bot is along the route
+	best = 0;
+	bestdist = 999999;
+	frac = 0;
+	for (i = 0; i < numpoints - 1; i++)
+	{
+		lx = points[i+1][0] - points[i][0];
+		ly = points[i+1][1] - points[i][1];
+		len = lx * lx + ly * ly;
+		d = 0;
+		if (len > 0.01f)
+		{
+			d = ((ms->origin[0] - points[i][0]) * lx + (ms->origin[1] - points[i][1]) * ly) / len;
+			if (d < 0) d = 0;
+			else if (d > 1) d = 1;
+		} //end if
+		x = points[i][0] + d * lx - ms->origin[0];
+		y = points[i][1] + d * ly - ms->origin[1];
+		if (x * x + y * y < bestdist)
+		{
+			bestdist = x * x + y * y;
+			best = i;
+			frac = d;
+		} //end if
+	} //end for
+	//walk lookahead units along the route from there
+	VectorSubtract(points[best+1], points[best], cur);
+	VectorMA(points[best], frac, cur, cur);
+	remaining = lookahead;
+	VectorCopy(points[numpoints-1], target);
+	last = numpoints - 1;
+	for (i = best + 1; i < numpoints; i++)
+	{
+		len = Distance2D(cur, points[i]);
+		if (len >= remaining)
+		{
+			VectorSubtract(points[i], cur, p);
+			VectorMA(cur, remaining / len, p, target);
+			last = i - 1;
+			break;
+		} //end if
+		remaining -= len;
+		VectorCopy(points[i], cur);
+	} //end for
+	run = Distance2D(ms->origin, target);
+	if (run < 1) return 0;
+	if (!check) return run;
+	if (run < SJ_MINRUN) return 0;
+	//do the checks from where the bot stands, or will land when in the air
+	//(the trace starts a little higher: a standing bot's box touches the floor)
+	VectorCopy(ms->origin, base);
+	if (!(ms->moveflags & MFL_ONGROUND))
+	{
+		VectorCopy(ms->origin, start);
+		start[2] += 4;
+		VectorCopy(ms->origin, p);
+		p[2] -= 256;
+		trace = AAS_TraceClientBBox(start, p, PRESENCE_NORMAL, ms->entitynum);
+		if (trace.startsolid || trace.fraction >= 1) return 0;
+		base[2] = trace.endpos[2];
+	} //end if
+	//the route must stay close to the straight line
+	lx = (target[0] - ms->origin[0]) / run;
+	ly = (target[1] - ms->origin[1]) / run;
+	for (i = best + 1; i <= last; i++)
+	{
+		d = (points[i][0] - ms->origin[0]) * ly - (points[i][1] - ms->origin[1]) * lx;
+		if (fabs(d) > SJ_LINETOLERANCE) return 0;
+	} //end for
+	//route points lie on the floor, the bot's origin is 24 units above it
+	VectorCopy(target, end);
+	end[2] += 24;
+	//nothing in the way at step height or at the top of a jump
+	for (i = 0; i < 2; i++)
+	{
+		d = i ? SJ_JUMPHEIGHT : sv_maxstep->value;
+		VectorCopy(base, start);
+		start[2] += d;
+		VectorCopy(end, p);
+		p[2] += d;
+		trace = AAS_TraceClientBBox(start, p, PRESENCE_NORMAL, ms->entitynum);
+		if (trace.startsolid || trace.fraction < 1) return 0;
+	} //end for
+	//floor all along the line
+	for (d = SJ_SAMPLESTEP; d < run; d += SJ_SAMPLESTEP)
+	{
+		VectorSubtract(end, base, p);
+		VectorMA(base, d / run, p, p);
+		VectorCopy(p, start);
+		start[2] += sv_maxstep->value;
+		VectorCopy(p, cur);
+		cur[2] -= sv_maxstep->value + 8;
+		trace = AAS_TraceClientBBox(start, cur, PRESENCE_CROUCH, ms->entitynum);
+		if (!trace.startsolid && trace.fraction >= 1) return 0;
+	} //end for
+	return run;
+} //end of the function BotStrafeJumpRun
+
+// Air steering: the direction to move in for the most speed gain, on the
+// side of the velocity that turns the bot towards the target.
+static void BotStrafeJumpDir(bot_movestate_t *ms, vec3_t target, vec3_t dir)
+{
+	float speed, velangle, diff, accel, c, strafe, angle;
+
+	speed = sqrt(ms->velocity[0] * ms->velocity[0] + ms->velocity[1] * ms->velocity[1]);
+	dir[0] = target[0] - ms->origin[0];
+	dir[1] = target[1] - ms->origin[1];
+	dir[2] = 0;
+	VectorNormalize(dir);
+	accel = SJ_AIRACCEL * SJ_MINWISHSPEED * SJ_FRAMETIME;
+	if (speed <= SJ_MINWISHSPEED - accel) return;
+	velangle = atan2(ms->velocity[1], ms->velocity[0]);
+	diff = atan2(dir[1], dir[0]) - velangle;
+	if (diff > M_PI) diff -= 2 * M_PI;
+	else if (diff < -M_PI) diff += 2 * M_PI;
+	c = (SJ_MINWISHSPEED - accel) / speed;
+	if (c > 1) c = 1;
+	strafe = acos(c);
+	//far off course: turn as hard as the air allows
+	if (fabs(diff) > strafe + DEG2RAD(30))
+	{
+		strafe = fabs(diff);
+		if (strafe > M_PI / 2) strafe = M_PI / 2;
+	} //end if
+	angle = velangle + (diff >= 0 ? strafe : -strafe);
+	dir[0] = cos(angle);
+	dir[1] = sin(angle);
+	dir[2] = 0;
+} //end of the function BotStrafeJumpDir
+
+// Called after the regular walking movement has been set up; overrides it
+// when the bot should strafe-jump.
+static void BotStrafeJump(bot_movestate_t *ms, bot_goal_t *goal, int travelflags,
+							int reachnum, bot_moveresult_t *result)
+{
+	vec3_t points[SJ_MAXROUTEPOINTS], target, dir, hordir;
+	float run, speed, align, need;
+	int numpoints, onground;
+
+	if (!bot_strafejump->value || result->blocked || result->failure ||
+		ms->presencetype != PRESENCE_NORMAL ||
+		(ms->moveflags & (MFL_WALK|MFL_SWIMMING|MFL_AGAINSTLADDER|MFL_WATERJUMP|MFL_TELEPORTED|MFL_GRAPPLEPULL)))
+	{
+		ms->strafejumping = qfalse;
+		return;
+	} //end if
+	onground = (ms->moveflags & MFL_ONGROUND) != 0;
+	//only steer jumps the bot started itself
+	if (!onground && !ms->strafejumping) return;
+	//
+	numpoints = BotStrafeJumpRoute(ms, goal, travelflags, reachnum, points);
+	//the longest straight run, trying shorter ones when the route bends
+	run = BotStrafeJumpRun(ms, points, numpoints, SJ_LOOKAHEAD, qtrue, target);
+	if (run < SJ_MINRUN) run = BotStrafeJumpRun(ms, points, numpoints, SJ_LOOKAHEAD / 2, qtrue, target);
+	if (run < SJ_MINRUN) run = BotStrafeJumpRun(ms, points, numpoints, SJ_MINRUN + 32, qtrue, target);
+	speed = sqrt(ms->velocity[0] * ms->velocity[0] + ms->velocity[1] * ms->velocity[1]);
+	//a jump has to land on the straight run
+	need = speed * SJ_AIRTIME + SJ_LANDMARGIN;
+	if (need < SJ_MINRUN) need = SJ_MINRUN;
+	align = 0;
+	if (run >= SJ_MINRUN && speed > 1)
+	{
+		align = ((target[0] - ms->origin[0]) * ms->velocity[0] +
+				(target[1] - ms->origin[1]) * ms->velocity[1]) / (run * speed);
+	} //end if
+	//
+	if (onground)
+	{
+		//not worth a jump: keep walking normally
+		//start a chain only with room for more than one jump
+		if (!ms->strafejumping) need *= SJ_STARTRUN;
+		if (run < need || speed < SJ_MINJUMPSPEED || align < cos(DEG2RAD(SJ_MAXALIGN)))
+		{
+			ms->strafejumping = qfalse;
+			return;
+		} //end if
+		ms->strafejumping = qtrue;
+		EA_JumpHold(ms->client);
+	} //end if
+	else if (run < SJ_MINRUN)
+	{
+		//the route bends: steer straight at a point just ahead instead of the
+		//link start the regular code walks to, which may already be behind
+		if (!BotStrafeJumpRun(ms, points, numpoints, SJ_AIRLOOKAHEAD, qfalse, target)) return;
+		dir[0] = target[0] - ms->origin[0];
+		dir[1] = target[1] - ms->origin[1];
+		dir[2] = 0;
+		VectorNormalize(dir);
+		EA_Move(ms->client, dir, 400);
+		VectorCopy(dir, result->movedir);
+		return;
+	} //end else if
+	else if (ms->velocity[2] < 0 && run >= need && align >= cos(DEG2RAD(SJ_MAXALIGN)))
+	{
+		//falling towards more straight route: jump again on landing
+		EA_JumpHold(ms->client);
+	} //end else if
+	BotStrafeJumpDir(ms, target, dir);
+	EA_Move(ms->client, dir, 400);
+	hordir[0] = target[0] - ms->origin[0];
+	hordir[1] = target[1] - ms->origin[1];
+	hordir[2] = 0;
+	VectorNormalize(hordir);
+	VectorCopy(hordir, result->movedir);
+} //end of the function BotStrafeJump
+//===========================================================================
 //
 // Parameter:				-
 // Returns:					-
@@ -3307,7 +3604,10 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 #endif //DEBUG
 			switch(reach.traveltype & TRAVELTYPE_MASK)
 			{
-				case TRAVEL_WALK: *result = BotTravel_Walk(ms, &reach); break;
+				case TRAVEL_WALK:
+					*result = BotTravel_Walk(ms, &reach);
+					BotStrafeJump(ms, goal, travelflags, reachnum, result);
+					break;
 				case TRAVEL_CROUCH: *result = BotTravel_Crouch(ms, &reach); break;
 				case TRAVEL_BARRIERJUMP: *result = BotTravel_BarrierJump(ms, &reach); break;
 				case TRAVEL_LADDER: *result = BotTravel_Ladder(ms, &reach); break;
@@ -3415,7 +3715,10 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 			//
 			switch(reach.traveltype & TRAVELTYPE_MASK)
 			{
-				case TRAVEL_WALK: *result = BotTravel_Walk(ms, &reach); break;//BotFinishTravel_Walk(ms, &reach); break;
+				case TRAVEL_WALK:
+					*result = BotTravel_Walk(ms, &reach);//BotFinishTravel_Walk(ms, &reach);
+					BotStrafeJump(ms, goal, travelflags, ms->lastreachnum, result);
+					break;
 				case TRAVEL_CROUCH: /*do nothing*/ break;
 				case TRAVEL_BARRIERJUMP: *result = BotFinishTravel_BarrierJump(ms, &reach); break;
 				case TRAVEL_LADDER: *result = BotTravel_Ladder(ms, &reach); break;
@@ -3534,6 +3837,7 @@ int BotSetupMoveAI(void)
 	offhandgrapple = LibVar("offhandgrapple", "0");
 	cmd_grappleon = LibVar("cmd_grappleon", "grappleon");
 	cmd_grappleoff = LibVar("cmd_grappleoff", "grappleoff");
+	bot_strafejump = LibVar("bot_strafejump", "0");
 	return BLERR_NOERROR;
 } //end of the function BotSetupMoveAI
 //===========================================================================

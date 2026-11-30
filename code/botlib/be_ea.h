@@ -54,6 +54,7 @@ void EA_Use(int client);
 void EA_SelectWeapon(int client, int weapon);
 void EA_Jump(int client);
 void EA_DelayedJump(int client);
+void EA_JumpHold(int client);
 void EA_Move(int client, vec3_t dir, float speed);
 void EA_View(int client, vec3_t viewangles);
 
