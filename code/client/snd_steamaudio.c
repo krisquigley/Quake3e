@@ -567,6 +567,26 @@ static const IPLMaterial sa_materials[SP_NUM_MATERIALS] = {
 	{ { 0.24f, 0.69f, 0.73f }, 0.05f, { 0.020f, 0.005f, 0.003f } },	// fabric (carpet)
 };
 
+// Where a slot's paths arrive from, from the order-1 part of Steam Audio's
+// shCoeffs. Steam Audio projects each path onto real orthonormal spherical
+// harmonics (Google's library, core/src/core/sh.cpp, v4.8.1): Y00 = 0.282095
+// and Y1m = 0.488603 times y, z, x of the direction in that library's frame
+// (+x forward, +y left, +z up), which is (-z, -x, y) in Steam Audio's. One
+// path of gain g gives c0 = 0.282095 g and (c1, c2, c3) = 0.488603 g (y, z, x),
+// so (-c1, c2, -c3) / (sqrt(3) c0) is the gain-weighted mean of the arrival
+// directions in Steam Audio's world frame: a unit vector for a single path,
+// shorter when paths arrive from different sides.
+typedef struct {
+	qboolean	valid;
+	IPLVector3	dir;		// mean arrival direction, unit, Steam Audio world frame
+	float		spread;		// r: 1 for one direction, towards 0 for paths from opposite sides
+	float		gain;		// sum of the path gains (c0 / Y00)
+	float		eq[3];		// eqCoeffs: 0-800 Hz, 800 Hz-8 kHz, 8-22 kHz
+} saPathInfo_t;
+
+#define SA_SH_Y00			0.282095f
+#define SA_SQRT3			1.7320508f
+
 static struct {
 	qboolean			active;
 	int					numSlots;
@@ -628,6 +648,7 @@ static struct {
 	IPLProbeBatch		probes;					// worker-owned; NULL until baked or loaded
 	qboolean			pathReady;				// probes are in the simulator (dataLock)
 	qboolean			slotPathed[SA_MAX_SLOTS];	// the slot's last simulation included pathing (dataLock)
+	saPathInfo_t		pathInfo[SA_MAX_SLOTS];		// arrival of each slot's paths, from its last simulation (dataLock)
 	int					numProbes;				// for s_info (dataLock)
 	int					bakeMs;
 	qboolean			bakeFromCache;
@@ -877,7 +898,39 @@ static void SA_BuildScene( spGeometry_t *geom ) {
 One simulation step: picks up a new level if there is one, then traces
 reflections for every active slot. Caller holds simLock.
 */
+static void SA_PathInfo( const IPLPathEffectParams *pp, saPathInfo_t *info ) {
+	float c0, x, y, z, len;
+
+	Com_Memset( info, 0, sizeof( *info ) );
+	if ( !pp->shCoeffs )
+		return;
+	c0 = pp->shCoeffs[0];
+	info->eq[0] = pp->eqCoeffs[0];
+	info->eq[1] = pp->eqCoeffs[1];
+	info->eq[2] = pp->eqCoeffs[2];
+	info->valid = qtrue;
+	if ( c0 <= 1e-9f ) {
+		info->dir.z = -1.0f;	// no path: straight ahead, no direction
+		return;
+	}
+	x = -pp->shCoeffs[1] / ( SA_SQRT3 * c0 );
+	y = pp->shCoeffs[2] / ( SA_SQRT3 * c0 );
+	z = -pp->shCoeffs[3] / ( SA_SQRT3 * c0 );
+	len = sqrtf( x * x + y * y + z * z );
+	info->gain = c0 / SA_SH_Y00;
+	info->spread = MIN( len, 1.0f );
+	if ( len > 1e-6f ) {
+		info->dir.x = x / len;
+		info->dir.y = y / len;
+		info->dir.z = z / len;
+	} else {
+		info->dir.z = -1.0f;
+	}
+}
+
+
 static void SA_SimulateStep( void ) {
+	static saPathInfo_t pathInfo[SA_MAX_SLOTS];
 	IPLSimulationSharedInputs shared;
 	IPLSimulationInputs inputs;
 	IPLCoordinateSpace3 listener;
@@ -949,14 +1002,27 @@ static void SA_SimulateStep( void ) {
 	shared.irradianceMinDistance = 1.0f;
 	sa.SimulatorSetSharedInputs( sar.simulator, flags, &shared );
 	sa.SimulatorRunReflections( sar.simulator );
-	if ( pathing )
+	if ( pathing ) {
 		sa.SimulatorRunPathing( sar.simulator );
+		for ( i = 0; i < sar.numSlots; i++ ) {
+			IPLSimulationOutputs po;
+			if ( !active[i] )
+				continue;
+			Com_Memset( &po, 0, sizeof( po ) );
+			sa.SourceGetOutputs( sar.sources[i], IPL_SIMULATIONFLAGS_PATHING, &po );
+			SA_PathInfo( &po.pathing, &pathInfo[i] );
+		}
+	}
 
 	Snd_Lock( &sar.dataLock );
 	for ( i = 0; i < sar.numSlots; i++ ) {
 		if ( active[i] ) {
 			sar.slotDoneGen[i] = gen[i];
 			sar.slotPathed[i] = pathing;
+			if ( pathing )
+				sar.pathInfo[i] = pathInfo[i];
+			else
+				sar.pathInfo[i].valid = qfalse;
 		}
 	}
 	sar.lastSimMs = SA_TimeMs() - start;
@@ -1279,6 +1345,32 @@ void SPH_PathingSetEnabled( qboolean enabled ) {
 	Snd_Lock( &sar.dataLock );
 	sar.pathingEnabled = enabled && sar.pathingAvailable;
 	Snd_Unlock( &sar.dataLock );
+}
+
+
+/*
+Where a slot's paths arrive from, as of its last simulation: dir in the
+listener's frame (forward, left, up), the spread r (1 = one direction) and
+the summed path gain. Returns qfalse when the slot has no pathing result.
+*/
+qboolean SPH_PathingArrival( int slot, vec3_t dir, float *spread, float *gain ) {
+	saPathInfo_t info;
+	IPLCoordinateSpace3 ls;
+
+	if ( !sar.active || slot < 0 || slot >= sar.numSlots )
+		return qfalse;
+	Snd_Lock( &sar.dataLock );
+	info = sar.pathInfo[slot];
+	Snd_Unlock( &sar.dataLock );
+	if ( !info.valid )
+		return qfalse;
+	ls = sar.listenerSpace;
+	dir[0] = info.dir.x * ls.ahead.x + info.dir.y * ls.ahead.y + info.dir.z * ls.ahead.z;
+	dir[1] = -( info.dir.x * ls.right.x + info.dir.y * ls.right.y + info.dir.z * ls.right.z );
+	dir[2] = info.dir.x * ls.up.x + info.dir.y * ls.up.y + info.dir.z * ls.up.z;
+	*spread = info.spread;
+	*gain = info.gain;
+	return qtrue;
 }
 
 

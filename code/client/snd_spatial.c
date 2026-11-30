@@ -2887,12 +2887,15 @@ static void S_Spatial_PathingTest_f( void ) {
 	spSfx_t *sfx;
 	fileHandle_t f;
 	float *buf, sendLevel = 0.0f, occl = 0.0f, loss[SP_OCCL_BANDS];
+	vec3_t arrival = { 0, 0, 0 }, angles = { 0, 0, 0 };
+	float spread = 0.0f, pathGain = 0.0f;
+	qboolean haveArrival = qfalse;
 	short *pcm;
 	void *hrtf;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
-		Com_Printf( "usage: s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>\n" );
+		Com_Printf( "usage: s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz> [listener yaw]\n" );
 		return;
 	}
 	if ( !sp_started || !sp_reflActive ) {
@@ -2913,7 +2916,8 @@ static void S_Spatial_PathingTest_f( void ) {
 
 	Com_Memset( &listener, 0, sizeof( listener ) );
 	listener.entnum = ENTITYNUM_NONE;
-	listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
+	angles[YAW] = Cmd_Argc() > 9 ? atof( Cmd_Argv( 9 ) ) : 0.0f;
+	AnglesToAxis( angles, listener.axis );
 	for ( i = 0; i < 3; i++ ) {
 		listener.origin[i] = atof( Cmd_Argv( 3 + i ) );
 		source[i] = atof( Cmd_Argv( 6 + i ) );
@@ -2952,6 +2956,8 @@ static void S_Spatial_PathingTest_f( void ) {
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();
 		SP_Spatialize( &sp, &listener, source, SP_MASTER_VOL, qfalse );
+		if ( p == 0 )
+			haveArrival = SPH_PathingArrival( slot, arrival, &spread, &pathGain );
 		occl = sp.occlAmount;
 		VectorCopy( sp.occlTarget, loss );
 		sendLevel = sp.pathTarget;
@@ -2992,6 +2998,19 @@ static void S_Spatial_PathingTest_f( void ) {
 		SP_WriteWavHeader( f, total, dma.speed );
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
+	}
+	if ( haveArrival ) {
+		// arrival as azimuth (degrees, + to the left) and elevation, in the listener's frame;
+		// clear: how far the listener can see along it (a path comes in through open space)
+		vec3_t world, end;
+		trace_t tr;
+		for ( i = 0; i < 3; i++ )
+			world[i] = arrival[0] * listener.axis[0][i] + arrival[1] * listener.axis[1][i] + arrival[2] * listener.axis[2][i];
+		VectorMA( listener.origin, 4096.0f, world, end );
+		CM_BoxTrace( &tr, listener.origin, end, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
+		Com_Printf( "pathingtest: arrival=%.3f/%.3f/%.3f azimuth=%.1f elevation=%.1f spread=%.3f pathgain=%.4f clear=%.0f\n",
+			arrival[0], arrival[1], arrival[2], RAD2DEG( atan2f( arrival[1], arrival[0] ) ),
+			RAD2DEG( asinf( Com_Clamp( -1.0f, 1.0f, arrival[2] ) ) ), spread, pathGain, tr.fraction * 4096.0f );
 	}
 	Com_Printf( "pathingtest: occlusion=%.3f loss=%.1f/%.1f/%.1f send=%.4f wrote %s (%s)\n", occl, loss[0], loss[1], loss[2],
 		sendLevel, Cmd_Argv( 2 ), SPH_ReflectionsDescribe() );
