@@ -2,8 +2,9 @@
 """
 Audio test harness for Quake3e (audio track, stage 1).
 
-Runs the engine headless and silent (SDL offscreen video, SDL dummy audio)
-and checks:
+Runs the engine silent (SDL dummy audio) and, where SDL has a working
+offscreen video driver, headless; elsewhere (macOS) SDL's default video
+driver opens a 320x240 window for each run. Checks:
 
   positional  s_spatialTest renders a sound at fixed positions around the
               listener through the spatial backend. Checks left/right
@@ -33,11 +34,14 @@ and checks:
               Checks run-to-run determinism, golden hashes, and that the
               spatial backend matches the classic one in loudness and timing.
 
-Golden hashes depend on the compiler and CPU (floating point), so they are
-per environment: regenerate with --update-golden after an intended change.
+Golden hashes depend on the compiler and CPU (floating point), so
+golden.json keeps one table per build, named as the Makefile names the
+release folder (linux-x86_64, darwin-aarch64, ...). Each host checks and
+--update-golden records its own table; regenerate after an intended change.
 The determinism and A/B checks are portable.
 
-With --steamaudio (or STEAMAUDIO_LIB) pointing at libphonon.so, the
+With --steamaudio (or STEAMAUDIO_LIB) pointing at the Steam Audio library
+(libphonon.so, libphonon.dylib or phonon.dll), the
 spatial backend is also tested with HRTF ("spatial-hrtf"), and height must
 then be audible. Adding --hrtf-file (or HRTF_FILE) with a full-sphere SOFA
 file (e.g. SADIE II D1_48K_24bit_256tap_FIR_SOFA.sofa) adds "spatial-sofa",
@@ -53,6 +57,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import struct
@@ -129,8 +134,48 @@ def md5(path):
     return h.hexdigest()
 
 
+def host_build():
+    """(name, client binary) of the Makefile's release build for this host.
+
+    Mirrors the Makefile's PLATFORM, ARCH and ARCHEXT, so the default --engine
+    and the golden table share one name, e.g. linux-x86_64 or darwin-aarch64.
+    """
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(
+        machine, "arm" if machine.startswith("arm") else machine)
+    if sys.platform == "darwin":
+        plat, ext = "darwin", "." + arch
+    elif sys.platform in ("win32", "cygwin", "msys"):
+        plat, ext = "mingw64", {"x86_64": ".x64"}.get(arch, "") + ".exe"
+    else:
+        plat = sys.platform.rstrip("0123456789")
+        ext = {"x86_64": ".x64", "x86": ""}.get(arch, "." + arch)
+    name = f"{plat}-{arch}"
+    return name, os.path.join(REPO, "build", "release-" + name, "quake3e" + ext)
+
+
+# engine output when SDL's offscreen video driver is missing (the SDL bundled
+# for macOS has none) or cannot create an OpenGL context
+OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
+
+
+def choose_video_driver(args, work):
+    """"offscreen" where it works, else None (SDL's default driver, a window)."""
+    args.video_driver = "offscreen"
+    home = os.path.join(work, "video-probe")
+    os.makedirs(home, exist_ok=True)
+    out = run_engine(args, home, ["+quit"])
+    if any(s in out for s in OFFSCREEN_FAILED):
+        print("note: SDL has no working offscreen video driver here; "
+              "using its default driver, so each run opens a 320x240 window")
+        return None
+    return "offscreen"
+
+
 def run_engine(args, home, extra):
-    env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")
+    env = dict(os.environ, SDL_AUDIODRIVER="dummy")
+    if args.video_driver:
+        env["SDL_VIDEODRIVER"] = args.video_driver
     cmd = [
         args.engine,
         "+set", "fs_basepath", args.basepath,
@@ -205,11 +250,13 @@ def envelope(a, rate, win=0.02):
     return np.sqrt((a[:m * n].reshape(m, n, a.shape[1]) ** 2).mean(axis=1))
 
 
-def load_golden():
+def load_golden(build):
+    """(whole file, this build's table); the table is created if missing."""
+    data = {}
     if os.path.exists(GOLDEN):
         with open(GOLDEN) as f:
-            return json.load(f)
-    return {}
+            data = json.load(f)
+    return data, data.setdefault(build, {})
 
 
 def check_golden(results, golden, key, digest, update):
@@ -627,8 +674,9 @@ def test_demo(args, work, results, golden):
 # ---------------------------------------------------------------------------
 
 def main():
+    build, engine = host_build()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", default=os.path.join(REPO, "build", "release-linux-x86_64", "quake3e.x64"))
+    ap.add_argument("--engine", default=engine, help=f"client binary (default: this host's release build, {engine})")
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
@@ -636,7 +684,7 @@ def main():
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"),
-                    help="path to libphonon.so; adds the spatial-hrtf variant (env STEAMAUDIO_LIB)")
+                    help="path to libphonon.so, libphonon.dylib or phonon.dll; adds the spatial-hrtf variant (env STEAMAUDIO_LIB)")
     ap.add_argument("--hrtf-file", default=os.environ.get("HRTF_FILE"),
                     help="full-sphere SOFA file; adds the spatial-sofa variant (needs --steamaudio, env HRTF_FILE)")
     ap.add_argument("--keep", action="store_true", help="keep AVI captures")
@@ -651,6 +699,8 @@ def main():
     work = args.workdir or tempfile.mkdtemp(prefix="q3e-audio-")
     os.makedirs(work, exist_ok=True)
     print(f"work dir: {work}")
+    print(f"build: {build} (golden table)")
+    args.video_driver = choose_video_driver(args, work)
 
     if args.steamaudio:
         if not os.path.exists(args.steamaudio):
@@ -670,7 +720,7 @@ def main():
     else:
         print("note: no --steamaudio given, HRTF not tested")
 
-    golden = load_golden()
+    golden_file, golden = load_golden(build)
     results = Results()
     # reflections don't change the direct path these test
     direct_variants = [v for v in VARIANTS if v not in ("base", REFL_VARIANT)]
@@ -690,7 +740,7 @@ def main():
 
     if args.update_golden:
         with open(GOLDEN, "w") as f:
-            json.dump(golden, f, indent=2, sort_keys=True)
+            json.dump(golden_file, f, indent=2, sort_keys=True)
             f.write("\n")
 
     failed = results.failed
