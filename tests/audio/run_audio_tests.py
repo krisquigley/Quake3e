@@ -95,6 +95,9 @@ VARIANTS = {
     "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0", "+set", "s_limiter", "0"],
 }
 
+# s_limiter's ceiling (SP_LIM_CEILING in snd_spatial.c)
+LIMITER_CEILING = 0.98
+
 # A/B thresholds between the classic and spatial backends on the demo
 AB_MIN_ENVELOPE_CORR = 0.93
 AB_MAX_LEVEL_DIFF_DB = 0.5
@@ -555,6 +558,11 @@ def test_demo(args, work, results, golden):
         try:
             a1, rate, d1 = capture_demo(args, work, backend, 1)
             results.add(f"demo capture {backend}", "PASS", "%.1f s at %d Hz" % (len(a1) / rate, rate))
+            if backend not in ("base", "spatial"):
+                # the demo's loud moments go over full scale without the limiter
+                peak = float(np.abs(a1).max())
+                results.add(f"demo {backend}: limiter keeps the peak below full scale",
+                            "PASS" if peak <= LIMITER_CEILING + 1e-3 else "FAIL", "peak %.3f (ceiling %.2f)" % (peak, LIMITER_CEILING))
             if backend == REFL_VARIANT:
                 # randomised ray tracing: neither bit-exact nor golden
                 captures[backend] = (a1, rate)
