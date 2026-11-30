@@ -38,12 +38,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_local.h"
 #include "../steamaudio/include/phonon.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <pthread.h>
-#include <time.h>
-#endif
+#include "snd_thread.h"
 
 typedef IPLerror				(IPLCALL *pContextCreate_t)( IPLContextSettings*, IPLContext* );
 typedef void					(IPLCALL *pContextRelease_t)( IPLContext* );
@@ -80,6 +75,25 @@ typedef IPLAudioEffectState		(IPLCALL *pReflectionApply_t)( IPLReflectionEffect,
 typedef IPLerror				(IPLCALL *pDecodeCreate_t)( IPLContext, IPLAudioSettings*, IPLAmbisonicsDecodeEffectSettings*, IPLAmbisonicsDecodeEffect* );
 typedef void					(IPLCALL *pDecodeRelease_t)( IPLAmbisonicsDecodeEffect* );
 typedef IPLAudioEffectState		(IPLCALL *pDecodeApply_t)( IPLAmbisonicsDecodeEffect, IPLAmbisonicsDecodeEffectParams*, IPLAudioBuffer*, IPLAudioBuffer* );
+typedef IPLerror				(IPLCALL *pProbeBatchCreate_t)( IPLContext, IPLProbeBatch* );
+typedef void					(IPLCALL *pProbeBatchRelease_t)( IPLProbeBatch* );
+typedef void					(IPLCALL *pProbeBatchAddProbe_t)( IPLProbeBatch, IPLSphere );
+typedef void					(IPLCALL *pProbeBatchCommit_t)( IPLProbeBatch );
+typedef void					(IPLCALL *pProbeBatchSave_t)( IPLProbeBatch, IPLSerializedObject );
+typedef IPLerror				(IPLCALL *pProbeBatchLoad_t)( IPLContext, IPLSerializedObject, IPLProbeBatch* );
+typedef IPLint32				(IPLCALL *pProbeBatchGetNumProbes_t)( IPLProbeBatch );
+typedef IPLerror				(IPLCALL *pSerializedObjectCreate_t)( IPLContext, IPLSerializedObjectSettings*, IPLSerializedObject* );
+typedef void					(IPLCALL *pSerializedObjectRelease_t)( IPLSerializedObject* );
+typedef IPLsize					(IPLCALL *pSerializedObjectGetSize_t)( IPLSerializedObject );
+typedef IPLbyte*				(IPLCALL *pSerializedObjectGetData_t)( IPLSerializedObject );
+typedef void					(IPLCALL *pPathBakerBake_t)( IPLContext, IPLPathBakeParams*, IPLProgressCallback, void* );
+typedef void					(IPLCALL *pPathBakerCancelBake_t)( IPLContext );
+typedef void					(IPLCALL *pSimulatorProbeBatch_t)( IPLSimulator, IPLProbeBatch );
+typedef void					(IPLCALL *pSimulatorRunPathing_t)( IPLSimulator );
+typedef IPLerror				(IPLCALL *pPathEffectCreate_t)( IPLContext, IPLAudioSettings*, IPLPathEffectSettings*, IPLPathEffect* );
+typedef void					(IPLCALL *pPathEffectRelease_t)( IPLPathEffect* );
+typedef void					(IPLCALL *pPathEffectReset_t)( IPLPathEffect );
+typedef IPLAudioEffectState		(IPLCALL *pPathEffectApply_t)( IPLPathEffect, IPLPathEffectParams*, IPLAudioBuffer*, IPLAudioBuffer* );
 
 static struct {
 	void				*lib;
@@ -124,6 +138,27 @@ static struct {
 	pDecodeCreate_t				DecodeCreate;
 	pDecodeRelease_t			DecodeRelease;
 	pDecodeApply_t				DecodeApply;
+
+	pProbeBatchCreate_t			ProbeBatchCreate;
+	pProbeBatchRelease_t		ProbeBatchRelease;
+	pProbeBatchAddProbe_t		ProbeBatchAddProbe;
+	pProbeBatchCommit_t			ProbeBatchCommit;
+	pProbeBatchSave_t			ProbeBatchSave;
+	pProbeBatchLoad_t			ProbeBatchLoad;
+	pProbeBatchGetNumProbes_t	ProbeBatchGetNumProbes;
+	pSerializedObjectCreate_t	SerializedObjectCreate;
+	pSerializedObjectRelease_t	SerializedObjectRelease;
+	pSerializedObjectGetSize_t	SerializedObjectGetSize;
+	pSerializedObjectGetData_t	SerializedObjectGetData;
+	pPathBakerBake_t			PathBakerBake;
+	pPathBakerCancelBake_t		PathBakerCancelBake;
+	pSimulatorProbeBatch_t		SimulatorAddProbeBatch;
+	pSimulatorProbeBatch_t		SimulatorRemoveProbeBatch;
+	pSimulatorRunPathing_t		SimulatorRunPathing;
+	pPathEffectCreate_t			PathEffectCreate;
+	pPathEffectRelease_t		PathEffectRelease;
+	pPathEffectReset_t			PathEffectReset;
+	pPathEffectApply_t			PathEffectApply;
 } sa;
 
 
@@ -209,6 +244,26 @@ qboolean SPH_Init( const char *libName, const char *sofaPath, int rate, int fram
 	sa.DecodeCreate = (pDecodeCreate_t)Sys_LoadFunction( sa.lib, "iplAmbisonicsDecodeEffectCreate" );
 	sa.DecodeRelease = (pDecodeRelease_t)Sys_LoadFunction( sa.lib, "iplAmbisonicsDecodeEffectRelease" );
 	sa.DecodeApply = (pDecodeApply_t)Sys_LoadFunction( sa.lib, "iplAmbisonicsDecodeEffectApply" );
+	sa.ProbeBatchCreate = (pProbeBatchCreate_t)Sys_LoadFunction( sa.lib, "iplProbeBatchCreate" );
+	sa.ProbeBatchRelease = (pProbeBatchRelease_t)Sys_LoadFunction( sa.lib, "iplProbeBatchRelease" );
+	sa.ProbeBatchAddProbe = (pProbeBatchAddProbe_t)Sys_LoadFunction( sa.lib, "iplProbeBatchAddProbe" );
+	sa.ProbeBatchCommit = (pProbeBatchCommit_t)Sys_LoadFunction( sa.lib, "iplProbeBatchCommit" );
+	sa.ProbeBatchSave = (pProbeBatchSave_t)Sys_LoadFunction( sa.lib, "iplProbeBatchSave" );
+	sa.ProbeBatchLoad = (pProbeBatchLoad_t)Sys_LoadFunction( sa.lib, "iplProbeBatchLoad" );
+	sa.ProbeBatchGetNumProbes = (pProbeBatchGetNumProbes_t)Sys_LoadFunction( sa.lib, "iplProbeBatchGetNumProbes" );
+	sa.SerializedObjectCreate = (pSerializedObjectCreate_t)Sys_LoadFunction( sa.lib, "iplSerializedObjectCreate" );
+	sa.SerializedObjectRelease = (pSerializedObjectRelease_t)Sys_LoadFunction( sa.lib, "iplSerializedObjectRelease" );
+	sa.SerializedObjectGetSize = (pSerializedObjectGetSize_t)Sys_LoadFunction( sa.lib, "iplSerializedObjectGetSize" );
+	sa.SerializedObjectGetData = (pSerializedObjectGetData_t)Sys_LoadFunction( sa.lib, "iplSerializedObjectGetData" );
+	sa.PathBakerBake = (pPathBakerBake_t)Sys_LoadFunction( sa.lib, "iplPathBakerBake" );
+	sa.PathBakerCancelBake = (pPathBakerCancelBake_t)Sys_LoadFunction( sa.lib, "iplPathBakerCancelBake" );
+	sa.SimulatorAddProbeBatch = (pSimulatorProbeBatch_t)Sys_LoadFunction( sa.lib, "iplSimulatorAddProbeBatch" );
+	sa.SimulatorRemoveProbeBatch = (pSimulatorProbeBatch_t)Sys_LoadFunction( sa.lib, "iplSimulatorRemoveProbeBatch" );
+	sa.SimulatorRunPathing = (pSimulatorRunPathing_t)Sys_LoadFunction( sa.lib, "iplSimulatorRunPathing" );
+	sa.PathEffectCreate = (pPathEffectCreate_t)Sys_LoadFunction( sa.lib, "iplPathEffectCreate" );
+	sa.PathEffectRelease = (pPathEffectRelease_t)Sys_LoadFunction( sa.lib, "iplPathEffectRelease" );
+	sa.PathEffectReset = (pPathEffectReset_t)Sys_LoadFunction( sa.lib, "iplPathEffectReset" );
+	sa.PathEffectApply = (pPathEffectApply_t)Sys_LoadFunction( sa.lib, "iplPathEffectApply" );
 
 	if ( !sa.ContextCreate || !sa.ContextRelease || !sa.HRTFCreate || !sa.HRTFRelease || !sa.BinauralCreate
 		|| !sa.BinauralRelease || !sa.BinauralReset || !sa.BinauralApply || !sa.BinauralGetTail ) {
@@ -451,19 +506,35 @@ float SPH_FrontResponse( void ) {
 #define SA_MAX_SLOTS		64
 #define SA_DIFFUSE_SAMPLES	32
 #define SA_SIM_THREADS		2
+
+// pathing: probes are spheres of SA_PATH_RADIUS; two probes are linked when
+// more than SA_PATH_THRESHOLD of the rays between them get through, up to
+// SA_PATH_VISRANGE apart, and paths longer than SA_PATH_RANGE are dropped
+// (sound that far round has faded anyway)
+#define SA_PATH_RADIUS		0.5f		// metres
+#define SA_PATH_SAMPLES		3			// points per probe for visibility (9 rays per pair)
+#define SA_PATH_THRESHOLD	0.3f
+#define SA_PATH_VISRANGE	24.0f		// metres
+#define SA_PATH_RANGE		64.0f
+#define SA_PATH_THREADS		4
+#define SA_PATH_MAGIC		0x48545053	// "SPTH"
+#define SA_PATH_VERSION		1
+
+// the file saved for a map's pathing bake
+typedef struct {
+	int				magic;
+	int				version;
+	int				numProbes;
+	int				numTris;
+	unsigned int	probeChecksum;		// the probe positions, so a moved probe means a new bake
+	int				dataSize;			// Steam Audio's serialized probe batch follows
+} saPathHeader_t;
 #define SA_HYBRID_TRANSITION	0.2f	// seconds of convolution before the parametric tail
 #define SA_DIFFUSE_LEN		1024		// decorrelation filter length (about 21 ms at 48 kHz)
 #define SA_DIFFUSE_TAPS		40			// velvet noise impulses per filter
 #define SA_DIFFUSE_GAIN		1.0f		// how much of W is spread into X, Y, Z
 
 #ifdef _WIN32
-typedef HANDLE				saThread_t;
-typedef CRITICAL_SECTION	saMutex_t;
-static void SA_MutexInit( saMutex_t *m ) { InitializeCriticalSection( m ); }
-static void SA_MutexDestroy( saMutex_t *m ) { DeleteCriticalSection( m ); }
-static void SA_Lock( saMutex_t *m ) { EnterCriticalSection( m ); }
-static void SA_Unlock( saMutex_t *m ) { LeaveCriticalSection( m ); }
-static void SA_SleepMs( int ms ) { Sleep( ms ); }
 static int SA_TimeMs( void ) { return (int)GetTickCount(); }
 static double SA_TimeSec( void ) {
 	LARGE_INTEGER f, c;
@@ -472,18 +543,6 @@ static double SA_TimeSec( void ) {
 	return (double)c.QuadPart / (double)f.QuadPart;
 }
 #else
-typedef pthread_t			saThread_t;
-typedef pthread_mutex_t		saMutex_t;
-static void SA_MutexInit( saMutex_t *m ) { pthread_mutex_init( m, NULL ); }
-static void SA_MutexDestroy( saMutex_t *m ) { pthread_mutex_destroy( m ); }
-static void SA_Lock( saMutex_t *m ) { pthread_mutex_lock( m ); }
-static void SA_Unlock( saMutex_t *m ) { pthread_mutex_unlock( m ); }
-static void SA_SleepMs( int ms ) {
-	struct timespec ts;
-	ts.tv_sec = ms / 1000;
-	ts.tv_nsec = ( ms % 1000 ) * 1000000L;
-	nanosleep( &ts, NULL );
-}
 static int SA_TimeMs( void ) {
 	struct timespec ts;
 	clock_gettime( CLOCK_MONOTONIC, &ts );
@@ -535,11 +594,11 @@ static struct {
 	float				*wHistory;				// SA_DIFFUSE_LEN + frameSize samples of W
 
 	// worker
-	saThread_t			thread;
+	sndThread_t			thread;
 	qboolean			threadRunning;
-	volatile int		quit;
-	saMutex_t			simLock;				// held for a whole simulation step
-	saMutex_t			dataLock;				// guards the fields below
+	sndAtomic_t			quit;
+	sndMutex_t			simLock;				// held for a whole simulation step
+	sndMutex_t			dataLock;				// guards the fields below
 	qboolean			sync;					// main thread drives simulation (capture, tests)
 	spGeometry_t		*pendingGeom;
 	qboolean			geomPending;
@@ -560,6 +619,24 @@ static struct {
 	// worker-owned
 	IPLScene			scene;
 	IPLStaticMesh		mesh;
+
+	// pathing
+	qboolean			pathingAvailable;		// library has it
+	qboolean			pathingEnabled;			// s_pathing, under dataLock
+	IPLPathEffect		pathEffects[SA_MAX_SLOTS];
+	float				*pathAmb[SA_CHANNELS];	// summed path output for the current block
+	IPLProbeBatch		probes;					// worker-owned; NULL until baked or loaded
+	qboolean			pathReady;				// probes are in the simulator (dataLock)
+	qboolean			slotPathed[SA_MAX_SLOTS];	// the slot's last simulation included pathing (dataLock)
+	int					numProbes;				// for s_info (dataLock)
+	int					bakeMs;
+	qboolean			bakeFromCache;
+	sndAtomic_t			baking;					// these three are shared with the bake: Snd_Atomic*
+	sndAtomic_t			bakeCancelled;
+	sndAtomic_t			bakeProgress;			// thousandths
+	byte				*newCache;				// a fresh bake for the main thread to save (dataLock)
+	int					newCacheSize;
+	char				newCacheName[MAX_QPATH];
 } sar;
 
 
@@ -579,6 +656,141 @@ static IPLVector3 SA_Direction( const vec3_t v ) {
 	r.y = v[2];
 	r.z = -v[1];
 	return r;
+}
+
+
+static void IPLCALL SA_BakeProgress( IPLfloat32 progress, void *userData ) {
+	(void)userData;
+	Snd_AtomicSet( &sar.bakeProgress, (int)( progress * 1000.0f ) );
+}
+
+
+static unsigned int SA_ProbeChecksum( const spGeometry_t *geom ) {
+	return Com_BlockChecksum( geom->probes, geom->numProbes * sizeof( vec3_t ) ) ^ (unsigned int)( geom->probeSpacing * 1000.0f );
+}
+
+
+/*
+Loads the level's pathing probes from an earlier bake if it matches,
+otherwise bakes them (which can take a while on a big level: reflections
+pause meanwhile) and hands the result to the main thread to save. Worker
+thread, with the new scene already in the simulator.
+*/
+static void SA_BuildPathing( spGeometry_t *geom ) {
+	IPLProbeBatch batch = NULL;
+	const int start = SA_TimeMs();
+	qboolean fromCache = qfalse;
+	int i;
+
+	if ( sar.probes ) {
+		Snd_Lock( &sar.dataLock );
+		sar.pathReady = qfalse;
+		sar.numProbes = 0;
+		Snd_Unlock( &sar.dataLock );
+		sa.SimulatorRemoveProbeBatch( sar.simulator, sar.probes );
+		sa.SimulatorCommit( sar.simulator );
+		sa.ProbeBatchRelease( &sar.probes );
+	}
+	if ( !sar.pathingAvailable || !geom || !geom->numProbes || !sar.scene )
+		return;
+
+	// an earlier bake of the same probes
+	if ( geom->pathCache && geom->pathCacheSize > (int)sizeof( saPathHeader_t ) ) {
+		saPathHeader_t h;
+		Com_Memcpy( &h, geom->pathCache, sizeof( h ) );
+		if ( h.magic == SA_PATH_MAGIC && h.version == SA_PATH_VERSION && h.numProbes == geom->numProbes
+			&& h.numTris == geom->numTris && h.probeChecksum == SA_ProbeChecksum( geom )
+			&& h.dataSize == geom->pathCacheSize - (int)sizeof( h ) ) {
+			IPLSerializedObjectSettings so;
+			IPLSerializedObject obj = NULL;
+			so.data = geom->pathCache + sizeof( h );
+			so.size = h.dataSize;
+			if ( sa.SerializedObjectCreate( sa.context, &so, &obj ) == IPL_STATUS_SUCCESS ) {
+				if ( sa.ProbeBatchLoad( sa.context, obj, &batch ) == IPL_STATUS_SUCCESS ) {
+					sa.ProbeBatchCommit( batch );
+					fromCache = qtrue;
+				} else {
+					batch = NULL;
+				}
+				sa.SerializedObjectRelease( &obj );
+			}
+		}
+	}
+
+	if ( !batch ) {
+		IPLPathBakeParams bp;
+		if ( sa.ProbeBatchCreate( sa.context, &batch ) != IPL_STATUS_SUCCESS )
+			return;
+		for ( i = 0; i < geom->numProbes; i++ ) {
+			IPLSphere sphere;
+			sphere.center = SA_Position( geom->probes[i] );
+			sphere.radius = geom->probeSpacing / SA_UNITS_PER_METRE;
+			sa.ProbeBatchAddProbe( batch, sphere );
+		}
+		sa.ProbeBatchCommit( batch );
+
+		Com_Memset( &bp, 0, sizeof( bp ) );
+		bp.scene = sar.scene;
+		bp.probeBatch = batch;
+		bp.identifier.type = IPL_BAKEDDATATYPE_PATHING;
+		bp.identifier.variation = IPL_BAKEDDATAVARIATION_DYNAMIC;
+		bp.numSamples = SA_PATH_SAMPLES;
+		bp.radius = SA_PATH_RADIUS;
+		bp.threshold = SA_PATH_THRESHOLD;
+		bp.visRange = SA_PATH_VISRANGE;
+		bp.pathRange = SA_PATH_RANGE;
+		bp.numThreads = SA_PATH_THREADS;
+		Snd_AtomicSet( &sar.bakeProgress, 0 );
+		Snd_AtomicSet( &sar.bakeCancelled, 0 );
+		Snd_AtomicSet( &sar.baking, 1 );
+		sa.PathBakerBake( sa.context, &bp, SA_BakeProgress, NULL );
+		Snd_AtomicSet( &sar.baking, 0 );
+		if ( Snd_AtomicGet( &sar.bakeCancelled ) || Snd_AtomicGet( &sar.quit ) ) {
+			sa.ProbeBatchRelease( &batch );
+			return;
+		}
+
+		// hand it to the main thread to save
+		{
+			IPLSerializedObjectSettings so;
+			IPLSerializedObject obj = NULL;
+			Com_Memset( &so, 0, sizeof( so ) );
+			if ( sa.SerializedObjectCreate( sa.context, &so, &obj ) == IPL_STATUS_SUCCESS ) {
+				saPathHeader_t h;
+				int size;
+				byte *data;
+				sa.ProbeBatchSave( batch, obj );
+				size = (int)sa.SerializedObjectGetSize( obj );
+				data = malloc( sizeof( h ) + size );
+				h.magic = SA_PATH_MAGIC;
+				h.version = SA_PATH_VERSION;
+				h.numProbes = geom->numProbes;
+				h.numTris = geom->numTris;
+				h.probeChecksum = SA_ProbeChecksum( geom );
+				h.dataSize = size;
+				Com_Memcpy( data, &h, sizeof( h ) );
+				Com_Memcpy( data + sizeof( h ), sa.SerializedObjectGetData( obj ), size );
+				sa.SerializedObjectRelease( &obj );
+				Snd_Lock( &sar.dataLock );
+				free( sar.newCache );
+				sar.newCache = data;
+				sar.newCacheSize = sizeof( h ) + size;
+				Q_strncpyz( sar.newCacheName, geom->name, sizeof( sar.newCacheName ) );
+				Snd_Unlock( &sar.dataLock );
+			}
+		}
+	}
+
+	sa.SimulatorAddProbeBatch( sar.simulator, batch );
+	sa.SimulatorCommit( sar.simulator );
+	sar.probes = batch;
+
+	Snd_Lock( &sar.dataLock );
+	sar.pathReady = qtrue;
+	sar.numProbes = sa.ProbeBatchGetNumProbes( batch );
+	sar.bakeMs = SA_TimeMs() - start;
+	sar.bakeFromCache = fromCache;
+	Snd_Unlock( &sar.dataLock );
 }
 
 
@@ -642,7 +854,7 @@ static void SA_BuildScene( spGeometry_t *geom ) {
 	sar.scene = scene;
 	sar.mesh = mesh;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	if ( scene ) {
 		Q_strncpyz( sar.sceneName, geom->name, sizeof( sar.sceneName ) );
 		sar.sceneTris = geom->numTris;
@@ -650,10 +862,13 @@ static void SA_BuildScene( spGeometry_t *geom ) {
 		sar.sceneName[0] = '\0';
 		sar.sceneTris = 0;
 	}
-	for ( i = 0; i < sar.numSlots; i++ )
+	for ( i = 0; i < sar.numSlots; i++ ) {
 		sar.slotDoneGen[i] = -1;	// old results are for another level
-	SA_Unlock( &sar.dataLock );
+		sar.slotPathed[i] = qfalse;
+	}
+	Snd_Unlock( &sar.dataLock );
 
+	SA_BuildPathing( scene ? geom : NULL );
 	SP_FreeGeometry( geom );
 }
 
@@ -670,37 +885,41 @@ static void SA_SimulateStep( void ) {
 	qboolean active[SA_MAX_SLOTS];
 	int gen[SA_MAX_SLOTS];
 	spGeometry_t *geom = NULL;
-	qboolean newGeom;
+	qboolean newGeom, pathing;
+	IPLSimulationFlags flags;
+	static IPLDeviationModel deviation;		// zero: Steam Audio's default (diffraction)
 	int i, start, bounces;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	newGeom = sar.geomPending;
 	if ( newGeom ) {
 		geom = sar.pendingGeom;
 		sar.pendingGeom = NULL;
 		sar.geomPending = qfalse;
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 
 	if ( newGeom )
 		SA_BuildScene( geom );
 	if ( !sar.scene )
 		return;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	listener = sar.listener;
 	bounces = sar.bounces;
+	pathing = sar.pathReady && sar.pathingEnabled;
 	for ( i = 0; i < sar.numSlots; i++ ) {
 		origins[i] = sar.origins[i];
 		active[i] = sar.slotActive[i];
 		gen[i] = sar.slotGen[i];
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 
 	start = SA_TimeMs();
+	flags = IPL_SIMULATIONFLAGS_REFLECTIONS | ( pathing ? IPL_SIMULATIONFLAGS_PATHING : 0 );
 	for ( i = 0; i < sar.numSlots; i++ ) {
 		Com_Memset( &inputs, 0, sizeof( inputs ) );
-		inputs.flags = active[i] ? IPL_SIMULATIONFLAGS_REFLECTIONS : 0;
+		inputs.flags = active[i] ? flags : 0;
 		inputs.source.origin = origins[i];
 		inputs.source.right.x = 1.0f;
 		inputs.source.up.y = 1.0f;
@@ -710,7 +929,15 @@ static void SA_SimulateStep( void ) {
 		inputs.reverbScale[0] = inputs.reverbScale[1] = inputs.reverbScale[2] = 1.0f;
 		inputs.hybridReverbTransitionTime = SA_HYBRID_TRANSITION;
 		inputs.hybridReverbOverlapPercent = 0.25f;
-		sa.SourceSetInputs( sar.sources[i], IPL_SIMULATIONFLAGS_REFLECTIONS, &inputs );
+		if ( pathing ) {
+			inputs.pathingProbes = sar.probes;
+			inputs.visRadius = SA_PATH_RADIUS;
+			inputs.visThreshold = SA_PATH_THRESHOLD;
+			inputs.visRange = SA_PATH_VISRANGE;
+			inputs.pathingOrder = SA_ORDER;
+			inputs.deviationModel = &deviation;
+		}
+		sa.SourceSetInputs( sar.sources[i], flags, &inputs );
 	}
 
 	Com_Memset( &shared, 0, sizeof( shared ) );
@@ -720,39 +947,37 @@ static void SA_SimulateStep( void ) {
 	shared.duration = sar.duration;
 	shared.order = SA_ORDER;
 	shared.irradianceMinDistance = 1.0f;
-	sa.SimulatorSetSharedInputs( sar.simulator, IPL_SIMULATIONFLAGS_REFLECTIONS, &shared );
+	sa.SimulatorSetSharedInputs( sar.simulator, flags, &shared );
 	sa.SimulatorRunReflections( sar.simulator );
+	if ( pathing )
+		sa.SimulatorRunPathing( sar.simulator );
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	for ( i = 0; i < sar.numSlots; i++ ) {
-		if ( active[i] )
+		if ( active[i] ) {
 			sar.slotDoneGen[i] = gen[i];
+			sar.slotPathed[i] = pathing;
+		}
 	}
 	sar.lastSimMs = SA_TimeMs() - start;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 }
 
 
-#ifdef _WIN32
-static DWORD WINAPI SA_Thread( LPVOID arg ) {
-#else
-static void *SA_Thread( void *arg ) {
-#endif
-	(void)arg;
-	while ( !sar.quit ) {
+static void SA_Thread( void ) {
+	while ( !Snd_AtomicGet( &sar.quit ) ) {
 		const int start = SA_TimeMs();
 		int elapsed, interval;
-		SA_Lock( &sar.simLock );
+		Snd_Lock( &sar.simLock );
 		if ( !sar.sync )
 			SA_SimulateStep();
-		SA_Unlock( &sar.simLock );
-		SA_Lock( &sar.dataLock );
+		Snd_Unlock( &sar.simLock );
+		Snd_Lock( &sar.dataLock );
 		interval = sar.intervalMs;
-		SA_Unlock( &sar.dataLock );
+		Snd_Unlock( &sar.dataLock );
 		elapsed = SA_TimeMs() - start;
-		SA_SleepMs( elapsed < interval ? interval - elapsed : 1 );
+		Snd_SleepMs( elapsed < interval ? interval - elapsed : 1 );
 	}
-	return 0;
 }
 
 
@@ -848,9 +1073,16 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	}
 	sar.bounces = 4;
 	sar.intervalMs = 100;
+	sar.pathingAvailable = sa.ProbeBatchCreate && sa.ProbeBatchRelease && sa.ProbeBatchAddProbe && sa.ProbeBatchCommit
+		&& sa.ProbeBatchSave && sa.ProbeBatchLoad && sa.ProbeBatchGetNumProbes && sa.SerializedObjectCreate
+		&& sa.SerializedObjectRelease && sa.SerializedObjectGetSize && sa.SerializedObjectGetData && sa.PathBakerBake
+		&& sa.PathBakerCancelBake && sa.SimulatorAddProbeBatch && sa.SimulatorRemoveProbeBatch && sa.SimulatorRunPathing
+		&& sa.PathEffectCreate && sa.PathEffectRelease && sa.PathEffectReset && sa.PathEffectApply;
+	sar.pathingEnabled = sar.pathingAvailable;
 
 	Com_Memset( &sim, 0, sizeof( sim ) );
-	sim.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+	sim.flags = IPL_SIMULATIONFLAGS_REFLECTIONS | ( sar.pathingAvailable ? IPL_SIMULATIONFLAGS_PATHING : 0 );
+	sim.numVisSamples = SA_PATH_SAMPLES;
 	sim.sceneType = sar.embree ? IPL_SCENETYPE_EMBREE : IPL_SCENETYPE_DEFAULT;
 	sim.reflectionType = sar.type;
 	sim.maxNumRays = sar.rays;
@@ -874,12 +1106,22 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	res.irSize = sar.irSize;
 	res.numChannels = SA_CHANNELS;
 	for ( i = 0; i < sar.numSlots; i++ ) {
-		src.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+		src.flags = sim.flags;
 		if ( sa.SourceCreate( sar.simulator, &src, &sar.sources[i] ) != IPL_STATUS_SUCCESS
 			|| sa.ReflectionCreate( sa.context, &sa.audio, &res, &sar.effects[i] ) != IPL_STATUS_SUCCESS ) {
 			Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create reflection sources\n" );
 			SPH_ReflectionsShutdown();
 			return qfalse;
+		}
+		if ( sar.pathingAvailable ) {
+			IPLPathEffectSettings ps;
+			Com_Memset( &ps, 0, sizeof( ps ) );
+			ps.maxOrder = SA_ORDER;
+			ps.spatialize = IPL_FALSE;		// mixed with the reflections and decoded once
+			if ( sa.PathEffectCreate( sa.context, &sa.audio, &ps, &sar.pathEffects[i] ) != IPL_STATUS_SUCCESS ) {
+				Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create path effects, pathing disabled\n" );
+				sar.pathingAvailable = sar.pathingEnabled = qfalse;
+			}
 		}
 		sa.SourceAdd( sar.sources[i], sar.simulator );
 		sar.slotDoneGen[i] = -1;
@@ -900,33 +1142,29 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	for ( i = 0; i < SA_CHANNELS; i++ ) {
 		sar.amb[i] = calloc( sa.audio.frameSize, sizeof( float ) );
 		sar.ambTmp[i] = calloc( sa.audio.frameSize, sizeof( float ) );
+		sar.pathAmb[i] = calloc( sa.audio.frameSize, sizeof( float ) );
 	}
 	SA_InitDiffuse();
 	sar.listener.right.x = sar.listenerSpace.right.x = 1.0f;
 	sar.listener.up.y = sar.listenerSpace.up.y = 1.0f;
 	sar.listener.ahead.z = sar.listenerSpace.ahead.z = -1.0f;
 
-	SA_MutexInit( &sar.simLock );
-	SA_MutexInit( &sar.dataLock );
-	sar.quit = 0;
-#ifdef _WIN32
-	sar.thread = CreateThread( NULL, 0, SA_Thread, NULL, 0, NULL );
-	sar.threadRunning = ( sar.thread != NULL );
-#else
-	sar.threadRunning = ( pthread_create( &sar.thread, NULL, SA_Thread, NULL ) == 0 );
-#endif
+	Snd_MutexInit( &sar.simLock );
+	Snd_MutexInit( &sar.dataLock );
+	Snd_AtomicSet( &sar.quit, 0 );
+	sar.threadRunning = Snd_ThreadStart( &sar.thread, SA_Thread );
 	if ( !sar.threadRunning ) {
 		Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't start the reflection thread\n" );
-		SA_MutexDestroy( &sar.simLock );
-		SA_MutexDestroy( &sar.dataLock );
+		Snd_MutexDestroy( &sar.simLock );
+		Snd_MutexDestroy( &sar.dataLock );
 		SPH_ReflectionsShutdown();
 		return qfalse;
 	}
 
 	sar.active = qtrue;
-	Com_Printf( "Steam Audio reflections: %s, %i sound positions, %.1f s, order %i, %i rays, %s ray tracer\n",
+	Com_Printf( "Steam Audio reflections: %s, %i sound positions, %.1f s, order %i, %i rays, %s ray tracer%s\n",
 		sar.convolution ? "convolution" : "hybrid", sar.numSlots, sar.duration, SA_ORDER, sar.rays,
-		sar.embree ? "Embree" : "built-in" );
+		sar.embree ? "Embree" : "built-in", sar.pathingAvailable ? ", pathing" : "" );
 	return qtrue;
 }
 
@@ -935,21 +1173,23 @@ void SPH_ReflectionsShutdown( void ) {
 	int i;
 
 	if ( sar.threadRunning ) {
-		sar.quit = 1;
-#ifdef _WIN32
-		WaitForSingleObject( sar.thread, INFINITE );
-		CloseHandle( sar.thread );
-#else
-		pthread_join( sar.thread, NULL );
-#endif
+		Snd_AtomicSet( &sar.quit, 1 );
+		if ( Snd_AtomicGet( &sar.baking ) )
+			sa.PathBakerCancelBake( sa.context );
+		Snd_ThreadJoin( &sar.thread );
 		sar.threadRunning = qfalse;
-		SA_MutexDestroy( &sar.simLock );
-		SA_MutexDestroy( &sar.dataLock );
+		Snd_MutexDestroy( &sar.simLock );
+		Snd_MutexDestroy( &sar.dataLock );
 	}
 
 	if ( sar.pendingGeom )
 		SP_FreeGeometry( sar.pendingGeom );
+	if ( sar.probes )
+		sa.ProbeBatchRelease( &sar.probes );
+	free( sar.newCache );
 	for ( i = 0; i < SA_MAX_SLOTS; i++ ) {
+		if ( sar.pathEffects[i] )
+			sa.PathEffectRelease( &sar.pathEffects[i] );
 		if ( sar.effects[i] )
 			sa.ReflectionRelease( &sar.effects[i] );
 		if ( sar.sources[i] )
@@ -968,6 +1208,7 @@ void SPH_ReflectionsShutdown( void ) {
 	for ( i = 0; i < SA_CHANNELS; i++ ) {
 		free( sar.amb[i] );
 		free( sar.ambTmp[i] );
+		free( sar.pathAmb[i] );
 	}
 	free( sar.wHistory );
 	Com_Memset( &sar, 0, sizeof( sar ) );
@@ -982,19 +1223,31 @@ qboolean SPH_ReflectionsActive( void ) {
 const char *SPH_ReflectionsDescribe( void ) {
 	if ( !sar.active )
 		return "off";
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	if ( sar.sceneName[0] ) {
 		const double audio = sar.mixBlocks ? (double)sar.mixBlocks * sa.audio.frameSize / sa.audio.samplingRate : 0.0;
-		Com_sprintf( sar.desc, sizeof( sar.desc ), "%s%s, %i rays, %i bounces every %i ms; %s, %i triangles, last simulation %i ms, mixing %.1f%% of a core (%.1f positions)",
+		char pathing[128];
+		if ( !sar.pathingAvailable )
+			Q_strncpyz( pathing, "pathing unavailable", sizeof( pathing ) );
+		else if ( !sar.pathingEnabled )
+			Q_strncpyz( pathing, "pathing off", sizeof( pathing ) );
+		else if ( Snd_AtomicGet( &sar.baking ) )
+			Com_sprintf( pathing, sizeof( pathing ), "pathing: baking, %.0f%%", Snd_AtomicGet( &sar.bakeProgress ) * 0.1f );
+		else if ( sar.pathReady )
+			Com_sprintf( pathing, sizeof( pathing ), "pathing: %i probes, %s in %.1f s", sar.numProbes,
+				sar.bakeFromCache ? "loaded" : "baked", sar.bakeMs / 1000.0f );
+		else
+			Q_strncpyz( pathing, "pathing: no probes", sizeof( pathing ) );
+		Com_sprintf( sar.desc, sizeof( sar.desc ), "%s%s, %i rays, %i bounces every %i ms; %s, %i triangles, last simulation %i ms, mixing %.1f%% of a core (%.1f positions); %s",
 			sar.convolution ? "convolution" : "hybrid", sar.embree ? " (Embree)" : "", sar.rays, sar.bounces, sar.intervalMs,
 			sar.sceneName, sar.sceneTris, sar.lastSimMs, audio > 0.0 ? 100.0 * sar.mixSeconds / audio : 0.0,
-			sar.mixBlocks ? (double)sar.mixSlots / sar.mixBlocks : 0.0 );
+			sar.mixBlocks ? (double)sar.mixSlots / sar.mixBlocks : 0.0, pathing );
 		sar.mixSeconds = 0.0;
 		sar.mixBlocks = sar.mixSlots = 0;
 	}
 	else
 		Q_strncpyz( sar.desc, "no level loaded", sizeof( sar.desc ) );
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 	return sar.desc;
 }
 
@@ -1002,10 +1255,51 @@ const char *SPH_ReflectionsDescribe( void ) {
 void SPH_ReflectionsSetLive( int bounces, int intervalMs ) {
 	if ( !sar.active )
 		return;
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	sar.bounces = bounces;
 	sar.intervalMs = intervalMs;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
+}
+
+
+qboolean SPH_PathingReady( void ) {
+	qboolean ready;
+	if ( !sar.active )
+		return qfalse;
+	Snd_Lock( &sar.dataLock );
+	ready = sar.pathReady && sar.pathingEnabled;
+	Snd_Unlock( &sar.dataLock );
+	return ready;
+}
+
+
+void SPH_PathingSetEnabled( qboolean enabled ) {
+	if ( !sar.active )
+		return;
+	Snd_Lock( &sar.dataLock );
+	sar.pathingEnabled = enabled && sar.pathingAvailable;
+	Snd_Unlock( &sar.dataLock );
+}
+
+
+/*
+A bake finished since the last call: returns it (the caller saves and frees
+it) and the level it is for. Main thread.
+*/
+qboolean SPH_PathingTakeCache( char *name, int nameSize, byte **data, int *size ) {
+	qboolean got = qfalse;
+	if ( !sar.active )
+		return qfalse;
+	Snd_Lock( &sar.dataLock );
+	if ( sar.newCache ) {
+		Q_strncpyz( name, sar.newCacheName, nameSize );
+		*data = sar.newCache;
+		*size = sar.newCacheSize;
+		sar.newCache = NULL;
+		got = qtrue;
+	}
+	Snd_Unlock( &sar.dataLock );
+	return got;
 }
 
 
@@ -1014,12 +1308,17 @@ void SPH_ReflectionsSetGeometry( spGeometry_t *geom ) {
 		SP_FreeGeometry( geom );
 		return;
 	}
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	if ( sar.pendingGeom )
 		SP_FreeGeometry( sar.pendingGeom );
 	sar.pendingGeom = geom;
 	sar.geomPending = qtrue;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
+	if ( Snd_AtomicGet( &sar.baking ) ) {
+		// the level changed: the bake under way is for the old one
+		Snd_AtomicSet( &sar.bakeCancelled, 1 );
+		sa.PathBakerCancelBake( sa.context );
+	}
 }
 
 
@@ -1030,18 +1329,18 @@ simulation step with SPH_ReflectionsSimulate, so output is repeatable.
 void SPH_ReflectionsSetSync( qboolean sync ) {
 	if ( !sar.active || sar.sync == sync )
 		return;
-	SA_Lock( &sar.simLock );		// waits for a running step to finish
+	Snd_Lock( &sar.simLock );		// waits for a running step to finish
 	sar.sync = sync;
-	SA_Unlock( &sar.simLock );
+	Snd_Unlock( &sar.simLock );
 }
 
 
 void SPH_ReflectionsSimulate( void ) {
 	if ( !sar.active || !sar.sync )
 		return;
-	SA_Lock( &sar.simLock );
+	Snd_Lock( &sar.simLock );
 	SA_SimulateStep();
-	SA_Unlock( &sar.simLock );
+	Snd_Unlock( &sar.simLock );
 }
 
 
@@ -1060,14 +1359,14 @@ void SPH_ReflectionsUpdate( const vec3_t listener, vec3_t axis[3], const vec3_t 
 	space.ahead = SA_Direction( axis[0] );
 	sar.listenerSpace = space;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	sar.listener = space;
 	for ( i = 0; i < sar.numSlots; i++ ) {
 		sar.slotActive[i] = active[i];
 		if ( active[i] )
 			sar.origins[i] = SA_Position( origins[i] );
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 }
 
 
@@ -1075,9 +1374,11 @@ void SPH_ReflectionsReset( int slot ) {
 	if ( !sar.active || slot < 0 || slot >= sar.numSlots )
 		return;
 	sa.ReflectionReset( sar.effects[slot] );
-	SA_Lock( &sar.dataLock );
+	if ( sar.pathEffects[slot] )
+		sa.PathEffectReset( sar.pathEffects[slot] );
+	Snd_Lock( &sar.dataLock );
 	sar.slotGen[slot]++;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 }
 
 
@@ -1086,28 +1387,32 @@ void SPH_ReflectionsReset( int slot ) {
 SPH_ReflectionsProcess
 
 Runs one block of a slot's mono input (NULL = silence, to let the reverb
-ring out) through its reflections into the shared Ambisonics mix. Until
-the slot's own position has been simulated it borrows the result of the
-nearest slot that has been. Returns qfalse once a silent slot has rung out.
+ring out) through its reflections into the shared Ambisonics mix, and
+pathMono (the part of its sound blocked on the direct path) along the paths
+around obstacles. Until the slot's own position has been simulated it
+borrows the reflections of the nearest slot that has been (but not its
+paths). Returns qfalse once a silent slot has rung out.
 ================
 */
-qboolean SPH_ReflectionsProcess( int slot, const float *mono ) {
+qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono ) {
 	static float *silence;
 	IPLSimulationOutputs out;
 	IPLReflectionEffectParams params;
 	IPLAudioBuffer in, amb;
 	float *inData[1];
-	IPLAudioEffectState state;
-	const qboolean silent = ( mono == NULL );
+	IPLAudioEffectState state, pathState = IPL_AUDIOEFFECTSTATE_TAILCOMPLETE;
+	const qboolean silent = ( mono == NULL && pathMono == NULL );
+	qboolean pathed = qfalse;
 	double start;
 	int use = -1, i, c;
 
 	if ( !sar.active || slot < 0 || slot >= sar.numSlots )
 		return qfalse;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	if ( sar.slotDoneGen[slot] == sar.slotGen[slot] ) {
 		use = slot;
+		pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
 	} else {
 		float best = 1e30f;
 		for ( i = 0; i < sar.numSlots; i++ ) {
@@ -1124,17 +1429,16 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono ) {
 			}
 		}
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 	if ( use < 0 )
 		return !silent;		// not simulated yet: keep the slot
 	start = SA_TimeSec();
 	sar.mixSlots++;
 
-	if ( !mono ) {
-		if ( !silence )
-			silence = calloc( sa.audio.frameSize, sizeof( float ) );
+	if ( !silence )
+		silence = calloc( sa.audio.frameSize, sizeof( float ) );
+	if ( !mono )
 		mono = silence;
-	}
 
 	Com_Memset( &out, 0, sizeof( out ) );
 	sa.SourceGetOutputs( sar.sources[use], IPL_SIMULATIONFLAGS_REFLECTIONS, &out );
@@ -1154,8 +1458,26 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono ) {
 	for ( c = 0; c < SA_CHANNELS; c++ )
 		for ( i = 0; i < sa.audio.frameSize; i++ )
 			sar.amb[c][i] += sar.ambTmp[c][i];
+
+	if ( pathed ) {
+		IPLPathEffectParams pp;
+		Com_Memset( &out, 0, sizeof( out ) );
+		sa.SourceGetOutputs( sar.sources[slot], IPL_SIMULATIONFLAGS_PATHING, &out );
+		pp = out.pathing;
+		pp.order = SA_ORDER;
+		pp.binaural = IPL_FALSE;
+		pp.hrtf = sa.hrtf;
+		pp.listener = sar.listenerSpace;
+		pp.normalizeEQ = IPL_FALSE;
+		inData[0] = (float *)( pathMono ? pathMono : silence );
+		pathState = sa.PathEffectApply( sar.pathEffects[slot], &pp, &in, &amb );
+		for ( c = 0; c < SA_CHANNELS; c++ )
+			for ( i = 0; i < sa.audio.frameSize; i++ )
+				sar.pathAmb[c][i] += sar.ambTmp[c][i];
+	}
+
 	sar.mixSeconds += SA_TimeSec() - start;
-	return !silent || state == IPL_AUDIOEFFECTSTATE_TAILREMAINING;
+	return !silent || state == IPL_AUDIOEFFECTSTATE_TAILREMAINING || pathState == IPL_AUDIOEFFECTSTATE_TAILREMAINING;
 }
 
 
@@ -1188,6 +1510,13 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 	in.data = sar.amb;
 
 	SA_Diffuse();
+	// paths arrive from a direction: added after the diffusion
+	for ( c = 0; c < SA_CHANNELS; c++ ) {
+		int i;
+		for ( i = 0; i < sa.audio.frameSize; i++ )
+			sar.amb[c][i] += sar.pathAmb[c][i];
+		Com_Memset( sar.pathAmb[c], 0, sa.audio.frameSize * sizeof( float ) );
+	}
 
 	out.numChannels = 2;
 	out.numSamples = sa.audio.frameSize;

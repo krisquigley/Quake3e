@@ -50,6 +50,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_codec.h"
 #include "client.h"
 
+#include "snd_thread.h"
+
 // =======================================================================
 // Constants
 // =======================================================================
@@ -83,6 +85,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_OCCL_MAX_WALLS	8
 #define SP_OCCL_MAX_THICK	256.0f		// thicker than this counts as this
 #define SP_OCCL_REF_THICK	16.0f		// the wall the reference losses are for (about 0.5 m)
+#define SP_MAX_MOVERS		128
+#define SP_UNITS_PER_METRE	32.0f		// as Steam Audio is given positions			// doors, platforms and other brush entities traced for occlusion
 
 // reflections
 #define SP_REFL_SLOTS		32			// sound positions simulated at once
@@ -143,6 +147,9 @@ typedef struct {
 	int			reflKey;			// voices with the same key share reflections; 0 = none
 	float		reflTarget;			// send level into the reflection simulation
 	float		reflCurrent;
+	// pathing: what occlusion takes off the direct sound goes round the obstacles
+	float		pathTarget;			// send level into the path simulation
+	float		pathCurrent;
 } spSpatial_t;
 
 typedef struct {
@@ -192,6 +199,24 @@ static spListener_t	sp_listener;
 static int			sp_soundtime;		// device playback position
 static int			sp_cursor;			// next frame to be written to the device ring
 static int			sp_mixtime;			// next frame to be mixed (>= sp_cursor)
+static int			sp_loopEpoch;		// loops start on a cycle counted from here (reset when capture starts)
+
+// Mixer thread (s_spatialThread): keeps the device buffer filled on its own,
+// so hitches on the main thread don't starve it. Everything the mixer reads
+// is guarded by one lock, taken by the thread for each fill and by the main
+// thread around every call into the backend. Traces stay on the main thread
+// (collision isn't thread-safe); the thread only reads the targets they set.
+static sndMutex_t	sp_lock;
+static qboolean		sp_lockReady;
+static sndThread_t	sp_thread;
+static qboolean		sp_threadRunning;
+static sndAtomic_t	sp_threadQuit;		// read by the mixer thread: Snd_AtomicGet/Set only
+static qboolean		sp_capturing;		// video capture renders on the main thread instead
+static qboolean		sp_mute;			// window unfocused or minimised (set by the main thread)
+static int			sp_underrunsShown;
+static int			sp_underrunLate;	// frames late at the last underrun
+static int			sp_threadWaitMax;	// longest the mixer thread waited for the lock (ms), for s_info
+static int			sp_threadFillMax;	// longest fill (ms)
 static int			sp_dmaBuffers;
 static int			sp_oldSamplePos;
 static int			sp_clearedTo;		// ring frames before this were zeroed after playback
@@ -220,6 +245,12 @@ static cvar_t		*s_hrtfFile;
 static cvar_t		*s_occlusion;
 static cvar_t		*s_occlusionStrength;
 static cvar_t		*s_occlusionMaxLoss;
+static cvar_t		*s_occlusionMovers;
+static cvar_t		*s_spatialThread;
+static cvar_t		*s_pathing;
+static cvar_t		*s_pathingGain;
+static cvar_t		*s_pathingSpacing;
+static cvar_t		*s_limiter;
 static cvar_t		*s_reflections;
 static cvar_t		*s_reflectionGain;
 static cvar_t		*s_reflectionType;
@@ -493,20 +524,135 @@ static void SP_FreeAllSfx( void ) {
 
 /*
 ================
-SP_WallThickness
+Movers
 
-Distance from entry (just inside a wall) along dir until the point is no
-longer solid, up to maxDist.
+Doors, platforms and other brush entities, as of the latest snapshot,
+placed where they are at the client's current time. Gathered once per
+frame on the main thread (SP_UpdateMovers) and traced with the world.
 ================
 */
-static float SP_WallThickness( const vec3_t entry, const vec3_t dir, float maxDist ) {
+typedef struct {
+	clipHandle_t	model;
+	vec3_t			origin;
+	vec3_t			angles;
+	vec3_t			absmin, absmax;		// world-space bounds (a sphere's box if rotated)
+} spMover_t;
+
+static spMover_t	sp_movers[SP_MAX_MOVERS];
+static int			sp_numMovers;
+
+
+// the game's BG_EvaluateTrajectory, which the engine doesn't have
+static void SP_EvaluateTrajectory( const trajectory_t *tr, int atTime, vec3_t result ) {
+	float deltaTime, phase;
+
+	switch ( tr->trType ) {
+	case TR_LINEAR:
+		deltaTime = ( atTime - tr->trTime ) * 0.001f;
+		VectorMA( tr->trBase, deltaTime, tr->trDelta, result );
+		break;
+	case TR_LINEAR_STOP:
+		if ( atTime > tr->trTime + tr->trDuration )
+			atTime = tr->trTime + tr->trDuration;
+		deltaTime = ( atTime - tr->trTime ) * 0.001f;
+		if ( deltaTime < 0.0f )
+			deltaTime = 0.0f;
+		VectorMA( tr->trBase, deltaTime, tr->trDelta, result );
+		break;
+	case TR_SINE:
+		phase = tr->trDuration ? sinf( (float)( atTime - tr->trTime ) / tr->trDuration * 2.0f * (float)M_PI ) : 0.0f;
+		VectorMA( tr->trBase, phase, tr->trDelta, result );
+		break;
+	case TR_GRAVITY:
+		deltaTime = ( atTime - tr->trTime ) * 0.001f;
+		VectorMA( tr->trBase, deltaTime, tr->trDelta, result );
+		result[2] -= 0.5f * 800.0f * deltaTime * deltaTime;		// DEFAULT_GRAVITY
+		break;
+	default:	// TR_STATIONARY, TR_INTERPOLATE
+		VectorCopy( tr->trBase, result );
+		break;
+	}
+}
+
+
+static void SP_UpdateMovers( void ) {
+	const int numModels = CM_NumInlineModels();
+	int i;
+
+	sp_numMovers = 0;
+	if ( cls.state != CA_ACTIVE || !cl.snap.valid || numModels <= 1 )
+		return;
+
+	for ( i = 0; i < cl.snap.numEntities && sp_numMovers < SP_MAX_MOVERS; i++ ) {
+		const entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
+		spMover_t *m;
+		vec3_t mins, maxs;
+
+		if ( es->solid != SOLID_BMODEL || es->modelindex <= 0 || es->modelindex >= numModels )
+			continue;
+		m = &sp_movers[sp_numMovers];
+		m->model = CM_InlineModel( es->modelindex );
+		SP_EvaluateTrajectory( &es->pos, cl.serverTime, m->origin );
+		SP_EvaluateTrajectory( &es->apos, cl.serverTime, m->angles );
+		CM_ModelBounds( m->model, mins, maxs );
+		if ( m->angles[0] || m->angles[1] || m->angles[2] ) {
+			const float r = RadiusFromBounds( mins, maxs );
+			VectorSet( mins, -r, -r, -r );
+			VectorSet( maxs, r, r, r );
+		}
+		VectorAdd( m->origin, mins, m->absmin );
+		VectorAdd( m->origin, maxs, m->absmax );
+		sp_numMovers++;
+	}
+}
+
+
+static qboolean SP_Solid( const vec3_t p, const spMover_t *mover ) {
+	if ( mover )
+		return ( CM_TransformedPointContents( p, mover->model, mover->origin, mover->angles ) & CONTENTS_SOLID ) != 0;
+	return ( CM_PointContents( p, 0 ) & CONTENTS_SOLID ) != 0;
+}
+
+
+// does the segment a-b (grown by pad) touch the box?
+static qboolean SP_SegmentTouchesBox( const vec3_t a, const vec3_t b, float pad, const vec3_t mins, const vec3_t maxs ) {
+	float t0 = 0.0f, t1 = 1.0f;
+	int i;
+
+	for ( i = 0; i < 3; i++ ) {
+		const float lo = mins[i] - pad, hi = maxs[i] + pad, d = b[i] - a[i];
+		if ( fabsf( d ) < 1e-6f ) {
+			if ( a[i] < lo || a[i] > hi )
+				return qfalse;
+		} else {
+			float ta = ( lo - a[i] ) / d, tb = ( hi - a[i] ) / d;
+			if ( ta > tb ) { const float t = ta; ta = tb; tb = t; }
+			if ( ta > t0 ) t0 = ta;
+			if ( tb < t1 ) t1 = tb;
+			if ( t0 > t1 )
+				return qfalse;
+		}
+	}
+	return qtrue;
+}
+
+
+/*
+================
+SP_WallThickness
+
+Distance from entry (just inside a wall of the world, or of mover) along
+dir until the point is no longer solid, up to maxDist.
+================
+*/
+static float SP_WallThickness( const vec3_t entry, const vec3_t dir, float maxDist, const spMover_t *mover ) {
 	vec3_t p;
 	float inside = 0.0f, outside, step = SP_OCCL_STEP;
 	int i;
 
 	for ( outside = step; outside < maxDist; outside += step ) {
 		VectorMA( entry, outside, dir, p );
-		if ( !( CM_PointContents( p, 0 ) & CONTENTS_SOLID ) )
+		if ( !SP_Solid( p, mover ) )
 			break;
 		inside = outside;
 	}
@@ -516,7 +662,7 @@ static float SP_WallThickness( const vec3_t entry, const vec3_t dir, float maxDi
 	for ( i = 0; i < 3; i++ ) {
 		const float mid = 0.5f * ( inside + outside );
 		VectorMA( entry, mid, dir, p );
-		if ( CM_PointContents( p, 0 ) & CONTENTS_SOLID )
+		if ( SP_Solid( p, mover ) )
 			inside = mid;
 		else
 			outside = mid;
@@ -537,23 +683,53 @@ the low/mid/high bands. Returns qfalse if the ray starts inside a wall.
 */
 static const float sp_wallRefLoss[SP_OCCL_BANDS] = { 6.0f, 18.0f, 30.0f };
 
-static qboolean SP_RayLoss( const vec3_t start, const vec3_t end, float loss[SP_OCCL_BANDS], qboolean *blocked ) {
+static void SP_AddWallLoss( float loss[SP_OCCL_BANDS], float thick, int surfaceFlags ) {
+	// metal surfaces count as denser
+	const float mass = MAX( thick, 1.0f ) * ( ( surfaceFlags & SURF_METALSTEPS ) ? 2.0f : 1.0f );
+	int b;
+	for ( b = 0; b < SP_OCCL_BANDS; b++ ) {
+		const float l = sp_wallRefLoss[b] + 20.0f * log10f( mass / SP_OCCL_REF_THICK );
+		if ( l > 0.0f )
+			loss[b] += l;
+	}
+}
+
+static qboolean SP_RayLoss( const vec3_t start, const vec3_t end, const spMover_t **movers, int numMovers,
+	float loss[SP_OCCL_BANDS], qboolean *blocked ) {
 	vec3_t dir, pos;
 	trace_t tr;
-	float remaining;
-	int walls, b;
+	float remaining, length;
+	int walls, b, m;
 
 	for ( b = 0; b < SP_OCCL_BANDS; b++ )
 		loss[b] = 0.0f;
 	*blocked = qfalse;
 
 	VectorSubtract( end, start, dir );
-	remaining = VectorNormalize( dir );
+	length = remaining = VectorNormalize( dir );
 	VectorCopy( start, pos );
+
+	// doors and platforms: each one the ray passes through, once
+	for ( m = 0; m < numMovers; m++ ) {
+		vec3_t entry;
+		float thick;
+
+		if ( !SP_SegmentTouchesBox( start, end, 0.0f, movers[m]->absmin, movers[m]->absmax ) )
+			continue;
+		CM_TransformedBoxTrace( &tr, start, end, vec3_origin, vec3_origin, movers[m]->model, CONTENTS_SOLID,
+			movers[m]->origin, movers[m]->angles, qfalse );
+		if ( tr.startsolid || tr.fraction >= 1.0f )
+			continue;		// listener inside it (riding it), or clear
+		*blocked = qtrue;
+		VectorMA( tr.endpos, 0.5f, dir, entry );
+		thick = SP_WallThickness( entry, dir, MIN( length * ( 1.0f - tr.fraction ), SP_OCCL_MAX_THICK ), movers[m] );
+		SP_AddWallLoss( loss, thick, tr.surfaceFlags );
+	}
+
 
 	for ( walls = 0; walls < SP_OCCL_MAX_WALLS && remaining > 0.0f; walls++ ) {
 		vec3_t entry;
-		float travelled, thick, mass;
+		float travelled, thick;
 
 		CM_BoxTrace( &tr, pos, end, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
 		if ( tr.startsolid && walls == 0 )
@@ -565,17 +741,10 @@ static qboolean SP_RayLoss( const vec3_t start, const vec3_t end, float loss[SP_
 		travelled = Distance( pos, tr.endpos );
 		remaining -= travelled;
 		VectorMA( tr.endpos, 0.5f, dir, entry );
-		thick = SP_WallThickness( entry, dir, MIN( remaining, SP_OCCL_MAX_THICK ) );
+		thick = SP_WallThickness( entry, dir, MIN( remaining, SP_OCCL_MAX_THICK ), NULL );
 		if ( thick < 1.0f )
 			thick = 1.0f;
-
-		// metal surfaces count as denser
-		mass = thick * ( ( tr.surfaceFlags & SURF_METALSTEPS ) ? 2.0f : 1.0f );
-		for ( b = 0; b < SP_OCCL_BANDS; b++ ) {
-			const float l = sp_wallRefLoss[b] + 20.0f * log10f( mass / SP_OCCL_REF_THICK );
-			if ( l > 0.0f )
-				loss[b] += l;
-		}
+		SP_AddWallLoss( loss, thick, tr.surfaceFlags );
 
 		VectorMA( entry, thick + 0.5f, dir, pos );
 		remaining -= thick + 1.0f;
@@ -592,17 +761,18 @@ How much of a sound at source is hidden from the listener by world
 geometry, per band: traces from the listener to the source and to four
 points on a disc around it (facing the listener), and averages what gets
 through each ray by energy, so open rays dominate. Fills loss[] in dB and
-returns the fraction of rays blocked. Only the world is traced, not doors
-or other brush entities.
+returns the fraction of rays blocked. Doors, platforms and other brush
+entities count too (s_occlusionMovers), except one the sound comes from.
 ================
 */
 static float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OCCL_BANDS] ) {
 	const float strength = s_occlusionStrength->value, maxLoss = s_occlusionMaxLoss->value;
+	const spMover_t *movers[SP_MAX_MOVERS];
 	vec3_t dir, side, up, end;
 	double through[SP_OCCL_BANDS] = { 0.0, 0.0, 0.0 };
 	float dist, rayLoss[SP_OCCL_BANDS];
 	qboolean blockedRay;
-	int i, b, rays = 0, blocked = 0;
+	int i, b, rays = 0, blocked = 0, numMovers = 0;
 
 	for ( b = 0; b < SP_OCCL_BANDS; b++ )
 		loss[b] = 0.0f;
@@ -616,6 +786,19 @@ static float SP_Occlusion( const vec3_t listener, const vec3_t source, float los
 	PerpendicularVector( side, dir );
 	CrossProduct( dir, side, up );
 
+	// movers near the path, other than one the sound comes from (a door's
+	// own sound plays from inside the door)
+	if ( s_occlusionMovers->integer ) {
+		for ( i = 0; i < sp_numMovers; i++ ) {
+			const spMover_t *m = &sp_movers[i];
+			if ( !SP_SegmentTouchesBox( listener, source, SP_OCCL_RADIUS, m->absmin, m->absmax ) )
+				continue;
+			if ( SP_SegmentTouchesBox( source, source, 8.0f, m->absmin, m->absmax ) )
+				continue;
+			movers[numMovers++] = m;
+		}
+	}
+
 	for ( i = 0; i < SP_OCCL_RAYS; i++ ) {
 		VectorCopy( source, end );
 		if ( i == 1 ) VectorMA( end, SP_OCCL_RADIUS, side, end );
@@ -628,7 +811,7 @@ static float SP_Occlusion( const vec3_t listener, const vec3_t source, float los
 			continue;
 
 		VectorMA( end, -SP_OCCL_PULLBACK, dir, end );
-		if ( !SP_RayLoss( listener, end, rayLoss, &blockedRay ) ) {
+		if ( !SP_RayLoss( listener, end, movers, numMovers, rayLoss, &blockedRay ) ) {
 			for ( b = 0; b < SP_OCCL_BANDS; b++ )
 				loss[b] = 0.0f;
 			return 0.0f;	// listener inside geometry (noclip): don't muffle everything
@@ -743,11 +926,14 @@ typedef struct {
 	int			lastFed;			// sp_mixtime of the last block with input
 	qboolean	fed;				// has input this block
 	float		in[SP_BLOCK];
+	qboolean	pathFed;
+	float		pathIn[SP_BLOCK];	// the blocked part of the slot's sounds, for pathing
 } spReflSlot_t;
 
 static spReflSlot_t	sp_refl[SP_REFL_SLOTS];
 static qboolean		sp_reflActive;
 static char			sp_reflMap[MAX_QPATH];
+static qboolean		sp_pathReady;		// pathing probes are in place for this level (main thread's view)
 
 
 static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
@@ -787,10 +973,11 @@ static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
 
 static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 	const float g0 = sp->reflCurrent, dg = ( sp->reflTarget - sp->reflCurrent ) / SP_BLOCK;
+	const float p0 = sp->pathCurrent, dp = ( sp->pathTarget - sp->pathCurrent ) / SP_BLOCK;
 	spReflSlot_t *slot;
 	int i;
 
-	if ( !sp_reflActive || !sp->reflKey || ( g0 == 0.0f && sp->reflTarget == 0.0f ) )
+	if ( !sp_reflActive || !sp->reflKey || ( g0 == 0.0f && sp->reflTarget == 0.0f && p0 == 0.0f && sp->pathTarget == 0.0f ) )
 		return;
 	slot = SP_ReflSlot( sp->origin );
 	if ( !slot )
@@ -801,6 +988,14 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 	}
 	for ( i = 0; i < SP_BLOCK; i++ )
 		slot->in[i] += src[i] * ( g0 + dg * i );
+	if ( p0 != 0.0f || sp->pathTarget != 0.0f ) {
+		if ( !slot->pathFed ) {
+			Com_Memset( slot->pathIn, 0, sizeof( slot->pathIn ) );
+			slot->pathFed = qtrue;
+		}
+		for ( i = 0; i < SP_BLOCK; i++ )
+			slot->pathIn[i] += src[i] * ( p0 + dp * i );
+	}
 	VectorMA( slot->sumPos, sp->reflTarget + 1e-6f, sp->origin, slot->sumPos );
 	slot->sumWeight += sp->reflTarget + 1e-6f;
 	slot->lastFed = sp_mixtime;
@@ -823,6 +1018,7 @@ static void SP_MixReflections( float *out ) {
 		return;
 
 	SPH_ReflectionsSetLive( s_reflectionBounces->integer, s_reflectionInterval->integer );
+	SPH_PathingSetEnabled( s_pathing->integer != 0 );
 	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
 		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold )
 			slot->used = qfalse;		// rung out
@@ -835,9 +1031,10 @@ static void SP_MixReflections( float *out ) {
 		VectorCopy( slot->origin, origins[i] );
 		if ( !slot->used )
 			continue;
-		if ( !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL ) )
+		if ( !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL, slot->pathFed ? slot->pathIn : NULL ) )
 			slot->used = qfalse;		// rung out
 		slot->fed = qfalse;
+		slot->pathFed = qfalse;
 	}
 
 	SPH_ReflectionsOutput( l, r, s_spatialHRTF->integer != 0 );
@@ -851,18 +1048,122 @@ static void SP_MixReflections( float *out ) {
 
 
 /*
-Keeps the reflection scene on the level being played. Main thread.
+================
+SP_PlaceProbes
+
+Pathing probes for the level in the collision map: on a grid of
+s_pathingSpacing, one a little above every walkable floor in each column
+(every storey, not just the top one), where a player could stand.
+================
+*/
+#define SP_PROBE_HEIGHT		40.0f		// above the floor (about ear height)
+#define SP_PROBE_STEP		16.0f		// when working down through solid
+#define SP_MAX_PROBES		16384
+
+static void SP_PlaceProbes( spGeometry_t *geom ) {
+	const float spacing = s_pathingSpacing->value;
+	vec3_t mins, maxs, p, end;
+	trace_t tr;
+	float x, y, z;
+	int n = 0;
+
+	if ( CM_NumInlineModels() <= 0 )
+		return;
+	CM_ModelBounds( 0, mins, maxs );
+	geom->probes = malloc( SP_MAX_PROBES * sizeof( vec3_t ) );
+	geom->probeSpacing = spacing;
+
+	for ( x = mins[0] + 0.5f * spacing; x < maxs[0]; x += spacing ) {
+		for ( y = mins[1] + 0.5f * spacing; y < maxs[1]; y += spacing ) {
+			z = maxs[2] - 1.0f;
+			while ( z > mins[2] && n < SP_MAX_PROBES ) {
+				vec3_t probe, up;
+				VectorSet( p, x, y, z );
+				if ( CM_PointContents( p, 0 ) & CONTENTS_SOLID ) {
+					z -= SP_PROBE_STEP;		// work down through the brush
+					continue;
+				}
+				VectorSet( end, x, y, mins[2] - 1.0f );
+				CM_BoxTrace( &tr, p, end, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
+				if ( tr.fraction >= 1.0f || tr.allsolid )
+					break;
+				z = tr.endpos[2] - 1.0f;	// next time, below this floor
+				if ( tr.plane.normal[2] < 0.7f || ( tr.surfaceFlags & SURF_SKY ) )
+					continue;				// too steep to stand on
+				VectorCopy( tr.endpos, probe );
+				probe[2] += SP_PROBE_HEIGHT;
+				// room to stand, and inside the level (the void outside has no cluster)
+				VectorCopy( tr.endpos, up );
+				up[2] += 1.0f;
+				CM_BoxTrace( &tr, up, probe, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
+				if ( tr.fraction < 1.0f || tr.startsolid )
+					continue;
+				if ( CM_LeafCluster( CM_PointLeafnum( probe ) ) < 0 )
+					continue;
+				VectorCopy( probe, geom->probes[n] );
+				n++;
+			}
+		}
+	}
+	if ( n >= SP_MAX_PROBES )
+		Com_Printf( S_COLOR_YELLOW "pathing: stopped at %i probes; raise s_pathingSpacing\n", n );
+	geom->numProbes = n;
+}
+
+
+static const char *SP_PathCacheName( const char *bspName ) {
+	char base[MAX_QPATH];
+	COM_StripExtension( COM_SkipPath( (char *)bspName ), base, sizeof( base ) );
+	return va( "spatial/%s.paths", base );
+}
+
+
+/*
+Saves pathing bakes as they finish, so the next visit loads them. Main thread.
+*/
+static void SP_PathingSaveBakes( void ) {
+	char name[MAX_QPATH];
+	byte *data;
+	int size;
+
+	if ( !sp_reflActive )
+		return;
+	if ( SPH_PathingTakeCache( name, sizeof( name ), &data, &size ) ) {
+		FS_WriteFile( SP_PathCacheName( name ), data, size );
+		Com_Printf( "pathing: baked %s, saved as %s\n", name, SP_PathCacheName( name ) );
+		free( data );
+	}
+	sp_pathReady = SPH_PathingReady();
+}
+
+
+/*
+Keeps the reflection scene on the level being played. Main thread. Waits
+for the client to have the level's collision map (for the pathing probes).
 */
 static void SP_ReflUpdateLevel( const char *override ) {
-	const char *want = override ? override : ( cls.state >= CA_LOADING && cl.mapname[0] ) ? cl.mapname : "";
+	const char *want = override ? override : ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
 
 	if ( !sp_reflActive || !Q_stricmp( want, sp_reflMap ) )
 		return;
 	Q_strncpyz( sp_reflMap, want, sizeof( sp_reflMap ) );
 	if ( want[0] ) {
 		spGeometry_t *geom = SP_LoadMapGeometry( want );
+		if ( geom && s_pathing->integer ) {
+			void *cache;
+			const int size = FS_ReadFile( SP_PathCacheName( want ), &cache );
+			SP_PlaceProbes( geom );
+			if ( size > 0 ) {
+				geom->pathCache = malloc( size );
+				Com_Memcpy( geom->pathCache, cache, size );
+				geom->pathCacheSize = size;
+				FS_FreeFile( cache );
+			}
+		}
+		sp_pathReady = qfalse;
 		if ( geom )
-			Com_Printf( "reflections: %s, %i triangles\n", want, geom->numTris );
+			Com_Printf( "reflections: %s, %i triangles, %i pathing probes%s\n", want, geom->numTris, geom->numProbes,
+				geom->pathCache ? "" : geom->numProbes ? " (baking)" : "" );
 		else
 			Com_Printf( S_COLOR_YELLOW "reflections: no usable geometry in %s\n", want );
 		SPH_ReflectionsSetGeometry( geom );
@@ -883,7 +1184,7 @@ full volume, as in the classic mixer.
 */
 static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, qboolean headLocked ) {
 	vec3_t dir;
-	float dist, atten, lscale, rscale, dot;
+	float dist, atten = 1.0f, lscale, rscale, dot, straight = 0.0f;
 
 	sp->headLocked = headLocked;
 	VectorCopy( headLocked ? listener->origin : origin, sp->origin );
@@ -897,6 +1198,7 @@ static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const 
 	} else {
 		VectorSubtract( origin, listener->origin, dir );
 		dist = VectorNormalize( dir );
+		straight = dist;
 
 		if ( dist < 1.0f ) {
 			// on top of the listener: no meaningful direction
@@ -936,11 +1238,27 @@ static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const 
 		sp->occlTime = sp_mixtime;
 	}
 
+	// pathing carries what occlusion takes off the direct sound (judged by
+	// the mid band) round the obstacles, so a sound behind a wall is heard
+	// from the doorway it would come through. Steam Audio scales each path
+	// by 1/length (in metres) and filters it for the bends; the send undoes
+	// that 1/r for the straight-line distance and applies the game's own
+	// falloff instead, so an unobstructed path would match the direct sound
+	// and a detour costs straight/path length on top of the bends.
+	if ( sp_pathReady && s_pathing->integer && !headLocked && sp->occlTarget[1] > 0.0f ) {
+		const float lost = 1.0f - powf( 10.0f, -sp->occlTarget[1] / 20.0f );
+		const float metres = MAX( straight / SP_UNITS_PER_METRE, 1.0f );
+		sp->pathTarget = masterVol * atten * metres * s_pathingGain->value * sp_hrtfGain * lost / 256.0f;
+	} else {
+		sp->pathTarget = 0.0f;
+	}
+
 	if ( !sp->primed ) {
 		sp->current[0] = sp->target[0];
 		sp->current[1] = sp->target[1];
 		sp->monoCurrent = sp->monoTarget;
 		sp->reflCurrent = sp->reflTarget;
+		sp->pathCurrent = sp->pathTarget;
 		VectorCopy( sp->occlTarget, sp->occlCurrent );
 		sp->occlEngaged = qfalse;
 		sp->primed = qtrue;
@@ -1083,6 +1401,7 @@ static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean
 	sp->current[1] = sp->target[1];
 	sp->monoCurrent = sp->monoTarget;
 	sp->reflCurrent = sp->reflTarget;
+	sp->pathCurrent = sp->pathTarget;
 	return n;
 }
 
@@ -1122,6 +1441,86 @@ static void SP_ChannelFree( spChannel_t *ch ) {
 	Com_Memset( ch, 0, sizeof( *ch ) );
 }
 
+
+
+// =======================================================================
+// Master limiter
+//
+// HRTF, reflections and sound coming round corners all add energy, so a
+// loud fight can go over full scale, and hard clipping it is heard as pops.
+// Before conversion, the mix goes through a lookahead limiter: the gain
+// needed to keep each frame under the ceiling is taken as the minimum over
+// the next SP_LIM_DELAY frames, recovers over about 80 ms, and is smoothed
+// by a moving average of the same length. The minimum covers every frame
+// the average spans, so the gain applied to a frame is never more than it
+// needs (min then average: the attack is a ramp, not a step). Audio below
+// the ceiling passes unchanged, SP_LIM_DELAY frames later.
+// =======================================================================
+
+#define SP_LIM_DELAY	48		// frames of lookahead (1 ms at 48 kHz)
+#define SP_LIM_CEILING	0.98f
+#define SP_LIM_RELEASE	0.08f	// seconds
+
+static float	sp_limDelay[SP_LIM_DELAY * 2];
+static float	sp_limNeed[SP_LIM_DELAY + 1];
+static float	sp_limBox[SP_LIM_DELAY];
+static float	sp_limBoxSum;
+static float	sp_limGain;			// before the moving average
+static int		sp_limPos, sp_limNeedPos;
+static float	sp_limMin = 1.0f;	// lowest gain applied since the last s_info
+
+static void SP_LimiterReset( void ) {
+	int i;
+	Com_Memset( sp_limDelay, 0, sizeof( sp_limDelay ) );
+	for ( i = 0; i <= SP_LIM_DELAY; i++ )
+		sp_limNeed[i] = 1.0f;
+	for ( i = 0; i < SP_LIM_DELAY; i++ )
+		sp_limBox[i] = 1.0f;
+	sp_limBoxSum = SP_LIM_DELAY;
+	sp_limGain = 1.0f;
+	sp_limPos = sp_limNeedPos = 0;
+}
+
+static void SP_Limit( float *buf, int frames ) {
+	const float release = 1.0f - expf( -1.0f / ( SP_LIM_RELEASE * dma.speed ) );
+	int i, j;
+
+	for ( i = 0; i < frames; i++ ) {
+		const float l = buf[i * 2], r = buf[i * 2 + 1];
+		const float peak = MAX( fabsf( l ), fabsf( r ) );
+		float m, g;
+
+		sp_limNeed[sp_limNeedPos] = peak > SP_LIM_CEILING ? SP_LIM_CEILING / peak : 1.0f;
+		if ( ++sp_limNeedPos > SP_LIM_DELAY )
+			sp_limNeedPos = 0;
+		m = sp_limNeed[0];
+		for ( j = 1; j <= SP_LIM_DELAY; j++ )
+			if ( sp_limNeed[j] < m )
+				m = sp_limNeed[j];
+
+		sp_limGain += ( 1.0f - sp_limGain ) * release;
+		if ( sp_limGain > m )
+			sp_limGain = m;
+
+		sp_limBoxSum += sp_limGain - sp_limBox[sp_limPos];
+		sp_limBox[sp_limPos] = sp_limGain;
+		g = sp_limBoxSum * ( 1.0f / SP_LIM_DELAY );
+		if ( g < sp_limMin )
+			sp_limMin = g;
+
+		buf[i * 2] = sp_limDelay[sp_limPos * 2] * g;
+		buf[i * 2 + 1] = sp_limDelay[sp_limPos * 2 + 1] * g;
+		sp_limDelay[sp_limPos * 2] = l;
+		sp_limDelay[sp_limPos * 2 + 1] = r;
+		if ( ++sp_limPos == SP_LIM_DELAY ) {
+			sp_limPos = 0;
+			// the running sum drifts with rounding: recompute it now and then
+			sp_limBoxSum = 0.0f;
+			for ( j = 0; j < SP_LIM_DELAY; j++ )
+				sp_limBoxSum += sp_limBox[j];
+		}
+	}
+}
 
 /*
 ================
@@ -1174,10 +1573,11 @@ static void SP_MixBlock( float *out ) {
 				ent->spatial.target[0] = ent->spatial.target[1] = 0.0f;
 				ent->spatial.monoTarget = 0.0f;
 				ent->spatial.reflTarget = 0.0f;
+				ent->spatial.pathTarget = 0.0f;
 			}
 			SP_MixVoice( ent->playing, &ent->phase, rate, qtrue, &ent->spatial, tmp );
 			if ( !ent->active && ent->spatial.current[0] == 0.0f && ent->spatial.current[1] == 0.0f
-				&& ent->spatial.monoCurrent == 0.0f && ent->spatial.reflCurrent == 0.0f ) {
+				&& ent->spatial.monoCurrent == 0.0f && ent->spatial.reflCurrent == 0.0f && ent->spatial.pathCurrent == 0.0f ) {
 				// faded out
 				ent->playing = NULL;
 				ent->spatial.primed = qfalse;
@@ -1194,6 +1594,9 @@ static void SP_MixBlock( float *out ) {
 		for ( i = 0; i < SP_BLOCK; i++ )
 			out[i * 2] = out[i * 2 + 1] = sin( ( sp_mixtime + i ) * 0.1 ) * ( 20000.0f / 32768.0f );
 	}
+
+	if ( s_limiter->integer )
+		SP_Limit( out, SP_BLOCK );
 
 	sp_mixtime += SP_BLOCK;
 }
@@ -1732,6 +2135,8 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		Com_Error( ERR_DROP, "S_Respatialize: bad entitynum %i", entityNum );
 	}
 
+	SP_UpdateMovers();
+
 	sp_listener.entnum = entityNum;
 	VectorCopy( head, sp_listener.origin );
 	VectorCopy( axis[0], sp_listener.axis[0] );
@@ -1751,7 +2156,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 			if ( ent->playing != ent->sfx ) {
 				// new or changed loop: start on the shared cycle, like the classic mixer
 				ent->playing = ent->sfx;
-				ent->phase = sp_mixtime % ent->sfx->frames;
+				ent->phase = (unsigned)( sp_mixtime - sp_loopEpoch ) % ent->sfx->frames;
 				ent->spatial.primed = qfalse;
 				ent->spatial.reflKey = 1 + i;
 				if ( !ent->spatial.hrtf )
@@ -1764,16 +2169,41 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 			ent->spatial.target[0] = ent->spatial.target[1] = 0.0f;
 			ent->spatial.monoTarget = 0.0f;
 			ent->spatial.reflTarget = 0.0f;
+			ent->spatial.pathTarget = 0.0f;
 		}
 	}
 }
 
 
+static void SP_Pump( void );
+
+
+/*
+================
+SP_Idle
+
+While sound is disabled (between levels), keeps the device playing silence
+and the clocks in step, so nothing stale replays and resuming isn't an
+underrun. Mixer thread only: the main thread doesn't update while disabled.
+================
+*/
+static void SP_Idle( void ) {
+	SP_GetSoundtime();
+	SNDDMA_BeginPainting();
+	if ( sp_soundtime - sp_clearedTo > 0 ) {
+		int c = sp_soundtime - sp_clearedTo;
+		if ( c > dma.fullsamples )
+			c = dma.fullsamples;
+		SP_RingWrite( sp_soundtime - c, NULL, c );
+		sp_clearedTo = sp_soundtime;
+	}
+	SNDDMA_Submit();
+	if ( sp_cursor - sp_soundtime < 0 )
+		sp_cursor = sp_soundtime;
+}
+
 static void S_Spatial_Update( int msec ) {
-	static float fbuf[SP_RAW_FRAMES * 2];
-	static byte pbuf[SP_RAW_FRAMES * 2 * 4];
-	qboolean mute;
-	int end, n, i;
+	int i;
 
 	if ( !sp_started || sp_muted )
 		return;
@@ -1789,28 +2219,66 @@ static void S_Spatial_Update( int msec ) {
 		Com_Printf( "----(%i)---- mixed: %i\n", total, sp_mixtime );
 	}
 
-	SP_ReflUpdateLevel( NULL );
+	if ( !sp_threadRunning ) {
+		SP_ReflUpdateLevel( NULL );
+		SP_PathingSaveBakes();
+	}
 
 	if ( CL_VideoRecording() ) {
-		// simulate in step with the capture so it is repeatable
+		// simulate in step with the capture so it is repeatable, and start
+		// it on a mix block boundary: how much of the current block was
+		// played before depends on timing (more so with the mixer thread)
+		if ( !sp_capturing ) {
+			sp_stageStart = sp_stageEnd = 0;
+			sp_loopEpoch = sp_mixtime;
+			SP_LimiterReset();
+			sp_capturing = qtrue;
+		}
 		SPH_ReflectionsSetSync( qtrue );
 		SP_UpdateBackgroundTrack();
 		SP_WriteVideoFrame();
 		return;
 	}
+	sp_capturing = qfalse;
 	SPH_ReflectionsSetSync( qfalse );
+
+	SP_UpdateBackgroundTrack();
+
+	sp_mute = ( !gw_active && !gw_minimized && s_muteWhenUnfocused->integer ) || ( gw_minimized && s_muteWhenMinimized->integer );
+
+	if ( !sp_threadRunning )
+		SP_Pump();
+
+	if ( sp_underruns != sp_underrunsShown ) {
+		if ( s_spatialShow->integer )
+			Com_Printf( "spatial: underrun %i (%i frames late)\n", sp_underruns, sp_underrunLate );
+		sp_underrunsShown = sp_underruns;
+	}
+}
+
+
+/*
+================
+SP_Pump
+
+Fills the device buffer up to s_spatialMixAhead past the play position.
+Runs on the mixer thread when there is one, otherwise from S_Spatial_Update.
+Must not print or touch collision.
+================
+*/
+static void SP_Pump( void ) {
+	static float fbuf[SP_RAW_FRAMES * 2];
+	static byte pbuf[SP_RAW_FRAMES * 2 * 4];
+	int end, n;
 
 	SP_GetSoundtime();
 
 	// device consumed what we gave it: skip ahead rather than play stale data
 	if ( sp_cursor - sp_soundtime < 0 ) {
 		sp_underruns++;
-		if ( s_spatialShow->integer )
-			Com_Printf( "spatial: underrun %i (%i frames late)\n", sp_underruns, sp_soundtime - sp_cursor );
+		sp_underrunLate = sp_soundtime - sp_cursor;
 		sp_cursor = sp_soundtime;
 	}
-
-	SP_UpdateBackgroundTrack();
 
 	end = sp_soundtime + (int)( s_spatialMixAhead->value * dma.speed );
 	if ( end - sp_soundtime > dma.fullsamples - SP_BLOCK )
@@ -1819,11 +2287,9 @@ static void S_Spatial_Update( int msec ) {
 	if ( n > SP_RAW_FRAMES )
 		n = SP_RAW_FRAMES;
 
-	mute = ( !gw_active && !gw_minimized && s_muteWhenUnfocused->integer ) || ( gw_minimized && s_muteWhenMinimized->integer );
-
 	if ( n > 0 ) {
 		SP_Render( fbuf, n );
-		SP_Convert( fbuf, n, pbuf, mute );
+		SP_Convert( fbuf, n, pbuf, sp_mute );
 	}
 
 	SNDDMA_BeginPainting();
@@ -1894,6 +2360,19 @@ static void S_Spatial_SoundInfo( void ) {
 		Com_Printf( "%5d mix block (frames)\n", SP_BLOCK );
 		Com_Printf( "%5d mix ahead (frames)\n", (int)( s_spatialMixAhead->value * dma.speed ) );
 		Com_Printf( "%5d underruns\n", sp_underruns );
+		if ( s_limiter->integer ) {
+			Com_Printf( "limiter: since the last s_info, most gain reduction %.1f dB\n", -20.0f * log10f( sp_limMin ) );
+			sp_limMin = 1.0f;
+		} else {
+			Com_Printf( "limiter: off\n" );
+		}
+		if ( sp_threadRunning ) {
+			Com_Printf( "mixer: own thread; since the last s_info, longest wait for the lock %i ms, longest fill %i ms\n",
+				sp_threadWaitMax, sp_threadFillMax );
+			sp_threadWaitMax = sp_threadFillMax = 0;
+		} else {
+			Com_Printf( "mixer: main thread\n" );
+		}
 		if ( dma.driver )
 			Com_Printf( "Using %s subsystem\n", dma.driver );
 		Com_Printf( sp_music ? "Background file: %s\n" : "No background file.\n", sp_musicLoop );
@@ -1913,9 +2392,103 @@ static void S_Spatial_SoundList( void ) {
 }
 
 
+// =======================================================================
+// Mixer thread
+// =======================================================================
+
+static void SP_MixerThread( void ) {
+	while ( !Snd_AtomicGet( &sp_threadQuit ) ) {
+		const int start = Sys_Milliseconds();
+		int locked;
+		Snd_Lock( &sp_lock );
+		locked = Sys_Milliseconds();
+		sp_threadWaitMax = MAX( sp_threadWaitMax, locked - start );
+		// capture renders on the main thread, in step with the video frames;
+		// check the recorder too, as it can start between two updates
+		if ( sp_started && !sp_capturing && !CL_VideoRecording() && dma.buffer ) {
+			if ( sp_muted )
+				SP_Idle();
+			else
+				SP_Pump();
+		}
+		sp_threadFillMax = MAX( sp_threadFillMax, Sys_Milliseconds() - locked );
+		Snd_Unlock( &sp_lock );
+		// a mix block is about 5 ms; check twice as often
+		Snd_SleepMs( 2 );
+	}
+}
+
+
+static void SP_StartThread( void ) {
+	if ( !s_spatialThread->integer )
+		return;
+	// other drivers may restart the device or shut sound down from inside
+	// their buffer calls, which must stay on the main thread
+	if ( !dma.driver || strcmp( dma.driver, "SDL" ) ) {
+		Com_Printf( "spatial: mixer thread needs the SDL sound driver, mixing on the main thread\n" );
+		return;
+	}
+	Snd_AtomicSet( &sp_threadQuit, 0 );
+	sp_threadRunning = Snd_ThreadStart( &sp_thread, SP_MixerThread );
+	if ( !sp_threadRunning )
+		Com_Printf( S_COLOR_YELLOW "spatial: couldn't start the mixer thread, mixing on the main thread\n" );
+}
+
+
+static void SP_StopThread( void ) {
+	if ( !sp_threadRunning )
+		return;
+	Snd_AtomicSet( &sp_threadQuit, 1 );
+	Snd_ThreadJoin( &sp_thread );
+	sp_threadRunning = qfalse;
+}
+
+
+// every call into the backend from the main thread holds the lock
+#define SP_LOCKED( call ) do { Snd_Lock( &sp_lock ); call; Snd_Unlock( &sp_lock ); } while ( 0 )
+
+static void SPL_StartSound( const vec3_t origin, int entnum, int entchannel, sfxHandle_t sfx ) { SP_LOCKED( S_Spatial_StartSound( origin, entnum, entchannel, sfx ) ); }
+static void SPL_StartLocalSound( sfxHandle_t sfx, int channelNum ) { SP_LOCKED( S_Spatial_StartLocalSound( sfx, channelNum ) ); }
+static void SPL_StartBackgroundTrack( const char *intro, const char *loop ) { SP_LOCKED( SP_StartBackgroundTrack( intro, loop ) ); }
+static void SPL_StopBackgroundTrack( void ) { SP_LOCKED( SP_StopBackgroundTrack() ); }
+static void SPL_RawSamples( int samples, int rate, int width, int channels, const byte *data, float volume ) { SP_LOCKED( SP_RawSamples( samples, rate, width, channels, data, volume ) ); }
+static void SPL_StopAllSounds( void ) { SP_LOCKED( S_Spatial_StopAllSounds() ); }
+static void SPL_ClearLoopingSounds( qboolean killall ) { SP_LOCKED( S_Spatial_ClearLoopingSounds( killall ) ); }
+static void SPL_AddLoopingSound( int entityNum, const vec3_t origin, const vec3_t velocity, sfxHandle_t sfx ) { SP_LOCKED( S_Spatial_AddLoopingSound( entityNum, origin, velocity, sfx ) ); }
+static void SPL_AddRealLoopingSound( int entityNum, const vec3_t origin, const vec3_t velocity, sfxHandle_t sfx ) { SP_LOCKED( S_Spatial_AddRealLoopingSound( entityNum, origin, velocity, sfx ) ); }
+static void SPL_StopLoopingSound( int entityNum ) { SP_LOCKED( S_Spatial_StopLoopingSound( entityNum ) ); }
+static void SPL_Respatialize( int entityNum, const vec3_t origin, vec3_t axis[3], int inwater ) { SP_LOCKED( S_Spatial_Respatialize( entityNum, origin, axis, inwater ) ); }
+static void SPL_UpdateEntityPosition( int entityNum, const vec3_t origin ) { SP_LOCKED( S_Spatial_UpdateEntityPosition( entityNum, origin ) ); }
+static void SPL_Update( int msec ) {
+	// loading a level's geometry and placing its probes takes a while: done
+	// without the lock (it only touches the main thread's state and Steam
+	// Audio's hand-over), so the mixer thread keeps playing meanwhile
+	if ( sp_threadRunning && sp_started && !sp_muted ) {
+		SP_ReflUpdateLevel( NULL );
+		SP_PathingSaveBakes();
+	}
+	SP_LOCKED( S_Spatial_Update( msec ) );
+}
+static void SPL_DisableSounds( void ) { SP_LOCKED( S_Spatial_DisableSounds() ); }
+static void SPL_BeginRegistration( void ) { SP_LOCKED( S_Spatial_BeginRegistration() ); }
+// Loading (and resampling) a sound takes a millisecond or two, and a level
+// or a new player registers dozens in a row: holding the lock through them
+// starves the mixer thread. The mixer only reaches sounds through channels
+// and loops, which are set under the lock, so loading new ones without it
+// is safe; everything else touching the sound table is on the main thread.
+static sfxHandle_t SPL_RegisterSound( const char *name, qboolean compressed ) {
+	return S_Spatial_RegisterSound( name, compressed );
+}
+static void SPL_ClearSoundBuffer( void ) { SP_LOCKED( S_Spatial_ClearSoundBuffer() ); }
+static void SPL_SoundInfo( void ) { SP_LOCKED( S_Spatial_SoundInfo() ); }
+static void SPL_SoundList( void ) { SP_LOCKED( S_Spatial_SoundList() ); }
+
+
 static void S_Spatial_Shutdown( void ) {
 	if ( !sp_started )
 		return;
+
+	SP_StopThread();
 
 	SNDDMA_Shutdown();
 	{
@@ -1939,6 +2512,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
+	Cmd_RemoveCommand( "s_pathingTest" );
 
 	cls.soundRegistered = qfalse;
 }
@@ -2105,7 +2679,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 	vec3_t source;
 	spSfx_t *sfx;
 	fileHandle_t f;
-	float *buf, occl = 0.0f, loss[SP_OCCL_BANDS] = { 0.0f, 0.0f, 0.0f }, usec;
+	float *buf, occl = 0.0f, loss[SP_OCCL_BANDS] = { 0.0f, 0.0f, 0.0f }, usec, worldLoss[SP_OCCL_BANDS];
 	short *pcm;
 	void *hrtf;
 	int segment, total, p, i;
@@ -2135,6 +2709,21 @@ static void S_Spatial_OcclusionTest_f( void ) {
 	for ( i = 0; i < 3; i++ ) {
 		listener.origin[i] = atof( Cmd_Argv( 3 + i ) );
 		source[i] = atof( Cmd_Argv( 6 + i ) );
+	}
+
+	// movers as of now, and what the world alone does
+	SP_UpdateMovers();
+	for ( i = 0; i < sp_numMovers; i++ ) {
+		Com_DPrintf( "occlusiontest: mover %i at %.0f %.0f %.0f, bounds %.0f %.0f %.0f to %.0f %.0f %.0f\n", i,
+			sp_movers[i].origin[0], sp_movers[i].origin[1], sp_movers[i].origin[2],
+			sp_movers[i].absmin[0], sp_movers[i].absmin[1], sp_movers[i].absmin[2],
+			sp_movers[i].absmax[0], sp_movers[i].absmax[1], sp_movers[i].absmax[2] );
+	}
+	{
+		const int savedMovers = s_occlusionMovers->integer;
+		Cvar_Set( "s_occlusionMovers", "0" );
+		SP_Occlusion( listener.origin, source, worldLoss );
+		Cvar_Set( "s_occlusionMovers", va( "%i", savedMovers ) );
 	}
 
 	segment = ( ( sfx->frames + dma.speed / 4 + SP_BLOCK - 1 ) / SP_BLOCK ) * SP_BLOCK;
@@ -2186,7 +2775,8 @@ static void S_Spatial_OcclusionTest_f( void ) {
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
 	}
-	Com_Printf( "occlusiontest: occlusion=%.3f loss=%.1f/%.1f/%.1f trace=%.1fus wrote %s (%s)\n", occl, loss[0], loss[1], loss[2], usec, Cmd_Argv( 2 ),
+	Com_Printf( "occlusiontest: occlusion=%.3f loss=%.1f/%.1f/%.1f trace=%.1fus movers=%i worldloss=%.1f/%.1f/%.1f wrote %s (%s)\n",
+		occl, loss[0], loss[1], loss[2], usec, sp_numMovers, worldLoss[0], worldLoss[1], worldLoss[2], Cmd_Argv( 2 ),
 		( SPH_Active() && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan" );
 
 	free( pcm );
@@ -2283,7 +2873,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 				const int n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
 				for ( i = 0; i < SP_BLOCK; i++ )
 					mono[i] *= sp.reflTarget;
-				SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL );
+				SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
 				SPH_ReflectionsOutput( l, r, s_spatialHRTF->integer != 0 );
 				for ( i = 0; i < SP_BLOCK; i++ ) {
 					out[i * 2] += l[i];
@@ -2317,9 +2907,147 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	free( buf );
 }
 
+/*
+================
+S_Spatial_PathingTest_f
+
+s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>
+
+Needs a loaded map, reflections and pathing. Renders <sound> at s heard
+from l (facing +x) three times: the direct sound (with occlusion), direct
+plus what comes round obstacles, and only what comes round. Bakes the
+level first if needed. Simulates synchronously, so it is repeatable.
+================
+*/
+static void S_Spatial_PathingTest_f( void ) {
+	const int slot = SP_REFL_SLOTS - 1;
+	spListener_t listener;
+	vec3_t source, origins[SP_REFL_SLOTS];
+	qboolean active[SP_REFL_SLOTS];
+	spSfx_t *sfx;
+	fileHandle_t f;
+	float *buf, sendLevel = 0.0f, occl = 0.0f, loss[SP_OCCL_BANDS];
+	short *pcm;
+	void *hrtf;
+	int segment, total, p, i;
+
+	if ( Cmd_Argc() < 9 ) {
+		Com_Printf( "usage: s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>\n" );
+		return;
+	}
+	if ( !sp_started || !sp_reflActive ) {
+		Com_Printf( "s_pathingTest: reflections not active (needs s_backend spatial, Steam Audio, s_reflections 1)\n" );
+		return;
+	}
+	SP_ReflUpdateLevel( cl.mapname[0] ? cl.mapname
+		: Cvar_VariableString( "mapname" )[0] ? va( "maps/%s.bsp", Cvar_VariableString( "mapname" ) ) : NULL );
+	if ( !sp_reflMap[0] ) {
+		Com_Printf( "s_pathingTest: no map loaded\n" );
+		return;
+	}
+	sfx = SP_FindSfx( Cmd_Argv( 1 ) );
+	if ( !sfx || sfx->defaultSound || !sfx->data ) {
+		Com_Printf( S_COLOR_YELLOW "s_pathingTest: couldn't load %s\n", Cmd_Argv( 1 ) );
+		return;
+	}
+
+	Com_Memset( &listener, 0, sizeof( listener ) );
+	listener.entnum = ENTITYNUM_NONE;
+	listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
+	for ( i = 0; i < 3; i++ ) {
+		listener.origin[i] = atof( Cmd_Argv( 3 + i ) );
+		source[i] = atof( Cmd_Argv( 6 + i ) );
+	}
+
+	Com_Memset( active, 0, sizeof( active ) );
+	Com_Memset( origins, 0, sizeof( origins ) );
+	active[slot] = qtrue;
+	VectorCopy( source, origins[slot] );
+	SPH_ReflectionsSetSync( qtrue );
+	SPH_PathingSetEnabled( s_pathing->integer != 0 );
+	SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
+	SPH_ReflectionsReset( slot );
+	SPH_ReflectionsSimulate();		// picks up the level, baking its paths if needed
+	SP_PathingSaveBakes();
+	if ( !sp_pathReady ) {
+		Com_Printf( "s_pathingTest: pathing not ready (%s)\n", SPH_ReflectionsDescribe() );
+		return;
+	}
+
+	segment = ( ( sfx->frames + (int)( 0.5f * dma.speed ) + SP_BLOCK - 1 ) / SP_BLOCK ) * SP_BLOCK;
+	total = segment * 3;
+	buf = calloc( total * 2, sizeof( float ) );
+	pcm = malloc( total * 2 * sizeof( short ) );
+	hrtf = SPH_CreateVoice();
+
+	for ( p = 0; p < 3; p++ ) {
+		spSpatial_t sp;
+		double phase = 0.0, sendPhase = 0.0;
+		float *out;
+		int b;
+
+		Com_Memset( &sp, 0, sizeof( sp ) );
+		sp.hrtf = hrtf;
+		SPH_ResetVoice( hrtf );
+		SPH_ReflectionsReset( slot );
+		SPH_ReflectionsSimulate();
+		SP_Spatialize( &sp, &listener, source, SP_MASTER_VOL, qfalse );
+		occl = sp.occlAmount;
+		VectorCopy( sp.occlTarget, loss );
+		sendLevel = sp.pathTarget;
+		if ( p == 2 )
+			sp.monoTarget = sp.monoCurrent = sp.target[0] = sp.target[1] = sp.current[0] = sp.current[1] = 0.0f;
+
+		for ( b = 0; b < segment; b += SP_BLOCK ) {
+			out = buf + ( p * segment + b ) * 2;
+			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
+			if ( p > 0 ) {
+				float mono[SP_BLOCK], l[SP_BLOCK], r[SP_BLOCK];
+				const int n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
+				for ( i = 0; i < SP_BLOCK; i++ )
+					mono[i] *= sendLevel;
+				SPH_ReflectionsProcess( slot, NULL, n > 0 ? mono : NULL );
+				SPH_ReflectionsOutput( l, r, s_spatialHRTF->integer != 0 );
+				for ( i = 0; i < SP_BLOCK; i++ ) {
+					out[i * 2] += l[i];
+					out[i * 2 + 1] += r[i];
+				}
+			}
+		}
+	}
+	SPH_ReleaseVoice( &hrtf );
+	SPH_ReflectionsReset( slot );
+	sp_refl[slot].used = qfalse;
+
+	for ( i = 0; i < total * 2; i++ ) {
+		float v = buf[i];
+		if ( v > 1.0f ) v = 1.0f;
+		else if ( v < -1.0f ) v = -1.0f;
+		pcm[i] = LittleShort( (short)lrintf( v * 32767.0f ) );
+	}
+	f = FS_FOpenFileWrite( Cmd_Argv( 2 ) );
+	if ( f == FS_INVALID_HANDLE ) {
+		Com_Printf( S_COLOR_YELLOW "s_pathingTest: couldn't open %s for writing\n", Cmd_Argv( 2 ) );
+	} else {
+		SP_WriteWavHeader( f, total, dma.speed );
+		FS_Write( pcm, total * 2 * sizeof( short ), f );
+		FS_FCloseFile( f );
+	}
+	Com_Printf( "pathingtest: occlusion=%.3f loss=%.1f/%.1f/%.1f send=%.4f wrote %s (%s)\n", occl, loss[0], loss[1], loss[2],
+		sendLevel, Cmd_Argv( 2 ), SPH_ReflectionsDescribe() );
+
+	free( pcm );
+	free( buf );
+}
+
 // =======================================================================
 // Init
 // =======================================================================
+
+static void SPL_Test_f( void ) { SP_LOCKED( S_Spatial_Test_f() ); }
+static void SPL_OcclusionTest_f( void ) { SP_LOCKED( S_Spatial_OcclusionTest_f() ); }
+static void SPL_ReflectionTest_f( void ) { SP_LOCKED( S_Spatial_ReflectionTest_f() ); }
+static void SPL_PathingTest_f( void ) { SP_LOCKED( S_Spatial_PathingTest_f() ); }
 
 qboolean S_Spatial_Init( soundInterface_t *si ) {
 	if ( !si )
@@ -2334,6 +3062,15 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_testsound = Cvar_Get( "s_testsound", "0", CVAR_CHEAT );
 	Cvar_SetDescription( s_testsound, "Debugging tool that plays a simple sine wave tone to test the sound system." );
 
+	if ( !sp_lockReady ) {
+		Snd_MutexInit( &sp_lock );
+		sp_lockReady = qtrue;
+	}
+	sp_capturing = sp_mute = qfalse;
+	sp_underruns = sp_underrunsShown = 0;
+	s_spatialThread = Cvar_Get( "s_spatialThread", "1", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_CheckRange( s_spatialThread, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_spatialThread, "Spatial backend: mix on a thread of its own (SDL sound driver only), so frame hitches don't cause crackles. Needs snd_restart." );
 	s_spatialMixAhead = Cvar_Get( "s_spatialMixAhead", "0.04", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_spatialMixAhead, "0.01", "0.25", CV_FLOAT );
 	Cvar_SetDescription( s_spatialMixAhead, "Spatial backend: seconds of audio mixed ahead of the playback position. Lower values reduce latency; raise it if you hear crackling (see s_info for underruns)." );
@@ -2350,12 +3087,27 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_occlusionStrength = Cvar_Get( "s_occlusionStrength", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_occlusionStrength, "0", "3", CV_FLOAT );
 	Cvar_SetDescription( s_occlusionStrength, "Spatial backend: scales how much sound walls block (1 = mass law: thicker walls block more, highs more than lows)." );
+	s_occlusionMovers = Cvar_Get( "s_occlusionMovers", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_occlusionMovers, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_occlusionMovers, "Spatial backend: doors, platforms and other moving brushes block sound too." );
 	s_occlusionMaxLoss = Cvar_Get( "s_occlusionMaxLoss", "30", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_occlusionMaxLoss, "0", "100", CV_FLOAT );
 	Cvar_SetDescription( s_occlusionMaxLoss, "Spatial backend: most a sound can lose through walls, in dB (highest band; lower bands are scaled down with it), so sounds behind thick walls stay audible." );
 	s_reflections = Cvar_Get( "s_reflections", "1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflections, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_reflections, "Spatial backend: sound reflections and reverb from the level's geometry (needs Steam Audio). Requires snd_restart." );
+	s_pathing = Cvar_Get( "s_pathing", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_pathing, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_pathing, "Spatial backend, with reflections: sound blocked by walls finds its way round them and is heard from the doorway or corner it comes through. Each level is baked once (saved in spatial/)." );
+	s_pathingGain = Cvar_Get( "s_pathingGain", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_pathingGain, "0", "4", CV_FLOAT );
+	Cvar_SetDescription( s_pathingGain, "Spatial backend: level of sound that comes round obstacles (pathing)." );
+	s_limiter = Cvar_Get( "s_limiter", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_limiter, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_limiter, "Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops). Delays the sound by 1 ms." );
+	s_pathingSpacing = Cvar_Get( "s_pathingSpacing", "96", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_pathingSpacing, "48", "256", CV_FLOAT );
+	Cvar_SetDescription( s_pathingSpacing, "Spatial backend: distance between pathing probes in game units. Smaller is more precise but bakes for longer. Applies from the next level." );
 	s_reflectionGain = Cvar_Get( "s_reflectionGain", "0.5", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionGain, "0", "4", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionGain, "Spatial backend: level of reflections and reverb. 1 is physically based relative to a sound 1 m away; the default is quieter so nearby sounds stay clear." );
@@ -2409,6 +3161,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	sp_stageStart = sp_stageEnd = 0;
 	sp_underruns = 0;
 	sp_clockValid = qfalse;
+	SP_LimiterReset();
 
 	if ( dma.channels == 2 && SPH_Init( s_steamAudioLib->string, s_hrtfFile->string, dma.speed, SP_BLOCK ) ) {
 		const float response = SPH_FrontResponse();
@@ -2432,30 +3185,33 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 
 	S_Spatial_StopAllSounds();
 
-	Cmd_AddCommand( "s_spatialTest", S_Spatial_Test_f );
-	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
-	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
+	Cmd_AddCommand( "s_spatialTest", SPL_Test_f );
+	Cmd_AddCommand( "s_occlusionTest", SPL_OcclusionTest_f );
+	Cmd_AddCommand( "s_reflectionTest", SPL_ReflectionTest_f );
+	Cmd_AddCommand( "s_pathingTest", SPL_PathingTest_f );
 
 	si->Shutdown = S_Spatial_Shutdown;
-	si->StartSound = S_Spatial_StartSound;
-	si->StartLocalSound = S_Spatial_StartLocalSound;
-	si->StartBackgroundTrack = SP_StartBackgroundTrack;
-	si->StopBackgroundTrack = SP_StopBackgroundTrack;
-	si->RawSamples = SP_RawSamples;
-	si->StopAllSounds = S_Spatial_StopAllSounds;
-	si->ClearLoopingSounds = S_Spatial_ClearLoopingSounds;
-	si->AddLoopingSound = S_Spatial_AddLoopingSound;
-	si->AddRealLoopingSound = S_Spatial_AddRealLoopingSound;
-	si->StopLoopingSound = S_Spatial_StopLoopingSound;
-	si->Respatialize = S_Spatial_Respatialize;
-	si->UpdateEntityPosition = S_Spatial_UpdateEntityPosition;
-	si->Update = S_Spatial_Update;
-	si->DisableSounds = S_Spatial_DisableSounds;
-	si->BeginRegistration = S_Spatial_BeginRegistration;
-	si->RegisterSound = S_Spatial_RegisterSound;
-	si->ClearSoundBuffer = S_Spatial_ClearSoundBuffer;
-	si->SoundInfo = S_Spatial_SoundInfo;
-	si->SoundList = S_Spatial_SoundList;
+	si->StartSound = SPL_StartSound;
+	si->StartLocalSound = SPL_StartLocalSound;
+	si->StartBackgroundTrack = SPL_StartBackgroundTrack;
+	si->StopBackgroundTrack = SPL_StopBackgroundTrack;
+	si->RawSamples = SPL_RawSamples;
+	si->StopAllSounds = SPL_StopAllSounds;
+	si->ClearLoopingSounds = SPL_ClearLoopingSounds;
+	si->AddLoopingSound = SPL_AddLoopingSound;
+	si->AddRealLoopingSound = SPL_AddRealLoopingSound;
+	si->StopLoopingSound = SPL_StopLoopingSound;
+	si->Respatialize = SPL_Respatialize;
+	si->UpdateEntityPosition = SPL_UpdateEntityPosition;
+	si->Update = SPL_Update;
+	si->DisableSounds = SPL_DisableSounds;
+	si->BeginRegistration = SPL_BeginRegistration;
+	si->RegisterSound = SPL_RegisterSound;
+	si->ClearSoundBuffer = SPL_ClearSoundBuffer;
+	si->SoundInfo = SPL_SoundInfo;
+	si->SoundList = SPL_SoundList;
+
+	SP_StartThread();
 
 	return qtrue;
 }
