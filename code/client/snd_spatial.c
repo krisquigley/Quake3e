@@ -249,6 +249,7 @@ static cvar_t		*s_occlusionMovers;
 static cvar_t		*s_spatialThread;
 static cvar_t		*s_pathing;
 static cvar_t		*s_pathingGain;
+static cvar_t		*s_pathingRender;
 static cvar_t		*s_pathingSpacing;
 static cvar_t		*s_limiter;
 static cvar_t		*s_reflections;
@@ -1006,6 +1007,13 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 Runs every live slot through its reflections and adds the decoded result
 to out (interleaved stereo), then tells the simulation where everything is.
 */
+// s_pathingRender: "source" renders each slot's path as a point source
+// through an HRTF voice (with s_spatialHRTF), "ambisonic" at order 1 with the reflections
+static void SP_PathingSetRender( void ) {
+	SPH_PathingSetRender( ( s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" ) ) ? 1 : 0 );
+}
+
+
 static void SP_MixReflections( float *out ) {
 	const int hold = (int)( SP_REFL_HOLD * dma.speed );
 	vec3_t origins[SP_REFL_SLOTS];
@@ -1019,6 +1027,7 @@ static void SP_MixReflections( float *out ) {
 
 	SPH_ReflectionsSetLive( s_reflectionBounces->integer, s_reflectionInterval->integer );
 	SPH_PathingSetEnabled( s_pathing->integer != 0 );
+	SP_PathingSetRender();
 	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
 		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold )
 			slot->used = qfalse;		// rung out
@@ -1448,77 +1457,37 @@ static void SP_ChannelFree( spChannel_t *ch ) {
 //
 // HRTF, reflections and sound coming round corners all add energy, so a
 // loud fight can go over full scale, and hard clipping it is heard as pops.
-// Before conversion, the mix goes through a lookahead limiter: the gain
-// needed to keep each frame under the ceiling is taken as the minimum over
-// the next SP_LIM_DELAY frames, recovers over about 80 ms, and is smoothed
-// by a moving average of the same length. The minimum covers every frame
-// the average spans, so the gain applied to a frame is never more than it
-// needs (min then average: the attack is a ramp, not a step). Audio below
-// the ceiling passes unchanged, SP_LIM_DELAY frames later.
+// Before conversion the mix goes through a peak limiter with no lookahead
+// (#2: nothing on the direct path may delay it): when a frame would go over
+// the ceiling the gain drops at once to what that frame needs, then recovers
+// over about 80 ms. Only the first peak of a loud sound is flattened; the
+// rest pass at the reduced gain instead of being clipped one after another.
+// Audio below the ceiling passes unchanged.
 // =======================================================================
 
-#define SP_LIM_DELAY	48		// frames of lookahead (1 ms at 48 kHz)
 #define SP_LIM_CEILING	0.98f
 #define SP_LIM_RELEASE	0.08f	// seconds
 
-static float	sp_limDelay[SP_LIM_DELAY * 2];
-static float	sp_limNeed[SP_LIM_DELAY + 1];
-static float	sp_limBox[SP_LIM_DELAY];
-static float	sp_limBoxSum;
-static float	sp_limGain;			// before the moving average
-static int		sp_limPos, sp_limNeedPos;
+static float	sp_limGain;
 static float	sp_limMin = 1.0f;	// lowest gain applied since the last s_info
 
 static void SP_LimiterReset( void ) {
-	int i;
-	Com_Memset( sp_limDelay, 0, sizeof( sp_limDelay ) );
-	for ( i = 0; i <= SP_LIM_DELAY; i++ )
-		sp_limNeed[i] = 1.0f;
-	for ( i = 0; i < SP_LIM_DELAY; i++ )
-		sp_limBox[i] = 1.0f;
-	sp_limBoxSum = SP_LIM_DELAY;
 	sp_limGain = 1.0f;
-	sp_limPos = sp_limNeedPos = 0;
 }
 
 static void SP_Limit( float *buf, int frames ) {
 	const float release = 1.0f - expf( -1.0f / ( SP_LIM_RELEASE * dma.speed ) );
-	int i, j;
+	int i;
 
 	for ( i = 0; i < frames; i++ ) {
-		const float l = buf[i * 2], r = buf[i * 2 + 1];
-		const float peak = MAX( fabsf( l ), fabsf( r ) );
-		float m, g;
-
-		sp_limNeed[sp_limNeedPos] = peak > SP_LIM_CEILING ? SP_LIM_CEILING / peak : 1.0f;
-		if ( ++sp_limNeedPos > SP_LIM_DELAY )
-			sp_limNeedPos = 0;
-		m = sp_limNeed[0];
-		for ( j = 1; j <= SP_LIM_DELAY; j++ )
-			if ( sp_limNeed[j] < m )
-				m = sp_limNeed[j];
-
+		const float peak = MAX( fabsf( buf[i * 2] ), fabsf( buf[i * 2 + 1] ) );
 		sp_limGain += ( 1.0f - sp_limGain ) * release;
-		if ( sp_limGain > m )
-			sp_limGain = m;
-
-		sp_limBoxSum += sp_limGain - sp_limBox[sp_limPos];
-		sp_limBox[sp_limPos] = sp_limGain;
-		g = sp_limBoxSum * ( 1.0f / SP_LIM_DELAY );
-		if ( g < sp_limMin )
-			sp_limMin = g;
-
-		buf[i * 2] = sp_limDelay[sp_limPos * 2] * g;
-		buf[i * 2 + 1] = sp_limDelay[sp_limPos * 2 + 1] * g;
-		sp_limDelay[sp_limPos * 2] = l;
-		sp_limDelay[sp_limPos * 2 + 1] = r;
-		if ( ++sp_limPos == SP_LIM_DELAY ) {
-			sp_limPos = 0;
-			// the running sum drifts with rounding: recompute it now and then
-			sp_limBoxSum = 0.0f;
-			for ( j = 0; j < SP_LIM_DELAY; j++ )
-				sp_limBoxSum += sp_limBox[j];
-		}
+		if ( peak * sp_limGain > SP_LIM_CEILING )
+			sp_limGain = SP_LIM_CEILING / peak;
+		if ( sp_limGain < sp_limMin )
+			sp_limMin = sp_limGain;
+		buf[i * 2] *= sp_limGain;
+		buf[i * 2 + 1] *= sp_limGain;
 	}
 }
 
@@ -2927,12 +2896,15 @@ static void S_Spatial_PathingTest_f( void ) {
 	spSfx_t *sfx;
 	fileHandle_t f;
 	float *buf, sendLevel = 0.0f, occl = 0.0f, loss[SP_OCCL_BANDS];
+	vec3_t arrival = { 0, 0, 0 }, angles = { 0, 0, 0 };
+	float spread = 0.0f, pathGain = 0.0f, pathEq[3] = { 0, 0, 0 };
+	qboolean haveArrival = qfalse;
 	short *pcm;
 	void *hrtf;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
-		Com_Printf( "usage: s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>\n" );
+		Com_Printf( "usage: s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz> [listener yaw]\n" );
 		return;
 	}
 	if ( !sp_started || !sp_reflActive ) {
@@ -2953,7 +2925,8 @@ static void S_Spatial_PathingTest_f( void ) {
 
 	Com_Memset( &listener, 0, sizeof( listener ) );
 	listener.entnum = ENTITYNUM_NONE;
-	listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
+	angles[YAW] = Cmd_Argc() > 9 ? atof( Cmd_Argv( 9 ) ) : 0.0f;
+	AnglesToAxis( angles, listener.axis );
 	for ( i = 0; i < 3; i++ ) {
 		listener.origin[i] = atof( Cmd_Argv( 3 + i ) );
 		source[i] = atof( Cmd_Argv( 6 + i ) );
@@ -2965,6 +2938,7 @@ static void S_Spatial_PathingTest_f( void ) {
 	VectorCopy( source, origins[slot] );
 	SPH_ReflectionsSetSync( qtrue );
 	SPH_PathingSetEnabled( s_pathing->integer != 0 );
+	SP_PathingSetRender();
 	SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
 	SPH_ReflectionsReset( slot );
 	SPH_ReflectionsSimulate();		// picks up the level, baking its paths if needed
@@ -2992,6 +2966,8 @@ static void S_Spatial_PathingTest_f( void ) {
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();
 		SP_Spatialize( &sp, &listener, source, SP_MASTER_VOL, qfalse );
+		if ( p == 0 )
+			haveArrival = SPH_PathingArrival( slot, arrival, &spread, &pathGain, pathEq );
 		occl = sp.occlAmount;
 		VectorCopy( sp.occlTarget, loss );
 		sendLevel = sp.pathTarget;
@@ -3032,6 +3008,19 @@ static void S_Spatial_PathingTest_f( void ) {
 		SP_WriteWavHeader( f, total, dma.speed );
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
+	}
+	if ( haveArrival ) {
+		// arrival as azimuth (degrees, + to the left) and elevation, in the listener's frame;
+		// clear: how far the listener can see along it (a path comes in through open space)
+		vec3_t world, end;
+		trace_t tr;
+		for ( i = 0; i < 3; i++ )
+			world[i] = arrival[0] * listener.axis[0][i] + arrival[1] * listener.axis[1][i] + arrival[2] * listener.axis[2][i];
+		VectorMA( listener.origin, 4096.0f, world, end );
+		CM_BoxTrace( &tr, listener.origin, end, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
+		Com_Printf( "pathingtest: arrival=%.3f/%.3f/%.3f azimuth=%.1f elevation=%.1f spread=%.3f pathgain=%.4f eq=%.3f/%.3f/%.3f clear=%.0f\n",
+			arrival[0], arrival[1], arrival[2], RAD2DEG( atan2f( arrival[1], arrival[0] ) ),
+			RAD2DEG( asinf( Com_Clamp( -1.0f, 1.0f, arrival[2] ) ) ), spread, pathGain, pathEq[0], pathEq[1], pathEq[2], tr.fraction * 4096.0f );
 	}
 	Com_Printf( "pathingtest: occlusion=%.3f loss=%.1f/%.1f/%.1f send=%.4f wrote %s (%s)\n", occl, loss[0], loss[1], loss[2],
 		sendLevel, Cmd_Argv( 2 ), SPH_ReflectionsDescribe() );
@@ -3104,7 +3093,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_pathingGain, "Spatial backend: level of sound that comes round obstacles (pathing)." );
 	s_limiter = Cvar_Get( "s_limiter", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_limiter, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( s_limiter, "Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops). Delays the sound by 1 ms." );
+	Cvar_SetDescription( s_limiter, "Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops)." );
+	s_pathingRender = Cvar_Get( "s_pathingRender", "ambisonic", CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_pathingRender, "Spatial backend, with pathing: \"ambisonic\" renders sound that comes round obstacles at order 1 with the reflections; \"source\" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1)." );
 	s_pathingSpacing = Cvar_Get( "s_pathingSpacing", "96", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathingSpacing, "48", "256", CV_FLOAT );
 	Cvar_SetDescription( s_pathingSpacing, "Spatial backend: distance between pathing probes in game units. Smaller is more precise but bakes for longer. Applies from the next level." );

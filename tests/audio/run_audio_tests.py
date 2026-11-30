@@ -95,6 +95,9 @@ VARIANTS = {
     "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0", "+set", "s_limiter", "0"],
 }
 
+# s_limiter's ceiling (SP_LIM_CEILING in snd_spatial.c)
+LIMITER_CEILING = 0.98
+
 # A/B thresholds between the classic and spatial backends on the demo
 AB_MIN_ENVELOPE_CORR = 0.93
 AB_MAX_LEVEL_DIFF_DB = 0.5
@@ -501,6 +504,8 @@ def test_pathing(args, work, results):
         for occl, send, name, desc in re.findall(r"pathingtest: occlusion=([0-9.]+) loss=\S+ send=([0-9.]+) "
                                                  r"wrote path-" + run + r"-(\w+)\.wav \((.*)\)", out):
             found[(run, name)] = (float(occl), float(send), desc)
+        if run == "baked":
+            out_baked = out
         if len([k for k in found if k[0] == run]) != len(cases):
             results.add(f"[{variant}] pathing render ({run})", "FAIL", "missing output; engine log:\n" + out[-2000:])
             return
@@ -526,6 +531,26 @@ def test_pathing(args, work, results):
     _, _, _, a_cached = levels("cached", "blocked")
     diff = float(np.abs(a_baked - a_cached).max())
     ok("pathing: the saved bake sounds the same as a fresh one", diff < 1e-3, "max sample difference %.5f" % diff)
+
+    # #20: where the paths arrive from, and the paths as a point source.
+    # s_pathingRender is a +set, applied before any command, so it gets its own run.
+    m = re.search(r"pathingtest: arrival=\S+ azimuth=(\S+) elevation=\S+ spread=(\S+) pathgain=\S+ eq=\S+ clear=(\S+)\n"
+                  r"pathingtest: occlusion=\S+ loss=\S+ send=\S+ wrote path-baked-blocked\.wav", out_baked)
+    if not m:
+        ok("pathing: arrival direction reported", False, "no arrival line for the blocked case")
+        return
+    azimuth, spread, clear = (float(v) for v in m.groups())
+    ok("pathing: the paths arrive through open space", clear >= 64.0 and 0.0 < spread <= 1.0,
+       "azimuth %.1f, spread %.3f, clear sight along the arrival %.0f units" % (azimuth, spread, clear))
+    cmd = f"+s_pathingTest {POSITIONAL_SOUND} path-source-blocked.wav " + " ".join("%g" % v for v in listener + cases["blocked"])
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "1", "+set", "s_pathing", "1",
+                                                      "+set", "s_pathingRender", "source", "+map", OCCLUSION_MAP, cmd, "+quit"])
+    if "wrote path-source-blocked.wav" not in out:
+        ok("pathing: render as a point source", False, "missing output; engine log:\n" + out[-2000:])
+        return
+    s_direct, _, s_path, _ = levels("source", "blocked")
+    ok("pathing: as a point source, the paths keep their level", abs(s_path - path) <= 3.0 and abs(s_direct - direct) < 0.01,
+       "paths alone %.1f dB (ambisonic %.1f dB)" % (s_path, path))
 
 
 def capture_demo(args, work, backend, run):
@@ -555,6 +580,11 @@ def test_demo(args, work, results, golden):
         try:
             a1, rate, d1 = capture_demo(args, work, backend, 1)
             results.add(f"demo capture {backend}", "PASS", "%.1f s at %d Hz" % (len(a1) / rate, rate))
+            if backend not in ("base", "spatial"):
+                # the demo's loud moments go over full scale without the limiter
+                peak = float(np.abs(a1).max())
+                results.add(f"demo {backend}: limiter keeps the peak below full scale",
+                            "PASS" if peak <= LIMITER_CEILING + 1e-3 else "FAIL", "peak %.3f (ceiling %.2f)" % (peak, LIMITER_CEILING))
             if backend == REFL_VARIANT:
                 # randomised ray tracing: neither bit-exact nor golden
                 captures[backend] = (a1, rate)
