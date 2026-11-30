@@ -91,7 +91,8 @@ DOOR_SOURCE = (-1950, -2420, 60)
 # occlusion off, so it stays directly comparable with the classic mixer.
 VARIANTS = {
     "base": ["+set", "s_backend", "base"],
-    "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0"],
+    # the classic mixer hard-clips, so the limiter is off for the like-for-like comparison
+    "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0", "+set", "s_limiter", "0"],
 }
 
 # A/B thresholds between the classic and spatial backends on the demo

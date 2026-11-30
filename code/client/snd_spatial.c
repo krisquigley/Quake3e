@@ -50,29 +50,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_codec.h"
 #include "client.h"
 
-#ifdef _WIN32
-#include <windows.h>
-typedef HANDLE				spThread_t;
-typedef CRITICAL_SECTION	spMutex_t;
-static void SPT_MutexInit( spMutex_t *m ) { InitializeCriticalSection( m ); }
-static void SPT_Lock( spMutex_t *m ) { EnterCriticalSection( m ); }
-static void SPT_Unlock( spMutex_t *m ) { LeaveCriticalSection( m ); }
-static void SPT_SleepMs( int ms ) { Sleep( ms ); }
-#else
-#include <pthread.h>
-#include <time.h>
-typedef pthread_t			spThread_t;
-typedef pthread_mutex_t		spMutex_t;
-static void SPT_MutexInit( spMutex_t *m ) { pthread_mutex_init( m, NULL ); }
-static void SPT_Lock( spMutex_t *m ) { pthread_mutex_lock( m ); }
-static void SPT_Unlock( spMutex_t *m ) { pthread_mutex_unlock( m ); }
-static void SPT_SleepMs( int ms ) {
-	struct timespec ts;
-	ts.tv_sec = ms / 1000;
-	ts.tv_nsec = ( ms % 1000 ) * 1000000L;
-	nanosleep( &ts, NULL );
-}
-#endif
+#include "snd_thread.h"
 
 // =======================================================================
 // Constants
@@ -228,11 +206,11 @@ static int			sp_loopEpoch;		// loops start on a cycle counted from here (reset w
 // is guarded by one lock, taken by the thread for each fill and by the main
 // thread around every call into the backend. Traces stay on the main thread
 // (collision isn't thread-safe); the thread only reads the targets they set.
-static spMutex_t	sp_lock;
+static sndMutex_t	sp_lock;
 static qboolean		sp_lockReady;
-static spThread_t	sp_thread;
+static sndThread_t	sp_thread;
 static qboolean		sp_threadRunning;
-static volatile int	sp_threadQuit;
+static sndAtomic_t	sp_threadQuit;		// read by the mixer thread: Snd_AtomicGet/Set only
 static qboolean		sp_capturing;		// video capture renders on the main thread instead
 static qboolean		sp_mute;			// window unfocused or minimised (set by the main thread)
 static int			sp_underrunsShown;
@@ -272,6 +250,7 @@ static cvar_t		*s_spatialThread;
 static cvar_t		*s_pathing;
 static cvar_t		*s_pathingGain;
 static cvar_t		*s_pathingSpacing;
+static cvar_t		*s_limiter;
 static cvar_t		*s_reflections;
 static cvar_t		*s_reflectionGain;
 static cvar_t		*s_reflectionType;
@@ -1463,6 +1442,86 @@ static void SP_ChannelFree( spChannel_t *ch ) {
 }
 
 
+
+// =======================================================================
+// Master limiter
+//
+// HRTF, reflections and sound coming round corners all add energy, so a
+// loud fight can go over full scale, and hard clipping it is heard as pops.
+// Before conversion, the mix goes through a lookahead limiter: the gain
+// needed to keep each frame under the ceiling is taken as the minimum over
+// the next SP_LIM_DELAY frames, recovers over about 80 ms, and is smoothed
+// by a moving average of the same length. The minimum covers every frame
+// the average spans, so the gain applied to a frame is never more than it
+// needs (min then average: the attack is a ramp, not a step). Audio below
+// the ceiling passes unchanged, SP_LIM_DELAY frames later.
+// =======================================================================
+
+#define SP_LIM_DELAY	48		// frames of lookahead (1 ms at 48 kHz)
+#define SP_LIM_CEILING	0.98f
+#define SP_LIM_RELEASE	0.08f	// seconds
+
+static float	sp_limDelay[SP_LIM_DELAY * 2];
+static float	sp_limNeed[SP_LIM_DELAY + 1];
+static float	sp_limBox[SP_LIM_DELAY];
+static float	sp_limBoxSum;
+static float	sp_limGain;			// before the moving average
+static int		sp_limPos, sp_limNeedPos;
+static float	sp_limMin = 1.0f;	// lowest gain applied since the last s_info
+
+static void SP_LimiterReset( void ) {
+	int i;
+	Com_Memset( sp_limDelay, 0, sizeof( sp_limDelay ) );
+	for ( i = 0; i <= SP_LIM_DELAY; i++ )
+		sp_limNeed[i] = 1.0f;
+	for ( i = 0; i < SP_LIM_DELAY; i++ )
+		sp_limBox[i] = 1.0f;
+	sp_limBoxSum = SP_LIM_DELAY;
+	sp_limGain = 1.0f;
+	sp_limPos = sp_limNeedPos = 0;
+}
+
+static void SP_Limit( float *buf, int frames ) {
+	const float release = 1.0f - expf( -1.0f / ( SP_LIM_RELEASE * dma.speed ) );
+	int i, j;
+
+	for ( i = 0; i < frames; i++ ) {
+		const float l = buf[i * 2], r = buf[i * 2 + 1];
+		const float peak = MAX( fabsf( l ), fabsf( r ) );
+		float m, g;
+
+		sp_limNeed[sp_limNeedPos] = peak > SP_LIM_CEILING ? SP_LIM_CEILING / peak : 1.0f;
+		if ( ++sp_limNeedPos > SP_LIM_DELAY )
+			sp_limNeedPos = 0;
+		m = sp_limNeed[0];
+		for ( j = 1; j <= SP_LIM_DELAY; j++ )
+			if ( sp_limNeed[j] < m )
+				m = sp_limNeed[j];
+
+		sp_limGain += ( 1.0f - sp_limGain ) * release;
+		if ( sp_limGain > m )
+			sp_limGain = m;
+
+		sp_limBoxSum += sp_limGain - sp_limBox[sp_limPos];
+		sp_limBox[sp_limPos] = sp_limGain;
+		g = sp_limBoxSum * ( 1.0f / SP_LIM_DELAY );
+		if ( g < sp_limMin )
+			sp_limMin = g;
+
+		buf[i * 2] = sp_limDelay[sp_limPos * 2] * g;
+		buf[i * 2 + 1] = sp_limDelay[sp_limPos * 2 + 1] * g;
+		sp_limDelay[sp_limPos * 2] = l;
+		sp_limDelay[sp_limPos * 2 + 1] = r;
+		if ( ++sp_limPos == SP_LIM_DELAY ) {
+			sp_limPos = 0;
+			// the running sum drifts with rounding: recompute it now and then
+			sp_limBoxSum = 0.0f;
+			for ( j = 0; j < SP_LIM_DELAY; j++ )
+				sp_limBoxSum += sp_limBox[j];
+		}
+	}
+}
+
 /*
 ================
 SP_MixBlock
@@ -1535,6 +1594,9 @@ static void SP_MixBlock( float *out ) {
 		for ( i = 0; i < SP_BLOCK; i++ )
 			out[i * 2] = out[i * 2 + 1] = sin( ( sp_mixtime + i ) * 0.1 ) * ( 20000.0f / 32768.0f );
 	}
+
+	if ( s_limiter->integer )
+		SP_Limit( out, SP_BLOCK );
 
 	sp_mixtime += SP_BLOCK;
 }
@@ -2169,6 +2231,7 @@ static void S_Spatial_Update( int msec ) {
 		if ( !sp_capturing ) {
 			sp_stageStart = sp_stageEnd = 0;
 			sp_loopEpoch = sp_mixtime;
+			SP_LimiterReset();
 			sp_capturing = qtrue;
 		}
 		SPH_ReflectionsSetSync( qtrue );
@@ -2297,6 +2360,12 @@ static void S_Spatial_SoundInfo( void ) {
 		Com_Printf( "%5d mix block (frames)\n", SP_BLOCK );
 		Com_Printf( "%5d mix ahead (frames)\n", (int)( s_spatialMixAhead->value * dma.speed ) );
 		Com_Printf( "%5d underruns\n", sp_underruns );
+		if ( s_limiter->integer ) {
+			Com_Printf( "limiter: since the last s_info, most gain reduction %.1f dB\n", -20.0f * log10f( sp_limMin ) );
+			sp_limMin = 1.0f;
+		} else {
+			Com_Printf( "limiter: off\n" );
+		}
 		if ( sp_threadRunning ) {
 			Com_Printf( "mixer: own thread; since the last s_info, longest wait for the lock %i ms, longest fill %i ms\n",
 				sp_threadWaitMax, sp_threadFillMax );
@@ -2327,15 +2396,11 @@ static void S_Spatial_SoundList( void ) {
 // Mixer thread
 // =======================================================================
 
-#ifdef _WIN32
-static DWORD WINAPI SP_MixerThread( LPVOID arg ) {
-#else
-static void *SP_MixerThread( void *arg ) {
-#endif
-	while ( !sp_threadQuit ) {
+static void SP_MixerThread( void ) {
+	while ( !Snd_AtomicGet( &sp_threadQuit ) ) {
 		const int start = Sys_Milliseconds();
 		int locked;
-		SPT_Lock( &sp_lock );
+		Snd_Lock( &sp_lock );
 		locked = Sys_Milliseconds();
 		sp_threadWaitMax = MAX( sp_threadWaitMax, locked - start );
 		// capture renders on the main thread, in step with the video frames;
@@ -2347,11 +2412,10 @@ static void *SP_MixerThread( void *arg ) {
 				SP_Pump();
 		}
 		sp_threadFillMax = MAX( sp_threadFillMax, Sys_Milliseconds() - locked );
-		SPT_Unlock( &sp_lock );
+		Snd_Unlock( &sp_lock );
 		// a mix block is about 5 ms; check twice as often
-		SPT_SleepMs( 2 );
+		Snd_SleepMs( 2 );
 	}
-	return 0;
 }
 
 
@@ -2364,13 +2428,8 @@ static void SP_StartThread( void ) {
 		Com_Printf( "spatial: mixer thread needs the SDL sound driver, mixing on the main thread\n" );
 		return;
 	}
-	sp_threadQuit = 0;
-#ifdef _WIN32
-	sp_thread = CreateThread( NULL, 0, SP_MixerThread, NULL, 0, NULL );
-	sp_threadRunning = ( sp_thread != NULL );
-#else
-	sp_threadRunning = ( pthread_create( &sp_thread, NULL, SP_MixerThread, NULL ) == 0 );
-#endif
+	Snd_AtomicSet( &sp_threadQuit, 0 );
+	sp_threadRunning = Snd_ThreadStart( &sp_thread, SP_MixerThread );
 	if ( !sp_threadRunning )
 		Com_Printf( S_COLOR_YELLOW "spatial: couldn't start the mixer thread, mixing on the main thread\n" );
 }
@@ -2379,19 +2438,14 @@ static void SP_StartThread( void ) {
 static void SP_StopThread( void ) {
 	if ( !sp_threadRunning )
 		return;
-	sp_threadQuit = 1;
-#ifdef _WIN32
-	WaitForSingleObject( sp_thread, INFINITE );
-	CloseHandle( sp_thread );
-#else
-	pthread_join( sp_thread, NULL );
-#endif
+	Snd_AtomicSet( &sp_threadQuit, 1 );
+	Snd_ThreadJoin( &sp_thread );
 	sp_threadRunning = qfalse;
 }
 
 
 // every call into the backend from the main thread holds the lock
-#define SP_LOCKED( call ) do { SPT_Lock( &sp_lock ); call; SPT_Unlock( &sp_lock ); } while ( 0 )
+#define SP_LOCKED( call ) do { Snd_Lock( &sp_lock ); call; Snd_Unlock( &sp_lock ); } while ( 0 )
 
 static void SPL_StartSound( const vec3_t origin, int entnum, int entchannel, sfxHandle_t sfx ) { SP_LOCKED( S_Spatial_StartSound( origin, entnum, entchannel, sfx ) ); }
 static void SPL_StartLocalSound( sfxHandle_t sfx, int channelNum ) { SP_LOCKED( S_Spatial_StartLocalSound( sfx, channelNum ) ); }
@@ -3009,7 +3063,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_testsound, "Debugging tool that plays a simple sine wave tone to test the sound system." );
 
 	if ( !sp_lockReady ) {
-		SPT_MutexInit( &sp_lock );
+		Snd_MutexInit( &sp_lock );
 		sp_lockReady = qtrue;
 	}
 	sp_capturing = sp_mute = qfalse;
@@ -3048,6 +3102,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_pathingGain = Cvar_Get( "s_pathingGain", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathingGain, "0", "4", CV_FLOAT );
 	Cvar_SetDescription( s_pathingGain, "Spatial backend: level of sound that comes round obstacles (pathing)." );
+	s_limiter = Cvar_Get( "s_limiter", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_limiter, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_limiter, "Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops). Delays the sound by 1 ms." );
 	s_pathingSpacing = Cvar_Get( "s_pathingSpacing", "96", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathingSpacing, "48", "256", CV_FLOAT );
 	Cvar_SetDescription( s_pathingSpacing, "Spatial backend: distance between pathing probes in game units. Smaller is more precise but bakes for longer. Applies from the next level." );
@@ -3104,6 +3161,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	sp_stageStart = sp_stageEnd = 0;
 	sp_underruns = 0;
 	sp_clockValid = qfalse;
+	SP_LimiterReset();
 
 	if ( dma.channels == 2 && SPH_Init( s_steamAudioLib->string, s_hrtfFile->string, dma.speed, SP_BLOCK ) ) {
 		const float response = SPH_FrontResponse();

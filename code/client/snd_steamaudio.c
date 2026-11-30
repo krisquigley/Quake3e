@@ -38,12 +38,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_local.h"
 #include "../steamaudio/include/phonon.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <pthread.h>
-#include <time.h>
-#endif
+#include "snd_thread.h"
 
 typedef IPLerror				(IPLCALL *pContextCreate_t)( IPLContextSettings*, IPLContext* );
 typedef void					(IPLCALL *pContextRelease_t)( IPLContext* );
@@ -540,13 +535,6 @@ typedef struct {
 #define SA_DIFFUSE_GAIN		1.0f		// how much of W is spread into X, Y, Z
 
 #ifdef _WIN32
-typedef HANDLE				saThread_t;
-typedef CRITICAL_SECTION	saMutex_t;
-static void SA_MutexInit( saMutex_t *m ) { InitializeCriticalSection( m ); }
-static void SA_MutexDestroy( saMutex_t *m ) { DeleteCriticalSection( m ); }
-static void SA_Lock( saMutex_t *m ) { EnterCriticalSection( m ); }
-static void SA_Unlock( saMutex_t *m ) { LeaveCriticalSection( m ); }
-static void SA_SleepMs( int ms ) { Sleep( ms ); }
 static int SA_TimeMs( void ) { return (int)GetTickCount(); }
 static double SA_TimeSec( void ) {
 	LARGE_INTEGER f, c;
@@ -555,18 +543,6 @@ static double SA_TimeSec( void ) {
 	return (double)c.QuadPart / (double)f.QuadPart;
 }
 #else
-typedef pthread_t			saThread_t;
-typedef pthread_mutex_t		saMutex_t;
-static void SA_MutexInit( saMutex_t *m ) { pthread_mutex_init( m, NULL ); }
-static void SA_MutexDestroy( saMutex_t *m ) { pthread_mutex_destroy( m ); }
-static void SA_Lock( saMutex_t *m ) { pthread_mutex_lock( m ); }
-static void SA_Unlock( saMutex_t *m ) { pthread_mutex_unlock( m ); }
-static void SA_SleepMs( int ms ) {
-	struct timespec ts;
-	ts.tv_sec = ms / 1000;
-	ts.tv_nsec = ( ms % 1000 ) * 1000000L;
-	nanosleep( &ts, NULL );
-}
 static int SA_TimeMs( void ) {
 	struct timespec ts;
 	clock_gettime( CLOCK_MONOTONIC, &ts );
@@ -618,11 +594,11 @@ static struct {
 	float				*wHistory;				// SA_DIFFUSE_LEN + frameSize samples of W
 
 	// worker
-	saThread_t			thread;
+	sndThread_t			thread;
 	qboolean			threadRunning;
-	volatile int		quit;
-	saMutex_t			simLock;				// held for a whole simulation step
-	saMutex_t			dataLock;				// guards the fields below
+	sndAtomic_t			quit;
+	sndMutex_t			simLock;				// held for a whole simulation step
+	sndMutex_t			dataLock;				// guards the fields below
 	qboolean			sync;					// main thread drives simulation (capture, tests)
 	spGeometry_t		*pendingGeom;
 	qboolean			geomPending;
@@ -655,9 +631,9 @@ static struct {
 	int					numProbes;				// for s_info (dataLock)
 	int					bakeMs;
 	qboolean			bakeFromCache;
-	volatile int		baking;
-	volatile int		bakeCancelled;
-	volatile float		bakeProgress;
+	sndAtomic_t			baking;					// these three are shared with the bake: Snd_Atomic*
+	sndAtomic_t			bakeCancelled;
+	sndAtomic_t			bakeProgress;			// thousandths
 	byte				*newCache;				// a fresh bake for the main thread to save (dataLock)
 	int					newCacheSize;
 	char				newCacheName[MAX_QPATH];
@@ -685,7 +661,7 @@ static IPLVector3 SA_Direction( const vec3_t v ) {
 
 static void IPLCALL SA_BakeProgress( IPLfloat32 progress, void *userData ) {
 	(void)userData;
-	sar.bakeProgress = progress;
+	Snd_AtomicSet( &sar.bakeProgress, (int)( progress * 1000.0f ) );
 }
 
 
@@ -707,10 +683,10 @@ static void SA_BuildPathing( spGeometry_t *geom ) {
 	int i;
 
 	if ( sar.probes ) {
-		SA_Lock( &sar.dataLock );
+		Snd_Lock( &sar.dataLock );
 		sar.pathReady = qfalse;
 		sar.numProbes = 0;
-		SA_Unlock( &sar.dataLock );
+		Snd_Unlock( &sar.dataLock );
 		sa.SimulatorRemoveProbeBatch( sar.simulator, sar.probes );
 		sa.SimulatorCommit( sar.simulator );
 		sa.ProbeBatchRelease( &sar.probes );
@@ -764,12 +740,12 @@ static void SA_BuildPathing( spGeometry_t *geom ) {
 		bp.visRange = SA_PATH_VISRANGE;
 		bp.pathRange = SA_PATH_RANGE;
 		bp.numThreads = SA_PATH_THREADS;
-		sar.bakeProgress = 0.0f;
-		sar.bakeCancelled = 0;
-		sar.baking = 1;
+		Snd_AtomicSet( &sar.bakeProgress, 0 );
+		Snd_AtomicSet( &sar.bakeCancelled, 0 );
+		Snd_AtomicSet( &sar.baking, 1 );
 		sa.PathBakerBake( sa.context, &bp, SA_BakeProgress, NULL );
-		sar.baking = 0;
-		if ( sar.bakeCancelled || sar.quit ) {
+		Snd_AtomicSet( &sar.baking, 0 );
+		if ( Snd_AtomicGet( &sar.bakeCancelled ) || Snd_AtomicGet( &sar.quit ) ) {
 			sa.ProbeBatchRelease( &batch );
 			return;
 		}
@@ -795,12 +771,12 @@ static void SA_BuildPathing( spGeometry_t *geom ) {
 				Com_Memcpy( data, &h, sizeof( h ) );
 				Com_Memcpy( data + sizeof( h ), sa.SerializedObjectGetData( obj ), size );
 				sa.SerializedObjectRelease( &obj );
-				SA_Lock( &sar.dataLock );
+				Snd_Lock( &sar.dataLock );
 				free( sar.newCache );
 				sar.newCache = data;
 				sar.newCacheSize = sizeof( h ) + size;
 				Q_strncpyz( sar.newCacheName, geom->name, sizeof( sar.newCacheName ) );
-				SA_Unlock( &sar.dataLock );
+				Snd_Unlock( &sar.dataLock );
 			}
 		}
 	}
@@ -809,12 +785,12 @@ static void SA_BuildPathing( spGeometry_t *geom ) {
 	sa.SimulatorCommit( sar.simulator );
 	sar.probes = batch;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	sar.pathReady = qtrue;
 	sar.numProbes = sa.ProbeBatchGetNumProbes( batch );
 	sar.bakeMs = SA_TimeMs() - start;
 	sar.bakeFromCache = fromCache;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 }
 
 
@@ -878,7 +854,7 @@ static void SA_BuildScene( spGeometry_t *geom ) {
 	sar.scene = scene;
 	sar.mesh = mesh;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	if ( scene ) {
 		Q_strncpyz( sar.sceneName, geom->name, sizeof( sar.sceneName ) );
 		sar.sceneTris = geom->numTris;
@@ -890,7 +866,7 @@ static void SA_BuildScene( spGeometry_t *geom ) {
 		sar.slotDoneGen[i] = -1;	// old results are for another level
 		sar.slotPathed[i] = qfalse;
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 
 	SA_BuildPathing( scene ? geom : NULL );
 	SP_FreeGeometry( geom );
@@ -914,21 +890,21 @@ static void SA_SimulateStep( void ) {
 	static IPLDeviationModel deviation;		// zero: Steam Audio's default (diffraction)
 	int i, start, bounces;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	newGeom = sar.geomPending;
 	if ( newGeom ) {
 		geom = sar.pendingGeom;
 		sar.pendingGeom = NULL;
 		sar.geomPending = qfalse;
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 
 	if ( newGeom )
 		SA_BuildScene( geom );
 	if ( !sar.scene )
 		return;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	listener = sar.listener;
 	bounces = sar.bounces;
 	pathing = sar.pathReady && sar.pathingEnabled;
@@ -937,7 +913,7 @@ static void SA_SimulateStep( void ) {
 		active[i] = sar.slotActive[i];
 		gen[i] = sar.slotGen[i];
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 
 	start = SA_TimeMs();
 	flags = IPL_SIMULATIONFLAGS_REFLECTIONS | ( pathing ? IPL_SIMULATIONFLAGS_PATHING : 0 );
@@ -976,7 +952,7 @@ static void SA_SimulateStep( void ) {
 	if ( pathing )
 		sa.SimulatorRunPathing( sar.simulator );
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	for ( i = 0; i < sar.numSlots; i++ ) {
 		if ( active[i] ) {
 			sar.slotDoneGen[i] = gen[i];
@@ -984,30 +960,24 @@ static void SA_SimulateStep( void ) {
 		}
 	}
 	sar.lastSimMs = SA_TimeMs() - start;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 }
 
 
-#ifdef _WIN32
-static DWORD WINAPI SA_Thread( LPVOID arg ) {
-#else
-static void *SA_Thread( void *arg ) {
-#endif
-	(void)arg;
-	while ( !sar.quit ) {
+static void SA_Thread( void ) {
+	while ( !Snd_AtomicGet( &sar.quit ) ) {
 		const int start = SA_TimeMs();
 		int elapsed, interval;
-		SA_Lock( &sar.simLock );
+		Snd_Lock( &sar.simLock );
 		if ( !sar.sync )
 			SA_SimulateStep();
-		SA_Unlock( &sar.simLock );
-		SA_Lock( &sar.dataLock );
+		Snd_Unlock( &sar.simLock );
+		Snd_Lock( &sar.dataLock );
 		interval = sar.intervalMs;
-		SA_Unlock( &sar.dataLock );
+		Snd_Unlock( &sar.dataLock );
 		elapsed = SA_TimeMs() - start;
-		SA_SleepMs( elapsed < interval ? interval - elapsed : 1 );
+		Snd_SleepMs( elapsed < interval ? interval - elapsed : 1 );
 	}
-	return 0;
 }
 
 
@@ -1179,19 +1149,14 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	sar.listener.up.y = sar.listenerSpace.up.y = 1.0f;
 	sar.listener.ahead.z = sar.listenerSpace.ahead.z = -1.0f;
 
-	SA_MutexInit( &sar.simLock );
-	SA_MutexInit( &sar.dataLock );
-	sar.quit = 0;
-#ifdef _WIN32
-	sar.thread = CreateThread( NULL, 0, SA_Thread, NULL, 0, NULL );
-	sar.threadRunning = ( sar.thread != NULL );
-#else
-	sar.threadRunning = ( pthread_create( &sar.thread, NULL, SA_Thread, NULL ) == 0 );
-#endif
+	Snd_MutexInit( &sar.simLock );
+	Snd_MutexInit( &sar.dataLock );
+	Snd_AtomicSet( &sar.quit, 0 );
+	sar.threadRunning = Snd_ThreadStart( &sar.thread, SA_Thread );
 	if ( !sar.threadRunning ) {
 		Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't start the reflection thread\n" );
-		SA_MutexDestroy( &sar.simLock );
-		SA_MutexDestroy( &sar.dataLock );
+		Snd_MutexDestroy( &sar.simLock );
+		Snd_MutexDestroy( &sar.dataLock );
 		SPH_ReflectionsShutdown();
 		return qfalse;
 	}
@@ -1208,18 +1173,13 @@ void SPH_ReflectionsShutdown( void ) {
 	int i;
 
 	if ( sar.threadRunning ) {
-		sar.quit = 1;
-		if ( sar.baking )
+		Snd_AtomicSet( &sar.quit, 1 );
+		if ( Snd_AtomicGet( &sar.baking ) )
 			sa.PathBakerCancelBake( sa.context );
-#ifdef _WIN32
-		WaitForSingleObject( sar.thread, INFINITE );
-		CloseHandle( sar.thread );
-#else
-		pthread_join( sar.thread, NULL );
-#endif
+		Snd_ThreadJoin( &sar.thread );
 		sar.threadRunning = qfalse;
-		SA_MutexDestroy( &sar.simLock );
-		SA_MutexDestroy( &sar.dataLock );
+		Snd_MutexDestroy( &sar.simLock );
+		Snd_MutexDestroy( &sar.dataLock );
 	}
 
 	if ( sar.pendingGeom )
@@ -1263,7 +1223,7 @@ qboolean SPH_ReflectionsActive( void ) {
 const char *SPH_ReflectionsDescribe( void ) {
 	if ( !sar.active )
 		return "off";
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	if ( sar.sceneName[0] ) {
 		const double audio = sar.mixBlocks ? (double)sar.mixBlocks * sa.audio.frameSize / sa.audio.samplingRate : 0.0;
 		char pathing[128];
@@ -1271,8 +1231,8 @@ const char *SPH_ReflectionsDescribe( void ) {
 			Q_strncpyz( pathing, "pathing unavailable", sizeof( pathing ) );
 		else if ( !sar.pathingEnabled )
 			Q_strncpyz( pathing, "pathing off", sizeof( pathing ) );
-		else if ( sar.baking )
-			Com_sprintf( pathing, sizeof( pathing ), "pathing: baking, %.0f%%", sar.bakeProgress * 100.0f );
+		else if ( Snd_AtomicGet( &sar.baking ) )
+			Com_sprintf( pathing, sizeof( pathing ), "pathing: baking, %.0f%%", Snd_AtomicGet( &sar.bakeProgress ) * 0.1f );
 		else if ( sar.pathReady )
 			Com_sprintf( pathing, sizeof( pathing ), "pathing: %i probes, %s in %.1f s", sar.numProbes,
 				sar.bakeFromCache ? "loaded" : "baked", sar.bakeMs / 1000.0f );
@@ -1287,7 +1247,7 @@ const char *SPH_ReflectionsDescribe( void ) {
 	}
 	else
 		Q_strncpyz( sar.desc, "no level loaded", sizeof( sar.desc ) );
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 	return sar.desc;
 }
 
@@ -1295,10 +1255,10 @@ const char *SPH_ReflectionsDescribe( void ) {
 void SPH_ReflectionsSetLive( int bounces, int intervalMs ) {
 	if ( !sar.active )
 		return;
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	sar.bounces = bounces;
 	sar.intervalMs = intervalMs;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 }
 
 
@@ -1306,9 +1266,9 @@ qboolean SPH_PathingReady( void ) {
 	qboolean ready;
 	if ( !sar.active )
 		return qfalse;
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	ready = sar.pathReady && sar.pathingEnabled;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 	return ready;
 }
 
@@ -1316,9 +1276,9 @@ qboolean SPH_PathingReady( void ) {
 void SPH_PathingSetEnabled( qboolean enabled ) {
 	if ( !sar.active )
 		return;
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	sar.pathingEnabled = enabled && sar.pathingAvailable;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 }
 
 
@@ -1330,7 +1290,7 @@ qboolean SPH_PathingTakeCache( char *name, int nameSize, byte **data, int *size 
 	qboolean got = qfalse;
 	if ( !sar.active )
 		return qfalse;
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	if ( sar.newCache ) {
 		Q_strncpyz( name, sar.newCacheName, nameSize );
 		*data = sar.newCache;
@@ -1338,7 +1298,7 @@ qboolean SPH_PathingTakeCache( char *name, int nameSize, byte **data, int *size 
 		sar.newCache = NULL;
 		got = qtrue;
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 	return got;
 }
 
@@ -1348,15 +1308,15 @@ void SPH_ReflectionsSetGeometry( spGeometry_t *geom ) {
 		SP_FreeGeometry( geom );
 		return;
 	}
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	if ( sar.pendingGeom )
 		SP_FreeGeometry( sar.pendingGeom );
 	sar.pendingGeom = geom;
 	sar.geomPending = qtrue;
-	SA_Unlock( &sar.dataLock );
-	if ( sar.baking ) {
+	Snd_Unlock( &sar.dataLock );
+	if ( Snd_AtomicGet( &sar.baking ) ) {
 		// the level changed: the bake under way is for the old one
-		sar.bakeCancelled = 1;
+		Snd_AtomicSet( &sar.bakeCancelled, 1 );
 		sa.PathBakerCancelBake( sa.context );
 	}
 }
@@ -1369,18 +1329,18 @@ simulation step with SPH_ReflectionsSimulate, so output is repeatable.
 void SPH_ReflectionsSetSync( qboolean sync ) {
 	if ( !sar.active || sar.sync == sync )
 		return;
-	SA_Lock( &sar.simLock );		// waits for a running step to finish
+	Snd_Lock( &sar.simLock );		// waits for a running step to finish
 	sar.sync = sync;
-	SA_Unlock( &sar.simLock );
+	Snd_Unlock( &sar.simLock );
 }
 
 
 void SPH_ReflectionsSimulate( void ) {
 	if ( !sar.active || !sar.sync )
 		return;
-	SA_Lock( &sar.simLock );
+	Snd_Lock( &sar.simLock );
 	SA_SimulateStep();
-	SA_Unlock( &sar.simLock );
+	Snd_Unlock( &sar.simLock );
 }
 
 
@@ -1399,14 +1359,14 @@ void SPH_ReflectionsUpdate( const vec3_t listener, vec3_t axis[3], const vec3_t 
 	space.ahead = SA_Direction( axis[0] );
 	sar.listenerSpace = space;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	sar.listener = space;
 	for ( i = 0; i < sar.numSlots; i++ ) {
 		sar.slotActive[i] = active[i];
 		if ( active[i] )
 			sar.origins[i] = SA_Position( origins[i] );
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 }
 
 
@@ -1416,9 +1376,9 @@ void SPH_ReflectionsReset( int slot ) {
 	sa.ReflectionReset( sar.effects[slot] );
 	if ( sar.pathEffects[slot] )
 		sa.PathEffectReset( sar.pathEffects[slot] );
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	sar.slotGen[slot]++;
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 }
 
 
@@ -1449,7 +1409,7 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 	if ( !sar.active || slot < 0 || slot >= sar.numSlots )
 		return qfalse;
 
-	SA_Lock( &sar.dataLock );
+	Snd_Lock( &sar.dataLock );
 	if ( sar.slotDoneGen[slot] == sar.slotGen[slot] ) {
 		use = slot;
 		pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
@@ -1469,7 +1429,7 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 			}
 		}
 	}
-	SA_Unlock( &sar.dataLock );
+	Snd_Unlock( &sar.dataLock );
 	if ( use < 0 )
 		return !silent;		// not simulated yet: keep the slot
 	start = SA_TimeSec();
