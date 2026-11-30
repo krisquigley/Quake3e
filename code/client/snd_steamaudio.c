@@ -36,6 +36,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_local.h"
+#include "snd_noise.h"
 #include "../steamaudio/include/phonon.h"
 
 #include "snd_thread.h"
@@ -445,8 +446,7 @@ Deterministic. Returns 0 if HRTF is not active.
 float SPH_FrontResponse( void ) {
 	const int blocks = 64, warmup = 4, n = sa.audio.frameSize;
 	const vec3_t front = { 1.0f, 0.0f, 0.0f };
-	unsigned int seed = 12345;
-	float b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+	sndPinkNoise_t pink;
 	double inSum = 0.0, outSum = 0.0;
 	float *in, *l, *r;
 	void *voice;
@@ -462,22 +462,10 @@ float SPH_FrontResponse( void ) {
 	in = malloc( n * 3 * sizeof( float ) );
 	l = in + n;
 	r = l + n;
+	SND_PinkNoiseInit( &pink, 12345 );
 
 	for ( b = 0; b < blocks; b++ ) {
-		for ( i = 0; i < n; i++ ) {
-			float white;
-			seed = seed * 1664525u + 1013904223u;
-			white = ( (int)( seed >> 8 ) - ( 1 << 23 ) ) / (float)( 1 << 23 );
-			// Paul Kellet's pink noise filter
-			b0 = 0.99886f * b0 + white * 0.0555179f;
-			b1 = 0.99332f * b1 + white * 0.0750759f;
-			b2 = 0.96900f * b2 + white * 0.1538520f;
-			b3 = 0.86650f * b3 + white * 0.3104856f;
-			b4 = 0.55000f * b4 + white * 0.5329522f;
-			b5 = -0.7616f * b5 - white * 0.0168980f;
-			in[i] = ( b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362f ) * 0.1f;
-			b6 = white * 0.115926f;
-		}
+		SND_PinkNoiseFill( &pink, in, n );
 		if ( b >= warmup ) {
 			for ( i = 0; i < n; i++ )
 				inSum += in[i] * in[i];
