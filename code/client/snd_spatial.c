@@ -48,6 +48,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_local.h"
 #include "snd_codec.h"
+#include "snd_noise.h"
 #include "client.h"
 
 #include "snd_thread.h"
@@ -57,6 +58,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // =======================================================================
 
 #define SP_BLOCK			256			// frames per mix block (fixed, HRTF-friendly)
+#define SP_DEVICE_FRAMES	512			// device period asked of the driver (dmaHints.deviceSamples)
 #define SP_MAX_SFX			4096
 #define SP_SFX_HASH			256
 #define SP_RAW_FRAMES		32768		// power of two
@@ -2506,6 +2508,7 @@ static void S_Spatial_Shutdown( void ) {
 	sp_started = qfalse;
 
 	Cmd_RemoveCommand( "s_spatialTest" );
+	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
@@ -2657,6 +2660,164 @@ static void S_Spatial_Test_f( void ) {
 
 	free( pcm );
 	free( buf );
+}
+
+
+// the pose of s_spatialSweepTest at a time in seconds
+static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t *listener, vec3_t origin ) {
+	VectorClear( listener->origin );
+	if ( yaw ) {
+		const float a = (float)DEG2RAD( rate * seconds );
+		VectorSet( listener->axis[0], cosf( a ), sinf( a ), 0.0f );
+		VectorSet( listener->axis[1], -sinf( a ), cosf( a ), 0.0f );
+		VectorSet( listener->axis[2], 0.0f, 0.0f, 1.0f );
+		VectorSet( origin, 200.0f, 0.0f, 0.0f );
+	} else {
+		VectorSet( listener->axis[0], 1.0f, 0.0f, 0.0f );
+		VectorSet( listener->axis[1], 0.0f, 1.0f, 0.0f );
+		VectorSet( listener->axis[2], 0.0f, 0.0f, 1.0f );
+		VectorSet( origin, (float)( -640.0 + rate * seconds ), 32.0f, 0.0f );
+	}
+}
+
+
+/*
+================
+S_Spatial_SweepTest_f
+
+s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device]
+
+Renders pink noise through SP_Spatialize and SP_MixVoice with the timing of
+live play, so the harness can measure how the interaural cues follow
+movement:
+  yaw   the listener at the origin turns left at <rate> degrees per second,
+        the source 200 units ahead at the start; two turns, at least 2 s
+  pass  the listener faces +X; the source passes 32 units (1 m) to its left
+        at <rate> units per second, from x = -640 to x = +640
+The voice's parameters are set <updateHz> times per second from the pose at
+that time. The device position advances <chunk> frames at a time (default
+SP_DEVICE_FRAMES), and blocks are mixed up to s_spatialMixAhead past it:
+after each update with "frame" (mixing on the game thread, the default), or
+at each device step with "device" (the mixer thread). The WAV starts at mix
+position 0. Independent of live sound state: the same arguments write the
+same file.
+================
+*/
+static void S_Spatial_SweepTest_f( void ) {
+	spListener_t listener;
+	spSpatial_t sp;
+	spSfx_t noise;
+	sndPinkNoise_t pink;
+	fileHandle_t f;
+	vec3_t origin;
+	qboolean yaw, deviceMix;
+	float rate, updateHz, seconds, tmp[SP_BLOCK], *buf;
+	double updateStep, phase = 0.0;
+	int chunk, lead, total, cursor, soundtime, update, i, j;
+	short *pcm;
+
+	if ( Cmd_Argc() < 5 ) {
+		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device]\n" );
+		return;
+	}
+	if ( !sp_started ) {
+		Com_Printf( "s_spatialSweepTest: sound system not started\n" );
+		return;
+	}
+	yaw = !Q_stricmp( Cmd_Argv( 2 ), "yaw" );
+	if ( !yaw && Q_stricmp( Cmd_Argv( 2 ), "pass" ) ) {
+		Com_Printf( "s_spatialSweepTest: mode must be yaw or pass\n" );
+		return;
+	}
+	rate = atof( Cmd_Argv( 3 ) );
+	updateHz = atof( Cmd_Argv( 4 ) );
+	chunk = ( Cmd_Argc() > 5 ) ? atoi( Cmd_Argv( 5 ) ) : SP_DEVICE_FRAMES;
+	deviceMix = ( Cmd_Argc() > 6 && !Q_stricmp( Cmd_Argv( 6 ), "device" ) );
+	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 ) {
+		Com_Printf( "s_spatialSweepTest: rate, updateHz and chunk must be positive\n" );
+		return;
+	}
+
+	seconds = yaw ? MAX( 2.0f, 720.0f / rate ) : 1280.0f / rate;
+	total = ( (int)( seconds * dma.speed ) + SP_BLOCK - 1 ) / SP_BLOCK * SP_BLOCK;
+	lead = (int)( s_spatialMixAhead->value * dma.speed );
+	updateStep = dma.speed / (double)updateHz;
+
+	// mono pink noise as a sound, one block longer than the render
+	Com_Memset( &noise, 0, sizeof( noise ) );
+	Q_strncpyz( noise.name, "*pinknoise", sizeof( noise.name ) );
+	noise.channels = 1;
+	noise.frames = total + SP_BLOCK;
+	noise.data = malloc( noise.frames * sizeof( short ) );
+	SND_PinkNoiseInit( &pink, 1 );
+	for ( i = 0; i < noise.frames; i += SP_BLOCK ) {
+		const int n = MIN( SP_BLOCK, noise.frames - i );
+		SND_PinkNoiseFill( &pink, tmp, n );
+		for ( j = 0; j < n; j++ )
+			noise.data[i + j] = (short)lrintf( Com_Clamp( -1.0f, 1.0f, tmp[j] ) * 32767.0f );
+	}
+
+	buf = calloc( total * 2, sizeof( float ) );
+	pcm = malloc( total * 2 * sizeof( short ) );
+
+	Com_Memset( &listener, 0, sizeof( listener ) );
+	listener.entnum = ENTITYNUM_NONE;
+	Com_Memset( &sp, 0, sizeof( sp ) );
+	sp.hrtf = SPH_CreateVoice();
+
+	cursor = 0;
+	soundtime = 0;
+	update = 0;
+	while ( cursor < total ) {
+		if ( deviceMix ) {
+			// the mixer thread mixes when the device position moves; every
+			// update made before then has set the voice's targets
+			while ( update * updateStep <= soundtime ) {
+				SP_SweepPose( yaw, rate, update * updateStep / dma.speed, &listener, origin );
+				SP_Spatialize( &sp, &listener, origin, SP_MASTER_VOL, qfalse );
+				update++;
+			}
+		} else {
+			// the game thread mixes right after each update, up to the lead
+			// past the last device position
+			const double t = update * updateStep;
+			SP_SweepPose( yaw, rate, t / dma.speed, &listener, origin );
+			SP_Spatialize( &sp, &listener, origin, SP_MASTER_VOL, qfalse );
+			soundtime = (int)( t / chunk ) * chunk;
+			update++;
+		}
+		while ( cursor < total && cursor < soundtime + lead ) {
+			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, buf + cursor * 2 );
+			cursor += SP_BLOCK;
+		}
+		if ( deviceMix )
+			soundtime += chunk;
+	}
+
+	SPH_ReleaseVoice( &sp.hrtf );
+
+	for ( i = 0; i < total * 2; i++ ) {
+		float s = buf[i];
+		if ( s > 1.0f ) s = 1.0f;
+		else if ( s < -1.0f ) s = -1.0f;
+		pcm[i] = LittleShort( (short)lrintf( s * 32767.0f ) );
+	}
+
+	f = FS_FOpenFileWrite( Cmd_Argv( 1 ) );
+	if ( f == FS_INVALID_HANDLE ) {
+		Com_Printf( S_COLOR_YELLOW "s_spatialSweepTest: couldn't open %s for writing\n", Cmd_Argv( 1 ) );
+	} else {
+		SP_WriteWavHeader( f, total, dma.speed );
+		FS_Write( pcm, total * 2 * sizeof( short ), f );
+		FS_FCloseFile( f );
+		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i, %i frames at %i Hz, %s)\n",
+			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead, total, dma.speed,
+			( SPH_Active() && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan" );
+	}
+
+	free( pcm );
+	free( buf );
+	free( noise.data );
 }
 
 /*
@@ -3061,6 +3222,7 @@ static void S_Spatial_PathingTest_f( void ) {
 // =======================================================================
 
 static void SPL_Test_f( void ) { SP_LOCKED( S_Spatial_Test_f() ); }
+static void SPL_SweepTest_f( void ) { SP_LOCKED( S_Spatial_SweepTest_f() ); }
 static void SPL_OcclusionTest_f( void ) { SP_LOCKED( S_Spatial_OcclusionTest_f() ); }
 static void SPL_ReflectionTest_f( void ) { SP_LOCKED( S_Spatial_ReflectionTest_f() ); }
 static void SPL_PathingTest_f( void ) { SP_LOCKED( S_Spatial_PathingTest_f() ); }
@@ -3154,7 +3316,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 
 	// ask the device for a high rate and a small buffer; ignored by drivers that can't
 	dmaHints.minSpeed = 48000;
-	dmaHints.deviceSamples = 512;
+	dmaHints.deviceSamples = SP_DEVICE_FRAMES;
 
 	if ( !SNDDMA_Init() ) {
 		Com_Memset( &dmaHints, 0, sizeof( dmaHints ) );
@@ -3204,6 +3366,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	S_Spatial_StopAllSounds();
 
 	Cmd_AddCommand( "s_spatialTest", SPL_Test_f );
+	Cmd_AddCommand( "s_spatialSweepTest", SPL_SweepTest_f );
 	Cmd_AddCommand( "s_occlusionTest", SPL_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", SPL_ReflectionTest_f );
 	Cmd_AddCommand( "s_pathingTest", SPL_PathingTest_f );
