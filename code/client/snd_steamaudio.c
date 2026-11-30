@@ -587,6 +587,7 @@ typedef struct {
 typedef struct {
 	float		lp1, lp2;	// band filter state: 800 Hz and 8 kHz one-pole low-passes
 	float		gain[3];	// band gains reached at the end of the last block
+	float		ambShare;	// share of the path rendered at order 1, at the end of the last block
 	int			silentBlocks;
 } saPathVoice_t;
 
@@ -1390,10 +1391,10 @@ void SPH_PathingSetRender( int mode ) {
 
 /*
 Where a slot's paths arrive from, as of its last simulation: dir in the
-listener's frame (forward, left, up), the spread r (1 = one direction) and
-the summed path gain. Returns qfalse when the slot has no pathing result.
+listener's frame (forward, left, up), the spread r (1 = one direction), the
+summed path gain and (if eq is not NULL) the three band gains. Returns qfalse when the slot has no pathing result.
 */
-qboolean SPH_PathingArrival( int slot, vec3_t dir, float *spread, float *gain ) {
+qboolean SPH_PathingArrival( int slot, vec3_t dir, float *spread, float *gain, float *eq ) {
 	saPathInfo_t info;
 	IPLCoordinateSpace3 ls;
 
@@ -1410,6 +1411,11 @@ qboolean SPH_PathingArrival( int slot, vec3_t dir, float *spread, float *gain ) 
 	dir[2] = info.dir.x * ls.up.x + info.dir.y * ls.up.y + info.dir.z * ls.up.z;
 	*spread = info.spread;
 	*gain = info.gain;
+	if ( eq ) {
+		eq[0] = info.eq[0];
+		eq[1] = info.eq[1];
+		eq[2] = info.eq[2];
+	}
 	return qtrue;
 }
 
@@ -1589,6 +1595,45 @@ static void SA_PathSource( int slot, const saPathInfo_t *info, const float *mono
 
 /*
 ================
+SA_PathAmbisonic
+
+Runs one block of a slot's path signal through its path effect at order 1,
+in world space, into sar.pathAmb (decoded with the reflections).
+================
+*/
+static IPLAudioEffectState SA_PathAmbisonic( int slot, const float *mono ) {
+	IPLSimulationOutputs out;
+	IPLPathEffectParams pp;
+	IPLAudioBuffer in, amb;
+	float *inData[1];
+	IPLAudioEffectState state;
+	int i, c;
+
+	Com_Memset( &out, 0, sizeof( out ) );
+	sa.SourceGetOutputs( sar.sources[slot], IPL_SIMULATIONFLAGS_PATHING, &out );
+	pp = out.pathing;
+	pp.order = SA_ORDER;
+	pp.binaural = IPL_FALSE;
+	pp.hrtf = sa.hrtf;
+	pp.listener = sar.listenerSpace;
+	pp.normalizeEQ = IPL_FALSE;
+	inData[0] = (float *)mono;
+	in.numChannels = 1;
+	in.numSamples = sa.audio.frameSize;
+	in.data = inData;
+	amb.numChannels = SA_CHANNELS;
+	amb.numSamples = sa.audio.frameSize;
+	amb.data = sar.ambTmp;
+	state = sa.PathEffectApply( sar.pathEffects[slot], &pp, &in, &amb );
+	for ( c = 0; c < SA_CHANNELS; c++ )
+		for ( i = 0; i < sa.audio.frameSize; i++ )
+			sar.pathAmb[c][i] += sar.ambTmp[c][i];
+	return state;
+}
+
+
+/*
+================
 SPH_ReflectionsProcess
 
 Runs one block of a slot's mono input (NULL = silence, to let the reverb
@@ -1668,24 +1713,29 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 			sar.amb[c][i] += sar.ambTmp[c][i];
 
 	if ( pathed && sar.pathRender == SA_PATHRENDER_SOURCE && sar.pathVoices[slot] && info.valid ) {
-		SA_PathSource( slot, &info, pathMono, silence, 1.0f );
+		// the directional part (r) as a point source, the rest (sqrt(1 - r^2))
+		// at order 1, so paths from several sides stay diffuse; the two
+		// shares keep the path's energy
+		saPathVoice_t *pv = &sar.pathVoice[slot];
+		const float ambShare = sqrtf( MAX( 0.0f, 1.0f - info.spread * info.spread ) );
+		SA_PathSource( slot, &info, pathMono, silence, info.spread );
 		// the band filter and HRTF voice ring on for a few blocks after the input stops
-		pathState = sar.pathVoice[slot].silentBlocks > 2 ? IPL_AUDIOEFFECTSTATE_TAILCOMPLETE : IPL_AUDIOEFFECTSTATE_TAILREMAINING;
+		pathState = pv->silentBlocks > 2 ? IPL_AUDIOEFFECTSTATE_TAILCOMPLETE : IPL_AUDIOEFFECTSTATE_TAILREMAINING;
+		if ( ambShare > 0.0f || pv->ambShare > 0.0f ) {
+			const int n = sa.audio.frameSize;
+			const float step = ( ambShare - pv->ambShare ) / n;
+			float g = pv->ambShare;
+			for ( i = 0; i < n; i++ ) {
+				g += step;
+				sar.pathTmp[0][i] = pathMono ? pathMono[i] * g : 0.0f;
+			}
+			if ( SA_PathAmbisonic( slot, sar.pathTmp[0] ) == IPL_AUDIOEFFECTSTATE_TAILREMAINING )
+				pathState = IPL_AUDIOEFFECTSTATE_TAILREMAINING;
+		}
+		pv->ambShare = ambShare;
 	} else if ( pathed ) {
-		IPLPathEffectParams pp;
-		Com_Memset( &out, 0, sizeof( out ) );
-		sa.SourceGetOutputs( sar.sources[slot], IPL_SIMULATIONFLAGS_PATHING, &out );
-		pp = out.pathing;
-		pp.order = SA_ORDER;
-		pp.binaural = IPL_FALSE;
-		pp.hrtf = sa.hrtf;
-		pp.listener = sar.listenerSpace;
-		pp.normalizeEQ = IPL_FALSE;
-		inData[0] = (float *)( pathMono ? pathMono : silence );
-		pathState = sa.PathEffectApply( sar.pathEffects[slot], &pp, &in, &amb );
-		for ( c = 0; c < SA_CHANNELS; c++ )
-			for ( i = 0; i < sa.audio.frameSize; i++ )
-				sar.pathAmb[c][i] += sar.ambTmp[c][i];
+		pathState = SA_PathAmbisonic( slot, pathMono ? pathMono : silence );
+		sar.pathVoice[slot].ambShare = 1.0f;
 	}
 
 	sar.mixSeconds += SA_TimeSec() - start;

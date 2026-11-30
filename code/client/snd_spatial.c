@@ -2897,7 +2897,7 @@ static void S_Spatial_PathingTest_f( void ) {
 	fileHandle_t f;
 	float *buf, sendLevel = 0.0f, occl = 0.0f, loss[SP_OCCL_BANDS];
 	vec3_t arrival = { 0, 0, 0 }, angles = { 0, 0, 0 };
-	float spread = 0.0f, pathGain = 0.0f;
+	float spread = 0.0f, pathGain = 0.0f, pathEq[3] = { 0, 0, 0 };
 	qboolean haveArrival = qfalse;
 	short *pcm;
 	void *hrtf;
@@ -2967,7 +2967,7 @@ static void S_Spatial_PathingTest_f( void ) {
 		SPH_ReflectionsSimulate();
 		SP_Spatialize( &sp, &listener, source, SP_MASTER_VOL, qfalse );
 		if ( p == 0 )
-			haveArrival = SPH_PathingArrival( slot, arrival, &spread, &pathGain );
+			haveArrival = SPH_PathingArrival( slot, arrival, &spread, &pathGain, pathEq );
 		occl = sp.occlAmount;
 		VectorCopy( sp.occlTarget, loss );
 		sendLevel = sp.pathTarget;
@@ -3018,9 +3018,9 @@ static void S_Spatial_PathingTest_f( void ) {
 			world[i] = arrival[0] * listener.axis[0][i] + arrival[1] * listener.axis[1][i] + arrival[2] * listener.axis[2][i];
 		VectorMA( listener.origin, 4096.0f, world, end );
 		CM_BoxTrace( &tr, listener.origin, end, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
-		Com_Printf( "pathingtest: arrival=%.3f/%.3f/%.3f azimuth=%.1f elevation=%.1f spread=%.3f pathgain=%.4f clear=%.0f\n",
+		Com_Printf( "pathingtest: arrival=%.3f/%.3f/%.3f azimuth=%.1f elevation=%.1f spread=%.3f pathgain=%.4f eq=%.3f/%.3f/%.3f clear=%.0f\n",
 			arrival[0], arrival[1], arrival[2], RAD2DEG( atan2f( arrival[1], arrival[0] ) ),
-			RAD2DEG( asinf( Com_Clamp( -1.0f, 1.0f, arrival[2] ) ) ), spread, pathGain, tr.fraction * 4096.0f );
+			RAD2DEG( asinf( Com_Clamp( -1.0f, 1.0f, arrival[2] ) ) ), spread, pathGain, pathEq[0], pathEq[1], pathEq[2], tr.fraction * 4096.0f );
 	}
 	Com_Printf( "pathingtest: occlusion=%.3f loss=%.1f/%.1f/%.1f send=%.4f wrote %s (%s)\n", occl, loss[0], loss[1], loss[2],
 		sendLevel, Cmd_Argv( 2 ), SPH_ReflectionsDescribe() );
