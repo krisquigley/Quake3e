@@ -298,6 +298,7 @@ qboolean SNDDMA_Init( void )
 	dmapos = 0;
 	dma.samplebits = SDL_AUDIO_BITSIZE( obtained.format );
 	dma.isfloat = SDL_AUDIO_ISFLOAT( obtained.format );
+	dma.driver = "SDL";
 	dma.channels = obtained.channels;
 	dma.samples = tmp;
 	dma.fullsamples = dma.samples / dma.channels;

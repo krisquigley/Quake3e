@@ -14,7 +14,9 @@ and checks:
               (positions derived from the map's spawn points). Checks the
               occlusion amount, that clear sounds are untouched, that
               blocked ones are quieter and muffled, and that several walls
-              block more (lows included) than one thin floor.
+              block more (lows included) than one thin floor. Then, in q3dm2,
+              a sound behind a closed door: the door must block it, and only
+              the door (the world alone leaves the path clear).
   reflection  With Steam Audio, loads q3dm1 and renders a footstep in two rooms
               as direct sound, direct plus reflections, and reflections only
               ("spatial-refl" variant). Checks the reverb level, decay time,
@@ -22,6 +24,10 @@ and checks:
               a second run measures the same. Steam Audio's ray tracing is
               randomised, so this compares measurements, not hashes; the other
               HRTF variants run with s_reflections 0 to stay bit-exact.
+  pathing     With Steam Audio, in q3dm1: a sound behind walls must also come
+              round them (Steam Audio pathing, baked for the level on first
+              use), a sound in the open must get nothing extra, and the saved
+              bake must give the same result as a fresh one.
   demo        Plays a demo with video capture (fixed frame time, so audio is
               deterministic) through each backend and extracts the audio.
               Checks run-to-run determinism, golden hashes, and that the
@@ -74,6 +80,12 @@ REFL_REPEAT_T60 = 0.2                # relative
 AB_REFL_MIN_ENVELOPE_CORR = 0.75
 AB_REFL_MAX_LEVEL_DIFF_DB = 3.0
 EYE_HEIGHT = 26
+# q3dm2: a closed double door (inline models *1 and *2, 64x20x194 each, at
+# y -2526..-2506); the player is parked well away so it stays closed
+DOOR_MAP = "q3dm2"
+DOOR_PLAYER = (-1950, -2850, 40)
+DOOR_LISTENER = (-1950, -2612, 60)
+DOOR_SOURCE = (-1950, -2420, 60)
 
 # name -> extra engine arguments. "spatial" is pinned to stereo panning with
 # occlusion off, so it stays directly comparable with the classic mixer.
@@ -335,7 +347,7 @@ def test_occlusion(args, work, results, golden, variant):
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "1", "+map", OCCLUSION_MAP] + cmds + ["+quit"])
     found = {name: (float(occl), [float(lo), float(mid), float(hi)]) for occl, lo, mid, hi, name in
              re.findall(r"occlusiontest: occlusion=([0-9.]+) loss=([-0-9.]+)/([-0-9.]+)/([-0-9.]+) "
-                        r"trace=[0-9.]+us wrote occl-(\w+)\.wav", out)}
+                        r"trace=[0-9.]+us .*?wrote occl-(\w+)\.wav", out)}
     if len(found) != len(cases):
         results.add(f"[{variant}] occlusion render", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
@@ -369,6 +381,35 @@ def test_occlusion(args, work, results, golden, variant):
         ok("more wall blocks more, lows included", levels["across"][1] < levels["floor"][1] - 4.0,
            "below 300 Hz: one floor %+.1f dB, several walls %+.1f dB" % (levels["floor"][1], levels["across"][1]))
     check_golden(results, golden, f"occlusion/{variant}", digest.hexdigest(), args.update_golden)
+
+
+def test_door(args, work, results, variant):
+    print(f"door occlusion test ({variant})")
+    home = os.path.join(work, f"door-{variant}")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS[variant] + [
+        "+set", "s_occlusion", "1", "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500",
+        f"+s_occlusionTest {POSITIONAL_SOUND} door.wav " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE),
+        "+quit"])
+    m = re.search(r"occlusiontest: occlusion=([0-9.]+) loss=([-0-9.]+)/([-0-9.]+)/([-0-9.]+) trace=[0-9.]+us "
+                  r"movers=(\d+) worldloss=([-0-9.]+)/([-0-9.]+)/([-0-9.]+) wrote door\.wav", out)
+    if not m:
+        results.add(f"[{variant}] door render", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    occl = float(m.group(1))
+    loss = [float(v) for v in m.group(2, 3, 4)]
+    movers = int(m.group(5))
+    world = [float(v) for v in m.group(6, 7, 8)]
+
+    def ok(name, cond, detail):
+        results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
+
+    ok("door: brush entities found", movers >= 2, f"{movers} movers")
+    ok("door: the world alone leaves the path clear", max(world) == 0.0, "world losses %s dB" % "/".join("%.1f" % v for v in world))
+    ok("door: the closed door blocks the sound", occl >= 0.8 and loss[0] >= 3.0 and loss[2] >= loss[0] + 10.0,
+       "occlusion %.2f, band losses %s dB" % (occl, "/".join("%.1f" % v for v in loss)))
 
 
 def reflection_metrics(path):
@@ -431,6 +472,59 @@ def test_reflections(args, work, results):
            "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
         ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+
+
+def test_pathing(args, work, results):
+    variant = REFL_VARIANT
+    print(f"pathing test ({variant})")
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if len(spawns) < 3:
+        results.add(f"[{variant}] pathing setup", "FAIL", f"no spawn points found in {OCCLUSION_MAP}")
+        return
+    sx, sy, sz = spawns[0]
+    listener = (sx, sy, sz + EYE_HEIGHT)
+    far = spawns[2]
+    cases = {
+        "blocked": (far[0], far[1], far[2] + EYE_HEIGHT),     # several walls away, reachable round them
+        "open": (sx + 384, sy, sz + EYE_HEIGHT),              # in plain view
+    }
+    home = os.path.join(work, f"pathing-{variant}")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    found = {}
+    for run in ("baked", "cached"):
+        cmds = [f"+s_pathingTest {POSITIONAL_SOUND} path-{run}-{name}.wav " + " ".join("%g" % v for v in listener + src)
+                for name, src in cases.items()]
+        out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "1", "+set", "s_pathing", "1",
+                                                          "+map", OCCLUSION_MAP] + cmds + ["+quit"])
+        for occl, send, name, desc in re.findall(r"pathingtest: occlusion=([0-9.]+) loss=\S+ send=([0-9.]+) "
+                                                 r"wrote path-" + run + r"-(\w+)\.wav \((.*)\)", out):
+            found[(run, name)] = (float(occl), float(send), desc)
+        if len([k for k in found if k[0] == run]) != len(cases):
+            results.add(f"[{variant}] pathing render ({run})", "FAIL", "missing output; engine log:\n" + out[-2000:])
+            return
+
+    def ok(name, cond, detail):
+        results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
+
+    def levels(run, name):
+        audio, _ = read_wav(os.path.join(home, "baseq3", f"path-{run}-{name}.wav"))
+        seg = len(audio) // 3
+        db = lambda x: 20 * np.log10(np.sqrt((x ** 2).mean()) + 1e-12)
+        return db(audio[:seg]), db(audio[seg:2 * seg]), db(audio[2 * seg:]), audio
+
+    ok("pathing: baked, then loaded from the saved bake",
+       "baked in" in found[("baked", "blocked")][2] and "loaded in" in found[("cached", "blocked")][2],
+       found[("baked", "blocked")][2].split("; ")[-1] + " / " + found[("cached", "blocked")][2].split("; ")[-1])
+    direct, both, path, a_baked = levels("baked", "blocked")
+    ok("pathing: a blocked sound also comes round the walls", path > direct - 20.0 and both > direct + 0.5,
+       "direct %.1f dB, with paths %.1f dB, paths alone %.1f dB" % (direct, both, path))
+    o_direct, o_both, o_path, _ = levels("baked", "open")
+    ok("pathing: a sound in plain view gets nothing extra", found[("baked", "open")][1] == 0.0 and o_path < -120.0,
+       "send %.3f, paths alone %.1f dB" % (found[("baked", "open")][1], o_path))
+    _, _, _, a_cached = levels("cached", "blocked")
+    diff = float(np.abs(a_baked - a_cached).max())
+    ok("pathing: the saved bake sounds the same as a fresh one", diff < 1e-3, "max sample difference %.5f" % diff)
 
 
 def capture_demo(args, work, backend, run):
@@ -507,7 +601,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "occlusion", "reflection", "demo"), help="run one test group")
+    ap.add_argument("--only", choices=("positional", "occlusion", "reflection", "pathing", "demo"), help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"),
@@ -555,8 +649,11 @@ def main():
     if args.only in (None, "occlusion"):
         for variant in direct_variants:
             test_occlusion(args, work, results, golden, variant)
+        test_door(args, work, results, "spatial")
     if args.only in (None, "reflection") and REFL_VARIANT in VARIANTS:
         test_reflections(args, work, results)
+    if args.only in (None, "pathing") and REFL_VARIANT in VARIANTS:
+        test_pathing(args, work, results)
     if args.only in (None, "demo"):
         test_demo(args, work, results, golden)
 

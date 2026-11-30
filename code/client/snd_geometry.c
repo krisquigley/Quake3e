@@ -288,7 +288,7 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 		return NULL;
 	}
 
-	geom = malloc( sizeof( *geom ) );
+	geom = calloc( 1, sizeof( *geom ) );
 	geom->verts = b.verts;
 	geom->numVerts = b.numVerts;
 	geom->tris = b.tris;
@@ -305,5 +305,7 @@ void SP_FreeGeometry( spGeometry_t *geom ) {
 	free( geom->verts );
 	free( geom->tris );
 	free( geom->materials );
+	free( geom->probes );
+	free( geom->pathCache );
 	free( geom );
 }
