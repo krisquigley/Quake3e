@@ -249,6 +249,7 @@ static cvar_t		*s_occlusionMovers;
 static cvar_t		*s_spatialThread;
 static cvar_t		*s_pathing;
 static cvar_t		*s_pathingGain;
+static cvar_t		*s_pathingRender;
 static cvar_t		*s_pathingSpacing;
 static cvar_t		*s_limiter;
 static cvar_t		*s_reflections;
@@ -1006,6 +1007,13 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 Runs every live slot through its reflections and adds the decoded result
 to out (interleaved stereo), then tells the simulation where everything is.
 */
+// s_pathingRender: "source" renders each slot's path as a point source
+// through an HRTF voice (with s_spatialHRTF), "ambisonic" at order 1 with the reflections
+static void SP_PathingSetRender( void ) {
+	SPH_PathingSetRender( ( s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" ) ) ? 1 : 0 );
+}
+
+
 static void SP_MixReflections( float *out ) {
 	const int hold = (int)( SP_REFL_HOLD * dma.speed );
 	vec3_t origins[SP_REFL_SLOTS];
@@ -1019,6 +1027,7 @@ static void SP_MixReflections( float *out ) {
 
 	SPH_ReflectionsSetLive( s_reflectionBounces->integer, s_reflectionInterval->integer );
 	SPH_PathingSetEnabled( s_pathing->integer != 0 );
+	SP_PathingSetRender();
 	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
 		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold )
 			slot->used = qfalse;		// rung out
@@ -2929,6 +2938,7 @@ static void S_Spatial_PathingTest_f( void ) {
 	VectorCopy( source, origins[slot] );
 	SPH_ReflectionsSetSync( qtrue );
 	SPH_PathingSetEnabled( s_pathing->integer != 0 );
+	SP_PathingSetRender();
 	SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
 	SPH_ReflectionsReset( slot );
 	SPH_ReflectionsSimulate();		// picks up the level, baking its paths if needed
@@ -3084,6 +3094,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_limiter = Cvar_Get( "s_limiter", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_limiter, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_limiter, "Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops)." );
+	s_pathingRender = Cvar_Get( "s_pathingRender", "ambisonic", CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_pathingRender, "Spatial backend, with pathing: \"ambisonic\" renders sound that comes round obstacles at order 1 with the reflections; \"source\" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1)." );
 	s_pathingSpacing = Cvar_Get( "s_pathingSpacing", "96", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathingSpacing, "48", "256", CV_FLOAT );
 	Cvar_SetDescription( s_pathingSpacing, "Spatial backend: distance between pathing probes in game units. Smaller is more precise but bakes for longer. Applies from the next level." );

@@ -584,6 +584,18 @@ typedef struct {
 	float		eq[3];		// eqCoeffs: 0-800 Hz, 800 Hz-8 kHz, 8-22 kHz
 } saPathInfo_t;
 
+typedef struct {
+	float		lp1, lp2;	// band filter state: 800 Hz and 8 kHz one-pole low-passes
+	float		gain[3];	// band gains reached at the end of the last block
+	int			silentBlocks;
+} saPathVoice_t;
+
+#define SA_PATHRENDER_AMBISONIC	0
+#define SA_PATHRENDER_SOURCE	1
+#define SA_PATH_XOVER_LOW		800.0f		// Steam Audio's band edges (core/src/core/bands.cpp)
+#define SA_PATH_XOVER_HIGH		8000.0f
+#define SA_PATH_SOURCE_GAIN		1.0f		// matches the level of one path rendered as Ambisonics
+
 #define SA_SH_Y00			0.282095f
 #define SA_SQRT3			1.7320508f
 
@@ -649,6 +661,13 @@ static struct {
 	qboolean			pathReady;				// probes are in the simulator (dataLock)
 	qboolean			slotPathed[SA_MAX_SLOTS];	// the slot's last simulation included pathing (dataLock)
 	saPathInfo_t		pathInfo[SA_MAX_SLOTS];		// arrival of each slot's paths, from its last simulation (dataLock)
+
+	// s_pathingRender source: each slot's path as a point source (render side)
+	int					pathRender;					// SA_PATHRENDER_*
+	IPLBinauralEffect	pathVoices[SA_MAX_SLOTS];
+	saPathVoice_t		pathVoice[SA_MAX_SLOTS];
+	float				*pathL, *pathR;				// summed point-source output for the current block
+	float				*pathTmp[3];				// filtered input, binaural left and right
 	int					numProbes;				// for s_info (dataLock)
 	int					bakeMs;
 	qboolean			bakeFromCache;
@@ -1188,6 +1207,7 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 				Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create path effects, pathing disabled\n" );
 				sar.pathingAvailable = sar.pathingEnabled = qfalse;
 			}
+			sar.pathVoices[i] = (IPLBinauralEffect)SPH_CreateVoice();	// NULL without an HRTF: ambisonic only
 		}
 		sa.SourceAdd( sar.sources[i], sar.simulator );
 		sar.slotDoneGen[i] = -1;
@@ -1210,6 +1230,10 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 		sar.ambTmp[i] = calloc( sa.audio.frameSize, sizeof( float ) );
 		sar.pathAmb[i] = calloc( sa.audio.frameSize, sizeof( float ) );
 	}
+	sar.pathL = calloc( sa.audio.frameSize, sizeof( float ) );
+	sar.pathR = calloc( sa.audio.frameSize, sizeof( float ) );
+	for ( i = 0; i < 3; i++ )
+		sar.pathTmp[i] = calloc( sa.audio.frameSize, sizeof( float ) );
 	SA_InitDiffuse();
 	sar.listener.right.x = sar.listenerSpace.right.x = 1.0f;
 	sar.listener.up.y = sar.listenerSpace.up.y = 1.0f;
@@ -1256,6 +1280,8 @@ void SPH_ReflectionsShutdown( void ) {
 	for ( i = 0; i < SA_MAX_SLOTS; i++ ) {
 		if ( sar.pathEffects[i] )
 			sa.PathEffectRelease( &sar.pathEffects[i] );
+		if ( sar.pathVoices[i] )
+			sa.BinauralRelease( &sar.pathVoices[i] );
 		if ( sar.effects[i] )
 			sa.ReflectionRelease( &sar.effects[i] );
 		if ( sar.sources[i] )
@@ -1276,6 +1302,10 @@ void SPH_ReflectionsShutdown( void ) {
 		free( sar.ambTmp[i] );
 		free( sar.pathAmb[i] );
 	}
+	free( sar.pathL );
+	free( sar.pathR );
+	for ( i = 0; i < 3; i++ )
+		free( sar.pathTmp[i] );
 	free( sar.wHistory );
 	Com_Memset( &sar, 0, sizeof( sar ) );
 }
@@ -1345,6 +1375,16 @@ void SPH_PathingSetEnabled( qboolean enabled ) {
 	Snd_Lock( &sar.dataLock );
 	sar.pathingEnabled = enabled && sar.pathingAvailable;
 	Snd_Unlock( &sar.dataLock );
+}
+
+
+/*
+How paths are rendered: SA_PATHRENDER_SOURCE (each slot's path as a point
+source through an HRTF voice; needs the HRTF) or SA_PATHRENDER_AMBISONIC
+(order 1, decoded with the reflections). Render side.
+*/
+void SPH_PathingSetRender( int mode ) {
+	sar.pathRender = ( mode == SA_PATHRENDER_SOURCE && sa.hrtf ) ? SA_PATHRENDER_SOURCE : SA_PATHRENDER_AMBISONIC;
 }
 
 
@@ -1468,9 +1508,82 @@ void SPH_ReflectionsReset( int slot ) {
 	sa.ReflectionReset( sar.effects[slot] );
 	if ( sar.pathEffects[slot] )
 		sa.PathEffectReset( sar.pathEffects[slot] );
+	if ( sar.pathVoices[slot] )
+		sa.BinauralReset( sar.pathVoices[slot] );
+	Com_Memset( &sar.pathVoice[slot], 0, sizeof( sar.pathVoice[slot] ) );
 	Snd_Lock( &sar.dataLock );
 	sar.slotGen[slot]++;
 	Snd_Unlock( &sar.dataLock );
+}
+
+
+/*
+================
+SA_PathSource
+
+Renders one block of a slot's path signal as a point source: Steam Audio's
+three path bands (crossovers at 800 Hz and 8 kHz, complementary one-pole
+pairs that sum back to the input) with the gains of eqCoeffs, times the
+summed path gain and share, through the slot's HRTF voice at the arrival
+direction in the listener's frame of this block. Gains glide across the
+block. Adds to sar.pathL/R.
+================
+*/
+static void SA_PathSource( int slot, const saPathInfo_t *info, const float *mono, const float *silence, float share ) {
+	saPathVoice_t *pv = &sar.pathVoice[slot];
+	const int n = sa.audio.frameSize;
+	const float a1 = 1.0f - expf( -2.0f * M_PI * SA_PATH_XOVER_LOW / sa.audio.samplingRate );
+	const float a2 = 1.0f - expf( -2.0f * M_PI * SA_PATH_XOVER_HIGH / sa.audio.samplingRate );
+	const IPLCoordinateSpace3 *ls = &sar.listenerSpace;
+	IPLBinauralEffectParams params;
+	IPLAudioBuffer in, out;
+	float *inData[1], *outData[2], target[3], step[3], g[3];
+	int i, b;
+
+	pv->silentBlocks = mono ? 0 : pv->silentBlocks + 1;
+	if ( !mono )
+		mono = silence;
+	for ( b = 0; b < 3; b++ ) {
+		target[b] = info->eq[b] * info->gain * share * SA_PATH_SOURCE_GAIN;
+		g[b] = pv->gain[b];
+		step[b] = ( target[b] - g[b] ) / n;
+	}
+	for ( i = 0; i < n; i++ ) {
+		const float x = mono[i];
+		float rest, mid;
+		pv->lp1 += a1 * ( x - pv->lp1 );
+		rest = x - pv->lp1;
+		pv->lp2 += a2 * ( rest - pv->lp2 );
+		mid = pv->lp2;
+		for ( b = 0; b < 3; b++ )
+			g[b] += step[b];
+		sar.pathTmp[0][i] = g[0] * pv->lp1 + g[1] * mid + g[2] * ( rest - mid );
+	}
+	for ( b = 0; b < 3; b++ )
+		pv->gain[b] = target[b];
+
+	inData[0] = sar.pathTmp[0];
+	outData[0] = sar.pathTmp[1];
+	outData[1] = sar.pathTmp[2];
+	in.numChannels = 1;
+	in.numSamples = n;
+	in.data = inData;
+	out.numChannels = 2;
+	out.numSamples = n;
+	out.data = outData;
+	// the direction in the listener's frame, Steam Audio's axes (+x right, +y up, -z ahead)
+	Com_Memset( &params, 0, sizeof( params ) );
+	params.direction.x = info->dir.x * ls->right.x + info->dir.y * ls->right.y + info->dir.z * ls->right.z;
+	params.direction.y = info->dir.x * ls->up.x + info->dir.y * ls->up.y + info->dir.z * ls->up.z;
+	params.direction.z = -( info->dir.x * ls->ahead.x + info->dir.y * ls->ahead.y + info->dir.z * ls->ahead.z );
+	params.interpolation = IPL_HRTFINTERPOLATION_BILINEAR;
+	params.spatialBlend = 1.0f;
+	params.hrtf = sa.hrtf;
+	sa.BinauralApply( sar.pathVoices[slot], &params, &in, &out );
+	for ( i = 0; i < n; i++ ) {
+		sar.pathL[i] += sar.pathTmp[1][i];
+		sar.pathR[i] += sar.pathTmp[2][i];
+	}
 }
 
 
@@ -1495,16 +1608,19 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 	IPLAudioEffectState state, pathState = IPL_AUDIOEFFECTSTATE_TAILCOMPLETE;
 	const qboolean silent = ( mono == NULL && pathMono == NULL );
 	qboolean pathed = qfalse;
+	saPathInfo_t info;
 	double start;
 	int use = -1, i, c;
 
 	if ( !sar.active || slot < 0 || slot >= sar.numSlots )
 		return qfalse;
 
+	Com_Memset( &info, 0, sizeof( info ) );
 	Snd_Lock( &sar.dataLock );
 	if ( sar.slotDoneGen[slot] == sar.slotGen[slot] ) {
 		use = slot;
 		pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
+		info = sar.pathInfo[slot];
 	} else {
 		float best = 1e30f;
 		for ( i = 0; i < sar.numSlots; i++ ) {
@@ -1551,7 +1667,11 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 		for ( i = 0; i < sa.audio.frameSize; i++ )
 			sar.amb[c][i] += sar.ambTmp[c][i];
 
-	if ( pathed ) {
+	if ( pathed && sar.pathRender == SA_PATHRENDER_SOURCE && sar.pathVoices[slot] && info.valid ) {
+		SA_PathSource( slot, &info, pathMono, silence, 1.0f );
+		// the band filter and HRTF voice ring on for a few blocks after the input stops
+		pathState = sar.pathVoice[slot].silentBlocks > 2 ? IPL_AUDIOEFFECTSTATE_TAILCOMPLETE : IPL_AUDIOEFFECTSTATE_TAILREMAINING;
+	} else if ( pathed ) {
 		IPLPathEffectParams pp;
 		Com_Memset( &out, 0, sizeof( out ) );
 		sa.SourceGetOutputs( sar.sources[slot], IPL_SIMULATIONFLAGS_PATHING, &out );
@@ -1622,6 +1742,13 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 	sa.DecodeApply( sar.decode, &params, &in, &out );
 	for ( c = 0; c < SA_CHANNELS; c++ )
 		Com_Memset( sar.amb[c], 0, sa.audio.frameSize * sizeof( float ) );
+	// paths rendered as point sources (s_pathingRender source)
+	for ( c = 0; c < sa.audio.frameSize; c++ ) {
+		outL[c] += sar.pathL[c];
+		outR[c] += sar.pathR[c];
+	}
+	Com_Memset( sar.pathL, 0, sa.audio.frameSize * sizeof( float ) );
+	Com_Memset( sar.pathR, 0, sa.audio.frameSize * sizeof( float ) );
 	sar.mixSeconds += SA_TimeSec() - start;
 	sar.mixBlocks++;
 }

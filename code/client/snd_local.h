@@ -305,6 +305,7 @@ qboolean	SPH_PathingReady( void );
 qboolean	SPH_PathingTakeCache( char *name, int nameSize, byte **data, int *size );	// a new bake to save
 void		SPH_PathingSetEnabled( qboolean enabled );
 qboolean	SPH_PathingArrival( int slot, vec3_t dir, float *spread, float *gain );
+void		SPH_PathingSetRender( int mode );			// 0 ambisonic, 1 point source
 void		SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural );
 
 // Optional requests from the active backend to the device layer, read by
