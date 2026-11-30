@@ -29,6 +29,14 @@ driver opens a 320x240 window for each run. Checks:
               round them (Steam Audio pathing, baked for the level on first
               use), a sound in the open must get nothing extra, and the saved
               bake must give the same result as a fresh one.
+  motion      With Steam Audio, s_spatialSweepTest renders a turning listener
+              and a passing source with the timing of live play, at several
+              update rates, with the game thread's and the mixer thread's
+              schedules. Reports how the interaural time and level
+              differences follow the movement: the largest step between
+              10 ms windows, the deviation from a smoothed track, and the
+              spectral change at mix block boundaries. Reported, not checked,
+              apart from the renders being repeatable.
   demo        Plays a demo with video capture (fixed frame time, so audio is
               deterministic) through each backend and extracts the audio.
               Checks run-to-run determinism, golden hashes, and that the
@@ -91,6 +99,20 @@ DOOR_MAP = "q3dm2"
 DOOR_PLAYER = (-1950, -2850, 40)
 DOOR_LISTENER = (-1950, -2612, 60)
 DOOR_SOURCE = (-1950, -2420, 60)
+
+# motion test: (mode, rate) for s_spatialSweepTest; yaw in deg/s, pass in units/s
+MOTION_RUNS = (("yaw", 90), ("yaw", 360), ("yaw", 720), ("pass", 320))
+MOTION_UPDATE_HZ = (60, 125, 250)
+MOTION_SCHEDULES = ("frame", "device")     # game thread, mixer thread
+ITD_WINDOW = 0.010                         # seconds
+TRACK_HOP = 0.0025                         # seconds between windows
+ITD_MAX_FREQ = 1500.0                      # GCC-PHAT band
+ITD_MAX_LAG = 0.001                        # seconds
+ILD_BAND_RANGE = (250.0, 15000.0)          # Hz, one ERB per band
+TRACK_SMOOTH_HZ = 10.0                     # cutoff of the smoother that stands in for the movement
+ITD_DEVIATION_US = 20.0                    # windows further than this from the smoothed track are counted
+MIX_BLOCK = 256                            # SP_BLOCK in snd_spatial.c
+DEVICE_FRAMES = 512                        # SP_DEVICE_FRAMES in snd_spatial.c
 
 # name -> extra engine arguments. "spatial" is pinned to stereo panning with
 # occlusion off, so it stays directly comparable with the classic mixer.
@@ -186,6 +208,17 @@ def run_engine(args, home, extra):
     p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, errors="replace", timeout=args.timeout)
     return p.stdout
+
+
+def exec_script(home, name, lines):
+    """Writes console commands to <home>/baseq3/<name>.cfg and returns the
+    arguments that run it. The engine keeps at most 32 "+" commands from its
+    command line (MAX_CONSOLE_LINES in code/qcommon/common.c), so long
+    command lists go through a config file."""
+    os.makedirs(os.path.join(home, "baseq3"), exist_ok=True)
+    with open(os.path.join(home, "baseq3", name + ".cfg"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return ["+exec", name + ".cfg"]
 
 
 def read_wav(path):
@@ -600,6 +633,166 @@ def test_pathing(args, work, results):
        "paths alone %.1f dB (ambisonic %.1f dB)" % (s_path, path))
 
 
+def frames(x, size, hop):
+    """Overlapping windows of a 1-D signal -> [count, size]."""
+    count = 1 + (len(x) - size) // hop
+    idx = np.arange(size)[None, :] + hop * np.arange(count)[:, None]
+    return x[idx]
+
+
+def itd_track(audio, rate):
+    """ITD per window in microseconds, positive when the right ear leads.
+
+    GCC-PHAT below ITD_MAX_FREQ over Hann windows, with parabolic
+    interpolation of the correlation peak within +-ITD_MAX_LAG.
+    """
+    size, hop = int(ITD_WINDOW * rate), int(TRACK_HOP * rate)
+    nfft = 1 << (2 * size - 1).bit_length()
+    win = np.hanning(size)
+    xl = np.fft.rfft(frames(audio[:, 0], size, hop) * win, nfft)
+    xr = np.fft.rfft(frames(audio[:, 1], size, hop) * win, nfft)
+    cross = xl * np.conj(xr)
+    cross /= np.abs(cross) + 1e-20
+    cross[:, np.fft.rfftfreq(nfft, 1 / rate) > ITD_MAX_FREQ] = 0
+    cc = np.fft.irfft(cross, nfft)
+    lag = int(np.ceil(ITD_MAX_LAG * rate))
+    cc = np.concatenate([cc[:, -lag:], cc[:, :lag + 1]], axis=1)      # lags -lag..+lag
+    k = np.clip(np.argmax(cc, axis=1), 1, 2 * lag - 1)
+    rows = np.arange(len(k))
+    y0, y1, y2 = cc[rows, k - 1], cc[rows, k], cc[rows, k + 1]
+    den = y0 - 2 * y1 + y2
+    delta = np.where(np.abs(den) > 1e-12, 0.5 * (y0 - y2) / np.where(den == 0, 1, den), 0.0)
+    # half a sample either way for a true peak; a peak at the edge of the
+    # lag range (k clipped above) otherwise gives arbitrary offsets
+    delta = np.clip(delta, -0.5, 0.5)
+    # a positive lag means the left ear's signal comes later
+    return (k - lag + delta) / rate * 1e6
+
+
+def erb_bands(lo, hi):
+    """Band edges in Hz, one ERB wide (Glasberg and Moore 1990)."""
+    erbs = lambda f: 21.4 * np.log10(1 + 0.00437 * f)
+    inv = lambda e: (10 ** (e / 21.4) - 1) / 0.00437
+    return inv(np.arange(erbs(lo), erbs(hi), 1.0))
+
+
+def ild_track(audio, rate):
+    """ILD per window in dB, the mean over ERB bands; positive when the right ear is louder."""
+    size, hop = int(ITD_WINDOW * rate), int(TRACK_HOP * rate)
+    nfft = 1 << (2 * size - 1).bit_length()
+    win = np.hanning(size)
+    pl = np.abs(np.fft.rfft(frames(audio[:, 0], size, hop) * win, nfft)) ** 2
+    pr = np.abs(np.fft.rfft(frames(audio[:, 1], size, hop) * win, nfft)) ** 2
+    freq = np.fft.rfftfreq(nfft, 1 / rate)
+    edges = erb_bands(*ILD_BAND_RANGE)
+    ilds = []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        sel = (freq >= lo) & (freq < hi)
+        if sel.any():
+            ilds.append(10 * np.log10((pr[:, sel].sum(axis=1) + 1e-20) / (pl[:, sel].sum(axis=1) + 1e-20)))
+    return np.mean(ilds, axis=0)
+
+
+def smooth_track(y, hop):
+    """Whittaker smoother (the discrete smoothing spline): minimises
+    |y - z|^2 + lam |D2 z|^2, with lam set for a half-power cutoff at
+    TRACK_SMOOTH_HZ. Banded Cholesky, so long tracks stay cheap."""
+    n = len(y)
+    if n < 5:
+        return y.copy()
+    w = 2 * np.pi * TRACK_SMOOTH_HZ * hop
+    lam = 1.0 / (2 - 2 * np.cos(w)) ** 2
+    d0 = np.full(n, 6.0)
+    d0[[0, -1]], d0[[1, -2]] = 1.0, 5.0
+    d1 = np.full(n - 1, -4.0)
+    d1[[0, -1]] = -2.0
+    a, b, c = 1 + lam * d0, lam * d1, lam * np.ones(n - 2)
+    l0, l1, l2 = np.zeros(n), np.zeros(n - 1), np.zeros(n - 2)
+    for i in range(n):
+        s = a[i] - (l1[i - 1] ** 2 if i >= 1 else 0.0) - (l2[i - 2] ** 2 if i >= 2 else 0.0)
+        l0[i] = np.sqrt(s)
+        if i < n - 1:
+            l1[i] = (b[i] - (l2[i - 1] * l1[i - 1] if i >= 1 else 0.0)) / l0[i]
+        if i < n - 2:
+            l2[i] = c[i] / l0[i]
+    z = np.zeros(n)
+    for i in range(n):
+        z[i] = (y[i] - (l1[i - 1] * z[i - 1] if i >= 1 else 0.0) - (l2[i - 2] * z[i - 2] if i >= 2 else 0.0)) / l0[i]
+    x = np.zeros(n)
+    for i in range(n - 1, -1, -1):
+        x[i] = (z[i] - (l1[i] * x[i + 1] if i < n - 1 else 0.0) - (l2[i] * x[i + 2] if i < n - 2 else 0.0)) / l0[i]
+    return x
+
+
+def boundary_flux_db(audio, rate, block=MIX_BLOCK):
+    """Spectral flux across mix block boundaries relative to across block
+    middles, in dB, both ears. 0 dB: the boundaries add no spectral change."""
+    n = block // 2
+    win = np.hanning(n)
+
+    def flux(points):
+        total = []
+        for ch in range(2):
+            x = audio[:, ch]
+            a = np.abs(np.fft.rfft(np.stack([x[p - n:p] for p in points]) * win, axis=1))
+            b = np.abs(np.fft.rfft(np.stack([x[p:p + n] for p in points]) * win, axis=1))
+            total.append(((b - a) ** 2).sum(axis=1) / ((a ** 2 + b ** 2).sum(axis=1) + 1e-20))
+        return np.mean(total)
+
+    edges = np.arange(block, len(audio) - block, block)
+    return 10 * np.log10(flux(edges) / flux(edges + block // 2))
+
+
+def track_stats(track, hop):
+    """Largest step between windows, and the RMS and per-window deviation
+    from the smoothed track; the first and last 25 ms are left out."""
+    trim = int(round(0.025 / hop))
+    t = track[trim:-trim] if len(track) > 2 * trim + 5 else track
+    dev = t - smooth_track(t, hop)
+    return float(np.abs(np.diff(t)).max()), float(np.sqrt((dev ** 2).mean())), dev
+
+
+def test_motion(args, work, results, variant):
+    print(f"motion test ({variant})")
+    home = os.path.join(work, f"motion-{variant}")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    renders = [(mode, rate, hz, sched) for mode, rate in MOTION_RUNS for hz in MOTION_UPDATE_HZ for sched in MOTION_SCHEDULES]
+    name = lambda r: "sweep-%s-%g-%g-%s" % r
+    sweep = lambda stem, r: f"s_spatialSweepTest {stem}.wav {r[0]} {r[1]} {r[2]} {DEVICE_FRAMES} {r[3]}"
+    first = renders[0]
+    cmds = [sweep(name(r), r) for r in renders] + [sweep(name(first) + "-repeat", first)]
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"]
+                     + exec_script(home, "motion", cmds) + ["+quit"])
+    if out.count("sweeptest: wrote") != len(cmds):
+        results.add(f"[{variant}] motion render", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    wav = lambda stem: os.path.join(home, "baseq3", stem + ".wav")
+    same = md5(wav(name(first))) == md5(wav(name(first) + "-repeat"))
+    results.add(f"[{variant}] motion: the same arguments render the same file", "PASS" if same else "FAIL", "")
+
+    report = []
+    for r in renders:
+        audio, rate = read_wav(wav(name(r)))
+        itd = itd_track(audio, rate)
+        # how far the ITD swings: about 700-800 us for a source at the side of a head
+        itd_peak = float(np.percentile(np.abs(itd), 95))
+        itd_step, itd_rms, itd_dev = track_stats(itd, TRACK_HOP)
+        ild_step, ild_rms, _ = track_stats(ild_track(audio, rate), TRACK_HOP)
+        share = float((np.abs(itd_dev) > ITD_DEVIATION_US).mean())
+        flux = boundary_flux_db(audio, rate)
+        unit = "deg/s" if r[0] == "yaw" else "u/s"
+        results.add(f"[{variant}] motion {r[0]} {r[1]} {unit}, {r[2]} updates/s, {r[3]}", "INFO",
+                    "ITD 95th percentile %.0f us, max step %.0f us, RMS deviation %.1f us, %.0f%% of windows > %.0f us; "
+                    "ILD max step %.2f dB, RMS deviation %.2f dB; block-boundary flux %+.2f dB"
+                    % (itd_peak, itd_step, itd_rms, 100 * share, ITD_DEVIATION_US, ild_step, ild_rms, flux))
+        report.append(dict(mode=r[0], rate=r[1], update_hz=r[2], schedule=r[3], itd_p95_us=itd_peak, itd_max_step_us=itd_step,
+                           itd_rms_dev_us=itd_rms, itd_share_over=share, ild_max_step_db=ild_step,
+                           ild_rms_dev_db=ild_rms, boundary_flux_db=flux))
+    with open(os.path.join(work, f"motion-{variant}.json"), "w") as f:
+        json.dump(report, f, indent=1)
+
+
 def capture_demo(args, work, backend, run):
     home = os.path.join(work, f"demo-{backend}-{run}")
     shutil.rmtree(home, ignore_errors=True)
@@ -680,7 +873,8 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "occlusion", "reflection", "pathing", "demo"), help="run one test group")
+    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "demo"),
+                    help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"),
@@ -727,6 +921,10 @@ def main():
     if args.only in (None, "positional"):
         for variant in direct_variants:
             test_positional(args, work, results, golden, variant)
+    if args.only in (None, "motion"):
+        # stereo panning has no interaural delay to follow
+        for variant in [v for v in direct_variants if v != "spatial"]:
+            test_motion(args, work, results, variant)
     if args.only in (None, "occlusion"):
         for variant in direct_variants:
             test_occlusion(args, work, results, golden, variant)
