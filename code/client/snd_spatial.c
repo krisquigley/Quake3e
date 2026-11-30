@@ -226,6 +226,22 @@ static int			sp_clearedTo;		// ring frames before this were zeroed after playbac
 static int			sp_underruns;
 static qboolean		sp_clockValid;
 
+// lead of the mix over playback (sp_cursor - sp_soundtime) and the steps of
+// the device position, over one-second windows of device time, for s_info.
+// Written by SP_Pump and read by s_info, both under the mixer lock.
+typedef struct {
+	int		start;			// sp_soundtime when the window started
+	int		fills;			// pumps in the window
+	int		minBefore;		// lowest lead when a pump started: the margin left before an underrun
+	int		maxAfter;		// highest lead after a fill: how far ahead of playback audio was mixed
+	double	sumBefore, sumAfter;
+	int		stepMin, stepMax;	// how far the device position moved between pumps, when it moved
+	int		prevSoundtime;
+} spLeadStats_t;
+
+static spLeadStats_t	sp_lead;		// the window in progress
+static spLeadStats_t	sp_leadLast;	// the last complete window
+
 // mixed but not yet delivered output (one partial block at most)
 static float		sp_stage[SP_BLOCK * 2];
 static int			sp_stageStart;		// first undelivered frame in sp_stage
@@ -2244,10 +2260,45 @@ Runs on the mixer thread when there is one, otherwise from S_Spatial_Update.
 Must not print or touch collision.
 ================
 */
+/*
+================
+SP_LeadSample
+
+Adds one pump's lead before and after its fill to the current one-second
+window, and closes the window after a second of device time.
+================
+*/
+static void SP_LeadSample( int before, int after ) {
+	spLeadStats_t *s = &sp_lead;
+	const int step = sp_soundtime - s->prevSoundtime;
+
+	if ( !s->fills ) {
+		Com_Memset( s, 0, sizeof( *s ) );
+		s->start = sp_soundtime;
+		s->minBefore = s->stepMin = 0x7fffffff;
+	} else if ( step > 0 && step < dma.fullsamples ) {
+		s->stepMin = MIN( s->stepMin, step );
+		s->stepMax = MAX( s->stepMax, step );
+	}
+	s->prevSoundtime = sp_soundtime;
+	s->fills++;
+	s->minBefore = MIN( s->minBefore, before );
+	s->maxAfter = MAX( s->maxAfter, after );
+	s->sumBefore += before;
+	s->sumAfter += after;
+
+	if ( sp_soundtime - s->start >= dma.speed ) {
+		sp_leadLast = *s;
+		s->fills = 0;
+		s->start = sp_soundtime;		// the next sample starts the next window here
+	}
+}
+
+
 static void SP_Pump( void ) {
 	static float fbuf[SP_RAW_FRAMES * 2];
 	static byte pbuf[SP_RAW_FRAMES * 2 * 4];
-	int end, n;
+	int end, n, before;
 
 	SP_GetSoundtime();
 
@@ -2257,6 +2308,7 @@ static void SP_Pump( void ) {
 		sp_underrunLate = sp_soundtime - sp_cursor;
 		sp_cursor = sp_soundtime;
 	}
+	before = sp_cursor - sp_soundtime;
 
 	end = sp_soundtime + (int)( s_spatialMixAhead->value * dma.speed );
 	if ( end - sp_soundtime > dma.fullsamples - SP_BLOCK )
@@ -2284,6 +2336,7 @@ static void SP_Pump( void ) {
 		sp_cursor += n;
 	}
 	SNDDMA_Submit();
+	SP_LeadSample( before, sp_cursor - sp_soundtime );
 }
 
 
@@ -2338,6 +2391,15 @@ static void S_Spatial_SoundInfo( void ) {
 		Com_Printf( "%5d mix block (frames)\n", SP_BLOCK );
 		Com_Printf( "%5d mix ahead (frames)\n", (int)( s_spatialMixAhead->value * dma.speed ) );
 		Com_Printf( "%5d underruns\n", sp_underruns );
+		if ( sp_leadLast.fills ) {
+			const spLeadStats_t *s = &sp_leadLast;
+			const float ms = 1000.0f / dma.speed;
+			Com_Printf( "mix lead, last second: lowest before a fill %i frames (%.1f ms), mean before %.0f, mean after %.0f, "
+				"highest after a fill %i frames (%.1f ms); %i fills\n",
+				s->minBefore, s->minBefore * ms, s->sumBefore / s->fills, s->sumAfter / s->fills, s->maxAfter, s->maxAfter * ms, s->fills );
+			if ( s->stepMax > 0 )
+				Com_Printf( "device position: steps of %i-%i frames\n", s->stepMin, s->stepMax );
+		}
 		if ( s_limiter->integer ) {
 			Com_Printf( "limiter: since the last s_info, most gain reduction %.1f dB\n", -20.0f * log10f( sp_limMin ) );
 			sp_limMin = 1.0f;
@@ -3341,6 +3403,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	sp_stageStart = sp_stageEnd = 0;
 	sp_underruns = 0;
 	sp_clockValid = qfalse;
+	Com_Memset( &sp_lead, 0, sizeof( sp_lead ) );
+	Com_Memset( &sp_leadLast, 0, sizeof( sp_leadLast ) );
 	SP_LimiterReset();
 
 	if ( dma.channels == 2 && SPH_Init( s_steamAudioLib->string, s_hrtfFile->string, dma.speed, SP_BLOCK ) ) {
