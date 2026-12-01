@@ -1773,6 +1773,11 @@ vm_t *VM_Restart( vm_t *vm ) {
 
 	Com_Printf( "VM_Restart()\n" );
 
+	// the module starts again, so its extension state must too, as it does
+	// for DLLs through VM_Free above
+	VM_SetDeterministicMath( vm->index, qfalse );
+	PhysVM_Free( vm->index );
+
 	// free the original file
 	FS_FreeFile( header );
 

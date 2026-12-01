@@ -3,8 +3,9 @@
 trap_PhysicsBatch_KQ end to end: runs the physics self test (BG_PhysicsSelfTest
 in code/game/bg_physics.c) inside this repo's QVMs and compares the results.
 
-  - game QVM in a dedicated server, interpreted (vm_game 1) and compiled (2),
-    including across a map change, which must free and rebuild the world
+  - game QVM in a dedicated server, interpreted (vm_game 1) and compiled (2):
+    the world is kept between two runs, and new after a map change and after
+    map_restart (which reloads a QVM in place)
   - cgame and game QVMs in a headless client with a local server, at both VM levels
 
 Every run must report setup, rollback, ray and player checks ok, and all of them
@@ -26,7 +27,7 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-LINE = re.compile(r"phystest: (.*?) frames (\d+) hash ([0-9a-f]{16}) rollback (\S+) ray (\S+) players (\S+)")
+LINE = re.compile(r"phystest: (.*?) frames (\d+) hash ([0-9a-f]{16}) rollback (\S+) ray (\S+) players (\S+) world (\S+)")
 
 
 def find(pattern):
@@ -64,7 +65,8 @@ def main():
     os.makedirs(os.path.join(home, "baseq3"))
     shutil.copy(pk3, os.path.join(home, "baseq3"))
     with open(os.path.join(home, "baseq3", "ded.cfg"), "w") as f:
-        f.write("phystest\nmap q3dm6\nwait 5\nphystest\nquit\n")
+        # the world is kept within a module, and new after a map change or map_restart
+        f.write("phystest\nphystest\nmap q3dm6\nwait 5\nphystest\nmap_restart 0\nwait 5\nphystest\nquit\n")
     with open(os.path.join(home, "baseq3", "client.cfg"), "w") as f:
         f.write("wait 300\ncg_phystest\nphystest\nquit\n")
 
@@ -73,24 +75,24 @@ def main():
     for vm in ("1", "2"):
         out = run([ded] + common + ["+set", "dedicated", "1", "+set", "vm_game", vm,
                                     "+map", args.map, "+wait", "5", "+exec", "ded.cfg"])
-        results.append((f"dedicated vm_game {vm}", out, 2))
+        results.append((f"dedicated vm_game {vm}", out, ["new", "kept", "new", "new"]))
         if client:
             env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")
             out = run([client] + common + ["+set", "vm_game", vm, "+set", "vm_cgame", vm, "+set", "vm_ui", "2",
                                            "+set", "r_mode", "-1", "+set", "r_customwidth", "320",
                                            "+set", "r_customheight", "240", "+set", "s_initsound", "0",
                                            "+map", args.map, "+exec", "client.cfg"], env=env)
-            results.append((f"client cgame+game vm {vm}", out, 2))
+            results.append((f"client cgame+game vm {vm}", out, ["new", "new"]))
 
     failed = False
     hashes = set()
     for name, out, expected in results:
         lines = LINE.findall(out)
-        ok = len(lines) == expected and all(
+        ok = [l[6] for l in lines] == expected and all(
             l[0] == "setup ok" and l[3] == "ok" and l[4] == "ok" and l[5] == "ok" for l in lines)
         for l in lines:
             hashes.add(l[2])
-        print(f"{'pass' if ok else 'FAIL'} {name}: {len(lines)} of {expected} self tests"
+        print(f"{'pass' if ok else 'FAIL'} {name}: {len(lines)} of {len(expected)} self tests, worlds {' '.join(l[6] for l in lines)}"
               + (f", hash {lines[0][2]}" if lines else ""))
         if not ok:
             failed = True

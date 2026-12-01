@@ -9,6 +9,7 @@
 #include "bg_physics.h"
 
 qboolean	trap_GetValue( char *value, int valueSize, const char *key );
+void		trap_Cvar_VariableStringBuffer( const char *var_name, char *buffer, int bufsize );
 #ifndef Q3_VM
 int			trap_PhysicsBatch_KQ( int num, const void *cmds, int cmdBytes, void *results, int resultBytes );
 #endif
@@ -20,6 +21,12 @@ qboolean BG_PhysicsAvailable( void ) {
 
 	if ( pb_syscall < 0 ) {
 		pb_syscall = 0;
+		// an engine without the extension system has no //trap_GetValue
+		// cvar, and calling 700 there would stop the module
+		trap_Cvar_VariableStringBuffer( "//trap_GetValue", buf, sizeof( buf ) );
+		if ( atoi( buf ) != 700 ) {
+			return qfalse;
+		}
 		if ( trap_GetValue( buf, sizeof( buf ), "trap_PhysicsBatch_KQ" ) ) {
 			pb_syscall = atoi( buf );
 		}
@@ -245,13 +252,23 @@ void BG_PhysicsSelfTest( void (*print)( const char *msg ) ) {
 	const pbRayResult_t *rr;
 	const pbStatesResult_t *sr;
 	const pbBodyState_t *ps;
-	int frame, n, low, high, rollbackOk = 1, setupOk;
+	int frame, n, low, high, rollbackOk = 1, setupOk, worldNew;
 	char line[256];
 
 	if ( !BG_PhysicsAvailable() ) {
 		print( "phystest: trap_PhysicsBatch_KQ not available\n" );
 		return;
 	}
+
+	// a module that was just loaded or restarted must get a new, empty world:
+	// a player body from an earlier run means the world was kept
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	gs = BG_PB_Add( &b, PB_GET_STATES, sizeof( *gs ) + sizeof( int ) );
+	gs->numBodies = 1;
+	( (int *)( gs + 1 ) )[0] = ST_PLAYER;
+	BG_PB_Run( &b, st_results, sizeof( st_results ) );
+	sr = (const pbStatesResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 );
+	worldNew = ( sr && sr->numBodies == 1 && !( (const pbBodyState_t *)( sr + 1 ) )->valid );
 
 	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
 	ST_Setup( &b );
@@ -307,11 +324,12 @@ void BG_PhysicsSelfTest( void (*print)( const char *msg ) ) {
 	sr = (const pbStatesResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 1 );
 	ps = sr ? (const pbBodyState_t *)( sr + 1 ) : NULL;
 
-	Com_sprintf( line, sizeof( line ), "phystest: %s frames %i hash %08x%08x rollback %s ray %s players %s x %i %i\n",
+	Com_sprintf( line, sizeof( line ), "phystest: %s frames %i hash %08x%08x rollback %s ray %s players %s world %s x %i %i\n",
 		setupOk ? "setup ok" : "setup FAILED", ST_FRAMES, highs[ST_FRAMES - 1], lows[ST_FRAMES - 1],
 		rollbackOk ? "ok" : "FAILED",
 		( n == 2 && rr && rr->hit && rr->endpos[2] > -0.01f && rr->endpos[2] < 0.01f ) ? "ok" : "FAILED",
 		( ps && ps[0].valid && ps[1].valid ) ? "ok" : "FAILED",
+		worldNew ? "new" : "kept",
 		ps ? (int)ps[0].origin[0] : 0, ps ? (int)ps[1].origin[0] : 0 );
 	print( line );
 }

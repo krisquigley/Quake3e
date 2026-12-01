@@ -30,12 +30,15 @@ typedef char pb_check_group[ ( PB_GROUP_WORLD == PHYS_GROUP_WORLD && PB_MASK_ALL
 
 #define PB_MAX_GET_STATES	4096
 #define PB_MAX_CONTACTS		1024
+#define PB_MAX_BODIES		8192
+#define PB_SLOT_BUDGET		( 32 * 1024 * 1024 )	/* bytes of saved states per module */
 
 typedef struct {
 	physWorld_t		*world;
 	byte			*slots[ PB_MAX_SAVE_SLOTS ];
 	int				slotSize[ PB_MAX_SAVE_SLOTS ];		/* bytes saved */
 	int				slotAlloc[ PB_MAX_SAVE_SLOTS ];		/* bytes allocated */
+	int				slotTotal;							/* sum of slotAlloc */
 } pbModule_t;
 
 static pbModule_t	pb_modules[ VM_COUNT ];
@@ -164,9 +167,15 @@ static int PB_SaveSlot( pbModule_t *m, int slot ) {
 		return 0;
 	}
 	if ( m->slotAlloc[slot] < size ) {
+		/* refuse rather than let a module take unbounded engine memory */
+		if ( m->slotTotal - m->slotAlloc[slot] + size > PB_SLOT_BUDGET ) {
+			m->slotSize[slot] = 0;
+			return 0;
+		}
 		if ( m->slots[slot] ) {
 			Z_Free( m->slots[slot] );
 		}
+		m->slotTotal += size - m->slotAlloc[slot];
 		m->slots[slot] = Z_Malloc( size );
 		m->slotAlloc[slot] = size;
 	}
@@ -286,8 +295,8 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 			d.maxContacts = c.maxContacts;
 			d.unitsPerMeter = c.unitsPerMeter;
 			VectorCopy( c.gravity, d.gravity );
-			if ( d.maxBodies > 65536 ) {
-				d.maxBodies = 65536;
+			if ( d.maxBodies > PB_MAX_BODIES ) {
+				d.maxBodies = PB_MAX_BODIES;
 			}
 			if ( d.maxContacts > PB_MAX_CONTACTS ) {
 				d.maxContacts = PB_MAX_CONTACTS;
