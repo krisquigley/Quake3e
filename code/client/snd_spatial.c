@@ -3400,10 +3400,10 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionSources, "Spatial backend: most sound positions with their own reflections (each costs CPU); further sounds share the nearest one." );
 	s_hrtfFile = Cvar_Get( "s_hrtfFile", "", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_hrtfFile, "Spatial backend: path to an HRTF in SOFA format (SimpleFreeFieldHRIR), e.g. a full-sphere dataset such as SADIE II. Empty uses Steam Audio's built-in HRTF, which has no data below about 45 degrees down. Requires snd_restart." );
-	s_hrtfInterpolation = Cvar_Get( "s_hrtfInterpolation", "bilinear", CVAR_ARCHIVE_ND );
+	s_hrtfInterpolation = Cvar_Get( "s_hrtfInterpolation", "nearest", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_hrtfInterpolation, "Spatial backend: how the HRTF is taken between measured directions.\n"
+		" nearest  - the nearest measured direction; keeps the time difference between the ears and steps between directions (small steps with dense sets such as SADIE II; tools/audio/hrtf_cook.py smooths their spectra)\n"
 		" bilinear - blend of the four nearest; Steam Audio 4.8.1 then keeps little of the time difference between the ears\n"
-		" nearest  - the nearest measured direction; keeps the time difference and steps between directions (small steps with dense sets such as SADIE II)\n"
 		"Takes effect at once." );
 
 	// ask the device for a high rate and a small buffer; ignored by drivers that can't
