@@ -451,7 +451,8 @@ static void G_PhysTestTrace( const vec3_t start, const vec3_t end, float *fracti
 	trace_t tr;
 	trap_Trace( &tr, start, NULL, NULL, end, ENTITYNUM_NONE, CONTENTS_SOLID );
 	*fraction = tr.fraction;
-	*startSolid = tr.startsolid;
+	// doors and platforms aren't in the physics world: leave those rays out
+	*startSolid = tr.startsolid || ( tr.fraction < 1.0f && tr.entityNum != ENTITYNUM_WORLD );
 }
 
 /*

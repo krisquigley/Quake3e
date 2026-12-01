@@ -12,10 +12,11 @@ Every run must report setup, rollback, ray and player checks ok, and all of them
 must give the same state hash.
 
 Each run also turns the map's brushes into a physics body (PB_ADD_MAP_MODEL) and
-casts 2000 rays against it and against the engine's collision map. No ray may hit
-physics geometry clearly before the collision map does, at least 95% must agree
-(curved surfaces aren't converted yet), and every run on a map must give the same
-fingerprint of the physics results.
+casts 2000 rays against it and against the engine's collision map. No brush may be
+skipped, no ray may hit physics geometry clearly before the collision map does, and
+at least 90% of the rays that hit something in either world must agree (curved
+surfaces aren't converted yet). Every run on a map must give the same fingerprint
+of the physics results.
 
     make release qvm-pk3
     tests/physics/run_qvm_physics.py [--basepath ~/Downloads/q3a]
@@ -34,7 +35,7 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LINE = re.compile(r"phystest: (.*?) frames (\d+) hash ([0-9a-f]{16}) rollback (\S+) ray (\S+) players (\S+) world (\S+)")
-MAPLINE = re.compile(r"physmap: brushes (\d+) skipped (\d+) rays (\d+) agree (\d+) missed (\d+) extra (\d+) fingerprint ([0-9a-f]{8})")
+MAPLINE = re.compile(r"physmap: brushes (\d+) skipped (\d+) rays (\d+) hits (\d+) agree (\d+) missed (\d+) extra (\d+) fingerprint ([0-9a-f]{8}) budget (\S+)")
 
 
 def find(pattern):
@@ -118,11 +119,14 @@ def main():
         if len(lines) != len(expected):
             print(f"FAIL {name}: {len(lines)} of {len(expected)} map tests")
             failed = True
-        for brushes, skipped, rays, agree, missed, extra, fp in lines:
-            brushes, rays, agree, extra = int(brushes), int(rays), int(agree), int(extra)
+        for brushes, skipped, rays, hits, agree, missed, extra, fp, budget in lines:
+            brushes, skipped, hits, agree, extra = int(brushes), int(skipped), int(hits), int(agree), int(extra)
             maps.setdefault(brushes, set()).add(fp)
-            if extra > 0 or rays < 1000 or agree < 0.95 * rays:
-                print(f"FAIL {name}: map with {brushes} brushes: {agree} of {rays} rays agree, "
+            if budget != "ok":
+                print(f"FAIL {name}: map with {brushes} brushes: the map model budget didn't hold")
+                failed = True
+            if skipped > 0 or extra > 0 or hits < 200 or agree < 0.9 * hits:
+                print(f"FAIL {name}: map with {brushes} brushes ({skipped} skipped): {agree} of {hits} hitting rays agree, "
                       f"{missed} missed, {extra} hit geometry that isn't there")
                 failed = True
     for brushes, fps in sorted(maps.items()):

@@ -251,8 +251,8 @@ static int ST_Value( int op, int size, int value ) {
 MAP COLLISION TEST
 
 The world's brushes as a physics body (PB_ADD_MAP_MODEL), checked against
-the engine's own traces: rays from fixed pseudo-random points, each cast
-both ways. "extra" counts rays the physics world stops clearly earlier than
+the engine's own traces: rays from fixed pseudo-random points. Only rays
+that hit something in either world count ("hits"). "extra" counts rays the physics world stops clearly earlier than
 the collision map does (geometry that isn't there: should be none), "missed"
 the other way round (curved surfaces, not converted yet). The fingerprint
 hashes every physics ray result, so all runs must print the same one.
@@ -277,7 +277,7 @@ static void ST_MapTest( void (*print)( const char *msg ), bgTraceFunc_t trace ) 
 	pbResetWorld_t *rw;
 	pbAddMapModel_t *mm;
 	const pbMapModelResult_t *mr;
-	int i, done = 0, used = 0, agree = 0, missed = 0, extra = 0, numBrushes = 0, numSkipped = 0;
+	int i, done = 0, used = 0, budgetOk = 0, hits = 0, agree = 0, missed = 0, extra = 0, numBrushes = 0, numSkipped = 0;
 	unsigned int fingerprint = 2166136261u;
 	char line[256];
 
@@ -328,9 +328,13 @@ static void ST_MapTest( void (*print)( const char *msg ), bgTraceFunc_t trace ) 
 
 			trace( starts[i], ends[i], &cmFrac, &startSolid );
 			if ( startSolid ) {
-				continue;	// inside a brush: the two disagree by design
+				continue;	// inside a brush, or blocked by a mover: not comparable
 			}
 			used++;
+			if ( !rr->hit && cmFrac >= 1.0f ) {
+				continue;	// nothing on either side: agrees, but tests nothing
+			}
+			hits++;
 			VectorSubtract( ends[i], starts[i], diff );
 			len = VectorLength( diff );
 			cmDist = cmFrac * len;
@@ -346,8 +350,23 @@ static void ST_MapTest( void (*print)( const char *msg ), bgTraceFunc_t trace ) 
 		done += n;
 	}
 
-	Com_sprintf( line, sizeof( line ), "physmap: brushes %i skipped %i rays %i agree %i missed %i extra %i fingerprint %08x\n",
-		numBrushes, numSkipped, used, agree, missed, extra, fingerprint );
+	// the engine allows about two copies of the map per world: a second add
+	// works, a third is refused
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	for ( i = 0; i < 2; i++ ) {
+		mm = BG_PB_Add( &b, PB_ADD_MAP_MODEL, sizeof( *mm ) );
+		mm->index = -1;
+		mm->model = 0;
+		mm->motion = PB_MOTION_STATIC;
+	}
+	if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) == 2 ) {
+		const pbMapModelResult_t *second = (const pbMapModelResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 );
+		const pbMapModelResult_t *third = (const pbMapModelResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 1 );
+		budgetOk = second && third && second->body != PB_INVALID_BODY && third->body == PB_INVALID_BODY;
+	}
+
+	Com_sprintf( line, sizeof( line ), "physmap: brushes %i skipped %i rays %i hits %i agree %i missed %i extra %i fingerprint %08x budget %s\n",
+		numBrushes, numSkipped, used, hits, agree, missed, extra, fingerprint, budgetOk ? "ok" : "FAILED" );
 	print( line );
 }
 

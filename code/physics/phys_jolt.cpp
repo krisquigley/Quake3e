@@ -497,7 +497,9 @@ physBody_t Phys_AddCompound( physWorld_t *world, const physBodyDesc_t *desc, int
 			skipped++;
 			continue;
 		}
-		ShapeSettings::ShapeResult r = ConvexHullShapeSettings( hull ).Create();
+		// no convex radius: level geometry keeps its exact corners and edges,
+		// so neighbouring brushes meet flush instead of with rounded seams
+		ShapeSettings::ShapeResult r = ConvexHullShapeSettings( hull, 0.0f ).Create();
 		// Jolt accepts a flat hull; level geometry with no volume is left out
 		if ( r.HasError() || r.Get()->GetVolume() < 1.0e-8f ) {
 			skipped++;

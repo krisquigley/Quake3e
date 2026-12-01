@@ -1001,6 +1001,10 @@ submodel uses. Returns how many brushes there are; at most maxBrushes are
 written to brushes (which may be NULL to count).
 ===================
 */
+int CM_NumBrushes( void ) {
+	return cm.numBrushes;
+}
+
 int CM_ModelBrushes( clipHandle_t model, int contentsMask, int *brushes, int maxBrushes ) {
 	int i, j, count = 0;
 	byte *owned;
@@ -1051,8 +1055,8 @@ CM_BrushVertices
 The corners of a convex brush: every point where three of its planes meet
 and that lies inside all of them. Computed in double precision with no
 fused multiply-add (the build disables contraction), so every machine gets
-the same vertices. Returns the number written, at most maxVerts; 0 for a
-degenerate brush.
+the same vertices. Returns the number written; 0 for a degenerate brush,
+and -1 if the brush has more than maxVerts corners.
 ===================
 */
 #define BRUSH_VERT_EPSILON	0.01
@@ -1119,7 +1123,7 @@ int CM_BrushVertices( int brushNum, vec3_t *verts, int maxVerts ) {
 					continue;
 				}
 				if ( count >= maxVerts ) {
-					return count;
+					return -1;	// a smaller hull would be wrong: refuse
 				}
 				verts[count][0] = (float)x[0];
 				verts[count][1] = (float)x[1];

@@ -39,6 +39,7 @@ typedef struct {
 	int				slotSize[ PB_MAX_SAVE_SLOTS ];		/* bytes saved */
 	int				slotAlloc[ PB_MAX_SAVE_SLOTS ];		/* bytes allocated */
 	int				slotTotal;							/* sum of slotAlloc */
+	int				mapBrushes;							/* brushes added by PB_ADD_MAP_MODEL to this world */
 } pbModule_t;
 
 static pbModule_t	pb_modules[ VM_COUNT ];
@@ -189,10 +190,10 @@ A map model's brushes as one compound body (PB_ADD_MAP_MODEL). Brush
 corners come from the collision map in double precision, so every machine
 builds the same shape.
 */
-#define PB_MAX_BRUSH_VERTS	64
+#define PB_MAX_BRUSH_VERTS	1024	// stock and Team Arena maps reach 108
 
-static void PB_AddMapModel( physWorld_t *world, const pbAddMapModel_t *c, pbMapModelResult_t *r ) {
-	vec3_t verts[ PB_MAX_BRUSH_VERTS ];
+static void PB_AddMapModel( pbModule_t *m, physWorld_t *world, const pbAddMapModel_t *c, pbMapModelResult_t *r ) {
+	static vec3_t verts[ PB_MAX_BRUSH_VERTS ];
 	physBodyDesc_t d;
 	int *brushes, *counts;
 	float *points;
@@ -210,6 +211,13 @@ static void PB_AddMapModel( physWorld_t *world, const pbAddMapModel_t *c, pbMapM
 	if ( numBrushes <= 0 ) {
 		return;
 	}
+	// each add builds new shapes: allow the whole map about twice per world,
+	// so a module can't take unbounded memory by adding it in a loop
+	if ( m->mapBrushes + numBrushes > 2 * CM_NumBrushes() + 64 ) {
+		Com_DPrintf( "PB_ADD_MAP_MODEL: brush budget for this world used up\n" );
+		return;
+	}
+	m->mapBrushes += numBrushes;
 
 	brushes = Z_Malloc( numBrushes * sizeof( int ) );
 	counts = Z_Malloc( numBrushes * sizeof( int ) );
@@ -218,10 +226,16 @@ static void PB_AddMapModel( physWorld_t *world, const pbAddMapModel_t *c, pbMapM
 	// count the corners, then fill them in
 	for ( i = 0, total = 0; i < numBrushes; i++ ) {
 		counts[i] = CM_BrushVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
+		if ( counts[i] < 0 ) {
+			counts[i] = 0;	// too many corners: skipped, and counted as skipped
+		}
 		total += counts[i];
 	}
 	points = Z_Malloc( ( total ? total : 1 ) * 3 * sizeof( float ) );
 	for ( i = 0, total = 0; i < numBrushes; i++ ) {
+		if ( !counts[i] ) {
+			continue;
+		}
 		n = CM_BrushVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
 		Com_Memcpy( points + total * 3, verts, n * sizeof( vec3_t ) );
 		total += n;
@@ -369,6 +383,7 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 			for ( i = 0; i < PB_MAX_SAVE_SLOTS; i++ ) {
 				m->slotSize[i] = 0;
 			}
+			m->mapBrushes = 0;
 			PB_WriteResult( results + rpos, hdr.op, need, 1 );
 			break;
 		}
@@ -544,7 +559,7 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 			Com_Memset( &r, 0, sizeof( r ) );
 			r.hdr.op = hdr.op;
 			r.hdr.size = need;
-			PB_AddMapModel( world, &c, &r );
+			PB_AddMapModel( m, world, &c, &r );
 			Com_Memcpy( results + rpos, &r, sizeof( r ) );
 			break;
 		}
