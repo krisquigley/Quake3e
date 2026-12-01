@@ -536,7 +536,11 @@ typedef struct {
 #define SA_HYBRID_TRANSITION	0.2f	// seconds of convolution before the parametric tail
 #define SA_DIFFUSE_LEN		1024		// decorrelation filter length (about 21 ms at 48 kHz)
 #define SA_DIFFUSE_TAPS		40			// velvet noise impulses per filter
-#define SA_DIFFUSE_GAIN		1.0f		// how much of W is spread into X, Y, Z
+// how much of W is spread into X, Y, Z. For the engine's MagLS decoder (#11), a
+// sweep from 0 to 1 found the tail's ear coherence per ERB band closest to the
+// HRTF's diffuse field at 1 (q3dm1, two positions): the reflections' own
+// directional energy makes the rest of the difference, band by band
+#define SA_DIFFUSE_GAIN		1.0f
 
 #ifdef _WIN32
 static int SA_TimeMs( void ) { return (int)GetTickCount(); }

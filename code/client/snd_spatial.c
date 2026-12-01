@@ -51,6 +51,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_noise.h"
 #include "snd_sinc.h"
 #include "snd_renderer.h"
+#include "snd_ambisonics.h"
+#include "snd_hrtfdata.h"
 #include "client.h"
 
 #include "snd_thread.h"
@@ -300,6 +302,7 @@ static cvar_t		*s_pathingSpacing;
 static cvar_t		*s_limiter;
 static cvar_t		*s_reflections;
 static cvar_t		*s_reflectionGain;
+static cvar_t		*s_reflectionDecoder;
 static cvar_t		*s_reflectionType;
 static cvar_t		*s_reflectionRays;
 static cvar_t		*s_reflectionDuration;
@@ -1042,6 +1045,116 @@ static void SP_PathingSetRender( void ) {
 }
 
 
+// =======================================================================
+// The engine's own decoder of the reflections (s_reflectionDecoder magls, #11)
+//
+// Steam Audio's reflections come as Ambisonics in the game's world frame
+// (SPH_ReflectionsBus). Each block they are rotated into the listener's
+// frame, the rotation moving from the last block's orientation to this
+// block's, and decoded by the tables' MagLS decoder of the bus's order
+// (s_hrtfData, snd_ambisonics.c). The decoder is normalised as the
+// renderers are, pink noise from straight ahead at SP_HRTF_FRONT_LEVEL
+// (AMB_FrontResponse); the sends carry Steam Audio's normalisation
+// (sp_saGain), so the decoded sound is scaled by the ratio of the two.
+// =======================================================================
+
+typedef struct {
+	ambBus_t	*bus;
+	float		R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];	// the last block's rotation
+	qboolean	primed;
+} spReflDecode_t;
+
+static ambDecoder_t		sp_reflDecoder;		// loaded when there are reflections and tables
+static ambRotator_t		sp_reflRotator;
+static float			sp_reflDecodeGain;
+static spReflDecode_t	sp_reflDecode;		// the main mix's
+
+// a decode state of its own, for a mix apart from the main one (the tests)
+static void SP_NewReflDecode( spReflDecode_t *d ) {
+	Com_Memset( d, 0, sizeof( *d ) );
+	if ( sp_reflDecoder.h )
+		d->bus = AMB_CreateBus( &sp_reflDecoder, SP_BLOCK );
+}
+
+static void SP_FreeReflDecode( spReflDecode_t *d ) {
+	AMB_FreeBus( &d->bus );
+}
+
+static void SP_ReflDecodeInit( void ) {
+	const int order = SPH_ReflectionsOrder();
+	const char *path = HD_Path();
+	const char *error;
+	float response;
+
+	if ( order < 0 || !path[0] )
+		return;
+	error = AMB_LoadDecoder( &sp_reflDecoder, path, dma.speed, order );
+	if ( error ) {
+		Com_Printf( S_COLOR_YELLOW "reflections: no MagLS decoder (%s: %s); s_reflectionDecoder magls plays Steam Audio's\n", path, error );
+		return;
+	}
+	AMB_InitRotator( &sp_reflRotator, order );
+	response = AMB_FrontResponse( &sp_reflDecoder, SP_BLOCK );
+	sp_reflDecodeGain = ( response > 1e-6f && sp_saGain > 0.0f ) ? SP_HRTF_FRONT_LEVEL / response / sp_saGain : 0.0f;
+	SP_NewReflDecode( &sp_reflDecode );
+	Com_Printf( "reflections: MagLS decoder of %s, order %i, %i taps, front response %.3f\n",
+		COM_SkipPath( (char *)path ), order, sp_reflDecoder.taps, response );
+}
+
+static void SP_ReflDecodeShutdown( void ) {
+	SP_FreeReflDecode( &sp_reflDecode );
+	AMB_FreeDecoder( &sp_reflDecoder );
+}
+
+static qboolean SP_ReflDecodeMagLS( const spReflDecode_t *d ) {
+	return d->bus && s_spatialHRTF->integer && !Q_stricmp( s_reflectionDecoder->string, "magls" );
+}
+
+/*
+================
+SP_ReflectionsOut
+
+This block's reflections and paths into l and r, through the decoder that
+s_reflectionDecoder picks; axis is the listener's (forward, left, up).
+================
+*/
+static void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
+	float world[AMB_MAX_CHANNELS][SP_BLOCK], pl[SP_BLOCK], pr[SP_BLOCK];
+	float *w[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
+	float R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
+	const int channels = sp_reflDecoder.channels;
+	int c, i;
+
+	if ( !SP_ReflDecodeMagLS( d ) ) {
+		SPH_ReflectionsOutput( l, r, s_spatialHRTF->integer != 0 );
+		return;
+	}
+	for ( c = 0; c < channels; c++ )
+		w[c] = world[c];
+	if ( SPH_ReflectionsBus( w, pl, pr ) < 0 ) {
+		Com_Memset( l, 0, SP_BLOCK * sizeof( float ) );
+		Com_Memset( r, 0, SP_BLOCK * sizeof( float ) );
+		return;
+	}
+	for ( i = 0; i < 3; i++ )
+		VectorCopy( axis[i], m[i] );
+	AMB_Rotation( &sp_reflRotator, (const float (*)[3])m, R );
+	if ( !d->primed ) {
+		Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
+		d->primed = qtrue;
+	}
+	for ( c = 0; c < channels; c++ )
+		in[c] = AMB_BusInput( d->bus, c );
+	AMB_Rotate( channels, d->R, R, (const float *const *)w, in, SP_BLOCK );
+	Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
+	AMB_Decode( d->bus, l, r );
+	for ( i = 0; i < SP_BLOCK; i++ ) {
+		l[i] = l[i] * sp_reflDecodeGain + pl[i];
+		r[i] = r[i] * sp_reflDecodeGain + pr[i];
+	}
+}
+
+
 static void SP_MixReflections( float *out ) {
 	const int hold = (int)( SP_REFL_HOLD * dma.speed );
 	vec3_t origins[SP_REFL_SLOTS];
@@ -1074,7 +1187,7 @@ static void SP_MixReflections( float *out ) {
 		slot->pathFed = qfalse;
 	}
 
-	SPH_ReflectionsOutput( l, r, s_spatialHRTF->integer != 0 );
+	SP_ReflectionsOut( &sp_reflDecode, sp_listener.axis, l, r );
 	for ( i = 0; i < SP_BLOCK; i++ ) {
 		out[i * 2] += l[i];
 		out[i * 2 + 1] += r[i];
@@ -2593,6 +2706,9 @@ static void S_Spatial_SoundInfo( void ) {
 			Com_Printf( "HRTF bus cost: %.2f us per block, %.4f%% of a core (%i blocks)\n",
 				(double)sp_busUs / sp_busBlocks, (double)sp_busUs / sp_busBlocks * dma.speed / SP_BLOCK * 1e-4, sp_busBlocks );
 		Com_Printf( "reflections: %s\n", SPH_ReflectionsDescribe() );
+		if ( sp_reflActive )
+			Com_Printf( "reflections decoded by: %s\n", SP_ReflDecodeMagLS( &sp_reflDecode )
+				? va( "MagLS, order %i, %i taps", sp_reflDecoder.order, sp_reflDecoder.taps ) : "Steam Audio" );
 		Com_Printf( "%5d channels\n", dma.channels );
 		Com_Printf( "%5d samples\n", dma.samples );
 		Com_Printf( "%5d samplebits (%s)\n", dma.samplebits, dma.isfloat ? "float" : "int" );
@@ -2774,6 +2890,7 @@ static void S_Spatial_Shutdown( void ) {
 	if ( sp_renderer )
 		sp_renderer->Shutdown();
 	sp_renderer = NULL;
+	SP_ReflDecodeShutdown();
 	SPH_Shutdown();
 	sp_reflActive = qfalse;
 	SP_FreeAllSfx();
@@ -3256,6 +3373,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	float *buf;
 	short *pcm;
 	void *hrtf, *bus;
+	spReflDecode_t refl;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -3301,6 +3419,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	pcm = malloc( total * 2 * sizeof( short ) );
 	bus = SP_NewBus();
 	hrtf = SP_NewVoice( bus );
+	SP_NewReflDecode( &refl );
 
 	for ( p = 0; p < 3; p++ ) {
 		spSpatial_t sp;
@@ -3327,7 +3446,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 				for ( i = 0; i < SP_BLOCK; i++ )
 					mono[i] *= sp.reflTarget;
 				SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
-				SPH_ReflectionsOutput( l, r, s_spatialHRTF->integer != 0 );
+				SP_ReflectionsOut( &refl, listener.axis, l, r );
 				for ( i = 0; i < SP_BLOCK; i++ ) {
 					out[i * 2] += l[i];
 					out[i * 2 + 1] += r[i];
@@ -3337,6 +3456,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	}
 	SP_FreeVoice( &hrtf );
 	SP_FreeBus( &bus );
+	SP_FreeReflDecode( &refl );
 	SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
 
@@ -3386,6 +3506,7 @@ static void S_Spatial_PathingTest_f( void ) {
 	qboolean haveArrival = qfalse;
 	short *pcm;
 	void *hrtf, *bus;
+	spReflDecode_t refl;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -3439,6 +3560,7 @@ static void S_Spatial_PathingTest_f( void ) {
 	pcm = malloc( total * 2 * sizeof( short ) );
 	bus = SP_NewBus();
 	hrtf = SP_NewVoice( bus );
+	SP_NewReflDecode( &refl );
 
 	for ( p = 0; p < 3; p++ ) {
 		spSpatial_t sp;
@@ -3470,7 +3592,7 @@ static void S_Spatial_PathingTest_f( void ) {
 				for ( i = 0; i < SP_BLOCK; i++ )
 					mono[i] *= sendLevel;
 				SPH_ReflectionsProcess( slot, NULL, n > 0 ? mono : NULL );
-				SPH_ReflectionsOutput( l, r, s_spatialHRTF->integer != 0 );
+				SP_ReflectionsOut( &refl, listener.axis, l, r );
 				for ( i = 0; i < SP_BLOCK; i++ ) {
 					out[i * 2] += l[i];
 					out[i * 2 + 1] += r[i];
@@ -3480,6 +3602,7 @@ static void S_Spatial_PathingTest_f( void ) {
 	}
 	SP_FreeVoice( &hrtf );
 	SP_FreeBus( &bus );
+	SP_FreeReflDecode( &refl );
 	SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
 
@@ -3677,6 +3800,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionGain = Cvar_Get( "s_reflectionGain", "0.5", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionGain, "0", "4", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionGain, "Spatial backend: level of reflections and reverb. 1 is physically based relative to a sound 1 m away; the default is quieter so nearby sounds stay clear." );
+	s_reflectionDecoder = Cvar_Get( "s_reflectionDecoder", "steamaudio", CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_reflectionDecoder, "Spatial backend: what turns the reflections (Ambisonics) into the two ears.\n"
+		" steamaudio - Steam Audio's decoder, with the HRTF of s_hrtfFile\n"
+		" magls      - the engine's MagLS decoder from s_hrtfData (tools/audio/hrtf_cook.py), rotated to the listener every block; Steam Audio's if the tables have none\n"
+		"Takes effect at once." );
 	s_reflectionType = Cvar_Get( "s_reflectionType", "convolution", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionType, "Spatial backend: \"convolution\" convolves each whole reflection response; \"hybrid\" convolves the first 0.2 s and models the rest (usually slower with few positions). Requires snd_restart." );
 	s_reflectionRays = Cvar_Get( "s_reflectionRays", "2048", CVAR_ARCHIVE_ND | CVAR_LATCH );
@@ -3784,6 +3912,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 			rs.rays = s_reflectionRays->integer;
 			rs.embree = s_reflectionEmbree->integer != 0;
 			sp_reflActive = SPH_ReflectionsInit( &rs );
+			if ( sp_reflActive )
+				SP_ReflDecodeInit();
 		}
 	}
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
