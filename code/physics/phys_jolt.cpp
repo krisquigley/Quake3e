@@ -460,7 +460,7 @@ int Phys_NumBodies( const physWorld_t *world )
 
 void Phys_SetBodyTransform( physWorld_t *world, physBody_t body, const float origin[3], const float quat[4] )
 {
-	if ( !ValidBody( world, body ) )
+	if ( !origin || !ValidBody( world, body ) )
 		return;
 
 	world->system.GetBodyInterfaceNoLock().SetPositionAndRotation( ToBodyID( body ),
@@ -469,8 +469,14 @@ void Phys_SetBodyTransform( physWorld_t *world, physBody_t body, const float ori
 
 void Phys_SetBodyVelocity( physWorld_t *world, physBody_t body, const float linear[3], const float angular[3] )
 {
+	static const float zero[3] = { 0.0f, 0.0f, 0.0f };
+
 	if ( !ValidBody( world, body ) )
 		return;
+	if ( !linear )
+		linear = zero;
+	if ( !angular )
+		angular = zero;
 
 	world->system.GetBodyInterfaceNoLock().SetLinearAndAngularVelocity( ToBodyID( body ),
 		ToMeters( world, linear ), Vec3( angular[0], angular[1], angular[2] ) );
@@ -478,7 +484,7 @@ void Phys_SetBodyVelocity( physWorld_t *world, physBody_t body, const float line
 
 void Phys_AddImpulse( physWorld_t *world, physBody_t body, const float impulse[3], const float point[3] )
 {
-	if ( !ValidBody( world, body ) )
+	if ( !impulse || !ValidBody( world, body ) )
 		return;
 
 	// impulse is kg * units / s
@@ -491,7 +497,7 @@ void Phys_AddImpulse( physWorld_t *world, physBody_t body, const float impulse[3
 
 void Phys_MoveKinematic( physWorld_t *world, physBody_t body, const float origin[3], const float quat[4], float deltaTime )
 {
-	if ( !ValidBody( world, body ) || deltaTime <= 0.0f )
+	if ( !origin || !ValidBody( world, body ) || deltaTime <= 0.0f )
 		return;
 
 	world->system.GetBodyInterfaceNoLock().MoveKinematic( ToBodyID( body ),
