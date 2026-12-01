@@ -604,6 +604,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_ambisonics.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>
@@ -870,6 +874,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sh.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_ambisonics.h"
 				>
 			</File>
 			<File

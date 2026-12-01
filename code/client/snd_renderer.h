@@ -85,5 +85,9 @@ const sndRenderer_t	*SR_Start( const char *name, int rate, int frameSize );
 // averaged; the mixer scales by its inverse so every provider and dataset
 // plays at one loudness. 0 if the provider can't make a voice.
 float				SR_FrontResponse( const sndRenderer_t *r, int frameSize );
+// the measure of SR_FrontResponse for anything that renders a mono block
+// into two ears (render writes outL and outR)
+typedef void		( *srBlockFn_t )( void *ctx, const float *in, float *outL, float *outR );
+float				SR_PinkResponse( srBlockFn_t render, void *ctx, int frameSize );
 
 #endif
