@@ -50,6 +50,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_codec.h"
 #include "snd_noise.h"
 #include "snd_sinc.h"
+#include "snd_renderer.h"
 #include "client.h"
 
 #include "snd_thread.h"
@@ -82,7 +83,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 // In HRTF mode a sound straight ahead gets the same per-ear level as with
 // the classic pan law (0.5 per ear). The HRTF's own gain is measured at
-// startup (SPH_FrontResponse), since datasets are normalised differently.
+// startup (SR_FrontResponse), since datasets and renderers are normalised differently.
 #define SP_HRTF_FRONT_LEVEL	0.5f
 
 // occlusion
@@ -286,6 +287,7 @@ static cvar_t		*s_spatialGlide;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
 static cvar_t		*s_hrtfInterpolation;
+static cvar_t		*s_hrtfRenderer;
 static cvar_t		*s_occlusion;
 static cvar_t		*s_occlusionStrength;
 static cvar_t		*s_occlusionMaxLoss;
@@ -305,7 +307,9 @@ static cvar_t		*s_reflectionBounces;
 static cvar_t		*s_reflectionInterval;
 static cvar_t		*s_reflectionEmbree;
 static cvar_t		*s_reflectionSources;
-static float		sp_hrtfGain = SP_HRTF_FRONT_LEVEL;
+static float		sp_hrtfGain = SP_HRTF_FRONT_LEVEL;	// direct sound, through sp_renderer
+static float		sp_saGain = SP_HRTF_FRONT_LEVEL;	// reflections and paths, through Steam Audio's HRTF
+static const sndRenderer_t	*sp_renderer;		// HRTF of the direct sound; NULL: stereo pan
 extern cvar_t		*s_khz;
 extern cvar_t		*s_show;
 
@@ -1278,7 +1282,7 @@ static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const 
 	sp->headLocked = headLocked;
 	VectorCopy( headLocked ? listener->origin : origin, sp->origin );
 	// reflections handle their own distance falloff
-	sp->reflTarget = masterVol * s_reflectionGain->value * sp_hrtfGain / 256.0f;
+	sp->reflTarget = masterVol * s_reflectionGain->value * sp_saGain / 256.0f;
 
 	if ( headLocked ) {
 		sp->target[0] = sp->target[1] = masterVol / 256.0f;
@@ -1337,7 +1341,7 @@ static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const 
 	if ( sp_pathReady && s_pathing->integer && !headLocked && sp->occlTarget[1] > 0.0f ) {
 		const float lost = 1.0f - powf( 10.0f, -sp->occlTarget[1] / 20.0f );
 		const float metres = MAX( straight / SP_UNITS_PER_METRE, 1.0f );
-		sp->pathTarget = masterVol * atten * metres * s_pathingGain->value * sp_hrtfGain * lost / 256.0f;
+		sp->pathTarget = masterVol * atten * metres * s_pathingGain->value * sp_saGain * lost / 256.0f;
 	} else {
 		sp->pathTarget = 0.0f;
 	}
@@ -1373,6 +1377,39 @@ static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const 
 	SP_GainCurrents( sp, sp->from );
 	sp->glideLen = MAX( sp_glideSpan, SP_BLOCK );
 	sp->glidePos = 0;
+}
+
+
+// voices of sp_renderer; without one there is no HRTF and sounds are panned
+static void *SP_NewVoice( void ) {
+	return sp_renderer ? sp_renderer->CreateVoice() : NULL;
+}
+
+static void SP_FreeVoice( void **voice ) {
+	if ( *voice && sp_renderer )
+		sp_renderer->ReleaseVoice( voice );
+	*voice = NULL;
+}
+
+static void SP_ClearVoice( void *voice ) {
+	if ( voice && sp_renderer )
+		sp_renderer->ResetVoice( voice );
+}
+
+
+/*
+================
+SP_HRTFMode
+
+How the direct sound is rendered, for s_info and the test commands.
+================
+*/
+static const char *SP_HRTFMode( void ) {
+	if ( !sp_renderer || !s_spatialHRTF->integer )
+		return "stereo pan";
+	if ( sp_renderer == &sr_steamAudio )
+		return va( "HRTF, %s interpolation", s_hrtfInterpolation->string );
+	return va( "HRTF, %s renderer", sp_renderer->name );
 }
 
 
@@ -1489,7 +1526,7 @@ static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean
 		SP_Occlude( sp, a, NULL );
 		for ( i = 0; i < SP_BLOCK; i++ )
 			a[i] *= g0 + dg * i;
-		SPH_Process( sp->hrtf, a, startDir, sp->endDir, l, r );
+		sp_renderer->Process( sp->hrtf, a, startDir, sp->endDir, l, r );
 		for ( i = 0; i < SP_BLOCK; i++ ) {
 			out[i * 2] += l[i];
 			out[i * 2 + 1] += r[i];
@@ -1530,7 +1567,7 @@ static void SP_MixTail( spSpatial_t *sp, float *out ) {
 	int i;
 	if ( !sp->hrtf || !sp->tail )
 		return;
-	sp->tail = SPH_Tail( sp->hrtf, l, r );
+	sp->tail = sp_renderer->Tail( sp->hrtf, l, r );
 	for ( i = 0; i < SP_BLOCK; i++ ) {
 		out[i * 2] += l[i];
 		out[i * 2 + 1] += r[i];
@@ -1953,7 +1990,7 @@ static void SP_StopAll( void ) {
 	for ( i = 0; i < MAX_CHANNELS; i++ ) {
 		SP_ChannelFree( &sp_channels[i] );
 		sp_chanTail[i].tail = qfalse;
-		SPH_ResetVoice( sp_chanHRTF[i] );
+		SP_ClearVoice( sp_chanHRTF[i] );
 	}
 	for ( i = 0; i < MAX_GENTITIES; i++ ) {
 		sp_entities[i].active = qfalse;
@@ -2090,7 +2127,7 @@ static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entcha
 	// this slot's HRTF filter: drop any tail from its previous sound
 	ch->spatial.hrtf = sp_chanHRTF[chosen];
 	sp_chanTail[chosen].tail = qfalse;
-	SPH_ResetVoice( ch->spatial.hrtf );
+	SP_ClearVoice( ch->spatial.hrtf );
 
 	// reflections are shared per entity, or per channel for sounds at a fixed spot
 	ch->spatial.reflKey = 1 + ( ch->fixedOrigin ? MAX_GENTITIES + chosen : entityNum );
@@ -2241,8 +2278,8 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 				ent->spatial.primed = qfalse;
 				ent->spatial.reflKey = 1 + i;
 				if ( !ent->spatial.hrtf )
-					ent->spatial.hrtf = SPH_CreateVoice();
-				SPH_ResetVoice( ent->spatial.hrtf );
+					ent->spatial.hrtf = SP_NewVoice();
+				SP_ClearVoice( ent->spatial.hrtf );
 			}
 			SP_Spatialize( &ent->spatial, &sp_listener, ent->origin, ent->kill ? SP_MASTER_VOL : SP_SPHERE_VOL, qfalse );
 		} else if ( ent->playing ) {
@@ -2504,8 +2541,11 @@ static void S_Spatial_SoundInfo( void ) {
 		Com_Printf( "sound system not started\n" );
 	} else {
 		Com_Printf( "backend: spatial\n" );
-		Com_Printf( "HRTF: %s%s%s\n", SPH_Describe(), SPH_Active() ? va( ", %s interpolation", s_hrtfInterpolation->string ) : "",
-			( SPH_Active() && !s_spatialHRTF->integer ) ? " (disabled by s_spatialHRTF 0)" : "" );
+		Com_Printf( "HRTF: %s%s%s\n", sp_renderer ? sp_renderer->Describe() : "off",
+			( sp_renderer == &sr_steamAudio ) ? va( ", %s interpolation", s_hrtfInterpolation->string ) : "",
+			( sp_renderer && !s_spatialHRTF->integer ) ? " (disabled by s_spatialHRTF 0)" : "" );
+		if ( SPH_Active() && sp_renderer != &sr_steamAudio )
+			Com_Printf( "Steam Audio (reflections): %s\n", SPH_Describe() );
 		Com_Printf( "reflections: %s\n", SPH_ReflectionsDescribe() );
 		Com_Printf( "%5d channels\n", dma.channels );
 		Com_Printf( "%5d samples\n", dma.samples );
@@ -2677,13 +2717,16 @@ static void S_Spatial_Shutdown( void ) {
 	{
 		int i;
 		for ( i = 0; i < MAX_CHANNELS; i++ ) {
-			SPH_ReleaseVoice( &sp_chanHRTF[i] );
+			SP_FreeVoice( &sp_chanHRTF[i] );
 			sp_chanTail[i].hrtf = NULL;
 			sp_chanTail[i].tail = qfalse;
 		}
 		for ( i = 0; i < MAX_GENTITIES; i++ )
-			SPH_ReleaseVoice( &sp_entities[i].spatial.hrtf );
+			SP_FreeVoice( &sp_entities[i].spatial.hrtf );
 	}
+	if ( sp_renderer )
+		sp_renderer->Shutdown();
+	sp_renderer = NULL;
 	SPH_Shutdown();
 	sp_reflActive = qfalse;
 	SP_FreeAllSfx();
@@ -2795,7 +2838,7 @@ static void S_Spatial_Test_f( void ) {
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
 
-	hrtf = SPH_CreateVoice();
+	hrtf = SP_NewVoice();
 
 	for ( p = 0; p < numPlacements; p++ ) {
 		spSpatial_t sp;
@@ -2808,7 +2851,7 @@ static void S_Spatial_Test_f( void ) {
 		VectorScale( placements[p].dir, distance, origin );
 		Com_Memset( &sp, 0, sizeof( sp ) );
 		sp.hrtf = hrtf;
-		SPH_ResetVoice( hrtf );
+		SP_ClearVoice( hrtf );
 		SP_Spatialize( &sp, &listener, origin, SP_MASTER_VOL, qfalse );
 
 		// keep processing after the sound ends so the filter tail is included
@@ -2823,7 +2866,7 @@ static void S_Spatial_Test_f( void ) {
 			sqrt( sum[0] / sfx->frames ), sqrt( sum[1] / sfx->frames ) );
 	}
 
-	SPH_ReleaseVoice( &hrtf );
+	SP_FreeVoice( &hrtf );
 
 	for ( i = 0; i < total * 2; i++ ) {
 		float s = buf[i];
@@ -2840,7 +2883,7 @@ static void S_Spatial_Test_f( void ) {
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
 		Com_Printf( "spatialtest: wrote %s (%i placements, %i Hz, distance %.0f, %s)\n", Cmd_Argv( 2 ), numPlacements, dma.speed, distance,
-			( SPH_Active() && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan" );
+			( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan" );
 	}
 
 	free( pcm );
@@ -2951,7 +2994,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	Com_Memset( &listener, 0, sizeof( listener ) );
 	listener.entnum = ENTITYNUM_NONE;
 	Com_Memset( &sp, 0, sizeof( sp ) );
-	sp.hrtf = SPH_CreateVoice();
+	sp.hrtf = SP_NewVoice();
 
 	cursor = 0;
 	soundtime = 0;
@@ -2986,7 +3029,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	}
 
 	sp_glideSpan = savedGlideSpan;
-	SPH_ReleaseVoice( &sp.hrtf );
+	SP_FreeVoice( &sp.hrtf );
 
 	for ( i = 0; i < total * 2; i++ ) {
 		float s = buf[i];
@@ -3004,7 +3047,7 @@ static void S_Spatial_SweepTest_f( void ) {
 		FS_FCloseFile( f );
 		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i, glide %i, %i frames at %i Hz, %s)\n",
 			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead, s_spatialGlide->integer, total, dma.speed,
-			( SPH_Active() && s_spatialHRTF->integer ) ? va( "HRTF, %s interpolation", s_hrtfInterpolation->string ) : "stereo pan" );
+			SP_HRTFMode() );
 	}
 
 	free( pcm );
@@ -3079,7 +3122,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 	total = segment * 2;
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
-	hrtf = SPH_CreateVoice();
+	hrtf = SP_NewVoice();
 
 	for ( p = 0; p < 2; p++ ) {
 		spSpatial_t sp;
@@ -3089,7 +3132,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 		Cvar_Set( "s_occlusion", p ? "1" : "0" );
 		Com_Memset( &sp, 0, sizeof( sp ) );
 		sp.hrtf = hrtf;
-		SPH_ResetVoice( hrtf );
+		SP_ClearVoice( hrtf );
 		SP_Spatialize( &sp, &listener, source, SP_MASTER_VOL, qfalse );
 		if ( p ) {
 			occl = sp.occlAmount;
@@ -3099,7 +3142,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, buf + ( p * segment + b ) * 2 );
 	}
 	Cvar_Set( "s_occlusion", va( "%i", saved ) );
-	SPH_ReleaseVoice( &hrtf );
+	SP_FreeVoice( &hrtf );
 
 	{	// cost of one occlusion update for this pair
 		float scratch[SP_OCCL_BANDS];
@@ -3126,7 +3169,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 	}
 	Com_Printf( "occlusiontest: occlusion=%.3f loss=%.1f/%.1f/%.1f trace=%.1fus movers=%i worldloss=%.1f/%.1f/%.1f wrote %s (%s)\n",
 		occl, loss[0], loss[1], loss[2], usec, sp_numMovers, worldLoss[0], worldLoss[1], worldLoss[2], Cmd_Argv( 2 ),
-		( SPH_Active() && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan" );
+		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan" );
 
 	free( pcm );
 	free( buf );
@@ -3197,7 +3240,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	total = segment * 3;
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
-	hrtf = SPH_CreateVoice();
+	hrtf = SP_NewVoice();
 
 	for ( p = 0; p < 3; p++ ) {
 		spSpatial_t sp;
@@ -3207,7 +3250,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 
 		Com_Memset( &sp, 0, sizeof( sp ) );
 		sp.hrtf = hrtf;
-		SPH_ResetVoice( hrtf );
+		SP_ClearVoice( hrtf );
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();		// also picks up the level if it is new
 		SP_Spatialize( &sp, &listener, source, SP_MASTER_VOL, qfalse );
@@ -3231,7 +3274,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 			}
 		}
 	}
-	SPH_ReleaseVoice( &hrtf );
+	SP_FreeVoice( &hrtf );
 	SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
 
@@ -3250,7 +3293,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		FS_FCloseFile( f );
 	}
 	Com_Printf( "reflectiontest: wrote %s (%s, %s)\n", Cmd_Argv( 2 ),
-		( SPH_Active() && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", SPH_ReflectionsDescribe() );
+		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", SPH_ReflectionsDescribe() );
 
 	free( pcm );
 	free( buf );
@@ -3332,7 +3375,7 @@ static void S_Spatial_PathingTest_f( void ) {
 	total = segment * 3;
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
-	hrtf = SPH_CreateVoice();
+	hrtf = SP_NewVoice();
 
 	for ( p = 0; p < 3; p++ ) {
 		spSpatial_t sp;
@@ -3342,7 +3385,7 @@ static void S_Spatial_PathingTest_f( void ) {
 
 		Com_Memset( &sp, 0, sizeof( sp ) );
 		sp.hrtf = hrtf;
-		SPH_ResetVoice( hrtf );
+		SP_ClearVoice( hrtf );
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();
 		SP_Spatialize( &sp, &listener, source, SP_MASTER_VOL, qfalse );
@@ -3371,7 +3414,7 @@ static void S_Spatial_PathingTest_f( void ) {
 			}
 		}
 	}
-	SPH_ReleaseVoice( &hrtf );
+	SP_FreeVoice( &hrtf );
 	SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
 
@@ -3505,6 +3548,10 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionSources, "Spatial backend: most sound positions with their own reflections (each costs CPU); further sounds share the nearest one." );
 	s_hrtfFile = Cvar_Get( "s_hrtfFile", "", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_hrtfFile, "Spatial backend: path to an HRTF in SOFA format (SimpleFreeFieldHRIR), e.g. a full-sphere dataset such as SADIE II. Empty uses Steam Audio's built-in HRTF, which has no data below about 45 degrees down. Requires snd_restart." );
+	s_hrtfRenderer = Cvar_Get( "s_hrtfRenderer", "steamaudio", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_SetDescription( s_hrtfRenderer, va( "Spatial backend: what renders the direct sound's HRTF (%s).\n"
+		" steamaudio - Steam Audio's binaural effect with the SOFA file of s_hrtfFile (s_steamAudioLib)\n"
+		"If the one chosen can't run, another that can is used. Requires snd_restart.", SR_Names() ) );
 	s_hrtfInterpolation = Cvar_Get( "s_hrtfInterpolation", "nearest", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_hrtfInterpolation, "Spatial backend: how the HRTF is taken between measured directions.\n"
 		" nearest  - the nearest measured direction; keeps the time difference between the ears and steps between directions (small steps with dense sets such as SADIE II; tools/audio/hrtf_cook.py smooths their spectra)\n"
@@ -3550,15 +3597,30 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Com_Memset( &sp_leadLast, 0, sizeof( sp_leadLast ) );
 	SP_LimiterReset();
 
-	// before SPH_FrontResponse, so the loudness calibration uses the chosen interpolation
+	// before SR_FrontResponse, so the loudness calibration uses the chosen interpolation
 	SP_ApplyHRTFInterpolation();
-	if ( dma.channels == 2 && SPH_Init( s_steamAudioLib->string, s_hrtfFile->string, dma.speed, SP_BLOCK ) ) {
-		const float response = SPH_FrontResponse();
+	sp_renderer = NULL;
+	if ( dma.channels == 2 ) {
 		int i;
-		sp_hrtfGain = ( response > 1e-6f ) ? SP_HRTF_FRONT_LEVEL / response : SP_HRTF_FRONT_LEVEL;
-		Com_Printf( "HRTF front response %.3f, gain %.3f\n", response, sp_hrtfGain );
+		// Steam Audio, when it loads, gives the reflections and paths their
+		// HRTF whichever renderer plays the direct sound
+		if ( SPH_Init( s_steamAudioLib->string, s_hrtfFile->string, dma.speed, SP_BLOCK ) ) {
+			const float response = SR_FrontResponse( &sr_steamAudio, SP_BLOCK );
+			sp_saGain = ( response > 1e-6f ) ? SP_HRTF_FRONT_LEVEL / response : SP_HRTF_FRONT_LEVEL;
+		}
+		sp_renderer = SR_Start( s_hrtfRenderer->string, dma.speed, SP_BLOCK );
+		if ( sp_renderer == &sr_steamAudio ) {
+			sp_hrtfGain = sp_saGain;
+			Com_Printf( "HRTF front response %.3f, gain %.3f\n", SP_HRTF_FRONT_LEVEL / sp_hrtfGain, sp_hrtfGain );
+		} else if ( sp_renderer ) {
+			const float response = SR_FrontResponse( sp_renderer, SP_BLOCK );
+			sp_hrtfGain = ( response > 1e-6f ) ? SP_HRTF_FRONT_LEVEL / response : SP_HRTF_FRONT_LEVEL;
+			Com_Printf( "HRTF %s: front response %.3f, gain %.3f\n", sp_renderer->name, response, sp_hrtfGain );
+		}
 		for ( i = 0; i < MAX_CHANNELS; i++ )
-			sp_chanHRTF[i] = SPH_CreateVoice();
+			sp_chanHRTF[i] = SP_NewVoice();
+	}
+	if ( SPH_Active() ) {
 		if ( s_reflections->integer ) {
 			sphReflSettings_t rs;
 			rs.numSlots = SP_REFL_SLOTS;

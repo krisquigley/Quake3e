@@ -37,7 +37,7 @@ SND_PinkNoiseFill
 
 White noise from a 32-bit linear congruential generator, through Paul
 Kellet's pink noise filter. The arithmetic and its order are those of the
-original calibration loop in SPH_FrontResponse: the calibration sets the
+original calibration loop in SPH_FrontResponse (now SR_FrontResponse): the calibration sets the
 HRTF gain, so any change here changes every HRTF render and its golden.
 ================
 */
