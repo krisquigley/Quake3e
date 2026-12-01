@@ -39,6 +39,7 @@ typedef struct {
 	int				slotSize[ PB_MAX_SAVE_SLOTS ];		/* bytes saved */
 	int				slotAlloc[ PB_MAX_SAVE_SLOTS ];		/* bytes allocated */
 	int				slotTotal;							/* sum of slotAlloc */
+	int				mapBrushes;							/* brushes added by PB_ADD_MAP_MODEL to this world */
 } pbModule_t;
 
 static pbModule_t	pb_modules[ VM_COUNT ];
@@ -184,6 +185,79 @@ static int PB_SaveSlot( pbModule_t *m, int slot ) {
 }
 
 
+/*
+A map model's brushes as one compound body (PB_ADD_MAP_MODEL). Brush
+corners come from the collision map in double precision, so every machine
+builds the same shape.
+*/
+#define PB_MAX_BRUSH_VERTS	1024	// stock and Team Arena maps reach 108
+
+static void PB_AddMapModel( pbModule_t *m, physWorld_t *world, const pbAddMapModel_t *c, pbMapModelResult_t *r ) {
+	static vec3_t verts[ PB_MAX_BRUSH_VERTS ];
+	physBodyDesc_t d;
+	int *brushes, *counts;
+	float *points;
+	int i, n, total, numBrushes, contents;
+
+	r->body = PB_INVALID_BODY;
+	r->numBrushes = r->numSkipped = 0;
+
+	if ( c->model < 0 || c->model >= CM_NumInlineModels() ) {
+		return;
+	}
+	contents = c->contents ? c->contents : CONTENTS_SOLID;
+	numBrushes = CM_ModelBrushes( c->model, contents, NULL, 0 );
+	r->numBrushes = numBrushes;
+	if ( numBrushes <= 0 ) {
+		return;
+	}
+	// each add builds new shapes: allow the whole map about twice per world,
+	// so a module can't take unbounded memory by adding it in a loop
+	if ( m->mapBrushes + numBrushes > 2 * CM_NumBrushes() + 64 ) {
+		Com_DPrintf( "PB_ADD_MAP_MODEL: brush budget for this world used up\n" );
+		return;
+	}
+	m->mapBrushes += numBrushes;
+
+	brushes = Z_Malloc( numBrushes * sizeof( int ) );
+	counts = Z_Malloc( numBrushes * sizeof( int ) );
+	CM_ModelBrushes( c->model, contents, brushes, numBrushes );
+
+	// count the corners, then fill them in
+	for ( i = 0, total = 0; i < numBrushes; i++ ) {
+		counts[i] = CM_BrushVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
+		if ( counts[i] < 0 ) {
+			counts[i] = 0;	// too many corners: skipped, and counted as skipped
+		}
+		total += counts[i];
+	}
+	points = Z_Malloc( ( total ? total : 1 ) * 3 * sizeof( float ) );
+	for ( i = 0, total = 0; i < numBrushes; i++ ) {
+		if ( !counts[i] ) {
+			continue;
+		}
+		n = CM_BrushVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
+		Com_Memcpy( points + total * 3, verts, n * sizeof( vec3_t ) );
+		total += n;
+	}
+
+	Com_Memset( &d, 0, sizeof( d ) );
+	d.motion = c->motion == PB_MOTION_KINEMATIC ? PHYS_MOTION_KINEMATIC : PHYS_MOTION_STATIC;
+	VectorCopy( c->origin, d.origin );
+	d.friction = c->friction;
+	d.restitution = c->restitution;
+	d.group = (unsigned int)c->group;
+	d.mask = (unsigned int)c->mask;
+	d.userData = (unsigned int)c->userData;
+
+	r->body = (int)Phys_AddCompound( world, &d, c->index, points, counts, numBrushes, &r->numSkipped );
+
+	Z_Free( points );
+	Z_Free( counts );
+	Z_Free( brushes );
+}
+
+
 static void PB_WriteResult( byte *out, int op, int size, int value ) {
 	pbResult_t r;
 
@@ -276,6 +350,9 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 		case PB_HASH_STATE:
 			need = sizeof( pbHashResult_t );
 			break;
+		case PB_ADD_MAP_MODEL:
+			need = sizeof( pbMapModelResult_t );
+			break;
 		default:
 			break;
 		}
@@ -306,6 +383,7 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 			for ( i = 0; i < PB_MAX_SAVE_SLOTS; i++ ) {
 				m->slotSize[i] = 0;
 			}
+			m->mapBrushes = 0;
 			PB_WriteResult( results + rpos, hdr.op, need, 1 );
 			break;
 		}
@@ -469,6 +547,19 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 			r.hdr.size = need;
 			r.low = (int)( h & 0xffffffffu );
 			r.high = (int)( h >> 32 );
+			Com_Memcpy( results + rpos, &r, sizeof( r ) );
+			break;
+		}
+
+		case PB_ADD_MAP_MODEL: {
+			pbAddMapModel_t c;
+			pbMapModelResult_t r;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			Com_Memset( &r, 0, sizeof( r ) );
+			r.hdr.op = hdr.op;
+			r.hdr.size = need;
+			PB_AddMapModel( m, world, &c, &r );
 			Com_Memcpy( results + rpos, &r, sizeof( r ) );
 			break;
 		}

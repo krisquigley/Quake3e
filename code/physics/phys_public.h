@@ -141,6 +141,14 @@ physBody_t		Phys_AddBody( physWorld_t *world, const physBodyDesc_t *desc );
    re-added body a new handle, and handles order the simulation, so a peer
    that removed and re-added a body would drift from one that did not. */
 physBody_t		Phys_AddBodyAt( physWorld_t *world, const physBodyDesc_t *desc, int index );
+/* one static or kinematic body made of convex hulls, for level geometry:
+   hull i has hullCounts[i] points, taken in turn from points (x y z, game
+   units, relative to desc->origin). desc's shape fields and mass are
+   ignored, and a dynamic motion type becomes kinematic. Hulls with fewer
+   than 4 points or no volume are skipped and counted in *numSkipped.
+   index as Phys_AddBodyAt, or -1 for any. */
+physBody_t		Phys_AddCompound( physWorld_t *world, const physBodyDesc_t *desc, int index,
+					const float *points, const int *hullCounts, int numHulls, int *numSkipped );
 void			Phys_RemoveBody( physWorld_t *world, physBody_t body );
 int				Phys_NumBodies( const physWorld_t *world );
 

@@ -38,3 +38,11 @@ interpreted and compiled, with a map change in between. The scene builds a world
 checks a ray and two body states. Every run must pass, and all runs must give the same hash.
 
 By hand: `phystest` in the server console, or `cg_phystest` in the client.
+
+Each run also runs a map test, which prints a `physmap:` line. It turns the map's brushes into
+one physics body (`PB_ADD_MAP_MODEL`) and casts 2000 rays through both the physics world and
+the engine's collision map. No ray may hit physics geometry clearly before the collision map
+does, no brush may be skipped, and at least 90% of the rays that hit something in either world
+must agree. Every run on a map must give the same fingerprint. Rays that hit nothing on
+either side aren't counted, and in the server, neither are rays a door or platform blocks.
+The misses are curved surfaces, which aren't converted yet.

@@ -447,6 +447,14 @@ static void G_PhysTestPrint( const char *msg ) {
 	G_Printf( "%s", msg );
 }
 
+static void G_PhysTestTrace( const vec3_t start, const vec3_t end, float *fraction, qboolean *startSolid ) {
+	trace_t tr;
+	trap_Trace( &tr, start, NULL, NULL, end, ENTITYNUM_NONE, CONTENTS_SOLID );
+	*fraction = tr.fraction;
+	// doors and platforms aren't in the physics world: leave those rays out
+	*startSolid = tr.startsolid || ( tr.fraction < 1.0f && tr.entityNum != ENTITYNUM_WORLD );
+}
+
 /*
 =================
 ConsoleCommand
@@ -474,7 +482,7 @@ qboolean	ConsoleCommand( void ) {
 	}
 
 	if ( Q_stricmp( cmd, "phystest" ) == 0 ) {
-		BG_PhysicsSelfTest( G_PhysTestPrint );
+		BG_PhysicsSelfTest( G_PhysTestPrint, G_PhysTestTrace );
 		return qtrue;
 	}
 

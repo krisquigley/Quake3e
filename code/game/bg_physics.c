@@ -244,7 +244,133 @@ static int ST_Value( int op, int size, int value ) {
 	return r->value;
 }
 
-void BG_PhysicsSelfTest( void (*print)( const char *msg ) ) {
+
+/*
+===============================================================================
+
+MAP COLLISION TEST
+
+The world's brushes as a physics body (PB_ADD_MAP_MODEL), checked against
+the engine's own traces: rays from fixed pseudo-random points. Only rays
+that hit something in either world count ("hits"). "extra" counts rays the physics world stops clearly earlier than
+the collision map does (geometry that isn't there: should be none), "missed"
+the other way round (curved surfaces, not converted yet). The fingerprint
+hashes every physics ray result, so all runs must print the same one.
+
+===============================================================================
+*/
+
+#define MT_RAYS			2000
+#define MT_BATCH		150		// pbRayResult_t is 40 bytes: 150 fit in st_results
+#define MT_TOLERANCE	1.0f
+
+static unsigned int mt_seed;
+
+static float MT_Random( float range ) {
+	mt_seed = mt_seed * 1664525u + 1013904223u;
+	return ( (float)( mt_seed >> 8 ) / 16777216.0f * 2.0f - 1.0f ) * range;
+}
+
+static void ST_MapTest( void (*print)( const char *msg ), bgTraceFunc_t trace ) {
+	static float starts[ MT_BATCH ][3], ends[ MT_BATCH ][3];
+	pbBuffer_t b;
+	pbResetWorld_t *rw;
+	pbAddMapModel_t *mm;
+	const pbMapModelResult_t *mr;
+	int i, done = 0, used = 0, budgetOk = 0, hits = 0, agree = 0, missed = 0, extra = 0, numBrushes = 0, numSkipped = 0;
+	unsigned int fingerprint = 2166136261u;
+	char line[256];
+
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	rw = BG_PB_Add( &b, PB_RESET_WORLD, sizeof( *rw ) );
+	rw->maxBodies = 16;
+	mm = BG_PB_Add( &b, PB_ADD_MAP_MODEL, sizeof( *mm ) );
+	mm->index = -1;
+	mm->model = 0;
+	mm->motion = PB_MOTION_STATIC;
+	if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) != 2 ) {
+		print( "physmap: FAILED to run\n" );
+		return;
+	}
+	mr = (const pbMapModelResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 1 );
+	if ( !mr || mr->body == PB_INVALID_BODY ) {
+		print( "physmap: FAILED, no map body\n" );
+		return;
+	}
+	numBrushes = mr->numBrushes;
+	numSkipped = mr->numSkipped;
+
+	mt_seed = 12345;
+	while ( done < MT_RAYS ) {
+		int n = 0;
+
+		BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+		while ( n < MT_BATCH && done + n < MT_RAYS ) {
+			pbCastRay_t *ray = BG_PB_Add( &b, PB_CAST_RAY, sizeof( *ray ) );
+			VectorSet( starts[n], MT_Random( 2048 ), MT_Random( 2048 ), MT_Random( 1024 ) );
+			VectorSet( ends[n], starts[n][0] + MT_Random( 1024 ), starts[n][1] + MT_Random( 1024 ), starts[n][2] + MT_Random( 1024 ) );
+			VectorCopy( starts[n], ray->start );
+			VectorCopy( ends[n], ray->end );
+			n++;
+		}
+		if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) != n ) {
+			print( "physmap: FAILED, rays did not run\n" );
+			return;
+		}
+
+		for ( i = 0; i < n; i++ ) {
+			const pbRayResult_t *rr = (const pbRayResult_t *)BG_PB_Result( st_results, sizeof( st_results ), i );
+			float cmFrac, len, cmDist, phDist, diff[3];
+			qboolean startSolid;
+
+			fingerprint = ( fingerprint ^ (unsigned int)rr->hit ) * 16777619u;
+			fingerprint = ( fingerprint ^ *(const unsigned int *)&rr->fraction ) * 16777619u;
+
+			trace( starts[i], ends[i], &cmFrac, &startSolid );
+			if ( startSolid ) {
+				continue;	// inside a brush, or blocked by a mover: not comparable
+			}
+			used++;
+			if ( !rr->hit && cmFrac >= 1.0f ) {
+				continue;	// nothing on either side: agrees, but tests nothing
+			}
+			hits++;
+			VectorSubtract( ends[i], starts[i], diff );
+			len = VectorLength( diff );
+			cmDist = cmFrac * len;
+			phDist = rr->hit ? rr->fraction * len : len;
+			if ( phDist < cmDist - MT_TOLERANCE ) {
+				extra++;
+			} else if ( phDist > cmDist + MT_TOLERANCE ) {
+				missed++;
+			} else {
+				agree++;
+			}
+		}
+		done += n;
+	}
+
+	// the engine allows about two copies of the map per world: a second add
+	// works, a third is refused
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	for ( i = 0; i < 2; i++ ) {
+		mm = BG_PB_Add( &b, PB_ADD_MAP_MODEL, sizeof( *mm ) );
+		mm->index = -1;
+		mm->model = 0;
+		mm->motion = PB_MOTION_STATIC;
+	}
+	if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) == 2 ) {
+		const pbMapModelResult_t *second = (const pbMapModelResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 );
+		const pbMapModelResult_t *third = (const pbMapModelResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 1 );
+		budgetOk = second && third && second->body != PB_INVALID_BODY && third->body == PB_INVALID_BODY;
+	}
+
+	Com_sprintf( line, sizeof( line ), "physmap: brushes %i skipped %i rays %i hits %i agree %i missed %i extra %i fingerprint %08x budget %s\n",
+		numBrushes, numSkipped, used, hits, agree, missed, extra, fingerprint, budgetOk ? "ok" : "FAILED" );
+	print( line );
+}
+
+void BG_PhysicsSelfTest( void (*print)( const char *msg ), bgTraceFunc_t trace ) {
 	static int lows[ ST_FRAMES ], highs[ ST_FRAMES ];
 	pbBuffer_t b;
 	pbCastRay_t *ray;
@@ -269,6 +395,10 @@ void BG_PhysicsSelfTest( void (*print)( const char *msg ) ) {
 	BG_PB_Run( &b, st_results, sizeof( st_results ) );
 	sr = (const pbStatesResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 );
 	worldNew = ( sr && sr->numBodies == 1 && !( (const pbBodyState_t *)( sr + 1 ) )->valid );
+
+	if ( trace ) {
+		ST_MapTest( print, trace );
+	}
 
 	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
 	ST_Setup( &b );
