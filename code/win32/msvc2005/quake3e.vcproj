@@ -600,6 +600,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_hoa.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>

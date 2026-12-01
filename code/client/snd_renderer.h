@@ -25,7 +25,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * - steamaudio: Steam Audio's binaural effect (snd_steamaudio.c), loaded at
  *   runtime with the SOFA file of s_hrtfFile;
  * - voice: the engine's own (snd_binaural.c), from the tables that
- *   tools/audio/hrtf_cook.py writes (s_hrtfData).
+ *   tools/audio/hrtf_cook.py writes (s_hrtfData);
+ * - hoa5: the engine's order-5 Ambisonics renderer (snd_hoa.c), from the
+ *   order-5 decoder in the same tables; it renders through a bus.
  * The mixer (snd_spatial.c) picks one with s_hrtfRenderer at sound start.
  * A new provider is added to the list in snd_renderer.c.
  *
@@ -70,6 +72,7 @@ typedef struct {
 
 extern const sndRenderer_t	sr_steamAudio;	// snd_steamaudio.c
 extern const sndRenderer_t	sr_voice;		// snd_binaural.c
+extern const sndRenderer_t	sr_hoa5;		// snd_hoa.c
 
 // the provider named name, or NULL
 const sndRenderer_t	*SR_Find( const char *name );

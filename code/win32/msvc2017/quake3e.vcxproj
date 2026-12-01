@@ -303,6 +303,7 @@
     <ClCompile Include="..\..\client\snd_hrtfdata.c" />
     <ClCompile Include="..\..\client\snd_fir.c" />
     <ClCompile Include="..\..\client\snd_sh.c" />
+    <ClCompile Include="..\..\client\snd_hoa.c" />
     <ClCompile Include="..\..\client\snd_spatial.c" />
     <ClCompile Include="..\..\client\snd_steamaudio.c" />
     <ClCompile Include="..\..\client\snd_wavelet.c" />

@@ -3616,6 +3616,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_hrtfRenderer, va( "Spatial backend: what renders the direct sound's HRTF (%s).\n"
 		" steamaudio - Steam Audio's binaural effect with the SOFA file of s_hrtfFile (s_steamAudioLib)\n"
 		" voice      - the engine's own, with the tables of s_hrtfData (tools/audio/hrtf_cook.py): blends the three measured directions around each sound and moves each ear's delay per sample\n"
+		" hoa5       - the engine's order-5 Ambisonics: every sound into one 36-channel bus, decoded once per block by the order-5 decoder of s_hrtfData; costs less per sound than voice\n"
 		"If the one chosen can't run, another that can is used. Requires snd_restart.", SR_Names() ) );
 	s_hrtfInterpolation = Cvar_Get( "s_hrtfInterpolation", "nearest", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_hrtfInterpolation, "Spatial backend: how the HRTF is taken between measured directions.\n"
