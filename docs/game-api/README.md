@@ -113,7 +113,7 @@ A failed check is `ERR_DROP` "program tried to bypass data segment bounds". For 
 | 105 | `TRAP_ATAN2` | `float y`, `float x` | float bits | `atan2` |
 | 106 | `TRAP_SQRT` | `float x` | float bits | `sqrt` |
 
-Quirk: the JITs inline some of these instead of calling the handler. On x86 with SSE, `TRAP_SQRT` becomes `sqrtss`, and with SSE4.1 each interface's `FLOOR`/`CEIL` call becomes `roundss`; on x86 without SSE (`USE_X87`) `TRAP_SQRT`, `TRAP_SIN` and `TRAP_COS` become x87 instructions; the ARM JITs inline `TRAP_SQRT` and call engine helpers for `TRAP_SIN` and `TRAP_COS` directly. This only happens when the call number is a constant. With libm, results can differ in the last bit between platforms, C libraries, JIT, interpreter and native builds; a module that needs identical results opts in with `trap_DeterministicMath_Q3E`, which the interpreter, native builds and the SSE and ARM JITs all honour (sqrt is correctly rounded everywhere anyway). The legacy x87 JIT, for CPUs without SSE, still inlines `fsin`/`fcos`; deterministic maths needs SSE2 or NEON.
+Quirk: the JITs inline some of these instead of calling the handler. On x86 with SSE, `TRAP_SQRT` becomes `sqrtss`, and with SSE4.1 each interface's `FLOOR`/`CEIL` call becomes `roundss`; on x86 without SSE (`USE_X87`) `TRAP_SQRT`, `TRAP_SIN` and `TRAP_COS` become x87 instructions; the ARM JITs inline `TRAP_SQRT` and call engine helpers for `TRAP_SIN` and `TRAP_COS` directly. This only happens when the call number is a constant. With libm, results can differ in the last bit between platforms, C libraries, JIT, interpreter and native builds; a module that needs identical results opts in with `trap_DeterministicMath_KQ`, which the interpreter, native builds and the SSE and ARM JITs all honour (sqrt is correctly rounded everywhere anyway). The legacy x87 JIT, for CPUs without SSE, still inlines `fsin`/`fcos`; deterministic maths needs SSE2 or NEON.
 
 ## Exports: calls into the module
 
@@ -149,7 +149,7 @@ Server game, `SV_GetValue` (`code/server/sv_game.c`):
 |---|---|---|
 | `SVF_SELF_PORTAL2_Q3E` | `131072` (`SVF_SELF_PORTAL2`, `0x20000`) | `svFlags` bit. When set on a client's own entity, that client's snapshot also includes entities visible from `ent->r.s.origin2` (the `entityState_t` copy inside `entityShared_t`, not `ent->s`). See `SV_AddEntitiesVisibleFromPoint` in `sv_snapshot.c`. |
 | `trap_Cvar_SetDescription_Q3E` | `582` (`G_CVAR_SETDESCRIPTION`) | Syscall: set a cvar's console description |
-| `trap_DeterministicMath_Q3E` | `1000` (`G_DETERMINISTIC_MATH`) | Syscall: opt in to bit-identical maths ([game.md](game.md#extensions)) |
+| `trap_DeterministicMath_KQ` | `1000` (`G_DETERMINISTIC_MATH`) | Syscall: opt in to bit-identical maths ([game.md](game.md#extensions)) |
 
 Client game, `CL_GetValue` (`code/client/cl_cgame.c`):
 
@@ -161,7 +161,7 @@ Client game, `CL_GetValue` (`code/client/cl_cgame.c`):
 | `trap_IsRecordingDemo` | `115` | Always | Syscall: is the client recording a demo |
 | `trap_Cvar_SetDescription_Q3E` | `116` | Always | Syscall: set a cvar description |
 | `trap_Key_CapsLockOn_Q3E` | `117` | Always | Syscall: Caps Lock state |
-| `trap_DeterministicMath_Q3E` | `1000` | Always | Syscall: opt in to bit-identical maths |
+| `trap_DeterministicMath_KQ` | `1000` | Always | Syscall: opt in to bit-identical maths |
 
 User interface, `UI_GetValue` (`code/client/cl_ui.c`):
 
@@ -170,7 +170,7 @@ User interface, `UI_GetValue` (`code/client/cl_ui.c`):
 | `trap_R_AddRefEntityToScene2` | `109` | Always | As cgame |
 | `trap_R_AddLinearLightToScene_Q3E` | `110` | Only if the renderer provides it | As cgame |
 | `trap_Cvar_SetDescription_Q3E` | `111` | Always | As cgame |
-| `trap_DeterministicMath_Q3E` | `1000` | Always | As cgame |
+| `trap_DeterministicMath_KQ` | `1000` | Always | As cgame |
 
 Note that upstream's extension numbers are not explicitly assigned in the headers (this engine's, from 1000, are). `G_CVAR_SETDESCRIPTION` is 582 only because it follows `BOTLIB_PC_SOURCE_FILE_AND_LINE`, and the cgame and ui extensions follow `CG_ACOS` and `UI_CEIL`. Inserting anything before them in the enum would renumber them and break every mod that hard-coded the numbers. [policy.md](policy.md#numbering) sets the rule for new ones.
 

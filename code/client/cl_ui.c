@@ -759,7 +759,7 @@ static void *VM_ArgPtr( intptr_t intValue ) {
 }
 
 
-// trap_DeterministicMath_Q3E( int enable ): opt-in extension. While enabled
+// trap_DeterministicMath_KQ( int enable ): opt-in extension. While enabled
 // (or with com_deterministic 1), sin, cos, atan2, sqrt
 // give bit-identical results on every platform. Returns the
 // previous setting.
@@ -767,7 +767,7 @@ static void *VM_ArgPtr( intptr_t intValue ) {
 
 static qboolean UI_GetValue( char* value, int valueSize, const char* key ) {
 
-	if ( !Q_stricmp( key, "trap_DeterministicMath_Q3E" ) ) {
+	if ( !Q_stricmp( key, "trap_DeterministicMath_KQ" ) ) {
 		Com_sprintf( value, valueSize, "%i", UI_DETERMINISTIC_MATH );
 		return qtrue;
 	}
