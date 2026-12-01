@@ -21,15 +21,20 @@ ITD with smoothed spectra.
 
 .hrtf: the tables the engine's own renderers load (hrtf_tables.py, and the
 layout in tools/audio/README.md): the measured directions, minimum-phase
-HRIRs with no delay, --taps long (default 128), the per-ear delays, and the
-triangulation of the directions with its lookup (hrtf_grid.py). The
-smallest delay is 0; the change notice goes in the file's NOTE chunk. The
-report (hrtf_report.py) gives the interpolation error between measured
-directions, and the file is read back and checked before the cooker ends.
+HRIRs with no delay, --taps long (default 128), the per-ear delays, the
+triangulation of the directions with its lookup (hrtf_grid.py), Ambisonics
+binaural decoders at orders 1, 3 and 5 (MagLS above --transition, default
+1.5 kHz; --decoder-taps long, default 128), and the diffuse-field
+interaural coherence per ERB band (hrtf_magls.py). The smallest delay is 0;
+the change notice goes in the file's NOTE chunk. The report
+(hrtf_report.py) gives the interpolation error between measured directions
+and the decoders' errors, and the file is read back and checked before the
+cooker ends.
 
 The processing is in hrtf_dsp.py.
 
-usage: hrtf_cook.py <in.sofa> <out.sofa|out.hrtf> [--smooth N] [--taps N] [--report out.json]
+usage: hrtf_cook.py <in.sofa> <out.sofa|out.hrtf> [--smooth N] [--taps N]
+                   [--transition HZ] [--decoder-taps N] [--report out.json]
 Needs numpy and h5py, and scipy for .hrtf (versions in tools/audio/README.md).
 """
 
@@ -44,6 +49,7 @@ import h5py
 import numpy as np
 
 import hrtf_dsp as dsp
+import hrtf_magls as magls
 
 SOFA_MARGIN = 2     # samples before the earliest ear's start in a .sofa output
 TAPS = 128          # HRIR length in a .hrtf output
@@ -128,10 +134,19 @@ def write_tables(src, args):
     built = grid.Grid.build(dirs)
     full = np.fft.irfft(spec, dsp.NFFT, axis=-1) ** 2
     toa = dsp.arrival_times(src.ir)
+    w = magls.quadrature(dirs)
+    periods = {n: magls.decoders(dirs, w, bare, delay, src.rate, n, args.transition, args.decoder_taps)
+               for n in magls.ORDERS}
+    edges = magls.coherence_edges(src.rate)
+    coherence = magls.band_coherence(magls.cooked_covariance(bare, delay, w, src.rate, dsp.NFFT), src.rate, edges)
     chunks = {
-        "NOTE": notice(src, args.output, steps_done(args) + f", {args.taps} taps"),
+        "NOTE": notice(src, args.output, steps_done(args) + f", {args.taps} taps, Ambisonics decoders at orders "
+                       + ", ".join(map(str, magls.ORDERS)) + f" (MagLS above {args.transition:g} Hz)"),
         "DIRS": dirs, "HRIR": bare, "DLAY": delay,
         "TRIS": built.tris, "TNBR": built.nbr, "TINV": built.inv, "CELL": built.cells,
+        **{f"DEC{n}": magls.causal(p, args.decoder_taps) for n, p in periods.items()},
+        "DLAT": [magls.LATENCY],
+        "COHR": np.stack([edges[:-1], edges[1:], coherence], axis=1),
     }
     tables.write(args.output, src.rate, chunks)
     rate, back = tables.read(args.output)
@@ -144,6 +159,8 @@ def write_tables(src, args):
         "itd_outliers": report.itd_outliers(src, built),
         "leave_one_out": report.leave_one_out(src, dirs, bare, delay),
         "leave_ring_out": report.leave_ring_out(src, dirs, bare, delay),
+        "decoders": report.decoders(src, dirs, w, bare, delay, periods, args.transition, args.decoder_taps, magls.LATENCY),
+        "coherence": report.coherence(src, w, edges, coherence),
         "file": report.file_checks(chunks, back, dirs, built),
     }
     rep["file"]["reads_back_identically"] &= rate == round(src.rate)
@@ -165,6 +182,9 @@ def main():
     ap.add_argument("output", help="output file; its extension (%s) picks the format" % ", ".join(WRITERS))
     ap.add_argument("--smooth", type=int, default=3, help="smooth the magnitude over 1/N octave (0: off)")
     ap.add_argument("--taps", type=int, default=TAPS, help=".hrtf: HRIR length (default %d)" % TAPS)
+    ap.add_argument("--transition", type=float, default=magls.TRANSITION,
+                    help=".hrtf: decoders' frequency in Hz from which MagLS replaces least squares (default %g)" % magls.TRANSITION)
+    ap.add_argument("--decoder-taps", type=int, default=magls.TAPS, help=".hrtf: decoder length (default %d)" % magls.TAPS)
     ap.add_argument("--report", help="write the figures below as JSON")
     args = ap.parse_args()
     writer = WRITERS.get(os.path.splitext(args.output)[1].lower())
