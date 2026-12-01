@@ -1052,10 +1052,14 @@ static void SP_PathingSetRender( void ) {
 // (SPH_ReflectionsBus). Each block they are rotated into the listener's
 // frame, the rotation moving from the last block's orientation to this
 // block's, and decoded by the tables' MagLS decoder of the bus's order
-// (s_hrtfData, snd_ambisonics.c). The decoder is normalised as the
-// renderers are, pink noise from straight ahead at SP_HRTF_FRONT_LEVEL
-// (AMB_FrontResponse); the sends carry Steam Audio's normalisation
-// (sp_saGain), so the decoded sound is scaled by the ratio of the two.
+// (s_hrtfData, snd_ambisonics.c). The level follows the HRTF's, as the
+// renderers' does: the tables' highest-order decoder (DEC5, within 0.1 dB of
+// the HRTF at the front for SADIE II D1) plays pink noise from straight
+// ahead at SP_HRTF_FRONT_LEVEL (AMB_FrontResponse), as hoa5's direct sound
+// does. A low-order decoder's own front response is lower (order 1: 0.7 dB
+// for D1), and would lift every reflection by the difference. The sends
+// carry Steam Audio's normalisation (sp_saGain), so the decoded sound is
+// scaled by the ratio of the two.
 // =======================================================================
 
 typedef struct {
@@ -1084,6 +1088,7 @@ static void SP_ReflDecodeInit( void ) {
 	const int order = SPH_ReflectionsOrder();
 	const char *path = HD_Path();
 	const char *error;
+	ambDecoder_t reference;
 	float response;
 
 	if ( order < 0 || !path[0] )
@@ -1094,10 +1099,16 @@ static void SP_ReflDecodeInit( void ) {
 		return;
 	}
 	AMB_InitRotator( &sp_reflRotator, order );
-	response = AMB_FrontResponse( &sp_reflDecoder, SP_BLOCK );
+	// the level reference: the tables' highest-order decoder, else this one
+	if ( !AMB_LoadDecoder( &reference, path, dma.speed, SND_SH_MAX_ORDER ) ) {
+		response = AMB_FrontResponse( &reference, SP_BLOCK );
+		AMB_FreeDecoder( &reference );
+	} else {
+		response = AMB_FrontResponse( &sp_reflDecoder, SP_BLOCK );
+	}
 	sp_reflDecodeGain = ( response > 1e-6f && sp_saGain > 0.0f ) ? SP_HRTF_FRONT_LEVEL / response / sp_saGain : 0.0f;
 	SP_NewReflDecode( &sp_reflDecode );
-	Com_Printf( "reflections: MagLS decoder of %s, order %i, %i taps, front response %.3f\n",
+	Com_Printf( "reflections: MagLS decoder of %s, order %i, %i taps, level from a front response of %.3f\n",
 		COM_SkipPath( (char *)path ), order, sp_reflDecoder.taps, response );
 }
 
