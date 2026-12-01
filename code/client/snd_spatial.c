@@ -53,6 +53,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_renderer.h"
 #include "snd_ambisonics.h"
 #include "snd_hrtfdata.h"
+#include "snd_pathing.h"
 #include "client.h"
 
 #include "snd_thread.h"
@@ -1269,6 +1270,50 @@ static void SP_PlaceProbes( spGeometry_t *geom ) {
 	if ( n >= SP_MAX_PROBES )
 		Com_Printf( S_COLOR_YELLOW "pathing: stopped at %i probes; raise s_pathingSpacing\n", n );
 	geom->numProbes = n;
+}
+
+
+// =======================================================================
+// The engine's own pathing graph (#87, snd_pathing.c)
+// =======================================================================
+
+static char		sp_pathMap[MAX_QPATH];		// the level of the engine's graph
+
+static const char *SP_PathGraphName( const char *bspName ) {
+	char base[MAX_QPATH];
+	COM_StripExtension( COM_SkipPath( (char *)bspName ), base, sizeof( base ) );
+	return va( "spatial/%s.graph", base );
+}
+
+/*
+The engine's pathing graph for the level map, from the probes of
+SP_PlaceProbes: loaded from its saved bake, else baked now and saved. Main
+thread; the level's collision map must be loaded.
+*/
+static void SP_PathGraphForLevel( const char *map ) {
+	spGeometry_t probes;
+	void *cache = NULL;
+	byte *bake;
+	int size;
+
+	if ( !Q_stricmp( map, sp_pathMap ) && PTH_Ready() )
+		return;
+	Q_strncpyz( sp_pathMap, map, sizeof( sp_pathMap ) );
+	Com_Memset( &probes, 0, sizeof( probes ) );
+	SP_PlaceProbes( &probes );
+	size = FS_ReadFile( SP_PathGraphName( map ), &cache );
+	PTH_SetLevel( (const vec3_t *)probes.probes, probes.numProbes, cache, size > 0 ? size : 0 );
+	if ( cache )
+		FS_FreeFile( cache );
+	free( probes.probes );
+	while ( probes.numProbes && !PTH_Bake( 1000 ) )
+		;
+	bake = PTH_TakeBake( &size );
+	if ( bake ) {
+		FS_WriteFile( SP_PathGraphName( map ), bake, size );
+		free( bake );
+	}
+	Com_Printf( "pathing graph: %s, %s\n", map, PTH_Describe() );
 }
 
 
@@ -2902,6 +2947,8 @@ static void S_Spatial_Shutdown( void ) {
 		sp_renderer->Shutdown();
 	sp_renderer = NULL;
 	SP_ReflDecodeShutdown();
+	PTH_Clear();
+	sp_pathMap[0] = '\0';
 	SPH_Shutdown();
 	sp_reflActive = qfalse;
 	SP_FreeAllSfx();
@@ -2911,6 +2958,7 @@ static void S_Spatial_Shutdown( void ) {
 	sp_started = qfalse;
 
 	Cmd_RemoveCommand( "s_spatialTest" );
+	Cmd_RemoveCommand( "s_pathingCompare" );
 	Cmd_RemoveCommand( "s_spatialCostTest" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
@@ -3740,7 +3788,88 @@ static void S_Spatial_CostTest_f( void ) {
 	SP_FreeBus( &bus );
 }
 
+/*
+================
+S_Spatial_PathingCompare_f
+
+s_pathingCompare <lx> <ly> <lz> <sx> <sy> <sz>: the paths the engine's
+pathing (#87) finds from the source to the listener, beside where Steam
+Audio's pathing says they arrive from, on the level loaded, in one line.
+Directions are in the world frame: azimuth from +x towards +y, elevation
+up. The engine's graph is baked now if it isn't saved.
+================
+*/
+static void S_Spatial_PathingCompare_f( void ) {
+	const int slot = SP_REFL_SLOTS - 1;
+	pthPath_t paths[PTH_MAX_PATHS];
+	vec3_t listener, source, axis[3], origins[SP_REFL_SLOTS], arrival;
+	qboolean active[SP_REFL_SLOTS];
+	char line[1024], map[MAX_QPATH];
+	float spread = 0.0f, gain = 0.0f;
+	trace_t tr;
+	int n, i;
+
+	if ( Cmd_Argc() < 7 ) {
+		Com_Printf( "usage: s_pathingCompare <lx> <ly> <lz> <sx> <sy> <sz>\n" );
+		return;
+	}
+	if ( cl.mapname[0] )
+		Q_strncpyz( map, cl.mapname, sizeof( map ) );
+	else if ( Cvar_VariableString( "mapname" )[0] )
+		Com_sprintf( map, sizeof( map ), "maps/%s.bsp", Cvar_VariableString( "mapname" ) );
+	else
+		map[0] = '\0';
+	if ( !sp_started || !map[0] ) {
+		Com_Printf( "s_pathingCompare: no level loaded\n" );
+		return;
+	}
+	for ( i = 0; i < 3; i++ ) {
+		listener[i] = atof( Cmd_Argv( 1 + i ) );
+		source[i] = atof( Cmd_Argv( 4 + i ) );
+	}
+
+	SP_PathGraphForLevel( map );
+	n = PTH_FindPaths( listener, source, paths, PTH_MAX_PATHS );
+	CM_BoxTrace( &tr, listener, source, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
+	Com_sprintf( line, sizeof( line ), "pathcompare: straight %.0f blocked %i; engine %i:", Distance( listener, source ),
+		tr.fraction < 1.0f || tr.startsolid, n );
+	for ( i = 0; i < n; i++ ) {
+		const float *d = paths[i].arrival;
+		Q_strcat( line, sizeof( line ), va( " %.0f %.1f %.1f %i", paths[i].length, RAD2DEG( atan2( d[1], d[0] ) ),
+			RAD2DEG( asin( Com_Clamp( -1.0f, 1.0f, d[2] ) ) ), paths[i].numPoints - 2 ) );
+	}
+
+	// Steam Audio's pathing for the same two points, as s_pathingTest asks it
+	if ( !sp_reflActive ) {
+		Q_strcat( line, sizeof( line ), "; steamaudio: off" );
+	} else {
+		SP_ReflUpdateLevel( map );
+		Com_Memset( active, 0, sizeof( active ) );
+		Com_Memset( origins, 0, sizeof( origins ) );
+		active[slot] = qtrue;
+		VectorCopy( source, origins[slot] );
+		AxisClear( axis );
+		SPH_ReflectionsSetSync( qtrue );
+		SPH_PathingSetEnabled( qtrue );
+		SP_PathingSetRender();
+		SPH_ReflectionsUpdate( listener, axis, (const vec3_t *)origins, active );
+		SPH_ReflectionsReset( slot );
+		SPH_ReflectionsSimulate();
+		SP_PathingSaveBakes();
+		if ( sp_pathReady && SPH_PathingArrival( slot, arrival, &spread, &gain, NULL ) && gain > 0.0f )
+			Q_strcat( line, sizeof( line ), va( "; steamaudio: %.1f %.1f %.2f %.4f", RAD2DEG( atan2( arrival[1], arrival[0] ) ),
+				RAD2DEG( asin( Com_Clamp( -1.0f, 1.0f, arrival[2] ) ) ), spread, gain ) );
+		else
+			Q_strcat( line, sizeof( line ), sp_pathReady ? "; steamaudio: none" : "; steamaudio: not ready" );
+		SPH_ReflectionsReset( slot );
+		sp_refl[slot].used = qfalse;
+	}
+	Com_Printf( "%s\n", line );
+}
+
+
 static void SPL_Test_f( void ) { SP_LOCKED( S_Spatial_Test_f() ); }
+static void SPL_PathingCompare_f( void ) { SP_LOCKED( S_Spatial_PathingCompare_f() ); }
 static void SPL_CostTest_f( void ) { SP_LOCKED( S_Spatial_CostTest_f() ); }
 static void SPL_SweepTest_f( void ) { SP_LOCKED( S_Spatial_SweepTest_f() ); }
 static void SPL_OcclusionTest_f( void ) { SP_LOCKED( S_Spatial_OcclusionTest_f() ); }
@@ -3934,6 +4063,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	S_Spatial_StopAllSounds();
 
 	Cmd_AddCommand( "s_spatialTest", SPL_Test_f );
+	Cmd_AddCommand( "s_pathingCompare", SPL_PathingCompare_f );
 	Cmd_AddCommand( "s_spatialCostTest", SPL_CostTest_f );
 	Cmd_AddCommand( "s_spatialSweepTest", SPL_SweepTest_f );
 	Cmd_AddCommand( "s_occlusionTest", SPL_OcclusionTest_f );
