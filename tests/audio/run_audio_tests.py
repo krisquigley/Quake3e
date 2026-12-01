@@ -1232,6 +1232,7 @@ def main():
         def hrtf_variant(sofa, reflections):
             return ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
                     "+set", "s_steamAudioLib", os.path.abspath(args.steamaudio), "+set", "s_hrtfRenderer", "steamaudio",
+                    "+set", "s_reflectionDecoder", "steamaudio",
                     "+set", "s_hrtfFile", sofa, "+set", "s_reflections", str(reflections)]
         VARIANTS["spatial-hrtf"] = hrtf_variant("", 0)
         sofa = ""
