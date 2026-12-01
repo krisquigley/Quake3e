@@ -74,7 +74,9 @@ then be audible. Adding --hrtf-file (or HRTF_FILE) with a full-sphere SOFA
 file (e.g. SADIE II D1_48K_24bit_256tap_FIR_SOFA.sofa) adds "spatial-sofa",
 where directly below must also differ from 45 degrees below.
 
-Needs: python3, numpy, retail Quake 3 data (pak0.pk3 ... pak8.pk3).
+Needs: python3, numpy, retail Quake 3 data (pak0.pk3 ... pak8.pk3). Other
+pk3s in the data folder's baseq3 (higher-quality sounds, mods) are left out:
+the tests run on a folder of links to pak0-pak8 in the work dir.
 
 Example:
   tests/audio/run_audio_tests.py --basepath ~/Downloads/q3a
@@ -444,6 +446,32 @@ def test_positional(args, work, results, golden, variant):
         check_placements(args, results, variant, audio, rate, names)
 
     check_golden(results, golden, f"positional/{variant}", md5(wav), args.update_golden)
+
+
+RETAIL_PAKS = tuple(f"pak{i}.pk3" for i in range(9))
+
+
+def retail_base(basepath, work):
+    """A game data folder with only the retail pk3s of basepath's baseq3
+    (pak0 to pak8), so that files added there for play, such as higher-quality
+    sounds (tools/audio/bandwidth_extend.py) or a mod's pk3, don't change the
+    renders the goldens hold. basepath itself when it has nothing else."""
+    src = os.path.join(basepath, "baseq3")
+    extra = sorted(f for f in os.listdir(src) if f.lower().endswith(".pk3") and f.lower() not in RETAIL_PAKS)
+    if not extra:
+        return basepath
+    dst = os.path.join(work, "retail", "baseq3")
+    os.makedirs(dst, exist_ok=True)
+    for name in RETAIL_PAKS:
+        pak, link = os.path.realpath(os.path.join(src, name)), os.path.join(dst, name)
+        if not os.path.exists(pak) or os.path.lexists(link):
+            continue
+        try:
+            os.symlink(pak, link)
+        except OSError:     # Windows without the right to make symbolic links
+            os.link(pak, link)
+    print(f"note: {src} also has {', '.join(extra)}; the tests use pak0-pak8 only")
+    return os.path.dirname(dst)
 
 
 def game_file(basepath, name):
@@ -1158,6 +1186,7 @@ def main():
     os.makedirs(work, exist_ok=True)
     print(f"work dir: {work}")
     print(f"build: {build} (golden table)")
+    args.basepath = retail_base(args.basepath, work)
     args.video_driver = choose_video_driver(args, work)
 
     if args.steamaudio:
