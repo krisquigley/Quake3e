@@ -22,6 +22,15 @@ between measured directions, and checks of the file as the engine reads it.
   HRIRs.
 - Regions: above (elevation over 45 degrees), below (under -45), and
   otherwise front (azimuth within 45 degrees), rear (beyond 135) or side.
+- Decoders (hrtf_magls.py): a plane wave from each measured direction,
+  encoded at each order and decoded, in the same measures: ITD error against
+  the measured ITD, spectral distortion against the direction's cooked HRIRs.
+  Also the energy the cut at the filter's start removes, and in a diffuse
+  field the interaural coherence and each ear's level per ERB band against
+  the cooked set's. The transition frequency's effect is given at 1, 1.5, 2
+  and 3 kHz.
+- Coherence: the diffuse-field coherence of the cooked set against the
+  measured set's, which the smoothing changes.
 """
 
 import numpy as np
@@ -29,6 +38,8 @@ from scipy.spatial import cKDTree
 
 import hrtf_dsp as dsp
 import hrtf_grid as grid
+import hrtf_magls as magls
+import sh
 from erb import erb_bands
 
 HOLD_EVERY = 10
@@ -38,6 +49,7 @@ SD_RANGE = (100.0, 18000.0)
 REGIONS = ("front", "side", "rear", "above", "below")
 CELL_SAMPLES = 3            # walk check: samples per cell side
 CONTAIN_SAMPLES = 4000      # walk check: random directions tested against every triangle
+TRANSITIONS = (1000.0, 1500.0, 2000.0, 3000.0)  # Hz: decoder errors at each
 
 
 def regions(dirs):
@@ -55,9 +67,14 @@ def band_levels(h, rate):
     return 10 * np.log10(np.add.reduceat(p, edges, axis=-1)[..., :-1] / np.diff(edges) + 1e-30)
 
 
+def level_distortion(levels, ref):
+    """Per direction: RMS over ears and bands of the difference of band_levels() in dB."""
+    return np.sqrt(((levels - ref) ** 2).mean(axis=(1, 2)))
+
+
 def spectral_distortion(h, ref, rate):
     """Per direction: RMS over ears and bands of the level difference in dB."""
-    return np.sqrt(((band_levels(h, rate) - band_levels(ref, rate)) ** 2).mean(axis=(1, 2)))
+    return level_distortion(band_levels(h, rate), band_levels(ref, rate))
 
 
 def played_itd(h, delay, rate):
@@ -124,6 +141,63 @@ def leave_ring_out(src, dirs, bare, delay):
     if len(levels) < 3:
         return None
     return leave_out(src, dirs, bare, delay, [np.where(el == e)[0] for e in levels[1:-1]])
+
+
+class DecoderCheck:
+    """What the decoder measures compare against, computed once: the cooked
+    set's band levels and its diffuse-field covariance per ERB band."""
+
+    def __init__(self, src, dirs, w, bare, delay):
+        self.src, self.dirs, self.w = src, dirs, w
+        self.names = regions(dirs)
+        self.levels = band_levels(bare, src.rate)
+        self.edges = erb_bands(*SD_RANGE)
+        self.want = magls.bands(magls.cooked_covariance(bare, delay, self.w, src.rate, dsp.NFFT), src.rate, self.edges)
+
+    def measure(self, order, period, taps):
+        """Errors of one decoders() period, cut to taps."""
+        rate = self.src.rate
+        y = sh.real_sh(order, self.dirs)
+        filters = magls.causal(period, taps)
+        h = np.einsum("qc,cet->qet", y, filters)
+        itd = (dsp.lowfreq_itd(h, rate) - self.src.itd) / rate * 1e6
+        sd = level_distortion(band_levels(h, rate), self.levels)
+        whole = (np.einsum("qc,cet->qet", y, period) ** 2).sum(axis=(1, 2))
+        before = (np.einsum("qc,cet->qet", y, magls.before_start(period)) ** 2).sum(axis=(1, 2)) / whole
+        got = magls.bands(magls.decoder_covariance(filters, magls.gram(order, self.dirs, self.w), dsp.NFFT), rate, self.edges)
+        level = 10 * np.log10(np.stack([got[:, e, e].real / self.want[:, e, e].real for e in (0, 1)]))
+        return {"itd_error_us": by_region(itd, self.names, "error"),
+                "sd_db": by_region(sd, self.names, "level"),
+                "cut_before_db": {"mean": float(10 * np.log10(before.mean())), "max": float(10 * np.log10(before.max()))},
+                "coherence_error_max": float(np.abs(magls.coherence_of(got) - magls.coherence_of(self.want)).max()),
+                "diffuse_level_error_db_max": float(np.abs(level).max())}
+
+
+def decoders(src, dirs, w, bare, delay, periods, transition, taps, latency):
+    """Each order's decoder (periods: order -> hrtf_magls.decoders()), and
+    every order at each of TRANSITIONS."""
+    check = DecoderCheck(src, dirs, w, bare, delay)
+    out = {"taps": taps, "latency_samples": latency, "transition_hz": transition,
+           "orders": {n: check.measure(n, p, taps) for n, p in periods.items()}, "transitions": {}}
+    for n in periods:
+        out["transitions"][n] = {}
+        for f in TRANSITIONS:
+            m = out["orders"][n] if f == transition else check.measure(
+                n, magls.decoders(dirs, w, bare, delay, src.rate, n, f, taps, latency), taps)
+            out["transitions"][n][f] = {"sd_mean_db": m["sd_db"]["all"]["mean"], "itd_rms_us": m["itd_error_us"]["all"]["rms"],
+                                        "coherence_error_max": m["coherence_error_max"]}
+    return out
+
+
+def coherence(src, w, edges, cooked):
+    """The cooked set's diffuse-field coherence per band (cooked), against the measured set's."""
+    raw = magls.band_coherence(magls.cooked_covariance(src.ir, np.zeros(src.ir.shape[:2]), w, src.rate, dsp.NFFT),
+                               src.rate, edges)
+    centre = np.sqrt(edges[:-1] * edges[1:])
+    at = {f: int(np.argmin(np.abs(centre - f))) for f in (250, 500, 1000, 2000, 4000, 8000)}
+    return {"bands": len(cooked), "cooked_minus_measured_max": float(np.abs(cooked - raw).max()),
+            "at_hz": {f: {"centre_hz": float(centre[i]), "cooked": float(cooked[i]), "measured": float(raw[i])}
+                      for f, i in at.items()}}
 
 
 def itd_outliers(src, built):
@@ -199,6 +273,23 @@ def print_summary(rep):
     print_table("leave-one-out", rep["leave_one_out"])
     if rep["leave_ring_out"]:
         print_table("leave-one-ring-out", rep["leave_ring_out"])
+    d = rep["decoders"]
+    print("MagLS decoders, %d taps, transition %.0f Hz, %d samples late; plane waves from the measured directions:"
+          % (d["taps"], d["transition_hz"], d["latency_samples"]))
+    print("  %-5s %-17s %-17s %-11s %-12s %-14s" % ("order", "ITD error RMS/max", "SD mean / 95% dB", "coherence", "diffuse level", "cut before"))
+    for n, m in d["orders"].items():
+        print("  %-5d %5.1f / %-9.0f %4.2f / %-10.2f %-11.3f %-12s %5.1f / %.1f dB"
+              % (n, m["itd_error_us"]["all"]["rms"], m["itd_error_us"]["all"]["max"], m["sd_db"]["all"]["mean"],
+                 m["sd_db"]["all"]["p95"], m["coherence_error_max"], "%.2f dB" % m["diffuse_level_error_db_max"],
+                 m["cut_before_db"]["mean"], m["cut_before_db"]["max"]))
+    print("  transition frequency: SD mean dB / ITD RMS us / coherence error")
+    for n, t in d["transitions"].items():
+        print("  %-5d %s" % (n, "  ".join("%4.0f Hz %.2f / %.1f / %.3f" % (f, v["sd_mean_db"], v["itd_rms_us"], v["coherence_error_max"])
+                                         for f, v in t.items())))
+    c = rep["coherence"]
+    print("diffuse-field coherence, %d ERB bands (cooked; measured): %s; largest change from smoothing %.3f"
+          % (c["bands"], ", ".join("%g Hz %.2f; %.2f" % (f, v["cooked"], v["measured"]) for f, v in c["at_hz"].items()),
+             c["cooked_minus_measured_max"]))
     c = rep["file"]
     print("file: %s; %d triangles; walk from the cell table: at most %d steps (mean %.2f); "
           "smallest weight %.1e; float32 weights within %.1e"

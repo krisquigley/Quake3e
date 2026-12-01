@@ -33,7 +33,7 @@ TYPES = {1: np.dtype("<f4"), 2: np.dtype("<i4")}
 TEXT = 3
 
 # Chunks this version writes: id -> (type, shape, meaning). Names in a shape
-# are counts that agree across chunks: n directions, t triangles.
+# are counts that agree across chunks: n directions, t triangles, b bands.
 CHUNKS = {
     "NOTE": (TEXT, None, "where the file comes from, and the measured set's licence"),
     "DIRS": (1, ("n", 3), "measured directions as unit vectors: forward, left, up"),
@@ -43,6 +43,11 @@ CHUNKS = {
     "TNBR": (2, ("t", 3), "the triangle across the edge opposite each vertex"),
     "TINV": (1, ("t", 3, 3), "inverse of the matrix whose columns are the triangle's directions"),
     "CELL": (2, ("el", "az"), "a triangle containing the centre of each 1 x 1 degree cell"),
+    "DEC1": (1, (4, 2, "dtaps"), "order-1 Ambisonics binaural decoder: channel (ACN, N3D; sh.py), ear, tap"),
+    "DEC3": (1, (16, 2, "dtaps"), "order-3 decoder, as DEC1"),
+    "DEC5": (1, (36, 2, "dtaps"), "order-5 decoder, as DEC1"),
+    "DLAT": (2, (1,), "samples the decoders add: a plane wave from a measured direction comes out DLAY + DLAT late"),
+    "COHR": (1, ("b", 3), "diffuse-field interaural coherence per ERB band: low edge Hz, high edge Hz, coherence"),
 }
 
 
