@@ -90,6 +90,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_OCCL_PULLBACK	4.0f		// stop short of the source so it doesn't block itself
 #define SP_OCCL_RATE		30			// traces per second per voice
 #define SP_OCCL_GLIDE		0.08f		// seconds for occlusion to change by 60 dB
+#define SP_GLIDE_SNAP_MS	100			// a longer gap between updates is not glided across (s_spatialGlide)
+#define SP_GAINS			5			// glided gains: left, right, mono (HRTF), reflection send, path send
 #define SP_OCCL_BANDS		3			// below 500 Hz, 500 Hz - 2 kHz, above 2 kHz
 #define SP_OCCL_STEP		8.0f		// stepping through walls, in game units
 #define SP_OCCL_MAX_WALLS	8
@@ -160,6 +162,16 @@ typedef struct {
 	// pathing: what occlusion takes off the direct sound goes round the obstacles
 	float		pathTarget;			// send level into the path simulation
 	float		pathCurrent;
+	// glide (s_spatialGlide): each update's targets are reached over glideLen
+	// frames of output, from the values the voice had when the update came
+	float		from[SP_GAINS];		// gains when the update came (SP_GainCurrents order)
+	float		end[SP_GAINS];		// gains at the end of the block being mixed
+	vec3_t		fromDir;			// direction when the update came
+	vec3_t		toDir;				// direction the glide ends at: dir, or extrapolated from prevDir
+	vec3_t		prevDir;			// the previous update's dir
+	vec3_t		endDir;				// direction at the end of the block being mixed
+	int			glideLen;			// frames from the update to its targets
+	int			glidePos;			// frames mixed since the update
 } spSpatial_t;
 
 typedef struct {
@@ -204,6 +216,8 @@ static spSfx_t		*sp_sfxHash[SP_SFX_HASH];
 static spChannel_t	sp_channels[MAX_CHANNELS];
 static spEntity_t	sp_entities[MAX_GENTITIES];
 static spListener_t	sp_listener;
+static int			sp_glideSpan;			// frames over which SP_Spatialize's targets are reached (0: one block)
+static int			sp_respatializeTime;	// cls.realtime at the last S_Spatial_Respatialize
 
 // sample-frame clocks
 static int			sp_soundtime;		// device playback position
@@ -267,6 +281,7 @@ static char			sp_musicLoop[MAX_QPATH];
 static cvar_t		*s_spatialMixAhead;
 static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
+static cvar_t		*s_spatialGlide;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
 static cvar_t		*s_hrtfInterpolation;
@@ -1007,12 +1022,13 @@ static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
 
 
 static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
-	const float g0 = sp->reflCurrent, dg = ( sp->reflTarget - sp->reflCurrent ) / SP_BLOCK;
-	const float p0 = sp->pathCurrent, dp = ( sp->pathTarget - sp->pathCurrent ) / SP_BLOCK;
+	// to the block's end values (SP_GlideBlock)
+	const float g0 = sp->reflCurrent, dg = ( sp->end[3] - sp->reflCurrent ) / SP_BLOCK;
+	const float p0 = sp->pathCurrent, dp = ( sp->end[4] - sp->pathCurrent ) / SP_BLOCK;
 	spReflSlot_t *slot;
 	int i;
 
-	if ( !sp_reflActive || !sp->reflKey || ( g0 == 0.0f && sp->reflTarget == 0.0f && p0 == 0.0f && sp->pathTarget == 0.0f ) )
+	if ( !sp_reflActive || !sp->reflKey || ( g0 == 0.0f && sp->end[3] == 0.0f && p0 == 0.0f && sp->end[4] == 0.0f ) )
 		return;
 	slot = SP_ReflSlot( sp->origin );
 	if ( !slot )
@@ -1023,7 +1039,7 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 	}
 	for ( i = 0; i < SP_BLOCK; i++ )
 		slot->in[i] += src[i] * ( g0 + dg * i );
-	if ( p0 != 0.0f || sp->pathTarget != 0.0f ) {
+	if ( p0 != 0.0f || sp->end[4] != 0.0f ) {
 		if ( !slot->pathFed ) {
 			Com_Memset( slot->pathIn, 0, sizeof( slot->pathIn ) );
 			slot->pathFed = qtrue;
@@ -1225,6 +1241,67 @@ at origin. Head-locked voices (the listener's own sounds) are centred at
 full volume, as in the classic mixer.
 ================
 */
+// the glided gains, in one order: left, right, mono (HRTF), reflection send, path send
+static void SP_GainCurrents( const spSpatial_t *sp, float g[SP_GAINS] ) {
+	g[0] = sp->current[0];
+	g[1] = sp->current[1];
+	g[2] = sp->monoCurrent;
+	g[3] = sp->reflCurrent;
+	g[4] = sp->pathCurrent;
+}
+
+static void SP_GainTargets( const spSpatial_t *sp, float g[SP_GAINS] ) {
+	g[0] = sp->target[0];
+	g[1] = sp->target[1];
+	g[2] = sp->monoTarget;
+	g[3] = sp->reflTarget;
+	g[4] = sp->pathTarget;
+}
+
+static void SP_SetCurrents( spSpatial_t *sp, const float g[SP_GAINS] ) {
+	sp->current[0] = g[0];
+	sp->current[1] = g[1];
+	sp->monoCurrent = g[2];
+	sp->reflCurrent = g[3];
+	sp->pathCurrent = g[4];
+}
+
+
+/*
+================
+SP_GlideBlock
+
+Sets the gains and the direction for the end of the next block: the share
+of the glide that block completes, from the values at the last update to
+its targets. The gains ramp per sample within the block, from the end of
+the previous block to these. Targets changed without an update (a loop
+fading out) are followed as well.
+================
+*/
+static void SP_GlideBlock( spSpatial_t *sp ) {
+	float to[SP_GAINS], f = 1.0f;
+	int i;
+
+	if ( sp->glideLen > SP_BLOCK && sp->glidePos + SP_BLOCK < sp->glideLen )
+		f = (float)( sp->glidePos + SP_BLOCK ) / sp->glideLen;
+	SP_GainTargets( sp, to );
+	for ( i = 0; i < SP_GAINS; i++ )	// at f = 1 the targets themselves, not from + (to - from)
+		sp->end[i] = f >= 1.0f ? to[i] : sp->from[i] + ( to[i] - sp->from[i] ) * f;
+	if ( f >= 1.0f ) {
+		VectorCopy( sp->toDir, sp->endDir );
+	} else {
+		vec3_t d;
+		for ( i = 0; i < 3; i++ )
+			d[i] = sp->fromDir[i] + ( sp->toDir[i] - sp->fromDir[i] ) * f;
+		// opposite directions blend through zero: keep the target there
+		if ( VectorNormalize( d ) > 1e-3f )
+			VectorCopy( d, sp->endDir );
+		else
+			VectorCopy( sp->toDir, sp->endDir );
+	}
+}
+
+
 static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, qboolean headLocked ) {
 	vec3_t dir;
 	float dist, atten = 1.0f, lscale, rscale, dot, straight = 0.0f;
@@ -1305,7 +1382,28 @@ static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const 
 		VectorCopy( sp->occlTarget, sp->occlCurrent );
 		sp->occlEngaged = qfalse;
 		sp->primed = qtrue;
+		VectorCopy( sp->dir, sp->fromDir );
+		VectorCopy( sp->dir, sp->toDir );
+		VectorCopy( sp->dir, sp->prevDir );
+		VectorCopy( sp->dir, sp->endDir );
+	} else {
+		// an update to a playing voice: glide on from where it is now
+		VectorCopy( sp->endDir, sp->fromDir );
+		VectorCopy( sp->dir, sp->toDir );
+		if ( s_spatialGlide->integer == 2 && sp_glideSpan > 0 ) {
+			// reach where the direction will be by the next update, if it keeps turning as it did
+			vec3_t ahead;
+			int i;
+			for ( i = 0; i < 3; i++ )
+				ahead[i] = 2.0f * sp->dir[i] - sp->prevDir[i];
+			if ( VectorNormalize( ahead ) > 1e-3f )
+				VectorCopy( ahead, sp->toDir );
+		}
+		VectorCopy( sp->dir, sp->prevDir );
 	}
+	SP_GainCurrents( sp, sp->from );
+	sp->glideLen = MAX( sp_glideSpan, SP_BLOCK );
+	sp->glidePos = 0;
 }
 
 
@@ -1409,23 +1507,28 @@ static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean
 	const float step = 1.0f / SP_BLOCK;
 	int i, n;
 
+	vec3_t startDir;
+
+	VectorCopy( sp->endDir, startDir );
+	SP_GlideBlock( sp );
+
 	if ( SP_UseHRTF( sp ) ) {
 		float l[SP_BLOCK], r[SP_BLOCK];
-		const float g0 = sp->monoCurrent, dg = ( sp->monoTarget - sp->monoCurrent ) * step;
+		const float g0 = sp->monoCurrent, dg = ( sp->end[2] - sp->monoCurrent ) * step;
 		n = SP_Read( sfx, phase, rate, loop, a, NULL );
 		SP_ReflSend( sp, a );
 		SP_Occlude( sp, a, NULL );
 		for ( i = 0; i < SP_BLOCK; i++ )
 			a[i] *= g0 + dg * i;
-		SPH_Process( sp->hrtf, a, sp->dir, l, r );
+		SPH_Process( sp->hrtf, a, startDir, sp->endDir, l, r );
 		for ( i = 0; i < SP_BLOCK; i++ ) {
 			out[i * 2] += l[i];
 			out[i * 2 + 1] += r[i];
 		}
 		sp->tail = qtrue;
 	} else {
-		const float l0 = sp->current[0], dl = ( sp->target[0] - sp->current[0] ) * step;
-		const float r0 = sp->current[1], dr = ( sp->target[1] - sp->current[1] ) * step;
+		const float l0 = sp->current[0], dl = ( sp->end[0] - sp->current[0] ) * step;
+		const float r0 = sp->current[1], dr = ( sp->end[1] - sp->current[1] ) * step;
 		n = SP_Read( sfx, phase, rate, loop, a, b );
 		if ( sp_reflActive && sp->reflKey ) {
 			float m[SP_BLOCK];
@@ -1440,11 +1543,8 @@ static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean
 		}
 	}
 
-	sp->current[0] = sp->target[0];
-	sp->current[1] = sp->target[1];
-	sp->monoCurrent = sp->monoTarget;
-	sp->reflCurrent = sp->reflTarget;
-	sp->pathCurrent = sp->pathTarget;
+	SP_SetCurrents( sp, sp->end );
+	sp->glidePos += SP_BLOCK;
 	return n;
 }
 
@@ -2140,6 +2240,15 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 
 	SP_UpdateMovers();
 
+	// each update's targets are reached over the time since the previous
+	// update (cls.realtime steps by the fixed frame time during capture, so
+	// demo renders stay repeatable); after a longer gap, over one block
+	{
+		const int ms = cls.realtime - sp_respatializeTime;
+		sp_respatializeTime = cls.realtime;
+		sp_glideSpan = ( s_spatialGlide->integer && ms > 0 && ms <= SP_GLIDE_SNAP_MS ) ? ms * dma.speed / 1000 : 0;
+	}
+
 	sp_listener.entnum = entityNum;
 	VectorCopy( head, sp_listener.origin );
 	VectorCopy( axis[0], sp_listener.axis[0] );
@@ -2820,7 +2929,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	qboolean yaw, deviceMix;
 	float rate, updateHz, seconds, tmp[SP_BLOCK], *buf;
 	double updateStep, phase = 0.0;
-	int chunk, lead, total, cursor, soundtime, update, i, j;
+	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, i, j;
 	short *pcm;
 
 	if ( Cmd_Argc() < 5 ) {
@@ -2878,6 +2987,9 @@ static void S_Spatial_SweepTest_f( void ) {
 	cursor = 0;
 	soundtime = 0;
 	update = 0;
+	// the updates are updateStep frames apart, as S_Spatial_Respatialize would measure
+	savedGlideSpan = sp_glideSpan;
+	sp_glideSpan = ( s_spatialGlide->integer && updateStep <= SP_GLIDE_SNAP_MS * dma.speed / 1000 ) ? (int)updateStep : 0;
 	while ( cursor < total ) {
 		if ( deviceMix ) {
 			// the mixer thread mixes when the device position moves; every
@@ -2904,6 +3016,7 @@ static void S_Spatial_SweepTest_f( void ) {
 			soundtime += chunk;
 	}
 
+	sp_glideSpan = savedGlideSpan;
 	SPH_ReleaseVoice( &sp.hrtf );
 
 	for ( i = 0; i < total * 2; i++ ) {
@@ -2920,8 +3033,8 @@ static void S_Spatial_SweepTest_f( void ) {
 		SP_WriteWavHeader( f, total, dma.speed );
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
-		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i, %i frames at %i Hz, %s)\n",
-			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead, total, dma.speed,
+		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i, glide %i, %i frames at %i Hz, %s)\n",
+			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead, s_spatialGlide->integer, total, dma.speed,
 			( SPH_Active() && s_spatialHRTF->integer ) ? va( "HRTF, %s interpolation", s_hrtfInterpolation->string ) : "stereo pan" );
 	}
 
@@ -3428,6 +3541,14 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" nearest  - the nearest measured direction; keeps the time difference between the ears and steps between directions (small steps with dense sets such as SADIE II; tools/audio/hrtf_cook.py smooths their spectra)\n"
 		" bilinear - blend of the four nearest; Steam Audio 4.8.1 then keeps little of the time difference between the ears\n"
 		"Takes effect at once." );
+	// 2 by default: as smooth as 1 in #4's motion test and ahead of 0 instead of behind (quake3e-engine-plan.md)
+	s_spatialGlide = Cvar_Get( "s_spatialGlide", "2", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_spatialGlide, "0", "2", CV_INTEGER );
+	Cvar_SetDescription( s_spatialGlide, "Spatial backend: how a sound's direction and gains move between the game's updates.\n"
+		" 0 - each update's values over the next mix block\n"
+		" 1 - over the time to the next update, reaching each update's values one update later\n"
+		" 2 - as 1, with the direction aimed where it will be at the next update if it keeps turning\n"
+		"Gaps over 100 ms are not glided across." );
 
 	// ask the device for a high rate and a small buffer; ignored by drivers that can't
 	dmaHints.minSpeed = 48000;

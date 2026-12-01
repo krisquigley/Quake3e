@@ -398,12 +398,14 @@ void SPH_ResetVoice( void *voice ) {
 ================
 SPH_Process
 
-Spatializes one block of mono audio. dir is the direction to the source in
-the listener's frame (forward, left, up), unit length. Writes (not adds)
-frameSize samples to outL and outR.
+Spatializes one block of mono audio. dirStart and dirEnd are the directions
+to the source at the block's start and end, in the listener's frame
+(forward, left, up), unit length. Steam Audio's binaural effect takes one
+direction per block, so this uses dirEnd. Writes (not adds) frameSize
+samples to outL and outR.
 ================
 */
-void SPH_Process( void *voice, float *mono, const vec3_t dir, float *outL, float *outR ) {
+void SPH_Process( void *voice, float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR ) {
 	IPLBinauralEffectParams params;
 	IPLAudioBuffer in, out;
 	float *inData[1], *outData[2];
@@ -420,9 +422,10 @@ void SPH_Process( void *voice, float *mono, const vec3_t dir, float *outL, float
 
 	// Steam Audio: right-handed, +x right, +y up, -z ahead
 	Com_Memset( &params, 0, sizeof( params ) );
-	params.direction.x = -dir[1];
-	params.direction.y = dir[2];
-	params.direction.z = -dir[0];
+	(void)dirStart;
+	params.direction.x = -dirEnd[1];
+	params.direction.y = dirEnd[2];
+	params.direction.z = -dirEnd[0];
 	params.interpolation = sa_nearest ? IPL_HRTFINTERPOLATION_NEAREST : IPL_HRTFINTERPOLATION_BILINEAR;
 	params.spatialBlend = 1.0f;
 	params.hrtf = sa.hrtf;
@@ -490,7 +493,7 @@ float SPH_FrontResponse( void ) {
 			for ( i = 0; i < n; i++ )
 				inSum += in[i] * in[i];
 		}
-		SPH_Process( voice, in, front, l, r );
+		SPH_Process( voice, in, front, front, l, r );
 		if ( b >= warmup ) {
 			for ( i = 0; i < n; i++ )
 				outSum += 0.5 * ( l[i] * l[i] + r[i] * r[i] );

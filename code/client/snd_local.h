@@ -247,7 +247,7 @@ const char	*SPH_Describe( void );
 void		*SPH_CreateVoice( void );
 void		SPH_ReleaseVoice( void **voice );
 void		SPH_ResetVoice( void *voice );
-void		SPH_Process( void *voice, float *mono, const vec3_t dir, float *outL, float *outR );
+void		SPH_Process( void *voice, float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR );
 qboolean	SPH_Tail( void *voice, float *outL, float *outR );
 
 // level geometry for reflections (snd_geometry.c), in game coordinates
