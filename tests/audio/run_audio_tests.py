@@ -2,8 +2,9 @@
 """
 Audio test harness for Quake3e (audio track, stage 1).
 
-Runs the engine headless and silent (SDL offscreen video, SDL dummy audio)
-and checks:
+Runs the engine silent (SDL dummy audio) and, where SDL has a working
+offscreen video driver, headless; elsewhere (macOS) SDL's default video
+driver opens a 320x240 window for each run. Checks:
 
   positional  s_spatialTest renders a sound at fixed positions around the
               listener through the spatial backend. Checks left/right
@@ -28,16 +29,40 @@ and checks:
               round them (Steam Audio pathing, baked for the level on first
               use), a sound in the open must get nothing extra, and the saved
               bake must give the same result as a fresh one.
+  motion      With Steam Audio, s_spatialSweepTest renders a turning listener
+              and a passing source with the timing of live play, at several
+              update rates, with the game thread's and the mixer thread's
+              schedules. Reports how the interaural time and level
+              differences follow the movement: the largest step between
+              10 ms windows, the deviation from a smoothed track, and the
+              spectral change at mix block boundaries. Reported, not checked,
+              apart from the renders being repeatable.
   demo        Plays a demo with video capture (fixed frame time, so audio is
               deterministic) through each backend and extracts the audio.
               Checks run-to-run determinism, golden hashes, and that the
               spatial backend matches the classic one in loudness and timing.
+  lead        Only with --only lead, as it runs for about half an hour.
+              Plays q3dm6 with 8 bots (addbot) at 125 fps for --lead-seconds per
+              setting, at s_spatialMixAhead 0.01, 0.015, 0.02 and 0.04 with
+              s_spatialThread 0 and 1, through the system's audio device at
+              s_volume 0 (SDL's dummy driver keeps different time); with
+              --steamaudio the load includes HRTF, reflections, occlusion and
+              pathing, without it the stereo-pan backend only. After a
+              20 s warm-up it reports the underruns, the lowest mix lead
+              before a fill, and the longest wait for the mixer lock. The
+              waits count frames, so a setting fails if its wall-clock time
+              is over 2 minutes longer than the play it measures (sleep, or a
+              lower frame rate); on macOS, caffeinate -i keeps the computer
+              awake.
 
-Golden hashes depend on the compiler and CPU (floating point), so they are
-per environment: regenerate with --update-golden after an intended change.
+Golden hashes depend on the compiler and CPU (floating point), so
+golden.json keeps one table per build, named as the Makefile names the
+release folder (linux-x86_64, darwin-aarch64, ...). Each host checks and
+--update-golden records its own table; regenerate after an intended change.
 The determinism and A/B checks are portable.
 
-With --steamaudio (or STEAMAUDIO_LIB) pointing at libphonon.so, the
+With --steamaudio (or STEAMAUDIO_LIB) pointing at the Steam Audio library
+(libphonon.so, libphonon.dylib or phonon.dll), the
 spatial backend is also tested with HRTF ("spatial-hrtf"), and height must
 then be audible. Adding --hrtf-file (or HRTF_FILE) with a full-sphere SOFA
 file (e.g. SADIE II D1_48K_24bit_256tap_FIR_SOFA.sofa) adds "spatial-sofa",
@@ -53,12 +78,14 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 import numpy as np
@@ -86,6 +113,20 @@ DOOR_MAP = "q3dm2"
 DOOR_PLAYER = (-1950, -2850, 40)
 DOOR_LISTENER = (-1950, -2612, 60)
 DOOR_SOURCE = (-1950, -2420, 60)
+
+# motion test: (mode, rate) for s_spatialSweepTest; yaw in deg/s, pass in units/s
+MOTION_RUNS = (("yaw", 90), ("yaw", 360), ("yaw", 720), ("pass", 320))
+MOTION_UPDATE_HZ = (60, 125, 250)
+MOTION_SCHEDULES = ("frame", "device")     # game thread, mixer thread
+ITD_WINDOW = 0.010                         # seconds
+TRACK_HOP = 0.0025                         # seconds between windows
+ITD_MAX_FREQ = 1500.0                      # GCC-PHAT band
+ITD_MAX_LAG = 0.001                        # seconds
+ILD_BAND_RANGE = (250.0, 15000.0)          # Hz, one ERB per band
+TRACK_SMOOTH_HZ = 10.0                     # cutoff of the smoother that stands in for the movement
+ITD_DEVIATION_US = 20.0                    # windows further than this from the smoothed track are counted
+MIX_BLOCK = 256                            # SP_BLOCK in snd_spatial.c
+DEVICE_FRAMES = 512                        # SP_DEVICE_FRAMES in snd_spatial.c
 
 # name -> extra engine arguments. "spatial" is pinned to stereo panning with
 # occlusion off, so it stays directly comparable with the classic mixer.
@@ -129,8 +170,50 @@ def md5(path):
     return h.hexdigest()
 
 
-def run_engine(args, home, extra):
-    env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")
+def host_build():
+    """(name, client binary) of the Makefile's release build for this host.
+
+    Mirrors the Makefile's PLATFORM, ARCH and ARCHEXT, so the default --engine
+    and the golden table share one name, e.g. linux-x86_64 or darwin-aarch64.
+    """
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(
+        machine, "arm" if machine.startswith("arm") else machine)
+    if sys.platform == "darwin":
+        plat, ext = "darwin", "." + arch
+    elif sys.platform in ("win32", "cygwin", "msys"):
+        plat, ext = "mingw64", {"x86_64": ".x64"}.get(arch, "") + ".exe"
+    else:
+        plat = sys.platform.rstrip("0123456789")
+        ext = {"x86_64": ".x64", "x86": ""}.get(arch, "." + arch)
+    name = f"{plat}-{arch}"
+    return name, os.path.join(REPO, "build", "release-" + name, "quake3e" + ext)
+
+
+# engine output when SDL's offscreen video driver is missing (the SDL bundled
+# for macOS has none) or cannot create an OpenGL context
+OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
+
+
+def choose_video_driver(args, work):
+    """"offscreen" where it works, else None (SDL's default driver, a window)."""
+    args.video_driver = "offscreen"
+    home = os.path.join(work, "video-probe")
+    os.makedirs(home, exist_ok=True)
+    out = run_engine(args, home, ["+quit"])
+    if any(s in out for s in OFFSCREEN_FAILED):
+        print("note: SDL has no working offscreen video driver here; "
+              "using its default driver, so each run opens a 320x240 window")
+        return None
+    return "offscreen"
+
+
+def run_engine(args, home, extra, audio_device=False, timeout=None):
+    env = dict(os.environ)
+    if not audio_device:
+        env["SDL_AUDIODRIVER"] = "dummy"
+    if args.video_driver:
+        env["SDL_VIDEODRIVER"] = args.video_driver
     cmd = [
         args.engine,
         "+set", "fs_basepath", args.basepath,
@@ -139,8 +222,19 @@ def run_engine(args, home, extra):
         "+set", "r_fullscreen", "0", "+set", "in_nograb", "1", "+set", "com_skipIdLogo", "1",
     ] + extra
     p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       text=True, errors="replace", timeout=args.timeout)
+                       text=True, errors="replace", timeout=timeout or args.timeout)
     return p.stdout
+
+
+def exec_script(home, name, lines):
+    """Writes console commands to <home>/baseq3/<name>.cfg and returns the
+    arguments that run it. The engine keeps at most 32 "+" commands from its
+    command line (MAX_CONSOLE_LINES in code/qcommon/common.c), so long
+    command lists go through a config file."""
+    os.makedirs(os.path.join(home, "baseq3"), exist_ok=True)
+    with open(os.path.join(home, "baseq3", name + ".cfg"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return ["+exec", name + ".cfg"]
 
 
 def read_wav(path):
@@ -205,11 +299,13 @@ def envelope(a, rate, win=0.02):
     return np.sqrt((a[:m * n].reshape(m, n, a.shape[1]) ** 2).mean(axis=1))
 
 
-def load_golden():
+def load_golden(build):
+    """(whole file, this build's table); the table is created if missing."""
+    data = {}
     if os.path.exists(GOLDEN):
         with open(GOLDEN) as f:
-            return json.load(f)
-    return {}
+            data = json.load(f)
+    return data, data.setdefault(build, {})
 
 
 def check_golden(results, golden, key, digest, update):
@@ -553,6 +649,234 @@ def test_pathing(args, work, results):
        "paths alone %.1f dB (ambisonic %.1f dB)" % (s_path, path))
 
 
+def frames(x, size, hop):
+    """Overlapping windows of a 1-D signal -> [count, size]."""
+    count = 1 + (len(x) - size) // hop
+    idx = np.arange(size)[None, :] + hop * np.arange(count)[:, None]
+    return x[idx]
+
+
+def itd_track(audio, rate):
+    """ITD per window in microseconds, positive when the right ear leads.
+
+    GCC-PHAT below ITD_MAX_FREQ over Hann windows, with parabolic
+    interpolation of the correlation peak within +-ITD_MAX_LAG.
+    """
+    size, hop = int(ITD_WINDOW * rate), int(TRACK_HOP * rate)
+    nfft = 1 << (2 * size - 1).bit_length()
+    win = np.hanning(size)
+    xl = np.fft.rfft(frames(audio[:, 0], size, hop) * win, nfft)
+    xr = np.fft.rfft(frames(audio[:, 1], size, hop) * win, nfft)
+    cross = xl * np.conj(xr)
+    cross /= np.abs(cross) + 1e-20
+    cross[:, np.fft.rfftfreq(nfft, 1 / rate) > ITD_MAX_FREQ] = 0
+    cc = np.fft.irfft(cross, nfft)
+    lag = int(np.ceil(ITD_MAX_LAG * rate))
+    cc = np.concatenate([cc[:, -lag:], cc[:, :lag + 1]], axis=1)      # lags -lag..+lag
+    k = np.clip(np.argmax(cc, axis=1), 1, 2 * lag - 1)
+    rows = np.arange(len(k))
+    y0, y1, y2 = cc[rows, k - 1], cc[rows, k], cc[rows, k + 1]
+    den = y0 - 2 * y1 + y2
+    delta = np.where(np.abs(den) > 1e-12, 0.5 * (y0 - y2) / np.where(den == 0, 1, den), 0.0)
+    # half a sample either way for a true peak; a peak at the edge of the
+    # lag range (k clipped above) otherwise gives arbitrary offsets
+    delta = np.clip(delta, -0.5, 0.5)
+    # a positive lag means the left ear's signal comes later
+    return (k - lag + delta) / rate * 1e6
+
+
+def erb_bands(lo, hi):
+    """Band edges in Hz, one ERB wide (Glasberg and Moore 1990)."""
+    erbs = lambda f: 21.4 * np.log10(1 + 0.00437 * f)
+    inv = lambda e: (10 ** (e / 21.4) - 1) / 0.00437
+    return inv(np.arange(erbs(lo), erbs(hi), 1.0))
+
+
+def ild_track(audio, rate):
+    """ILD per window in dB, the mean over ERB bands; positive when the right ear is louder."""
+    size, hop = int(ITD_WINDOW * rate), int(TRACK_HOP * rate)
+    nfft = 1 << (2 * size - 1).bit_length()
+    win = np.hanning(size)
+    pl = np.abs(np.fft.rfft(frames(audio[:, 0], size, hop) * win, nfft)) ** 2
+    pr = np.abs(np.fft.rfft(frames(audio[:, 1], size, hop) * win, nfft)) ** 2
+    freq = np.fft.rfftfreq(nfft, 1 / rate)
+    edges = erb_bands(*ILD_BAND_RANGE)
+    ilds = []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        sel = (freq >= lo) & (freq < hi)
+        if sel.any():
+            ilds.append(10 * np.log10((pr[:, sel].sum(axis=1) + 1e-20) / (pl[:, sel].sum(axis=1) + 1e-20)))
+    return np.mean(ilds, axis=0)
+
+
+def smooth_track(y, hop):
+    """Whittaker smoother (the discrete smoothing spline): minimises
+    |y - z|^2 + lam |D2 z|^2, with lam set for a half-power cutoff at
+    TRACK_SMOOTH_HZ. Banded Cholesky, so long tracks stay cheap."""
+    n = len(y)
+    if n < 5:
+        return y.copy()
+    w = 2 * np.pi * TRACK_SMOOTH_HZ * hop
+    lam = 1.0 / (2 - 2 * np.cos(w)) ** 2
+    d0 = np.full(n, 6.0)
+    d0[[0, -1]], d0[[1, -2]] = 1.0, 5.0
+    d1 = np.full(n - 1, -4.0)
+    d1[[0, -1]] = -2.0
+    a, b, c = 1 + lam * d0, lam * d1, lam * np.ones(n - 2)
+    l0, l1, l2 = np.zeros(n), np.zeros(n - 1), np.zeros(n - 2)
+    for i in range(n):
+        s = a[i] - (l1[i - 1] ** 2 if i >= 1 else 0.0) - (l2[i - 2] ** 2 if i >= 2 else 0.0)
+        l0[i] = np.sqrt(s)
+        if i < n - 1:
+            l1[i] = (b[i] - (l2[i - 1] * l1[i - 1] if i >= 1 else 0.0)) / l0[i]
+        if i < n - 2:
+            l2[i] = c[i] / l0[i]
+    z = np.zeros(n)
+    for i in range(n):
+        z[i] = (y[i] - (l1[i - 1] * z[i - 1] if i >= 1 else 0.0) - (l2[i - 2] * z[i - 2] if i >= 2 else 0.0)) / l0[i]
+    x = np.zeros(n)
+    for i in range(n - 1, -1, -1):
+        x[i] = (z[i] - (l1[i] * x[i + 1] if i < n - 1 else 0.0) - (l2[i] * x[i + 2] if i < n - 2 else 0.0)) / l0[i]
+    return x
+
+
+def boundary_flux_db(audio, rate, block=MIX_BLOCK):
+    """Spectral flux across mix block boundaries relative to across block
+    middles, in dB, both ears. 0 dB: the boundaries add no spectral change."""
+    n = block // 2
+    win = np.hanning(n)
+
+    def flux(points):
+        total = []
+        for ch in range(2):
+            x = audio[:, ch]
+            a = np.abs(np.fft.rfft(np.stack([x[p - n:p] for p in points]) * win, axis=1))
+            b = np.abs(np.fft.rfft(np.stack([x[p:p + n] for p in points]) * win, axis=1))
+            total.append(((b - a) ** 2).sum(axis=1) / ((a ** 2 + b ** 2).sum(axis=1) + 1e-20))
+        return np.mean(total)
+
+    edges = np.arange(block, len(audio) - block, block)
+    return 10 * np.log10(flux(edges) / flux(edges + block // 2))
+
+
+def track_stats(track, hop):
+    """Largest step between windows, and the RMS and per-window deviation
+    from the smoothed track; the first and last 25 ms are left out."""
+    trim = int(round(0.025 / hop))
+    t = track[trim:-trim] if len(track) > 2 * trim + 5 else track
+    dev = t - smooth_track(t, hop)
+    return float(np.abs(np.diff(t)).max()), float(np.sqrt((dev ** 2).mean())), dev
+
+
+def test_motion(args, work, results, variant):
+    print(f"motion test ({variant})")
+    home = os.path.join(work, f"motion-{variant}")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    renders = [(mode, rate, hz, sched) for mode, rate in MOTION_RUNS for hz in MOTION_UPDATE_HZ for sched in MOTION_SCHEDULES]
+    name = lambda r: "sweep-%s-%g-%g-%s" % r
+    sweep = lambda stem, r: f"s_spatialSweepTest {stem}.wav {r[0]} {r[1]} {r[2]} {DEVICE_FRAMES} {r[3]}"
+    first = renders[0]
+    cmds = [sweep(name(r), r) for r in renders] + [sweep(name(first) + "-repeat", first)]
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"]
+                     + exec_script(home, "motion", cmds) + ["+quit"])
+    if out.count("sweeptest: wrote") != len(cmds):
+        results.add(f"[{variant}] motion render", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    wav = lambda stem: os.path.join(home, "baseq3", stem + ".wav")
+    same = md5(wav(name(first))) == md5(wav(name(first) + "-repeat"))
+    results.add(f"[{variant}] motion: the same arguments render the same file", "PASS" if same else "FAIL", "")
+
+    report = []
+    for r in renders:
+        audio, rate = read_wav(wav(name(r)))
+        itd = itd_track(audio, rate)
+        # how far the ITD swings: about 700-800 us for a source at the side of a head
+        itd_peak = float(np.percentile(np.abs(itd), 95))
+        itd_step, itd_rms, itd_dev = track_stats(itd, TRACK_HOP)
+        ild_step, ild_rms, _ = track_stats(ild_track(audio, rate), TRACK_HOP)
+        share = float((np.abs(itd_dev) > ITD_DEVIATION_US).mean())
+        flux = boundary_flux_db(audio, rate)
+        unit = "deg/s" if r[0] == "yaw" else "u/s"
+        results.add(f"[{variant}] motion {r[0]} {r[1]} {unit}, {r[2]} updates/s, {r[3]}", "INFO",
+                    "ITD 95th percentile %.0f us, max step %.0f us, RMS deviation %.1f us, %.0f%% of windows > %.0f us; "
+                    "ILD max step %.2f dB, RMS deviation %.2f dB; block-boundary flux %+.2f dB"
+                    % (itd_peak, itd_step, itd_rms, 100 * share, ITD_DEVIATION_US, ild_step, ild_rms, flux))
+        report.append(dict(mode=r[0], rate=r[1], update_hz=r[2], schedule=r[3], itd_p95_us=itd_peak, itd_max_step_us=itd_step,
+                           itd_rms_dev_us=itd_rms, itd_share_over=share, ild_max_step_db=ild_step,
+                           ild_rms_dev_db=ild_rms, boundary_flux_db=flux))
+    with open(os.path.join(work, f"motion-{variant}.json"), "w") as f:
+        json.dump(report, f, indent=1)
+
+
+LEAD_MAP = "q3dm6"
+# addbot names at skill 4; sv_maxclients is raised, as its default of 8 leaves room for 7
+LEAD_BOTS = ("sarge", "grunt", "major", "visor", "slash", "bitterman", "keel", "doom")
+LEAD_FPS = 125
+LEAD_MIX_AHEAD = (0.01, 0.015, 0.02, 0.04)  # s_spatialMixAhead, seconds; #3 names 0.01, 0.02 and 0.04
+LEAD_THREADS = (0, 1)                   # s_spatialThread
+LEAD_WARMUP = 20                        # seconds of play before the measured span
+
+
+def test_lead(args, work, results):
+    # the load of play: with Steam Audio, HRTF, reflections, occlusion and pathing
+    if REFL_VARIANT in VARIANTS:
+        load, load_args = "HRTF, reflections, occlusion, pathing", VARIANTS[REFL_VARIANT] + [
+            "+set", "s_occlusion", "1", "+set", "s_pathing", "1"]
+    else:
+        load, load_args = "stereo pan, no Steam Audio", ["+set", "s_backend", "spatial"]
+    print(f"lead test ({LEAD_MAP}, {len(LEAD_BOTS)} bots, {LEAD_FPS} fps, {args.lead_seconds} s per setting; {load})")
+    report = []
+    for thread in LEAD_THREADS:
+        for ahead in LEAD_MIX_AHEAD:
+            label = f"s_spatialThread {thread}, s_spatialMixAhead {ahead:g}"
+            home = os.path.join(work, f"lead-{thread}-{int(round(ahead * 1000))}")
+            shutil.rmtree(home, ignore_errors=True)
+            os.makedirs(home)
+            # waits count frames, at LEAD_FPS; the first s_info closes the warm-up
+            script = exec_script(home, "lead", [
+                f"map {LEAD_MAP}", "wait 50"] + [f"addbot {b} 4" for b in LEAD_BOTS] + [
+                f"wait {LEAD_WARMUP * LEAD_FPS}", "s_info",
+                f"wait {args.lead_seconds * LEAD_FPS}", "s_info", "quit"])
+            start = time.time()
+            out = run_engine(args, home, [
+                *load_args, "+set", "s_volume", "0",
+                "+set", "s_spatialThread", str(thread), "+set", "s_spatialMixAhead", "%g" % ahead,
+                "+set", "com_maxfps", str(LEAD_FPS), "+set", "com_maxfpsUnfocused", str(LEAD_FPS),
+                "+set", "sv_maxclients", "12"] + script + ["+quit"],
+                audio_device=True, timeout=args.lead_seconds + LEAD_WARMUP + 300)
+            wall = time.time() - start
+            expected = args.lead_seconds + LEAD_WARMUP
+            if wall > expected + 120:
+                results.add(f"[lead] {label}", "FAIL",
+                            "%.0f s of wall-clock time for %d s of play at %d fps: the computer slept or the frame "
+                            "rate fell, so the measured span is not %d s" % (wall, expected, LEAD_FPS, args.lead_seconds))
+                continue
+            blocks = out.split("----- Sound Info -----")[1:]
+            if len(blocks) < 3:
+                results.add(f"[lead] {label}", "FAIL", "missing s_info output; engine log:\n" + out[-2000:])
+                continue
+            before, after = blocks[-2], blocks[-1]
+            underruns = int(re.search(r"(\d+) underruns", after).group(1)) - int(re.search(r"(\d+) underruns", before).group(1))
+            lead = re.search(r"lowest before a fill (\d+) frames \(([0-9.]+) ms\), mean before (\d+), mean after (\d+), "
+                             r"highest after a fill (\d+) frames \(([0-9.]+) ms\); (\d+) fills", after)
+            wait = re.search(r"longest wait for the lock (\d+) ms, longest fill (\d+) ms", after)
+            row = dict(load=load, thread=thread, mix_ahead=ahead, seconds=args.lead_seconds, wall_seconds=round(wall),
+                       underruns=underruns,
+                       lead_min_frames=int(lead.group(1)) if lead else None,
+                       lead_max_frames=int(lead.group(5)) if lead else None,
+                       lock_wait_max_ms=int(wait.group(1)) if wait else None,
+                       fill_max_ms=int(wait.group(2)) if wait else None)
+            report.append(row)
+            results.add(f"[lead] {label}", "INFO",
+                        "%d underruns in %d s; last second: lowest lead before a fill %s, highest after %s frames; %s"
+                        % (underruns, args.lead_seconds, row["lead_min_frames"], row["lead_max_frames"],
+                           "longest lock wait %d ms, longest fill %d ms" % (row["lock_wait_max_ms"], row["fill_max_ms"])
+                           if wait else "main thread"))
+    with open(os.path.join(work, "lead.json"), "w") as f:
+        json.dump(report, f, indent=1)
+
+
 def capture_demo(args, work, backend, run):
     home = os.path.join(work, f"demo-{backend}-{run}")
     shutil.rmtree(home, ignore_errors=True)
@@ -627,20 +951,23 @@ def test_demo(args, work, results, golden):
 # ---------------------------------------------------------------------------
 
 def main():
+    build, engine = host_build()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", default=os.path.join(REPO, "build", "release-linux-x86_64", "quake3e.x64"))
+    ap.add_argument("--engine", default=engine, help=f"client binary (default: this host's release build, {engine})")
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "occlusion", "reflection", "pathing", "demo"), help="run one test group")
+    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "demo", "lead"),
+                    help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"),
-                    help="path to libphonon.so; adds the spatial-hrtf variant (env STEAMAUDIO_LIB)")
+                    help="path to libphonon.so, libphonon.dylib or phonon.dll; adds the spatial-hrtf variant (env STEAMAUDIO_LIB)")
     ap.add_argument("--hrtf-file", default=os.environ.get("HRTF_FILE"),
                     help="full-sphere SOFA file; adds the spatial-sofa variant (needs --steamaudio, env HRTF_FILE)")
     ap.add_argument("--keep", action="store_true", help="keep AVI captures")
     ap.add_argument("--timeout", type=int, default=600)
+    ap.add_argument("--lead-seconds", type=int, default=300, help="measured play per setting in the lead test")
     args = ap.parse_args()
 
     if not os.path.exists(args.engine):
@@ -651,6 +978,8 @@ def main():
     work = args.workdir or tempfile.mkdtemp(prefix="q3e-audio-")
     os.makedirs(work, exist_ok=True)
     print(f"work dir: {work}")
+    print(f"build: {build} (golden table)")
+    args.video_driver = choose_video_driver(args, work)
 
     if args.steamaudio:
         if not os.path.exists(args.steamaudio):
@@ -670,13 +999,17 @@ def main():
     else:
         print("note: no --steamaudio given, HRTF not tested")
 
-    golden = load_golden()
+    golden_file, golden = load_golden(build)
     results = Results()
     # reflections don't change the direct path these test
     direct_variants = [v for v in VARIANTS if v not in ("base", REFL_VARIANT)]
     if args.only in (None, "positional"):
         for variant in direct_variants:
             test_positional(args, work, results, golden, variant)
+    if args.only in (None, "motion"):
+        # stereo panning has no interaural delay to follow
+        for variant in [v for v in direct_variants if v != "spatial"]:
+            test_motion(args, work, results, variant)
     if args.only in (None, "occlusion"):
         for variant in direct_variants:
             test_occlusion(args, work, results, golden, variant)
@@ -687,10 +1020,12 @@ def main():
         test_pathing(args, work, results)
     if args.only in (None, "demo"):
         test_demo(args, work, results, golden)
+    if args.only == "lead":
+        test_lead(args, work, results)
 
     if args.update_golden:
         with open(GOLDEN, "w") as f:
-            json.dump(golden, f, indent=2, sort_keys=True)
+            json.dump(golden_file, f, indent=2, sort_keys=True)
             f.write("\n")
 
     failed = results.failed

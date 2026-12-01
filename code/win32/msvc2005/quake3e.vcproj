@@ -572,6 +572,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_noise.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>
@@ -802,6 +806,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_local.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_noise.h"
 				>
 			</File>
 			<File

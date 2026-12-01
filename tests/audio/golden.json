@@ -1,12 +1,26 @@
 {
-  "demo/base": "80c008474f2494e5d905bfc85cc11bf5",
-  "demo/spatial": "b1f6a4bf0808434d66dda97bcc4c268f",
-  "demo/spatial-hrtf": "8a7359463dccd5c4c0ab47f0bb2672ba",
-  "demo/spatial-sofa": "9ea67afae4024388a5958476071385cb",
-  "occlusion/spatial": "0fb11edc2607b90f7391d813b4b2a65e",
-  "occlusion/spatial-hrtf": "7d63930500e798e762ea032050f94772",
-  "occlusion/spatial-sofa": "103181cce192cb27b17684d0eebb1398",
-  "positional/spatial": "e8920827626aa6797fd96341c9d3f176",
-  "positional/spatial-hrtf": "b615e57cadbd2dc15e025da84e1d9eb1",
-  "positional/spatial-sofa": "0bffd62b99d9fd9040220879a979ad1f"
+  "darwin-aarch64": {
+    "demo/base": "0ec3f58a09ec6c5b61d19b8f6d457cbe",
+    "demo/spatial": "df8a4ba0d027aa6ce55ea121452888f3",
+    "demo/spatial-hrtf": "99d0e40dd0d3e6040952ce9ed178f808",
+    "demo/spatial-sofa": "1e5ba744bee57f2b47f8963f602ef4d3",
+    "occlusion/spatial": "0fb11edc2607b90f7391d813b4b2a65e",
+    "occlusion/spatial-hrtf": "46905bb244a89ed4f810b67a0e2dd6cb",
+    "occlusion/spatial-sofa": "b5a5c9adfddf5c12aacf25553c72c53b",
+    "positional/spatial": "e8920827626aa6797fd96341c9d3f176",
+    "positional/spatial-hrtf": "d35e4f8afb409136ba88da1e0abe0ff3",
+    "positional/spatial-sofa": "440455b4806e4f31a77481df410b98b2"
+  },
+  "linux-x86_64": {
+    "demo/base": "80c008474f2494e5d905bfc85cc11bf5",
+    "demo/spatial": "b1f6a4bf0808434d66dda97bcc4c268f",
+    "demo/spatial-hrtf": "8a7359463dccd5c4c0ab47f0bb2672ba",
+    "demo/spatial-sofa": "9ea67afae4024388a5958476071385cb",
+    "occlusion/spatial": "0fb11edc2607b90f7391d813b4b2a65e",
+    "occlusion/spatial-hrtf": "7d63930500e798e762ea032050f94772",
+    "occlusion/spatial-sofa": "103181cce192cb27b17684d0eebb1398",
+    "positional/spatial": "e8920827626aa6797fd96341c9d3f176",
+    "positional/spatial-hrtf": "b615e57cadbd2dc15e025da84e1d9eb1",
+    "positional/spatial-sofa": "0bffd62b99d9fd9040220879a979ad1f"
+  }
 }

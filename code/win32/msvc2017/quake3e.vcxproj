@@ -296,6 +296,7 @@
     <ClCompile Include="..\..\client\snd_main.c" />
     <ClCompile Include="..\..\client\snd_mem.c" />
     <ClCompile Include="..\..\client\snd_mix.c" />
+    <ClCompile Include="..\..\client\snd_noise.c" />
     <ClCompile Include="..\..\client\snd_spatial.c" />
     <ClCompile Include="..\..\client\snd_steamaudio.c" />
     <ClCompile Include="..\..\client\snd_wavelet.c" />
@@ -380,6 +381,7 @@
     <ClInclude Include="..\..\client\keys.h" />
     <ClInclude Include="..\..\client\snd_local.h" />
     <ClInclude Include="..\..\client\snd_public.h" />
+    <ClInclude Include="..\..\client\snd_noise.h" />
     <ClInclude Include="..\..\client\snd_thread.h" />
     <ClInclude Include="..\..\game\bg_public.h" />
     <ClInclude Include="..\..\game\g_public.h" />
