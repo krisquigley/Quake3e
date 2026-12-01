@@ -19,6 +19,7 @@ a build supports. Settings are saved per user (see config_path()).
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import platform
@@ -46,6 +47,29 @@ def cooked_path(cooker, path):
     _, folder, suffix = COOKERS[cooker]
     name = os.path.splitext(os.path.basename(path))[0]
     return os.path.join(REPO, "build", folder, name + suffix)
+
+
+def cook_stamp(cooker, src):
+    """What a cooked file was made from: the scripts beside the cooker and the
+    source file's path, size and time. Saved beside the cooked file
+    (<file>.stamp); when it differs, the file is cooked again."""
+    folder = os.path.dirname(COOKERS[cooker][0])
+    h = hashlib.sha1()
+    for name in sorted(os.listdir(folder)):
+        if name.endswith(".py"):
+            with open(os.path.join(folder, name), "rb") as f:
+                h.update(name.encode() + b"\0" + f.read())
+    st = os.stat(src)
+    h.update(f"{os.path.abspath(src)} {st.st_size} {int(st.st_mtime)}".encode())
+    return h.hexdigest()
+
+
+def stamp_of(dst):
+    try:
+        with open(dst + ".stamp") as f:
+            return f.read().strip()
+    except OSError:
+        return None
 
 
 # ---------------------------------------------------------------- settings
@@ -252,7 +276,8 @@ class State:
             cookers = ([o["cooked_by"]] if self.cooking(o) else []) + [c for c, _ in self.products(o)]
             for cooker in cookers:
                 dst = cooked_path(cooker, src)
-                if os.path.exists(dst):
+                stamp = cook_stamp(cooker, src)
+                if os.path.exists(dst) and stamp_of(dst) == stamp:
                     continue
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 script = COOKERS[cooker][0]
@@ -261,6 +286,8 @@ class State:
                     print(f"Couldn't cook {src}; {os.path.basename(script)} needs numpy and h5py, and scipy "
                           "for .hrtf (tools/audio/README.md), or change the option.")
                     return False
+                with open(dst + ".stamp", "w") as f:
+                    f.write(stamp + "\n")
         return True
 
     def problems(self):

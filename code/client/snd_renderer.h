@@ -25,9 +25,18 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * - steamaudio: Steam Audio's binaural effect (snd_steamaudio.c), loaded at
  *   runtime with the SOFA file of s_hrtfFile;
  * - voice: the engine's own (snd_binaural.c), from the tables that
- *   tools/audio/hrtf_cook.py writes (s_hrtfData).
+ *   tools/audio/hrtf_cook.py writes (s_hrtfData);
+ * - hoa5: the engine's order-5 Ambisonics renderer (snd_hoa.c), from the
+ *   order-5 decoder in the same tables; it renders through a bus.
  * The mixer (snd_spatial.c) picks one with s_hrtfRenderer at sound start.
  * A new provider is added to the list in snd_renderer.c.
+ *
+ * A provider can sum its voices into a bus and render the bus once per
+ * block (CreateBus not NULL). Every voice then belongs to the bus it was
+ * created on, its Process adds to that bus and writes silence, and MixBus,
+ * after the Process calls of a block, gives the sound of all of them. Each
+ * mix that renders on its own (the main mix, each test command) has its
+ * own bus. Providers without a bus leave the three bus functions NULL.
  */
 
 #ifndef SND_RENDERER_H
@@ -44,7 +53,7 @@ typedef struct {
 	void		(*Shutdown)( void );
 	const char	*(*Describe)( void );
 
-	void		*(*CreateVoice)( void );		// NULL on failure
+	void		*(*CreateVoice)( void *bus );	// NULL on failure; bus: from CreateBus, NULL without
 	void		(*ReleaseVoice)( void **voice );	// sets *voice to NULL
 	void		(*ResetVoice)( void *voice );		// silence: a new sound starts
 
@@ -53,10 +62,17 @@ typedef struct {
 	void		(*Process)( void *voice, const float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR );
 	// the next block of output after the input stopped; qtrue while more remains
 	qboolean	(*Tail)( void *voice, float *outL, float *outR );
+
+	void		*(*CreateBus)( void );			// NULL on failure
+	void		(*ReleaseBus)( void **bus );		// sets *bus to NULL
+	// one block of the bus's sound, after its voices' Process calls; writes
+	// (does not add) outL and outR, and empties the bus for the next block
+	void		(*MixBus)( void *bus, float *outL, float *outR );
 } sndRenderer_t;
 
 extern const sndRenderer_t	sr_steamAudio;	// snd_steamaudio.c
 extern const sndRenderer_t	sr_voice;		// snd_binaural.c
+extern const sndRenderer_t	sr_hoa5;		// snd_hoa.c
 
 // the provider named name, or NULL
 const sndRenderer_t	*SR_Find( const char *name );

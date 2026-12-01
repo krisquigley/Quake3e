@@ -194,6 +194,19 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     | pass 320 u/s, 60 updates/s | 4.1 µs | 3.6 µs |
 
     The measure has a floor that grows with speed: a sample-exact rendering of D1's own ITD curve along the horizontal ring, through the same ITD track, gives 6.2 µs at 360 °/s and 13.9 µs at 720 °/s. With the direction exact at every block (an update per sample, glide 0), the voice renderer gives 8.0 and 16.2 µs and Steam Audio with nearest 10.3 and 20.3 µs. At the updates the game makes, the rest comes from the updates themselves: at 250 updates/s they fall between the 256-frame blocks, so the direction a block ends on is one or two updates old. Cost over the `four` demo (`s_info`, "HRTF cost", M4 Max): 6.3 µs per voice per block against 4.9 µs for Steam Audio with the same set (0.12% and 0.09% of a core per voice). `s_hrtfRenderer` stays `steamaudio` until the two are compared by ear.
+  - **Order-5 renderer (#10, `s_hrtfRenderer hoa5`).** Every voice is encoded at order 5 (36 channels, ACN, N3D; `snd_sh.c`) into one bus per mix, with weights that move linearly across the block, and the bus is decoded once per block by the 128-tap MagLS decoder of #8 (`DEC5` in the `.hrtf` tables) through direct-form FIRs. It adds 8 samples, as the voice renderer does. Against the voice renderer and Steam Audio with nearest, from the cooked SADIE II D1:
+
+    | Measure | steamaudio, nearest | voice | hoa5 |
+    |---|---|---|---|
+    | Time per 256-frame block, 8 / 32 / 96 moving voices (`--only cost`, M4 Max) | 33 / 161 / 468 µs | 52 / 204 / 657 µs | 83 / 105 / 168 µs |
+    | Share of a core at 96 voices | 8.8% | 12.3% | 3.1% |
+    | ITD track, RMS deviation, yaw 720 °/s at 250 updates/s (glide 2) | 21.4 µs | 17.0 µs | 15.5 µs |
+    | ITD at the side, 95th percentile (yaw 90 °/s) | 788 µs | 786 µs | 772 µs |
+    | ITD error against the measured set, RMS | | 8.1 µs (leave-one-ring-out) | 8.2 µs (at the measured directions) |
+    | Spectral distortion, mean | | 0.85 dB (leave-one-ring-out) | 1.20 dB (at the measured directions) |
+    | ILD error per ERB band, RMS | | 1.03 dB (leave-one-ring-out) | 1.84 dB (at the measured directions) |
+
+    The order-5 renderer costs about 74 µs per block for the decode and 0.9 µs per voice, so it is the cheaper of the engine's two from about 14 voices. Its ITD and ILD tracks deviate less than the voice renderer's in all 72 sweeps of the motion test (median 9% and 10% lower), in part because order 5 averages the HRTF over neighbouring directions: its ITD at the side is 14 µs smaller, and its spectra and ILD are further from the measured set's than the voice renderer's interpolation across D1's widest gaps. Compared by ear against `steamaudio` and `voice`, `hoa5` was chosen as the default of `s_hrtfRenderer`.
   - **Mix lead** (`run_audio_tests.py --only lead`: q3dm6, 8 bots at skill 4, 125 fps, 5 minutes per setting after 20 s of play, macOS's audio device through SDL at `s_volume 0`). SDL's device position moves in 512-frame (10.7 ms) steps (`s_info`), so a lead below one step underruns on every step:
 
     | `s_spatialMixAhead` | main thread: underruns | mixer thread: underruns | mixer thread: longest lock wait / fill | mixer thread: lowest lead before a fill (last second) |

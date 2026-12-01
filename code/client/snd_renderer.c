@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 static const sndRenderer_t *const sr_providers[] = {
 	&sr_steamAudio,
 	&sr_voice,
+	&sr_hoa5,
 };
 #define SR_NUM_PROVIDERS ( (int)ARRAY_LEN( sr_providers ) )
 
@@ -89,15 +90,23 @@ float SR_FrontResponse( const sndRenderer_t *r, int frameSize ) {
 	sndPinkNoise_t pink;
 	double inSum = 0.0, outSum = 0.0;
 	float *in, *l, *rr;
-	void *voice;
+	void *voice, *bus = NULL;
 	int b, i;
 
 	if ( !r || n <= 0 )
 		return 0.0f;
 
-	voice = r->CreateVoice();
-	if ( !voice )
+	if ( r->CreateBus ) {
+		bus = r->CreateBus();
+		if ( !bus )
+			return 0.0f;
+	}
+	voice = r->CreateVoice( bus );
+	if ( !voice ) {
+		if ( bus )
+			r->ReleaseBus( &bus );
 		return 0.0f;
+	}
 
 	in = malloc( n * 3 * sizeof( float ) );
 	l = in + n;
@@ -111,6 +120,8 @@ float SR_FrontResponse( const sndRenderer_t *r, int frameSize ) {
 				inSum += in[i] * in[i];
 		}
 		r->Process( voice, in, front, front, l, rr );
+		if ( bus )
+			r->MixBus( bus, l, rr );
 		if ( b >= warmup ) {
 			for ( i = 0; i < n; i++ )
 				outSum += 0.5 * ( l[i] * l[i] + rr[i] * rr[i] );
@@ -119,6 +130,8 @@ float SR_FrontResponse( const sndRenderer_t *r, int frameSize ) {
 
 	free( in );
 	r->ReleaseVoice( &voice );
+	if ( bus )
+		r->ReleaseBus( &bus );
 
 	return ( inSum > 0.0 ) ? (float)sqrt( outSum / inSum ) : 0.0f;
 }

@@ -588,6 +588,22 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_hrtfdata.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_fir.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sh.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_hoa.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>
@@ -842,6 +858,18 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_renderer.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_hrtfdata.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_fir.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sh.h"
 				>
 			</File>
 			<File

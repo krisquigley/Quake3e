@@ -1144,7 +1144,11 @@ Q3OBJ = \
   $(B)/client/snd_noise.o \
   $(B)/client/snd_sinc.o \
   $(B)/client/snd_renderer.o \
+  $(B)/client/snd_hrtfdata.o \
+  $(B)/client/snd_fir.o \
+  $(B)/client/snd_sh.o \
   $(B)/client/snd_binaural.o \
+  $(B)/client/snd_hoa.o \
   $(B)/client/snd_codec.o \
   $(B)/client/snd_codec_wav.o \
   \

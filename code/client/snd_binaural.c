@@ -38,18 +38,17 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * Needs no other library. The delay kernel's half-width (SB_DELAY_HALF
  * samples) adds to the tables' delays, whose smallest is 0.
  *
- * Inner loops run over SB_CHUNK frames, with the taps outside, so each
+ * Inner loops run over SND_FIR_CHUNK frames, with the taps outside, so each
  * output sums in a fixed order and GCC, Clang and MSVC vectorise them
- * without reordering floating-point additions.
+ * without reordering floating-point additions (snd_fir.c).
  */
 
 #include "snd_renderer.h"
+#include "snd_hrtfdata.h"
+#include "snd_fir.h"
 #include "snd_sinc.h"
 #include "../qcommon/qcommon.h"
 
-#define SB_VERSION			1
-#define SB_FLOAT			1			// chunk types
-#define SB_INT				2
 #define SB_AZ_CELLS			360
 #define SB_EL_CELLS			180
 #define SB_INSIDE			1e-4f		// inside a triangle: every weight at least -SB_INSIDE (hrtf_grid.py)
@@ -57,7 +56,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SB_MAX_TAPS			1024
 #define SB_MAX_BLOCK		1024
 #define SB_MAX_DELAY_MS		10.0f		// a file with a longer per-ear delay is refused
-#define SB_CHUNK			64			// frames per inner loop; blocks are a multiple
 #define SB_DELAY_HALF		8			// delay kernel taps each side: its latency in samples
 #define SB_DELAY_PHASES		1024		// fractional positions of the kernel
 #define SB_DELAY_CUTOFF		0.94		// relative to Nyquist: 22.6 kHz at 48 kHz
@@ -98,109 +96,6 @@ static const float sb_zero[SB_MAX_BLOCK];
 // Loading
 // =======================================================================
 
-/*
-================
-SB_ReadFile
-
-An absolute path is read from disk; anything else through the game's file
-system (home path, base path or a pk3). Returns a malloc'd buffer.
-================
-*/
-static byte *SB_ReadFile( const char *path, int *len ) {
-	byte *buf = NULL;
-	*len = 0;
-	if ( path[0] == '/' || path[0] == '\\' || ( path[0] && path[1] == ':' ) ) {
-		FILE *f = Sys_FOpen( path, "rb" );
-		long size;
-		if ( !f )
-			return NULL;
-		fseek( f, 0, SEEK_END );
-		size = ftell( f );
-		fseek( f, 0, SEEK_SET );
-		if ( size > 0 && size < 0x40000000 ) {
-			buf = malloc( size );
-			if ( buf && fread( buf, 1, size, f ) == (size_t)size )
-				*len = (int)size;
-		}
-		fclose( f );
-	} else {
-		void *data;
-		const int size = FS_ReadFile( path, &data );
-		if ( size > 0 ) {
-			buf = malloc( size );
-			if ( buf ) {
-				Com_Memcpy( buf, data, size );
-				*len = size;
-			}
-		}
-		if ( data )
-			FS_FreeFile( data );
-	}
-	if ( !*len ) {
-		free( buf );
-		return NULL;
-	}
-	return buf;
-}
-
-
-static unsigned SB_U32( const byte *p ) {
-	return (unsigned)p[0] | ( (unsigned)p[1] << 8 ) | ( (unsigned)p[2] << 16 ) | ( (unsigned)p[3] << 24 );
-}
-
-
-/*
-================
-SB_Chunk
-
-The data of the chunk with this id, type and number of dimensions, with
-its dimensions in dims; NULL if the file has no such chunk.
-================
-*/
-static const byte *SB_Chunk( const byte *raw, int len, const char *id, unsigned type, unsigned ndim, unsigned *dims ) {
-	const unsigned count = SB_U32( raw + 12 );
-	int at = 16;
-	unsigned c, i;
-	for ( c = 0; c < count && at + 16 <= len; c++ ) {
-		const unsigned size = SB_U32( raw + at + 4 );
-		const unsigned ctype = SB_U32( raw + at + 8 ), cdim = SB_U32( raw + at + 12 );
-		const int end = at + 8 + (int)size;
-		if ( size % 4 || size > (unsigned)len || end > len )
-			return NULL;
-		if ( !memcmp( raw + at, id, 4 ) && ctype == type && cdim == ndim && at + 16 + 4 * (int)ndim <= end ) {
-			unsigned long long bytes = 4;
-			for ( i = 0; i < ndim; i++ ) {
-				dims[i] = SB_U32( raw + at + 16 + 4 * i );
-				bytes *= dims[i];
-			}
-			if ( at + 16 + 4 * (unsigned long long)ndim + bytes > (unsigned long long)end )
-				return NULL;
-			return raw + at + 16 + 4 * ndim;
-		}
-		at = end;
-	}
-	return NULL;
-}
-
-
-// little-endian float32 to the host's float, on any host
-static void SB_CopyFloats( float *dst, const byte *src, int count ) {
-	union { unsigned u; float f; } v;
-	int i;
-	for ( i = 0; i < count; i++ ) {
-		v.u = SB_U32( src + 4 * i );
-		dst[i] = v.f;
-	}
-}
-
-
-static void SB_CopyInts( int *dst, const byte *src, int count ) {
-	int i;
-	for ( i = 0; i < count; i++ )
-		dst[i] = (int)SB_U32( src + 4 * i );
-}
-
-
 static qboolean SB_InRange( const int *v, int count, int limit ) {
 	int i;
 	for ( i = 0; i < count; i++ ) {
@@ -221,39 +116,26 @@ Reads and checks the tables file. Returns an error message, or NULL.
 static const char *SB_Load( const char *path, int rate ) {
 	unsigned dh[3], dd[2], dt[2], dn[2], di[3], dc[2];
 	const byte *hrir, *delay, *tris, *nbr, *inv, *cells;
-	byte *raw;
-	int len, i, fileRate;
+	hrtfData_t file;
+	const char *error;
+	int i;
 	size_t bytes;
 
-	raw = SB_ReadFile( path, &len );
-	if ( !raw )
-		return "couldn't read it";
-	if ( len < 16 || memcmp( raw, "Q3HT", 4 ) ) {
-		free( raw );
-		return "not an HRTF tables file (tools/audio/hrtf_cook.py <in.sofa> <out.hrtf>)";
-	}
-	if ( SB_U32( raw + 4 ) != SB_VERSION ) {
-		free( raw );
-		return va( "version %u, expected %i", SB_U32( raw + 4 ), SB_VERSION );
-	}
-	fileRate = (int)SB_U32( raw + 8 );
-	if ( fileRate != rate ) {
-		free( raw );
-		return va( "cooked at %i Hz, the output is %i Hz; cook it from a set at %i Hz", fileRate, rate, rate );
-	}
-
-	hrir = SB_Chunk( raw, len, "HRIR", SB_FLOAT, 3, dh );
-	delay = SB_Chunk( raw, len, "DLAY", SB_FLOAT, 2, dd );
-	tris = SB_Chunk( raw, len, "TRIS", SB_INT, 2, dt );
-	nbr = SB_Chunk( raw, len, "TNBR", SB_INT, 2, dn );
-	inv = SB_Chunk( raw, len, "TINV", SB_FLOAT, 3, di );
-	cells = SB_Chunk( raw, len, "CELL", SB_INT, 2, dc );
+	error = HD_Open( &file, path, rate );
+	if ( error )
+		return error;
+	hrir = HD_Chunk( &file, "HRIR", HD_FLOAT, 3, dh );
+	delay = HD_Chunk( &file, "DLAY", HD_FLOAT, 2, dd );
+	tris = HD_Chunk( &file, "TRIS", HD_INT, 2, dt );
+	nbr = HD_Chunk( &file, "TNBR", HD_INT, 2, dn );
+	inv = HD_Chunk( &file, "TINV", HD_FLOAT, 3, di );
+	cells = HD_Chunk( &file, "CELL", HD_INT, 2, dc );
 	if ( !hrir || !delay || !tris || !nbr || !inv || !cells
 		|| dh[1] != 2 || dh[2] < 1 || dh[2] > SB_MAX_TAPS || dh[0] < 3
 		|| dd[0] != dh[0] || dd[1] != 2
 		|| dt[1] != 3 || dn[0] != dt[0] || dn[1] != 3 || di[0] != dt[0] || di[1] != 3 || di[2] != 3
 		|| dc[0] != SB_EL_CELLS || dc[1] != SB_AZ_CELLS ) {
-		free( raw );
+		HD_Close( &file );
 		return "missing or misshapen chunks";
 	}
 
@@ -264,7 +146,7 @@ static const char *SB_Load( const char *path, int rate ) {
 		+ sizeof( int ) * ( (size_t)sb.numTris * 6 + SB_EL_CELLS * SB_AZ_CELLS );
 	sb.mem = malloc( bytes );
 	if ( !sb.mem ) {
-		free( raw );
+		HD_Close( &file );
 		return "out of memory";
 	}
 	sb.hrir = sb.mem;
@@ -273,13 +155,13 @@ static const char *SB_Load( const char *path, int rate ) {
 	sb.tris = (int *)( sb.inv + sb.numTris * 9 );
 	sb.nbr = sb.tris + sb.numTris * 3;
 	sb.cells = sb.nbr + sb.numTris * 3;
-	SB_CopyFloats( sb.hrir, hrir, sb.numDirs * 2 * sb.taps );
-	SB_CopyFloats( sb.delay, delay, sb.numDirs * 2 );
-	SB_CopyFloats( sb.inv, inv, sb.numTris * 9 );
-	SB_CopyInts( sb.tris, tris, sb.numTris * 3 );
-	SB_CopyInts( sb.nbr, nbr, sb.numTris * 3 );
-	SB_CopyInts( sb.cells, cells, SB_EL_CELLS * SB_AZ_CELLS );
-	free( raw );
+	HD_CopyFloats( sb.hrir, hrir, sb.numDirs * 2 * sb.taps );
+	HD_CopyFloats( sb.delay, delay, sb.numDirs * 2 );
+	HD_CopyFloats( sb.inv, inv, sb.numTris * 9 );
+	HD_CopyInts( sb.tris, tris, sb.numTris * 3 );
+	HD_CopyInts( sb.nbr, nbr, sb.numTris * 3 );
+	HD_CopyInts( sb.cells, cells, SB_EL_CELLS * SB_AZ_CELLS );
+	HD_Close( &file );
 
 	if ( !SB_InRange( sb.tris, sb.numTris * 3, sb.numDirs ) || !SB_InRange( sb.nbr, sb.numTris * 3, sb.numTris )
 		|| !SB_InRange( sb.cells, SB_EL_CELLS * SB_AZ_CELLS, sb.numTris ) )
@@ -430,32 +312,6 @@ static void SB_DelayRead( const float *in, float d0, float d1, int n, float *__r
 }
 
 
-/*
-================
-SB_FIR
-
-y[i] = sum over k of h[k] x[i - k], for i < n (a multiple of SB_CHUNK);
-x[-taps + 1] to x[-1] are the history.
-================
-*/
-static void SB_FIR( const float *__restrict h, int taps, const float *x, float *__restrict y, int n ) {
-	int c, i, k;
-	for ( c = 0; c < n; c += SB_CHUNK ) {
-		float acc[SB_CHUNK];
-		for ( i = 0; i < SB_CHUNK; i++ )
-			acc[i] = 0.0f;
-		for ( k = 0; k < taps; k++ ) {
-			const float hk = h[k];
-			const float *xk = x + c - k;
-			for ( i = 0; i < SB_CHUNK; i++ )
-				acc[i] += hk * xk[i];
-		}
-		for ( i = 0; i < SB_CHUNK; i++ )
-			y[c + i] = acc[i];
-	}
-}
-
-
 static void SB_Process( void *voice, const float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR ) {
 	sbVoice_t *v = voice;
 	const int n = sb.block, taps = sb.taps;
@@ -486,11 +342,11 @@ static void SB_Process( void *voice, const float *mono, const vec3_t dirStart, c
 	for ( e = 0; e < 2; e++ ) {
 		float *x = v->ear[e] + taps - 1;
 		SB_DelayRead( in, v->d[e], dEnd[e], n, x );
-		SB_FIR( v->h + e * taps, taps, x, out[e], n );
+		SND_FIR( v->h + e * taps, taps, x, out[e], n );
 		if ( moves ) {
 			// the coefficients move from the start HRIR to the end HRIR
 			const float step = 1.0f / n;
-			SB_FIR( v->next + e * taps, taps, x, v->fade, n );
+			SND_FIR( v->next + e * taps, taps, x, v->fade, n );
 			for ( i = 0; i < n; i++ )
 				out[e][i] += ( v->fade[i] - out[e][i] ) * ( step * ( i + 1 ) );
 		}
@@ -541,7 +397,7 @@ static void SB_ResetVoice( void *voice ) {
 }
 
 
-static void *SB_CreateVoice( void ) {
+static void *SB_CreateVoice( void *bus ) {
 	const size_t floats = 4 * sb.taps + ( sb.hist + sb.block ) + 2 * ( sb.taps - 1 + sb.block ) + sb.block;
 	sbVoice_t *v;
 	float *f;
@@ -575,23 +431,21 @@ static void SB_Shutdown( void ) {
 
 
 static qboolean SB_Init( int rate, int frameSize ) {
-	cvar_t *data = Cvar_Get( "s_hrtfData", "", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	const char *path = HD_Path();
 	const char *error;
 
-	Cvar_SetDescription( data, "Spatial backend: HRTF tables for s_hrtfRenderer voice, written by tools/audio/hrtf_cook.py "
-		"from a SOFA file (<in.sofa> <out.hrtf>): a full path, or a path in the game's file system. Requires snd_restart." );
 	SB_Shutdown();
-	if ( !data->string[0] ) {
+	if ( !path[0] ) {
 		Com_Printf( "HRTF renderer voice: no tables file (s_hrtfData)\n" );
 		return qfalse;
 	}
-	if ( frameSize <= 0 || frameSize % SB_CHUNK || frameSize > SB_MAX_BLOCK ) {
-		Com_Printf( S_COLOR_YELLOW "HRTF renderer voice: %i-frame blocks are not a multiple of %i up to %i\n", frameSize, SB_CHUNK, SB_MAX_BLOCK );
+	if ( frameSize <= 0 || frameSize % SND_FIR_CHUNK || frameSize > SB_MAX_BLOCK ) {
+		Com_Printf( S_COLOR_YELLOW "HRTF renderer voice: %i-frame blocks are not a multiple of %i up to %i\n", frameSize, SND_FIR_CHUNK, SB_MAX_BLOCK );
 		return qfalse;
 	}
-	error = SB_Load( data->string, rate );
+	error = SB_Load( path, rate );
 	if ( error ) {
-		Com_Printf( S_COLOR_YELLOW "HRTF renderer voice: %s: %s\n", data->string, error );
+		Com_Printf( S_COLOR_YELLOW "HRTF renderer voice: %s: %s\n", path, error );
 		SB_Shutdown();
 		return qfalse;
 	}
@@ -601,7 +455,7 @@ static qboolean SB_Init( int rate, int frameSize ) {
 	sb.hist = (int)ceilf( sb.maxDelay ) + 2 * SB_DELAY_HALF + 2;
 	SND_SincTable( sb.kernel, SB_DELAY_PHASES, SB_DELAY_HALF, SB_DELAY_CUTOFF, SB_DELAY_BETA );
 	Com_sprintf( sb.desc, sizeof( sb.desc ), "voice renderer, %s: %i directions, %i taps, delays up to %.0f us, %i Hz, %i-frame blocks",
-		COM_SkipPath( data->string ), sb.numDirs, sb.taps, sb.maxDelay * 1e6f / rate, rate, frameSize );
+		COM_SkipPath( (char *)path ), sb.numDirs, sb.taps, sb.maxDelay * 1e6f / rate, rate, frameSize );
 	Com_Printf( "%s\n", sb.desc );
 	return qtrue;
 }
@@ -621,5 +475,8 @@ const sndRenderer_t sr_voice = {
 	SB_ReleaseVoice,
 	SB_ResetVoice,
 	SB_Process,
-	SB_Tail
+	SB_Tail,
+	NULL,			// no bus: each voice renders on its own
+	NULL,
+	NULL
 };
