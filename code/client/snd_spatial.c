@@ -207,6 +207,7 @@ static int			sp_loopEpoch;		// loops start on a cycle counted from here (reset w
 // thread around every call into the backend. Traces stay on the main thread
 // (collision isn't thread-safe); the thread only reads the targets they set.
 static sndMutex_t	sp_lock;
+static qboolean		sp_mainHoldsLock;	// see SP_MainLock
 static qboolean		sp_lockReady;
 static sndThread_t	sp_thread;
 static qboolean		sp_threadRunning;
@@ -541,6 +542,7 @@ typedef struct {
 
 static spMover_t	sp_movers[SP_MAX_MOVERS];
 static int			sp_numMovers;
+static int			sp_moversMap;		// CM_NumInlineModels() when they were collected
 
 
 // the game's BG_EvaluateTrajectory, which the engine doesn't have
@@ -581,6 +583,7 @@ static void SP_UpdateMovers( void ) {
 	int i;
 
 	sp_numMovers = 0;
+	sp_moversMap = numModels;
 	if ( cls.state != CA_ACTIVE || !cl.snap.valid || numModels <= 1 )
 		return;
 
@@ -789,6 +792,10 @@ static float SP_Occlusion( const vec3_t listener, const vec3_t source, float los
 
 	// movers near the path, other than one the sound comes from (a door's
 	// own sound plays from inside the door)
+	// movers are collected once per cgame frame: after a map change, until
+	// the new map's first frame, the list still names the old map's models
+	if ( sp_numMovers && ( sp_moversMap != CM_NumInlineModels() || cls.state != CA_ACTIVE ) )
+		sp_numMovers = 0;
 	if ( s_occlusionMovers->integer ) {
 		for ( i = 0; i < sp_numMovers; i++ ) {
 			const spMover_t *m = &sp_movers[i];
@@ -2407,14 +2414,34 @@ static void SP_StartThread( void ) {
 static void SP_StopThread( void ) {
 	if ( !sp_threadRunning )
 		return;
+	if ( sp_mainHoldsLock ) {
+		// an error left the lock held: the mixer thread is waiting for it
+		sp_mainHoldsLock = qfalse;
+		Snd_Unlock( &sp_lock );
+	}
 	Snd_AtomicSet( &sp_threadQuit, 1 );
 	Snd_ThreadJoin( &sp_thread );
 	sp_threadRunning = qfalse;
 }
 
 
-// every call into the backend from the main thread holds the lock
-#define SP_LOCKED( call ) do { Snd_Lock( &sp_lock ); call; Snd_Unlock( &sp_lock ); } while ( 0 )
+// Every call into the backend from the main thread holds the lock. A
+// Com_Error inside one (ERR_DROP from a collision call, say) longjmps out
+// with the lock still held; the main thread still owns it then, so the next
+// call carries on with it instead of deadlocking on it (#53).
+static void SP_MainLock( void ) {
+	if ( sp_mainHoldsLock )
+		return;		// left held by an error: already ours
+	Snd_Lock( &sp_lock );
+	sp_mainHoldsLock = qtrue;
+}
+
+static void SP_MainUnlock( void ) {
+	sp_mainHoldsLock = qfalse;
+	Snd_Unlock( &sp_lock );
+}
+
+#define SP_LOCKED( call ) do { SP_MainLock(); call; SP_MainUnlock(); } while ( 0 )
 
 static void SPL_StartSound( const vec3_t origin, int entnum, int entchannel, sfxHandle_t sfx ) { SP_LOCKED( S_Spatial_StartSound( origin, entnum, entchannel, sfx ) ); }
 static void SPL_StartLocalSound( sfxHandle_t sfx, int channelNum ) { SP_LOCKED( S_Spatial_StartLocalSound( sfx, channelNum ) ); }
