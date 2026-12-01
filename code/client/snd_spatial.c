@@ -4144,10 +4144,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_limiter, "Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops)." );
 	s_pathingRender = Cvar_Get( "s_pathingRender", "ambisonic", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_pathingRender, "Spatial backend, with pathing: \"ambisonic\" renders sound that comes round obstacles at order 1 with the reflections; \"source\" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1)." );
-	s_pathingEngine = Cvar_Get( "s_pathingEngine", "steamaudio", CVAR_ARCHIVE_ND );
+	// engine by default, chosen by ear over Steam Audio's pathing (#87); it needs no Steam Audio
+	s_pathingEngine = Cvar_Get( "s_pathingEngine", "engine", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_pathingEngine, "Spatial backend, with pathing: what finds the way round obstacles and plays it.\n"
 		" steamaudio - Steam Audio's pathing, played with the reflections (s_pathingRender)\n"
-		" engine     - the engine's own graph of the probes (baked a slice per frame, saved in spatial/), its paths played through the HRTF renderer, each from its own direction\n"
+		" engine     - the engine's own graph of the probes (baked a slice per frame, saved in spatial/), its paths played through the HRTF renderer, each from its own direction; needs no Steam Audio (default)\n"
 		"Takes effect at once." );
 	s_pathingSpacing = Cvar_Get( "s_pathingSpacing", "96", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathingSpacing, "48", "256", CV_FLOAT );

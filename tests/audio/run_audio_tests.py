@@ -1337,7 +1337,7 @@ def main():
         def hrtf_variant(sofa, reflections):
             return ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
                     "+set", "s_steamAudioLib", os.path.abspath(args.steamaudio), "+set", "s_hrtfRenderer", "steamaudio",
-                    "+set", "s_reflectionDecoder", "steamaudio",
+                    "+set", "s_reflectionDecoder", "steamaudio", "+set", "s_pathingEngine", "steamaudio",
                     "+set", "s_hrtfFile", sofa, "+set", "s_reflections", str(reflections)]
         VARIANTS["spatial-hrtf"] = hrtf_variant("", 0)
         sofa = ""
@@ -1357,8 +1357,9 @@ def main():
         if not os.path.exists(args.hrtf_data):
             sys.exit(f"HRTF tables not found: {args.hrtf_data}")
         for variant, (renderer, _) in OWN_RENDERERS.items():
+            # Steam Audio's pathing, which without its library is none: the renderers alone
             VARIANTS[variant] = ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
-                                 "+set", "s_steamAudioLib", "", "+set", "s_reflections", "0",
+                                 "+set", "s_steamAudioLib", "", "+set", "s_reflections", "0", "+set", "s_pathingEngine", "steamaudio",
                                  "+set", "s_hrtfRenderer", renderer, "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
         # Steam-free: the engine's renderer and its own pathing, deterministic, so it has goldens
         VARIANTS[PATHS_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_pathing", "1", "+set", "s_pathingEngine", "engine"]
