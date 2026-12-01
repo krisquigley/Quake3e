@@ -307,6 +307,7 @@ static cvar_t		*s_reflectionGain;
 static cvar_t		*s_reflectionDecoder;
 static cvar_t		*s_pathingEngine;
 static qboolean		SP_EnginePathing( void );		// s_pathing on, with s_pathingEngine engine
+static qboolean		SP_SlotsActive( void );			// Steam Audio's reflections, or the engine's pathing
 static cvar_t		*s_reflectionType;
 static cvar_t		*s_reflectionRays;
 static cvar_t		*s_reflectionDuration;
@@ -945,9 +946,11 @@ static void SP_Occlude( spSpatial_t *sp, float *a, float *b ) {
 ================
 Reflection slots
 
-Each slot is one sound position in the reflection simulation. Sounds close
-together reflect almost the same way, so voices within SP_REFL_GROUP of a
-slot are summed into it, and the slot sits at their level-weighted centre.
+Each slot is one sound position in the reflection simulation and the
+pathing. Sounds close together reflect almost the same way, so voices within
+SP_REFL_GROUP of a slot are summed into it, and the slot sits at their
+level-weighted centre. Slots run with Steam Audio's reflections, or with the
+engine's own pathing (#87) alone.
 At most s_reflectionSources slots run; beyond that, sounds join the nearest
 one. A slot keeps running after its last input until its reverb has rung
 out.
@@ -966,7 +969,7 @@ typedef struct {
 	int			lastPathFed;		// sp_mixtime of the last block with pathing input
 	// the engine's pathing (#87): the paths' voices (searched on the main thread, played by the mixer)
 	pthVoices_t	paths;
-	int			pathSearched;		// Sys_Milliseconds of the last search
+	int			pathSearched;		// sp_mixtime of the last search
 } spReflSlot_t;
 
 static spReflSlot_t	sp_refl[SP_REFL_SLOTS];
@@ -1017,17 +1020,19 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 	spReflSlot_t *slot;
 	int i;
 
-	if ( !sp_reflActive || !sp->reflKey || ( g0 == 0.0f && sp->end[3] == 0.0f && p0 == 0.0f && sp->end[4] == 0.0f ) )
+	if ( !SP_SlotsActive() || !sp->reflKey || ( g0 == 0.0f && sp->end[3] == 0.0f && p0 == 0.0f && sp->end[4] == 0.0f ) )
 		return;
 	slot = SP_ReflSlot( sp->origin );
 	if ( !slot )
 		return;
-	if ( !slot->fed ) {
-		Com_Memset( slot->in, 0, sizeof( slot->in ) );
-		slot->fed = qtrue;
+	if ( sp_reflActive ) {
+		if ( !slot->fed ) {
+			Com_Memset( slot->in, 0, sizeof( slot->in ) );
+			slot->fed = qtrue;
+		}
+		for ( i = 0; i < SP_BLOCK; i++ )
+			slot->in[i] += src[i] * ( g0 + dg * i );
 	}
-	for ( i = 0; i < SP_BLOCK; i++ )
-		slot->in[i] += src[i] * ( g0 + dg * i );
 	if ( p0 != 0.0f || sp->end[4] != 0.0f ) {
 		if ( !slot->pathFed ) {
 			Com_Memset( slot->pathIn, 0, sizeof( slot->pathIn ) );
@@ -1183,12 +1188,14 @@ static void SP_MixReflections( float *out ) {
 	spReflSlot_t *slot;
 	int i;
 
-	if ( !sp_reflActive )
+	if ( !SP_SlotsActive() )
 		return;
 
-	SPH_ReflectionsSetLive( s_reflectionBounces->integer, s_reflectionInterval->integer );
-	SPH_PathingSetEnabled( s_pathing->integer != 0 );
-	SP_PathingSetRender();
+	if ( sp_reflActive ) {
+		SPH_ReflectionsSetLive( s_reflectionBounces->integer, s_reflectionInterval->integer );
+		SPH_PathingSetEnabled( s_pathing->integer != 0 );
+		SP_PathingSetRender();
+	}
 	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
 		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold )
 			slot->used = qfalse;		// rung out
@@ -1199,13 +1206,14 @@ static void SP_MixReflections( float *out ) {
 		}
 		active[i] = slot->used;
 		VectorCopy( slot->origin, origins[i] );
-		if ( !slot->used )
-			continue;
-		if ( !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL, slot->pathFed && !SP_EnginePathing() ? slot->pathIn : NULL ) )
+		if ( slot->used && sp_reflActive
+			&& !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL, slot->pathFed && !SP_EnginePathing() ? slot->pathIn : NULL ) )
 			slot->used = qfalse;		// rung out
 		slot->fed = qfalse;
 		slot->pathFed = qfalse;
 	}
+	if ( !sp_reflActive )
+		return;		// the engine's pathing alone: the slots' paths are played by SP_MixPaths
 
 	SP_ReflectionsOut( &sp_reflDecode, sp_listener.axis, l, r );
 	for ( i = 0; i < SP_BLOCK; i++ ) {
@@ -1303,6 +1311,20 @@ static qboolean SP_EnginePathing( void ) {
 	return s_pathing->integer && !Q_stricmp( s_pathingEngine->string, "engine" );
 }
 
+static qboolean SP_SlotsActive( void ) {
+	return sp_reflActive || SP_EnginePathing();
+}
+
+// the level loaded, as a path in the game's file system, into map; "" if none
+static void SP_LoadedMap( char *map, int size ) {
+	if ( cl.mapname[0] )
+		Q_strncpyz( map, cl.mapname, size );
+	else if ( Cvar_VariableString( "mapname" )[0] )
+		Com_sprintf( map, size, "maps/%s.bsp", Cvar_VariableString( "mapname" ) );
+	else
+		map[0] = '\0';
+}
+
 /*
 The engine's graph for the level map, from the probes of SP_PlaceProbes and
 its saved bake if there is one. Main thread; the level's collision map must
@@ -1354,22 +1376,24 @@ thread's).
 */
 static void SP_PathUpdateLevel( void ) {
 	const char *want = ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
-	if ( !SP_EnginePathing() || !sp_reflActive || !want[0] )
+	if ( !SP_EnginePathing() || !want[0] )
 		return;
 	if ( Q_stricmp( want, sp_pathMap ) )
 		SP_PathSetLevel( want );
-	if ( !PTH_Ready() && PTH_Bake( SP_PATH_BAKE_MS ) )
+	// video capture isn't played live, and keeps its sound repeatable: baked at once
+	if ( !PTH_Ready() && PTH_Bake( CL_VideoRecording() ? 0x7fffffff : SP_PATH_BAKE_MS ) )
 		SP_PathSaveBake();
 }
 
 /*
 Searches the paths of the slots with pathing input, each every
-s_reflectionInterval ms and at most SP_PATH_SEARCHES a frame, and fades the
-paths of the others. Main thread, under the mixer's lock.
+s_reflectionInterval ms of sound and at most SP_PATH_SEARCHES a frame, and
+fades the paths of the others. Main thread, under the mixer's lock.
 */
 static void SP_PathSearch( void ) {
 	static int next;
-	const int now = Sys_Milliseconds(), hold = dma.speed;		// a second after a slot's last pathing input
+	const int hold = dma.speed;		// a second after a slot's last pathing input
+	const int interval = s_reflectionInterval->integer * dma.speed / 1000;
 	const qboolean on = SP_EnginePathing() && PTH_Ready() && !Q_stricmp( sp_pathMap,
 		( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "" );
 	pthPath_t paths[PTH_MAX_PATHS];
@@ -1383,7 +1407,7 @@ static void SP_PathSearch( void ) {
 				PTHV_SetPaths( &slot->paths, NULL, 0 );
 			continue;
 		}
-		if ( searched >= SP_PATH_SEARCHES || now - slot->pathSearched < s_reflectionInterval->integer )
+		if ( searched >= SP_PATH_SEARCHES || ( sp_mixtime - slot->pathSearched < interval && sp_mixtime - slot->pathSearched >= 0 ) )
 			continue;
 		{
 			const int64_t t0 = Sys_Microseconds();
@@ -1393,7 +1417,7 @@ static void SP_PathSearch( void ) {
 			sp_pathSearches++;
 			sp_pathsFound += found;
 		}
-		slot->pathSearched = now;
+		slot->pathSearched = sp_mixtime;
 		searched++;
 	}
 	next = ( next + 1 ) % SP_REFL_SLOTS;
@@ -1418,7 +1442,7 @@ static void SP_MixPaths( float *out ) {
 	qboolean any = qfalse;
 	int i;
 
-	if ( !sp_reflActive )
+	if ( !SP_SlotsActive() )
 		return;
 	Com_Memset( l, 0, sizeof( l ) );
 	Com_Memset( r, 0, sizeof( r ) );
@@ -1867,7 +1891,7 @@ static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean
 		const float l0 = sp->current[0], dl = ( sp->end[0] - sp->current[0] ) * step;
 		const float r0 = sp->current[1], dr = ( sp->end[1] - sp->current[1] ) * step;
 		n = SP_Read( sfx, phase, rate, loop, a, b );
-		if ( sp_reflActive && sp->reflKey ) {
+		if ( SP_SlotsActive() && sp->reflKey ) {
 			float m[SP_BLOCK];
 			for ( i = 0; i < SP_BLOCK; i++ )
 				m[i] = 0.5f * ( a[i] + b[i] );
@@ -2890,7 +2914,7 @@ static void S_Spatial_SoundInfo( void ) {
 			Com_Printf( "HRTF bus cost: %.2f us per block, %.4f%% of a core (%i blocks)\n",
 				(double)sp_busUs / sp_busBlocks, (double)sp_busUs / sp_busBlocks * dma.speed / SP_BLOCK * 1e-4, sp_busBlocks );
 		Com_Printf( "reflections: %s\n", SPH_ReflectionsDescribe() );
-		if ( sp_reflActive && SP_EnginePathing() ) {
+		if ( SP_EnginePathing() ) {
 			int i, playing = 0;
 			for ( i = 0; i < SP_REFL_SLOTS; i++ )
 				playing += PTHV_Playing( &sp_refl[i].paths );
@@ -3707,6 +3731,7 @@ static void S_Spatial_PathingTest_f( void ) {
 	pthPath_t paths[PTH_MAX_PATHS];
 	pthVoices_t pathVoices;
 	const qboolean engine = SP_EnginePathing();
+	char map[MAX_QPATH];
 	int numPaths = 0;
 	int segment, total, p, i;
 
@@ -3714,16 +3739,16 @@ static void S_Spatial_PathingTest_f( void ) {
 		Com_Printf( "usage: s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz> [listener yaw]\n" );
 		return;
 	}
-	if ( !sp_started || !sp_reflActive ) {
-		Com_Printf( "s_pathingTest: reflections not active (needs s_backend spatial, Steam Audio, s_reflections 1)\n" );
+	if ( !sp_started || !SP_SlotsActive() ) {
+		Com_Printf( "s_pathingTest: no pathing (needs s_backend spatial, and Steam Audio's reflections or s_pathingEngine engine)\n" );
 		return;
 	}
-	SP_ReflUpdateLevel( cl.mapname[0] ? cl.mapname
-		: Cvar_VariableString( "mapname" )[0] ? va( "maps/%s.bsp", Cvar_VariableString( "mapname" ) ) : NULL );
-	if ( !sp_reflMap[0] ) {
+	SP_LoadedMap( map, sizeof( map ) );
+	if ( !map[0] ) {
 		Com_Printf( "s_pathingTest: no map loaded\n" );
 		return;
 	}
+	SP_ReflUpdateLevel( map );
 	sfx = SP_FindSfx( Cmd_Argv( 1 ) );
 	if ( !sfx || sfx->defaultSound || !sfx->data ) {
 		Com_Printf( S_COLOR_YELLOW "s_pathingTest: couldn't load %s\n", Cmd_Argv( 1 ) );
@@ -3743,15 +3768,17 @@ static void S_Spatial_PathingTest_f( void ) {
 	Com_Memset( origins, 0, sizeof( origins ) );
 	active[slot] = qtrue;
 	VectorCopy( source, origins[slot] );
-	SPH_ReflectionsSetSync( qtrue );
-	SPH_PathingSetEnabled( s_pathing->integer != 0 );
-	SP_PathingSetRender();
-	SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
-	SPH_ReflectionsReset( slot );
-	SPH_ReflectionsSimulate();		// picks up the level, baking its paths if needed
-	SP_PathingSaveBakes();
+	if ( sp_reflActive ) {
+		SPH_ReflectionsSetSync( qtrue );
+		SPH_PathingSetEnabled( s_pathing->integer != 0 );
+		SP_PathingSetRender();
+		SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
+		SPH_ReflectionsReset( slot );
+		SPH_ReflectionsSimulate();		// picks up the level, baking its paths if needed
+		SP_PathingSaveBakes();
+	}
 	if ( engine ) {
-		SP_PathGraphForLevel( sp_reflMap );
+		SP_PathGraphForLevel( map );
 		numPaths = PTH_FindPaths( listener.origin, source, paths, PTH_MAX_PATHS );
 	}
 	if ( engine ? !PTH_Ready() : !sp_pathReady ) {
@@ -3776,8 +3803,10 @@ static void S_Spatial_PathingTest_f( void ) {
 		Com_Memset( &sp, 0, sizeof( sp ) );
 		sp.hrtf = hrtf;
 		SP_ClearVoice( hrtf );
-		SPH_ReflectionsReset( slot );
-		SPH_ReflectionsSimulate();
+		if ( sp_reflActive ) {
+			SPH_ReflectionsReset( slot );
+			SPH_ReflectionsSimulate();
+		}
 		SP_Spatialize( &sp, &listener, source, SP_MASTER_VOL, qfalse );
 		if ( engine ) {
 			// each run from silence, as Steam Audio's slot is reset above
@@ -3998,12 +4027,7 @@ static void S_Spatial_PathingCompare_f( void ) {
 		Com_Printf( "usage: s_pathingCompare <lx> <ly> <lz> <sx> <sy> <sz>\n" );
 		return;
 	}
-	if ( cl.mapname[0] )
-		Q_strncpyz( map, cl.mapname, sizeof( map ) );
-	else if ( Cvar_VariableString( "mapname" )[0] )
-		Com_sprintf( map, sizeof( map ), "maps/%s.bsp", Cvar_VariableString( "mapname" ) );
-	else
-		map[0] = '\0';
+	SP_LoadedMap( map, sizeof( map ) );
 	if ( !sp_started || !map[0] ) {
 		Com_Printf( "s_pathingCompare: no level loaded\n" );
 		return;
