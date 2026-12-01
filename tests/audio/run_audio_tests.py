@@ -115,6 +115,8 @@ OCCLUSION_MAP = "q3dm1"
 REFL_VARIANT = "spatial-refl"
 REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine's MagLS decoder (--hrtf-data)
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
+PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
+NOT_GOLDEN = REFL_VARIANTS + (PATH_ENGINE_VARIANT,)  # ray tracing is randomised
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
 REFL_T60 = (0.2, 3.0)                # seconds
@@ -769,9 +771,12 @@ def unit(az, el):
 
 def test_path_compare(args, work, results):
     """s_pathingCompare between spawn points whose straight line is blocked:
-    whether the engine's pathing and Steam Audio's find a way round, and how
-    far Steam Audio's mean arrival is from the engine's nearest path and from
-    its shortest. Reported, not checked."""
+    whether the engine's pathing and Steam Audio's find a way round, how far
+    Steam Audio's mean arrival is from the engine's nearest path and from its
+    shortest, and per band (below 800 Hz, to 8 kHz, above) the engine's level
+    against Steam Audio's gain times its EQ, in dB: its paths' powers summed
+    (each plays from its own direction) and its shortest path alone.
+    Reported, not checked."""
     variant = REFL_VARIANT
     report = []
     for mapname in PATH_COMPARE_MAPS:
@@ -794,19 +799,24 @@ def test_path_compare(args, work, results):
             results.add(f"[paths] {mapname}", "FAIL", "missing s_pathingCompare output; engine log:\n" + out[-2000:])
             continue
         both = engine_only = sa_only = neither = 0
-        nearest, shortest = [], []
+        nearest, shortest, bands, bands_shortest = [], [], [], []
         for straight, blocked, count, paths, sa in lines:
             if blocked != "1":
                 continue
             vals = [float(v) for v in paths.split()]
-            arrivals = [unit(vals[k + 1], vals[k + 2]) for k in range(0, len(vals), 4)]
+            arrivals = [unit(vals[k + 1], vals[k + 2]) for k in range(0, len(vals), 8)]
+            gains = np.array([vals[k + 5:k + 8] for k in range(0, len(vals), 8)]) if vals else None
             sa_vals = sa.split()
-            sa_dir = unit(float(sa_vals[0]), float(sa_vals[1])) if len(sa_vals) == 4 else None
+            sa_dir = unit(float(sa_vals[0]), float(sa_vals[1])) if len(sa_vals) == 6 else None
             if arrivals and sa_dir is not None:
                 both += 1
                 angles = [np.degrees(np.arccos(np.clip(a @ sa_dir, -1, 1))) for a in arrivals]
                 nearest.append(min(angles))
                 shortest.append(angles[0])
+                sa_bands = np.array([float(v) for v in sa_vals[3:6]])
+                if (sa_bands > 0).all() and (gains > 0).all():
+                    bands.append(10 * np.log10((gains ** 2).sum(axis=0) / sa_bands ** 2))
+                    bands_shortest.append(20 * np.log10(gains[0] / sa_bands))
             elif arrivals:
                 engine_only += 1
             elif sa_dir is not None:
@@ -818,7 +828,10 @@ def test_path_compare(args, work, results):
                    engine_only=engine_only, steamaudio_only=sa_only, neither=neither,
                    nearest_median_deg=float(np.median(nearest)) if nearest else None,
                    nearest_p90_deg=float(np.percentile(nearest, 90)) if nearest else None,
-                   shortest_median_deg=float(np.median(shortest)) if shortest else None)
+                   shortest_median_deg=float(np.median(shortest)) if shortest else None,
+                   band_db_median=[float(v) for v in np.median(bands, axis=0)] if bands else None,
+                   band_db_spread=[float(v) for v in (np.percentile(bands, 90, axis=0) - np.percentile(bands, 10, axis=0))] if bands else None,
+                   band_db_shortest_median=[float(v) for v in np.median(bands_shortest, axis=0)] if bands_shortest else None)
         report.append(row)
         results.add(f"[paths] {mapname}: graph", "INFO", row["graph"] or "no graph line")
         results.add(f"[paths] {mapname}: who finds a way round", "INFO",
@@ -828,6 +841,12 @@ def test_path_compare(args, work, results):
             results.add(f"[paths] {mapname}: arrival against Steam Audio's", "INFO",
                         "nearest engine path: median %.1f, 90th percentile %.1f degrees; shortest path: median %.1f degrees"
                         % (row["nearest_median_deg"], row["nearest_p90_deg"], row["shortest_median_deg"]))
+        if bands:
+            results.add(f"[paths] {mapname}: level against Steam Audio's, per band", "INFO",
+                        "engine (paths' powers summed) minus Steam Audio, median (10th to 90th percentile spread): "
+                        + ", ".join("%s %+.1f dB (%.1f)" % (name, m, w) for name, m, w in
+                                    zip(("below 800 Hz", "800 Hz-8 kHz", "above 8 kHz"), row["band_db_median"], row["band_db_spread"]))
+                        + "; shortest path alone %+.1f, %+.1f, %+.1f dB" % tuple(row["band_db_shortest_median"]))
     with open(os.path.join(work, "paths.json"), "w") as f:
         json.dump(report, f, indent=1)
 
@@ -895,6 +914,8 @@ def test_pathing(args, work, results, variant):
     azimuth, spread, clear = (float(v) for v in m.groups())
     ok("pathing: the paths arrive through open space", clear >= 64.0 and 0.0 < spread <= 1.0,
        "azimuth %.1f, spread %.3f, clear sight along the arrival %.0f units" % (azimuth, spread, clear))
+    if variant == PATH_ENGINE_VARIANT:
+        return      # s_pathingRender chooses how Steam Audio plays its paths; the engine's go through the HRTF renderer
     cmd = f"+s_pathingTest {POSITIONAL_SOUND} path-source-blocked.wav " + " ".join("%g" % v for v in listener + cases["blocked"])
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "1", "+set", "s_pathing", "1",
                                                       "+set", "s_pathingRender", "source", "+map", OCCLUSION_MAP, cmd, "+quit"])
@@ -1207,7 +1228,9 @@ def capture_demo(args, work, backend, run):
         os.remove(avi)
     cost = re.search(r"HRTF cost: ([\d.]+) us per voice per block, ([\d.]+)% of a core per voice \((\d+) blocks\)", out)
     bus = re.search(r"HRTF bus cost: ([\d.]+) us per block, ([\d.]+)% of a core \((\d+) blocks\)", out)
-    return audio, rate, digest, (cost, bus)
+    # s_info also runs when the sound system starts: the demo's end is the last one
+    paths = (re.findall(r"pathing: the engine's, (.*)", out) or [None])[-1]
+    return audio, rate, digest, (cost, bus, paths)
 
 
 def test_demo(args, work, results, golden):
@@ -1215,7 +1238,7 @@ def test_demo(args, work, results, golden):
     for backend in VARIANTS:
         print(f"demo test ({backend})")
         try:
-            a1, rate, d1, (cost, bus) = capture_demo(args, work, backend, 1)
+            a1, rate, d1, (cost, bus, paths) = capture_demo(args, work, backend, 1)
             results.add(f"demo capture {backend}", "PASS", "%.1f s at %d Hz" % (len(a1) / rate, rate))
             if cost:
                 results.add(f"demo {backend}: HRTF cost", "INFO",
@@ -1223,12 +1246,14 @@ def test_demo(args, work, results, golden):
             if bus:
                 results.add(f"demo {backend}: HRTF bus cost", "INFO",
                             "%s us per block, %s%% of a core, over %s blocks" % bus.groups())
+            if paths:
+                results.add(f"demo {backend}: the engine's pathing", "INFO", paths)
             if backend not in ("base", "spatial"):
                 # the demo's loud moments go over full scale without the limiter
                 peak = float(np.abs(a1).max())
                 results.add(f"demo {backend}: limiter keeps the peak below full scale",
                             "PASS" if peak <= LIMITER_CEILING + 1e-3 else "FAIL", "peak %.3f (ceiling %.2f)" % (peak, LIMITER_CEILING))
-            if backend in REFL_VARIANTS:
+            if backend in NOT_GOLDEN:
                 # randomised ray tracing: neither bit-exact nor golden
                 captures[backend] = (a1, rate)
                 continue
@@ -1252,7 +1277,7 @@ def test_demo(args, work, results, golden):
         # stereo-pan variant is held to the tight A/B limits
         corr_min, level_max = (AB_HRTF_MIN_ENVELOPE_CORR, AB_HRTF_MAX_LEVEL_DIFF_DB) if other != "spatial" \
             else (AB_MIN_ENVELOPE_CORR, AB_MAX_LEVEL_DIFF_DB)
-        if other in REFL_VARIANTS:
+        if other in NOT_GOLDEN:
             corr_min, level_max = AB_REFL_MIN_ENVELOPE_CORR, AB_REFL_MAX_LEVEL_DIFF_DB
         ea, eb = envelope(a, ra), envelope(b, rb)
         m = min(len(ea), len(eb))
@@ -1320,6 +1345,7 @@ def main():
             sofa = os.path.abspath(args.hrtf_file)
             VARIANTS["spatial-sofa"] = hrtf_variant(sofa, 0)
         VARIANTS[REFL_VARIANT] = hrtf_variant(sofa, 1)
+        VARIANTS[PATH_ENGINE_VARIANT] = VARIANTS[REFL_VARIANT] + ["+set", "s_pathingEngine", "engine"]
         if args.hrtf_data:
             VARIANTS[REFL_MAGLS_VARIANT] = VARIANTS[REFL_VARIANT] + [
                 "+set", "s_reflectionDecoder", "magls", "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
@@ -1339,7 +1365,7 @@ def main():
         # the own renderers' goldens hold only for these tables: when they differ, so do those
         check_golden(results, golden, "hrtf-data", tables_digest(args.hrtf_data), args.update_golden)
     # reflections don't change the direct path these test
-    direct_variants = [v for v in VARIANTS if v not in ("base",) + REFL_VARIANTS]
+    direct_variants = [v for v in VARIANTS if v not in ("base",) + NOT_GOLDEN]
     if args.only in (None, "positional"):
         for variant in direct_variants:
             test_positional(args, work, results, golden, variant)
@@ -1356,7 +1382,7 @@ def main():
         for variant in refl_variants:
             test_reflections(args, work, results, variant)
     if args.only in (None, "pathing"):
-        for variant in refl_variants:
+        for variant in refl_variants + [v for v in (PATH_ENGINE_VARIANT,) if v in VARIANTS]:
             test_pathing(args, work, results, variant)
         if REFL_VARIANT in VARIANTS:
             test_path_compare(args, work, results)

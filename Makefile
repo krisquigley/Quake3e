@@ -1151,6 +1151,7 @@ Q3OBJ = \
   $(B)/client/snd_binaural.o \
   $(B)/client/snd_hoa.o \
   $(B)/client/snd_pathing.o \
+  $(B)/client/snd_pathvoice.o \
   $(B)/client/snd_codec.o \
   $(B)/client/snd_codec_wav.o \
   \

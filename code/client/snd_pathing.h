@@ -43,12 +43,20 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define PTH_MAX_PATHS	4
 #define PTH_MAX_POINTS	32
 
+// a path's bands, also Steam Audio's (snd_steamaudio.c): below PTH_XOVER_LOW,
+// between, and above PTH_XOVER_HIGH
+#define PTH_BANDS		3
+#define PTH_XOVER_LOW	800.0f		// Hz
+#define PTH_XOVER_HIGH	8000.0f
+
 // one way from a sound to the listener, pulled taut round the corners
 typedef struct {
 	int		numPoints;
 	vec3_t	points[PTH_MAX_POINTS];	// the sound, the corners, the listener
 	float	length;					// units along the points
 	vec3_t	arrival;				// unit vector from the listener towards the last corner
+	float	turn;					// radians: the sum of the angles the path turns through at its corners
+	float	gain[PTH_BANDS];		// amplitude per band: 1 / length in metres, and the loss from the turn
 } pthPath_t;
 
 // the level's probes (copied) and an earlier bake of them (cache, may be
@@ -58,6 +66,7 @@ void		PTH_Clear( void );
 // bakes for up to budgetMs; qtrue once the graph is ready
 qboolean	PTH_Bake( int budgetMs );
 qboolean	PTH_Ready( void );
+qboolean	PTH_Baking( void );		// probes, and the graph not ready yet
 // the finished graph as saved to disk (malloc'd), once after each bake;
 // NULL when there is nothing new to save
 byte		*PTH_TakeBake( int *size );
@@ -66,5 +75,16 @@ const char	*PTH_Describe( void );
 // up to max paths from source to listener, shortest first; others only when
 // they arrive from another direction. Returns how many.
 int			PTH_FindPaths( const vec3_t listener, const vec3_t source, pthPath_t *paths, int max );
+
+// the three bands of a signal, sample by sample: one-pole low-passes at the
+// two crossovers, below, between (the second of the rest) and above
+typedef struct {
+	float	a1, a2;			// the low-passes' coefficients (PTH_InitSplit)
+	float	lp1, lp2;
+} pthSplit_t;
+
+void		PTH_InitSplit( pthSplit_t *s, float rate );
+// the bands of the next sample x into bands[PTH_BANDS]
+void		PTH_Split( pthSplit_t *s, float x, float *bands );
 
 #endif

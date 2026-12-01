@@ -34,6 +34,19 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   pulled taut: from each point, the furthest of the next points in sight.
  *   An alternative is kept when it is at most PTH_ALT_RATIO times the
  *   shortest and arrives at least PTH_ALT_ANGLE from every path kept.
+ * - Gain. Per band, 1 / the path's length in metres (at least 1), as Steam
+ *   Audio scales its paths, times a loss from the angle the path turns
+ *   through at its corners, as Steam Audio's deviation model takes it:
+ *     loss_b = ( PTH_LOSS_BASE + 10 log10( f_b / f_0 ) ) min( 1, turn / PTH_TURN_ONSET )
+ *              + PTH_LOSS_PER_RADIAN turn   (dB)
+ *   The frequency slope is that of diffraction past an edge, amplitude as
+ *   the square root of the wavelength (the uniform theory of diffraction,
+ *   Kouyoumjian and Pathak 1974); the level and the slope with the turn are
+ *   fitted to Steam Audio's pathing (36 one-path cases on q3dm1, q3dm6,
+ *   q3dm7 and q3dm17, residual RMS 2.1, 3.0 and 4.0 dB per band). Maekawa's
+ *   screen attenuation from each corner's detour lost 15 to 32 dB more than
+ *   Steam Audio: the probes stand off the edges, so the detours are not an
+ *   edge's.
  */
 
 #include "snd_pathing.h"
@@ -47,6 +60,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define PTH_END_TESTS	24			// the nearest probes tried for those
 #define PTH_ALT_RATIO	1.5f
 #define PTH_ALT_ANGLE	45.0f		// degrees
+#define PTH_UNITS_PER_METRE	32.0f	// a player (56 units) is about 1.75 m, as for Steam Audio
+#define PTH_LOSS_BASE		1.4f	// dB at the lowest band's centre, once the path has turned
+#define PTH_LOSS_PER_RADIAN	0.48f	// dB
+#define PTH_TURN_ONSET		DEG2RAD( 15.0f )
+
+// the bands' centres: geometric means of 200 Hz to PTH_XOVER_LOW, the two crossovers, and PTH_XOVER_HIGH to 22 kHz
+static const float pth_bandCentre[PTH_BANDS] = { 400.0f, 2530.0f, 13270.0f };
 
 typedef struct {
 	int			magic, version, numProbes;
@@ -79,7 +99,7 @@ static struct {
 	int			bakeProbe;			// next probe to link
 	int			*pairs;				// two per link found
 	int			numPairs, maxPairs;
-	int			bakeMs;				// time spent baking
+	int			bakeMs;				// time spent baking, or loading
 
 	// graph: the links of probe n are linkTo[linkStart[n] .. linkStart[n + 1])
 	int			*linkStart, *linkTo;
@@ -206,8 +226,8 @@ static void PTH_Finish( void ) {
 	pth.heapMax = pth.numLinks + PTH_MAX_ENDS + 1;
 	pth.heap = malloc( pth.heapMax * sizeof( pthHeap_t ) );
 	pth.ready = qtrue;
-	Com_sprintf( pth.desc, sizeof( pth.desc ), "%i probes, %i links, %s", pth.numProbes, pth.numLinks / 2,
-		pth.fromCache ? "loaded" : va( "baked in %.1f s", pth.bakeMs * 0.001f ) );
+	Com_sprintf( pth.desc, sizeof( pth.desc ), "%i probes, %i links, %s in %.1f s", pth.numProbes, pth.numLinks / 2,
+		pth.fromCache ? "loaded" : "baked", pth.bakeMs * 0.001f );
 }
 
 
@@ -276,15 +296,24 @@ void PTH_SetLevel( const vec3_t *probes, int numProbes, const byte *cache, int c
 	pth.goal = calloc( numProbes, sizeof( int ) );
 	pth.chain = malloc( numProbes * sizeof( int ) );
 	pth.near = malloc( numProbes * sizeof( int ) );
-	if ( PTH_Load( cache, cacheSize ) )
+	pth.bakeMs = Sys_Milliseconds();
+	if ( PTH_Load( cache, cacheSize ) ) {
+		pth.bakeMs = Sys_Milliseconds() - pth.bakeMs;
 		PTH_Finish();
-	else
+	} else {
+		pth.bakeMs = 0;
 		Com_sprintf( pth.desc, sizeof( pth.desc ), "%i probes, baking", numProbes );
+	}
 }
 
 
 qboolean PTH_Ready( void ) {
 	return pth.ready;
+}
+
+
+qboolean PTH_Baking( void ) {
+	return pth.numProbes > 0 && !pth.ready;
 }
 
 
@@ -412,6 +441,28 @@ byte *PTH_TakeBake( int *size ) {
 
 
 // =======================================================================
+// Bands
+// =======================================================================
+
+void PTH_InitSplit( pthSplit_t *s, float rate ) {
+	s->a1 = 1.0f - expf( -2.0f * M_PI * PTH_XOVER_LOW / rate );
+	s->a2 = 1.0f - expf( -2.0f * M_PI * PTH_XOVER_HIGH / rate );
+	s->lp1 = s->lp2 = 0.0f;
+}
+
+
+void PTH_Split( pthSplit_t *s, float x, float *bands ) {
+	float rest;
+	s->lp1 += s->a1 * ( x - s->lp1 );
+	rest = x - s->lp1;
+	s->lp2 += s->a2 * ( rest - s->lp2 );
+	bands[0] = s->lp1;
+	bands[1] = s->lp2;
+	bands[2] = rest - s->lp2;
+}
+
+
+// =======================================================================
 // Paths
 // =======================================================================
 
@@ -481,6 +532,30 @@ static pthHeap_t PTH_Pop( void ) {
 }
 
 
+// path->gain from its points (see the top of the file)
+static void PTH_Gain( pthPath_t *path ) {
+	const float metres = MAX( path->length / PTH_UNITS_PER_METRE, 1.0f );
+	int i, b;
+	for ( b = 0; b < PTH_BANDS; b++ )
+		path->gain[b] = 1.0f / metres;
+	path->turn = 0.0f;
+	for ( i = 1; i < path->numPoints - 1; i++ ) {
+		vec3_t in, out;
+		VectorSubtract( path->points[i], path->points[i - 1], in );
+		VectorSubtract( path->points[i + 1], path->points[i], out );
+		VectorNormalize( in );
+		VectorNormalize( out );
+		path->turn += acosf( Com_Clamp( -1.0f, 1.0f, DotProduct( in, out ) ) );
+	}
+	for ( b = 0; b < PTH_BANDS; b++ ) {
+		const float onset = MIN( path->turn / PTH_TURN_ONSET, 1.0f );
+		const float lossDb = ( PTH_LOSS_BASE + 10.0f * log10f( pth_bandCentre[b] / pth_bandCentre[0] ) ) * onset
+			+ PTH_LOSS_PER_RADIAN * path->turn;
+		path->gain[b] *= powf( 10.0f, -lossDb / 20.0f );
+	}
+}
+
+
 // the path from source through the probes ending at node to listener, pulled taut; qfalse if too long
 static qboolean PTH_Taut( const vec3_t listener, const vec3_t source, int node, pthPath_t *path ) {
 	const float *raw[PTH_MAX_POINTS * 4];
@@ -514,6 +589,7 @@ static qboolean PTH_Taut( const vec3_t listener, const vec3_t source, int node, 
 	}
 	VectorSubtract( path->points[path->numPoints - 2], listener, path->arrival );
 	VectorNormalize( path->arrival );
+	PTH_Gain( path );
 	return qtrue;
 }
 
