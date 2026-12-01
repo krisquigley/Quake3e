@@ -19,10 +19,18 @@ ITD with smoothed spectra.
   it: SADIE II is under the Apache License 2.0, whose section 4(b) asks
   modified files to carry a notice that they were changed.
 
+.hrtf: the tables the engine's own renderers load (hrtf_tables.py, and the
+layout in tools/audio/README.md): the measured directions, minimum-phase
+HRIRs with no delay, --taps long (default 128), the per-ear delays, and the
+triangulation of the directions with its lookup (hrtf_grid.py). The
+smallest delay is 0; the change notice goes in the file's NOTE chunk. The
+report (hrtf_report.py) gives the interpolation error between measured
+directions, and the file is read back and checked before the cooker ends.
+
 The processing is in hrtf_dsp.py.
 
-usage: hrtf_cook.py <in.sofa> <out.sofa> [--smooth N] [--report out.json]
-Needs numpy and h5py (versions in tools/audio/README.md).
+usage: hrtf_cook.py <in.sofa> <out.sofa|out.hrtf> [--smooth N] [--taps N] [--report out.json]
+Needs numpy and h5py, and scipy for .hrtf (versions in tools/audio/README.md).
 """
 
 import argparse
@@ -38,6 +46,7 @@ import numpy as np
 import hrtf_dsp as dsp
 
 SOFA_MARGIN = 2     # samples before the earliest ear's start in a .sofa output
+TAPS = 128          # HRIR length in a .hrtf output
 
 
 class Source:
@@ -106,7 +115,48 @@ def write_sofa(src, args):
     return report
 
 
-WRITERS = {".sofa": write_sofa}
+def write_tables(src, args):
+    """The .hrtf output; returns its report."""
+    import hrtf_grid as grid      # scipy: needed for .hrtf only
+    import hrtf_report as report
+    import hrtf_tables as tables
+
+    spec = dsp.smoothed_minphase(src.ir, src.rate, args.smooth)
+    bare = dsp.fade(dsp.delayed(spec, 0.0, src.rate, args.taps))
+    delay = dsp.ear_delays(src.itd, bare, src.rate, 0.0)
+    dirs = grid.unit_vectors(src.pos)
+    built = grid.Grid.build(dirs)
+    full = np.fft.irfft(spec, dsp.NFFT, axis=-1) ** 2
+    toa = dsp.arrival_times(src.ir)
+    chunks = {
+        "NOTE": notice(src, args.output, steps_done(args) + f", {args.taps} taps"),
+        "DIRS": dirs, "HRIR": bare, "DLAY": delay,
+        "TRIS": built.tris, "TNBR": built.nbr, "TINV": built.inv, "CELL": built.cells,
+    }
+    tables.write(args.output, src.rate, chunks)
+    rate, back = tables.read(args.output)
+
+    rep = {
+        "hrir_taps": args.taps,
+        "energy_past_taps_db": float(10 * np.log10((full[..., args.taps:].sum(-1) / full.sum(-1)).max())),
+        "onset_removed_samples": float(toa.min()),
+        "measured": report.measured(src, bare, delay),
+        "itd_outliers": report.itd_outliers(src, built),
+        "leave_one_out": report.leave_one_out(src, dirs, bare, delay),
+        "leave_ring_out": report.leave_ring_out(src, dirs, bare, delay),
+        "file": report.file_checks(chunks, back, dirs, built),
+    }
+    rep["file"]["reads_back_identically"] &= rate == round(src.rate)
+    print("%d-tap minimum-phase HRIRs: at most %.1f dB of the energy is past the cut; %.2f samples of onset removed"
+          % (args.taps, rep["energy_past_taps_db"], rep["onset_removed_samples"]))
+    report.print_summary(rep)
+    if not rep["file"]["reads_back_identically"]:
+        os.remove(args.output)
+        sys.exit(f"{args.output}: did not read back identically; removed")
+    return rep
+
+
+WRITERS = {".sofa": write_sofa, ".hrtf": write_tables}
 
 
 def main():
@@ -114,6 +164,7 @@ def main():
     ap.add_argument("input")
     ap.add_argument("output", help="output file; its extension (%s) picks the format" % ", ".join(WRITERS))
     ap.add_argument("--smooth", type=int, default=3, help="smooth the magnitude over 1/N octave (0: off)")
+    ap.add_argument("--taps", type=int, default=TAPS, help=".hrtf: HRIR length (default %d)" % TAPS)
     ap.add_argument("--report", help="write the figures below as JSON")
     args = ap.parse_args()
     writer = WRITERS.get(os.path.splitext(args.output)[1].lower())

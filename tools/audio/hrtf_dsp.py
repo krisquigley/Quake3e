@@ -21,6 +21,7 @@ import numpy as np
 NFFT = 4096
 ITD_MAX_FREQ = 1500.0
 ITD_UP = 8          # interpolation of the interaural cross-correlation
+ITD_FFT_MIN = 512   # cross-spectrum length at least: 16 bins below ITD_MAX_FREQ at 48 kHz, whatever the HRIR length
 FADE = 16           # half-Hann fade over the last taps
 
 
@@ -48,7 +49,7 @@ def arrival_times(ir):
 def lowfreq_itd(ir, rate):
     """ITD per direction in samples, left arrival minus right (positive: the
     right ear leads), from GCC-PHAT below ITD_MAX_FREQ."""
-    n = 2 * ir.shape[-1]
+    n = max(2 * ir.shape[-1], ITD_FFT_MIN)
     cross = np.fft.rfft(ir[:, 0], n, axis=-1) * np.conj(np.fft.rfft(ir[:, 1], n, axis=-1))
     cross /= np.abs(cross) + 1e-20
     cross[:, np.fft.rfftfreq(n, 1 / rate) > ITD_MAX_FREQ] = 0
@@ -83,12 +84,17 @@ def delayed(spectrum, delay, rate, taps):
     return np.fft.irfft(shifted, NFFT, axis=-1)[..., :taps]
 
 
+def smoothed_minphase(ir, rate, fraction):
+    """Minimum-phase spectra (rfft bins of NFFT) of the HRIRs ir, with the
+    magnitude smoothed over 1/fraction octave."""
+    freqs = np.fft.rfftfreq(NFFT, 1 / rate)
+    return minphase_spectrum(np.sqrt(smooth_power(np.abs(np.fft.rfft(ir, NFFT, axis=-1)) ** 2, freqs, fraction)))
+
+
 def cook(ir, rate, delay, fraction, taps=None):
     """Minimum-phase HRIRs with smoothed magnitude, each delayed by
     delay[m, ear] samples; taps long (default: the input's length), faded."""
-    freqs = np.fft.rfftfreq(NFFT, 1 / rate)
-    mag = np.sqrt(smooth_power(np.abs(np.fft.rfft(ir, NFFT, axis=-1)) ** 2, freqs, fraction))
-    return fade(delayed(minphase_spectrum(mag), delay, rate, taps or ir.shape[-1]))
+    return fade(delayed(smoothed_minphase(ir, rate, fraction), delay, rate, taps or ir.shape[-1]))
 
 
 def ear_delays(itd, bare, rate, margin):
