@@ -20,7 +20,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 /*
  * snd_noise.h -- deterministic pink noise for calibration and test signals
  *
- * One generator for the HRTF loudness calibration (SPH_FrontResponse) and
+ * One generator for the HRTF loudness calibration (SR_FrontResponse) and
  * the motion test (s_spatialSweepTest), so both measure with the same
  * signal. The same seed gives the same samples on every run.
  */

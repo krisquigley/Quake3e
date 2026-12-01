@@ -34,9 +34,11 @@ MANIFEST = os.path.join(HERE, "features.json")
 OS = {"Darwin": "darwin", "Windows": "windows"}.get(platform.system(), "linux")
 LIB_EXT = {"darwin": ".dylib", "windows": ".dll"}.get(OS, ".so")
 
-# "cooked_by" toggles (features.json): the script that cooks a file, and
-# where the cooked copy goes under build/
-COOKERS = {"hrtf_cook": (os.path.join(REPO, "tools", "audio", "hrtf_cook.py"), "hrtf", "_cooked.sofa")}
+# cookers that "cooked_by" and "also_cooks" name (features.json): the script
+# that cooks a file, and where its output goes under build/
+HRTF_COOK = os.path.join(REPO, "tools", "audio", "hrtf_cook.py")
+COOKERS = {"hrtf_cook": (HRTF_COOK, "hrtf", "_cooked.sofa"),
+           "hrtf_tables": (HRTF_COOK, "hrtf", ".hrtf")}
 
 
 def cooked_path(cooker, path):
@@ -234,24 +236,31 @@ class State:
         cooker = opt.get("cooked_by")
         return bool(cooker and self.values.get(cooker))
 
+    def products(self, opt):
+        """(cooker, cvar) of each "also_cooks" entry of a path option whose "when" holds."""
+        return [(p["cooker"], p["set"]) for p in opt.get("also_cooks", [])
+                if all(self.values.get(k) in allowed for k, allowed in p.get("when", {}).items())]
+
     def cook(self):
-        """Makes the cooked copies the command line names; False if one fails."""
+        """Makes the cooked files the command line names; False if one fails."""
         for o in self.options:
-            if o["type"] != "path" or not self.active(o) or not self.cooking(o):
+            if o["type"] != "path" or not self.active(o):
                 continue
             src = os.path.expanduser(self.values.get(o["id"]) or "")
             if not src:
                 continue
-            dst = cooked_path(o["cooked_by"], src)
-            if os.path.exists(dst):
-                continue
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            script = COOKERS[o["cooked_by"]][0]
-            print(f"Cooking {src} into {dst}", flush=True)
-            if subprocess.call([sys.executable, script, src, dst]) != 0:
-                print(f"Couldn't cook {src}; {os.path.basename(script)} needs numpy and h5py "
-                      "(tools/audio/README.md), or turn the option off.")
-                return False
+            cookers = ([o["cooked_by"]] if self.cooking(o) else []) + [c for c, _ in self.products(o)]
+            for cooker in cookers:
+                dst = cooked_path(cooker, src)
+                if os.path.exists(dst):
+                    continue
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                script = COOKERS[cooker][0]
+                print(f"Cooking {src} into {dst}", flush=True)
+                if subprocess.call([sys.executable, script, src, dst]) != 0:
+                    print(f"Couldn't cook {src}; {os.path.basename(script)} needs numpy and h5py, and scipy "
+                          "for .hrtf (tools/audio/README.md), or change the option.")
+                    return False
         return True
 
     def problems(self):
@@ -284,6 +293,9 @@ class State:
                 val = "1" if val else "0"
             elif o["type"] == "path":
                 val = os.path.expanduser(val or "")
+                if val:
+                    for cooker, cvar in self.products(o):
+                        args += ["+set", cvar, cooked_path(cooker, val)]
                 if val and self.cooking(o):
                     val = cooked_path(o["cooked_by"], val)
             elif val is None:

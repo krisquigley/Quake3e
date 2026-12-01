@@ -236,19 +236,15 @@ extern int	   sfxScratchIndex;
 qboolean S_Base_Init( soundInterface_t *si );
 qboolean S_Spatial_Init( soundInterface_t *si );
 
-// HRTF for the spatial backend (snd_steamaudio.c). A voice is one sound's
-// binaural filter state; blocks are frameSize frames of mono input.
+// Steam Audio for the spatial backend (snd_steamaudio.c): the library and its
+// HRTF, for the steamaudio renderer and the reflections; blocks are frameSize
+// frames of mono input.
 qboolean	SPH_Init( const char *libName, const char *sofaPath, int rate, int frameSize );
-float		SPH_FrontResponse( void );
 void		SPH_Shutdown( void );
 qboolean	SPH_Active( void );
 void		SPH_SetInterpolation( qboolean nearest );	// HRTF interpolation, nearest or bilinear
 const char	*SPH_Describe( void );
-void		*SPH_CreateVoice( void );
-void		SPH_ReleaseVoice( void **voice );
-void		SPH_ResetVoice( void *voice );
-void		SPH_Process( void *voice, float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR );
-qboolean	SPH_Tail( void *voice, float *outL, float *outR );
+// the binaural effect is a renderer: sr_steamAudio (snd_renderer.h)
 
 // level geometry for reflections (snd_geometry.c), in game coordinates
 typedef enum {

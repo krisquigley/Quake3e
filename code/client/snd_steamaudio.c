@@ -36,7 +36,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_local.h"
-#include "snd_noise.h"
+#include "snd_renderer.h"
 #include "../steamaudio/include/phonon.h"
 
 #include "snd_thread.h"
@@ -355,7 +355,7 @@ How the binaural effect picks the HRTF between measured directions.
 Bilinear blends the four nearest; in Steam Audio 4.8.1 that removes most of
 the interaural time difference (SADIE II D1, 90 degrees: about 50 us left
 of 790 us; #3's motion test). Nearest keeps it and steps between measured
-directions. Read on every SPH_Process, so it can change while sound plays.
+directions. Read on every SA_Process, so it can change while sound plays.
 ================
 */
 // a setting, not library state: kept out of sa, which SPH_Shutdown clears
@@ -367,7 +367,7 @@ void SPH_SetInterpolation( qboolean nearest ) {
 }
 
 
-void *SPH_CreateVoice( void ) {
+static void *SA_CreateVoice( void ) {
 	IPLBinauralEffectSettings es;
 	IPLBinauralEffect effect = NULL;
 	if ( !sa.hrtf )
@@ -379,7 +379,7 @@ void *SPH_CreateVoice( void ) {
 }
 
 
-void SPH_ReleaseVoice( void **voice ) {
+static void SA_ReleaseVoice( void **voice ) {
 	if ( *voice && sa.BinauralRelease ) {
 		IPLBinauralEffect effect = (IPLBinauralEffect)*voice;
 		sa.BinauralRelease( &effect );
@@ -388,7 +388,7 @@ void SPH_ReleaseVoice( void **voice ) {
 }
 
 
-void SPH_ResetVoice( void *voice ) {
+static void SA_ResetVoice( void *voice ) {
 	if ( voice )
 		sa.BinauralReset( (IPLBinauralEffect)voice );
 }
@@ -396,7 +396,7 @@ void SPH_ResetVoice( void *voice ) {
 
 /*
 ================
-SPH_Process
+SA_Process
 
 Spatializes one block of mono audio. dirStart and dirEnd are the directions
 to the source at the block's start and end, in the listener's frame
@@ -405,12 +405,12 @@ direction per block, so this uses dirEnd. Writes (not adds) frameSize
 samples to outL and outR.
 ================
 */
-void SPH_Process( void *voice, float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR ) {
+static void SA_Process( void *voice, const float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR ) {
 	IPLBinauralEffectParams params;
 	IPLAudioBuffer in, out;
 	float *inData[1], *outData[2];
 
-	inData[0] = mono;
+	inData[0] = (float *)mono;	// Steam Audio reads it
 	outData[0] = outL;
 	outData[1] = outR;
 	in.numChannels = 1;
@@ -437,13 +437,13 @@ void SPH_Process( void *voice, float *mono, const vec3_t dirStart, const vec3_t 
 
 /*
 ================
-SPH_Tail
+SA_Tail
 
 Writes the next block of the effect's remaining output after its input
 stopped. Returns qtrue while more tail remains after this block.
 ================
 */
-qboolean SPH_Tail( void *voice, float *outL, float *outR ) {
+static qboolean SA_Tail( void *voice, float *outL, float *outR ) {
 	IPLAudioBuffer out;
 	float *outData[2];
 	outData[0] = outL;
@@ -457,54 +457,43 @@ qboolean SPH_Tail( void *voice, float *outL, float *outR ) {
 
 /*
 ================
-SPH_FrontResponse
+sr_steamAudio
 
-Measures how loud the loaded HRTF makes a sound straight ahead: the average
-per-ear RMS of the output divided by the RMS of the input, for pink noise
-(game audio has most of its energy in the low and mid range). Datasets are
-normalised differently, so the mixer uses this to keep loudness consistent.
-Deterministic. Returns 0 if HRTF is not active.
+Steam Audio's binaural effect as a renderer of the direct sound. SPH_Init
+loads the library and the HRTF (the reflections use them too), so Init only
+checks that it did, at the same block size.
 ================
 */
-float SPH_FrontResponse( void ) {
-	const int blocks = 64, warmup = 4, n = sa.audio.frameSize;
-	const vec3_t front = { 1.0f, 0.0f, 0.0f };
-	sndPinkNoise_t pink;
-	double inSum = 0.0, outSum = 0.0;
-	float *in, *l, *r;
-	void *voice;
-	int b, i;
-
-	if ( !sa.hrtf || n <= 0 )
-		return 0.0f;
-
-	voice = SPH_CreateVoice();
-	if ( !voice )
-		return 0.0f;
-
-	in = malloc( n * 3 * sizeof( float ) );
-	l = in + n;
-	r = l + n;
-	SND_PinkNoiseInit( &pink, 12345 );
-
-	for ( b = 0; b < blocks; b++ ) {
-		SND_PinkNoiseFill( &pink, in, n );
-		if ( b >= warmup ) {
-			for ( i = 0; i < n; i++ )
-				inSum += in[i] * in[i];
-		}
-		SPH_Process( voice, in, front, front, l, r );
-		if ( b >= warmup ) {
-			for ( i = 0; i < n; i++ )
-				outSum += 0.5 * ( l[i] * l[i] + r[i] * r[i] );
-		}
+static qboolean SA_RendererInit( int rate, int frameSize ) {
+	if ( !sa.hrtf ) {
+		Com_Printf( "HRTF renderer steamaudio: Steam Audio is not loaded (s_steamAudioLib)\n" );
+		return qfalse;
 	}
-
-	free( in );
-	SPH_ReleaseVoice( &voice );
-
-	return ( inSum > 0.0 ) ? (float)sqrt( outSum / inSum ) : 0.0f;
+	if ( rate != sa.audio.samplingRate || frameSize != sa.audio.frameSize ) {
+		Com_Printf( S_COLOR_YELLOW "HRTF renderer steamaudio: loaded for %i Hz and %i-frame blocks, not %i and %i\n",
+			sa.audio.samplingRate, sa.audio.frameSize, rate, frameSize );
+		return qfalse;
+	}
+	return qtrue;
 }
+
+
+static void SA_RendererShutdown( void ) {
+	// the library and HRTF belong to SPH_Init and SPH_Shutdown
+}
+
+
+const sndRenderer_t sr_steamAudio = {
+	"steamaudio",
+	SA_RendererInit,
+	SA_RendererShutdown,
+	SPH_Describe,
+	SA_CreateVoice,
+	SA_ReleaseVoice,
+	SA_ResetVoice,
+	SA_Process,
+	SA_Tail
+};
 
 
 // =======================================================================
@@ -1219,7 +1208,7 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 				Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create path effects, pathing disabled\n" );
 				sar.pathingAvailable = sar.pathingEnabled = qfalse;
 			}
-			sar.pathVoices[i] = (IPLBinauralEffect)SPH_CreateVoice();	// NULL without an HRTF: ambisonic only
+			sar.pathVoices[i] = (IPLBinauralEffect)SA_CreateVoice();	// NULL without an HRTF: ambisonic only
 		}
 		sa.SourceAdd( sar.sources[i], sar.simulator );
 		sar.slotDoneGen[i] = -1;

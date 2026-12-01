@@ -576,6 +576,18 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_sinc.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_renderer.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_binaural.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>
@@ -822,6 +834,14 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_public.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sinc.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_renderer.h"
 				>
 			</File>
 			<File

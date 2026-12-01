@@ -1,0 +1,73 @@
+/*
+===========================================================================
+This file is part of Quake III Arena source code.
+
+Quake III Arena source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+
+Quake III Arena source code is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Quake III Arena source code; if not, write to the Free Software
+Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+===========================================================================
+*/
+/*
+ * snd_renderer.h -- binaural renderers of the spatial mixer's direct sound
+ *
+ * Each provider turns a voice's mono blocks into the two ears' blocks for a
+ * direction that moves from dirStart to dirEnd over the block:
+ * - steamaudio: Steam Audio's binaural effect (snd_steamaudio.c), loaded at
+ *   runtime with the SOFA file of s_hrtfFile;
+ * - voice: the engine's own (snd_binaural.c), from the tables that
+ *   tools/audio/hrtf_cook.py writes (s_hrtfData).
+ * The mixer (snd_spatial.c) picks one with s_hrtfRenderer at sound start.
+ * A new provider is added to the list in snd_renderer.c.
+ */
+
+#ifndef SND_RENDERER_H
+#define SND_RENDERER_H
+
+#include "../qcommon/q_shared.h"
+
+typedef struct {
+	const char	*name;			// the value of s_hrtfRenderer that picks it
+
+	// qfalse, with a message, when the provider can't run; frameSize is
+	// the block every Process and Tail call handles
+	qboolean	(*Init)( int rate, int frameSize );
+	void		(*Shutdown)( void );
+	const char	*(*Describe)( void );
+
+	void		*(*CreateVoice)( void );		// NULL on failure
+	void		(*ReleaseVoice)( void **voice );	// sets *voice to NULL
+	void		(*ResetVoice)( void *voice );		// silence: a new sound starts
+
+	// one block; directions are unit vectors in the listener's frame
+	// (forward, left, up); writes (does not add) outL and outR
+	void		(*Process)( void *voice, const float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR );
+	// the next block of output after the input stopped; qtrue while more remains
+	qboolean	(*Tail)( void *voice, float *outL, float *outR );
+} sndRenderer_t;
+
+extern const sndRenderer_t	sr_steamAudio;	// snd_steamaudio.c
+extern const sndRenderer_t	sr_voice;		// snd_binaural.c
+
+// the provider named name, or NULL
+const sndRenderer_t	*SR_Find( const char *name );
+// the providers' names, for messages: "steamaudio, voice"
+const char			*SR_Names( void );
+// starts the provider named name; if it can't run, the first other one that
+// can; NULL if none can
+const sndRenderer_t	*SR_Start( const char *name, int rate, int frameSize );
+// output RMS over input RMS for pink noise straight ahead, both ears
+// averaged; the mixer scales by its inverse so every provider and dataset
+// plays at one loudness. 0 if the provider can't make a voice.
+float				SR_FrontResponse( const sndRenderer_t *r, int frameSize );
+
+#endif

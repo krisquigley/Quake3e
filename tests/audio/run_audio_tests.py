@@ -80,6 +80,7 @@ Example:
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -144,6 +145,18 @@ VARIANTS = {
     "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0", "+set", "s_limiter", "0"],
 }
 
+# s_spatialTest's placements (snd_spatial.c): forward, left, up
+PLACEMENT_DIRS = {"front": (1, 0, 0), "right": (0, -1, 0), "back": (-1, 0, 0), "left": (0, 1, 0),
+                  "above": (0, 0, 1), "below": (0, 0, -1), "front_up": (1, 0, 1), "front_down": (1, 0, -1)}
+# the voice renderer against its tables (check_placements)
+PLACEMENT_ITD_US = 10.0
+PLACEMENT_ILD_DB = 0.1
+PLACEMENT_WINDOW = 4096     # frames of each placement for the ITD
+
+# variants that render with an HRTF, and those whose HRTF covers the full sphere
+HRTF_VARIANTS = ("spatial-hrtf", "spatial-sofa", "spatial-voice")
+FULL_SPHERE_VARIANTS = ("spatial-sofa", "spatial-voice")
+
 # s_limiter's ceiling (SP_LIM_CEILING in snd_spatial.c)
 LIMITER_CEILING = 0.98
 
@@ -175,6 +188,19 @@ def md5(path):
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
+    return h.hexdigest()
+
+
+def tables_digest(path):
+    """MD5 of an HRTF tables file's chunks but NOTE, whose text names the file
+    and the day it was cooked, so the same tables give the same digest on any
+    machine and day."""
+    import hrtf_tables
+    _, chunks = hrtf_tables.read(path)
+    h = hashlib.md5()
+    for cid, value in chunks.items():
+        if cid != "NOTE":
+            h.update(cid.encode("ascii") + str(value.shape).encode("ascii") + value.tobytes())
     return h.hexdigest()
 
 
@@ -248,7 +274,11 @@ def exec_script(home, name, lines):
 def read_wav(path):
     """16-bit PCM WAV -> (float array [frames, channels], rate)."""
     with open(path, "rb") as f:
-        data = f.read()
+        return parse_wav(f.read(), path)
+
+
+def parse_wav(data, path):
+    """The bytes of a 16-bit PCM WAV -> (float array [frames, channels], rate)."""
     if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise ValueError(f"{path}: not a WAV file")
     pos, fmt, pcm = 12, None, None
@@ -332,7 +362,7 @@ def check_golden(results, golden, key, digest, update):
 # tests
 
 def test_positional(args, work, results, golden, variant):
-    hrtf = variant in ("spatial-hrtf", "spatial-sofa")
+    hrtf = variant in HRTF_VARIANTS
     print(f"positional test ({variant})")
     home = os.path.join(work, f"positional-{variant}")
     shutil.rmtree(home, ignore_errors=True)
@@ -343,6 +373,9 @@ def test_positional(args, work, results, golden, variant):
     ])
     if hrtf and "HRTF)" not in out:
         results.add(f"[{variant}] HRTF active", "FAIL", "Steam Audio did not load; engine log:\n" + out[-2000:])
+        return
+    if variant == "spatial-voice" and "voice renderer" not in out:
+        results.add(f"[{variant}] voice renderer", "FAIL", "the voice renderer did not start; engine log:\n" + out[-2000:])
         return
     if variant == "spatial-sofa" and "built-in HRTF" in out:
         results.add(f"[{variant}] HRTF file loaded", "FAIL", "fell back to the built-in HRTF; engine log:\n" + out[-2000:])
@@ -390,7 +423,7 @@ def test_positional(args, work, results, golden, variant):
         ok("front/back differ", differs("front", "back") > 1e-4, "rms diff %.5f" % differs("front", "back"))
         # the built-in HRTF has no data below about -45 degrees
         d_low = differs("below", "front_down")
-        if variant == "spatial-sofa":
+        if variant in FULL_SPHERE_VARIANTS:
             ok("directly below differs from 45 degrees below", d_low > 1e-4, "rms diff %.5f" % d_low)
         else:
             results.add(f"[{variant}] directly below differs from 45 degrees below",
@@ -400,7 +433,61 @@ def test_positional(args, work, results, golden, variant):
         results.add(f"[{variant}] height is audible (above/below/level differ)",
                     "PASS" if height_ok else "XFAIL", detail + ("" if height_ok else " (expected: stereo panning)"))
 
+    if variant == "spatial-voice":
+        check_placements(args, results, variant, audio, rate, names)
+
     check_golden(results, golden, f"positional/{variant}", md5(wav), args.update_golden)
+
+
+def game_file(basepath, name):
+    """A file from baseq3's pk3s, the later pak first, as the game reads it."""
+    for pk3 in sorted(os.listdir(os.path.join(basepath, "baseq3")), reverse=True):
+        if pk3.endswith(".pk3"):
+            with zipfile.ZipFile(os.path.join(basepath, "baseq3", pk3)) as z:
+                if name in z.namelist():
+                    return z.read(name)
+    raise FileNotFoundError(name)
+
+
+def resample_fft(x, rate_in, rate_out):
+    """Band-limited resampling of a 1-D signal through its spectrum, zero-padded so nothing wraps."""
+    g = math.gcd(rate_in, rate_out)
+    step = rate_in // g
+    n_in = -(-2 * len(x) // step) * step
+    n_out = n_in * rate_out // rate_in
+    return np.fft.irfft(np.fft.rfft(x, n_in), n_out) * n_out / n_in
+
+
+def check_placements(args, results, variant, audio, rate, names):
+    """The voice renderer's ITD and ILD at each s_spatialTest placement against
+    the tables it read (s_hrtfData): the same direction looked up in the same
+    triangulation, and the test sound filtered by the blended HRIRs."""
+    import hrtf_dsp
+    import hrtf_grid
+    import hrtf_tables
+    trate, t = hrtf_tables.read(args.hrtf_data)
+    grid = hrtf_grid.Grid(t["TRIS"], t["TNBR"], t["TINV"].astype(np.float64), t["CELL"])
+    src, src_rate = parse_wav(game_file(args.basepath, POSITIONAL_SOUND), POSITIONAL_SOUND)
+    x = resample_fft(src[:, 0], src_rate, rate)
+    seg = len(audio) // len(names)
+    for i, name in enumerate(names):
+        d = np.array(PLACEMENT_DIRS[name], float)
+        tri, w, _ = grid.locate((d / np.linalg.norm(d))[None])
+        v = t["TRIS"][tri[0]]
+        h = np.einsum("v,vet->et", w[0], t["HRIR"][v].astype(np.float64))
+        delay = w[0] @ t["DLAY"][v].astype(np.float64)
+        want_itd = hrtf_dsp.lowfreq_itd(hrtf_dsp.delayed(np.fft.rfft(h, hrtf_dsp.NFFT)[None], delay[None], trate, 512), trate)[0]
+        n = len(x) + h.shape[1]
+        ref = np.fft.irfft(np.fft.rfft(x, n) * np.fft.rfft(h, n, axis=-1), n, axis=-1)
+        want_ild = 10 * np.log10((ref[1] ** 2).sum() / (ref[0] ** 2).sum())
+        out = audio[i * seg:(i + 1) * seg]
+        got_itd = hrtf_dsp.lowfreq_itd(out.T[None, :, :PLACEMENT_WINDOW], rate)[0]
+        got_ild = 10 * np.log10((out[:, 1] ** 2).sum() / (out[:, 0] ** 2).sum())
+        itd_err = (got_itd - want_itd) / rate * 1e6
+        results.add(f"[{variant}] {name}: ITD and ILD as in the tables",
+                    "PASS" if abs(itd_err) <= PLACEMENT_ITD_US and abs(got_ild - want_ild) <= PLACEMENT_ILD_DB else "FAIL",
+                    "ITD %+.0f us (tables %+.0f us), ILD %+.2f dB (tables %+.2f dB)"
+                    % (got_itd / rate * 1e6, want_itd / rate * 1e6, got_ild, want_ild))
 
 
 def spawn_points(basepath, mapname):
@@ -790,20 +877,22 @@ def test_motion(args, work, results, variant):
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     # (interpolation, glide, mode, rate, updates per second, schedule); bilinear keeps
-    # little ITD, so the glides are compared with nearest only
-    renders = [(interp, glide, mode, rate, hz, sched) for interp in MOTION_INTERPOLATIONS
-               for glide in (MOTION_GLIDES if interp == "nearest" else (1,))
+    # little ITD, so the glides are compared with nearest only. The voice renderer
+    # has no interpolation choice: "voice" in its place.
+    interps = ("voice",) if variant == "spatial-voice" else MOTION_INTERPOLATIONS
+    renders = [(interp, glide, mode, rate, hz, sched) for interp in interps
+               for glide in (MOTION_GLIDES if interp in ("nearest", "voice") else (1,))
                for mode, rate in MOTION_RUNS for hz in MOTION_UPDATE_HZ for sched in MOTION_SCHEDULES]
     name = lambda r: "sweep-%s-g%d-%s-%g-%g-%s" % r
     first = renders[0]
     sweeps = [(name(r), r) for r in renders] + [(name(first) + "-repeat", first)]
     cmds = [line for stem, r in sweeps for line in (
-        f"set s_hrtfInterpolation {r[0]}", f"set s_spatialGlide {r[1]}",
+        f"set s_hrtfInterpolation {r[0] if r[0] != 'voice' else 'nearest'}", f"set s_spatialGlide {r[1]}",
         f"s_spatialSweepTest {stem}.wav {r[2]} {r[3]} {r[4]} {DEVICE_FRAMES} {r[5]}")]
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"]
                      + exec_script(home, "motion", cmds) + ["+quit"])
     used = {stem: (interp, int(glide)) for stem, glide, interp in
-            re.findall(r"sweeptest: wrote (\S+)\.wav \(.*, glide (\d), .*, (\w+) interpolation\)", out)}
+            re.findall(r"sweeptest: wrote (\S+)\.wav \(.*, glide (\d), .*, (\w+) (?:interpolation|renderer)\)", out)}
     if any(used.get(stem) != (r[0], r[1]) for stem, r in sweeps):
         results.add(f"[{variant}] motion render", "FAIL",
                     "missing output, or the wrong interpolation or glide; engine log:\n" + out[-2000:])
@@ -912,10 +1001,11 @@ def capture_demo(args, work, backend, run):
     home = os.path.join(work, f"demo-{backend}-{run}")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
+    # s_info after the demo, for the time the HRTF took (a cfg keeps the quotes)
     out = run_engine(args, home, VARIANTS[backend] + [
         "+set", "cl_aviFrameRate", "50",
         "+set", "cl_aviMotionJpeg", "1",
-        "+set", "nextdemo", "quit",
+    ] + exec_script(home, "demoend", ['set nextdemo "s_info; quit"']) + [
         "+demo", DEMO, "+video",
     ])
     avi = os.path.join(home, "baseq3", "videos", "video0000.avi")
@@ -925,7 +1015,8 @@ def capture_demo(args, work, backend, run):
     digest = hashlib.md5((audio * 32768).astype("<i2").tobytes()).hexdigest()
     if not args.keep:
         os.remove(avi)
-    return audio, rate, digest
+    cost = re.search(r"HRTF cost: ([\d.]+) us per voice per block, ([\d.]+)% of a core per voice \((\d+) blocks\)", out)
+    return audio, rate, digest, cost
 
 
 def test_demo(args, work, results, golden):
@@ -933,8 +1024,11 @@ def test_demo(args, work, results, golden):
     for backend in VARIANTS:
         print(f"demo test ({backend})")
         try:
-            a1, rate, d1 = capture_demo(args, work, backend, 1)
+            a1, rate, d1, cost = capture_demo(args, work, backend, 1)
             results.add(f"demo capture {backend}", "PASS", "%.1f s at %d Hz" % (len(a1) / rate, rate))
+            if cost:
+                results.add(f"demo {backend}: HRTF cost", "INFO",
+                            "%s us per voice per block, %s%% of a core per voice, over %s blocks" % cost.groups())
             if backend not in ("base", "spatial"):
                 # the demo's loud moments go over full scale without the limiter
                 peak = float(np.abs(a1).max())
@@ -945,7 +1039,7 @@ def test_demo(args, work, results, golden):
                 captures[backend] = (a1, rate)
                 continue
             if args.repeat:
-                _, _, d2 = capture_demo(args, work, backend, 2)
+                _, _, d2, _ = capture_demo(args, work, backend, 2)
                 results.add(f"demo determinism {backend}", "PASS" if d1 == d2 else "FAIL",
                             "" if d1 == d2 else f"{d1} != {d2}")
             check_golden(results, golden, f"demo/{backend}", d1, args.update_golden)
@@ -994,6 +1088,9 @@ def main():
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"),
                     help="path to libphonon.so, libphonon.dylib or phonon.dll; adds the spatial-hrtf variant (env STEAMAUDIO_LIB)")
+    ap.add_argument("--hrtf-data", default=os.environ.get("HRTF_DATA"),
+                    help="HRTF tables (.hrtf, tools/audio/hrtf_cook.py) for the spatial-voice variant: "
+                         "the engine's own renderer (s_hrtfRenderer voice), without Steam Audio")
     ap.add_argument("--hrtf-file", default=os.environ.get("HRTF_FILE"),
                     help="full-sphere SOFA file; adds the spatial-sofa variant (needs --steamaudio, env HRTF_FILE)")
     ap.add_argument("--keep", action="store_true", help="keep AVI captures")
@@ -1028,10 +1125,19 @@ def main():
             VARIANTS["spatial-sofa"] = hrtf_variant(sofa, 0)
         VARIANTS[REFL_VARIANT] = hrtf_variant(sofa, 1)
     else:
-        print("note: no --steamaudio given, HRTF not tested")
+        print("note: no --steamaudio given, Steam Audio's HRTF not tested")
+    if args.hrtf_data:
+        if not os.path.exists(args.hrtf_data):
+            sys.exit(f"HRTF tables not found: {args.hrtf_data}")
+        VARIANTS["spatial-voice"] = ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
+                                     "+set", "s_steamAudioLib", "", "+set", "s_reflections", "0",
+                                     "+set", "s_hrtfRenderer", "voice", "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
 
     golden_file, golden = load_golden(build)
     results = Results()
+    if args.hrtf_data:
+        # the spatial-voice goldens hold only for these tables: when they differ, so do those
+        check_golden(results, golden, "hrtf-data", tables_digest(args.hrtf_data), args.update_golden)
     # reflections don't change the direct path these test
     direct_variants = [v for v in VARIANTS if v not in ("base", REFL_VARIANT)]
     if args.only in (None, "positional"):

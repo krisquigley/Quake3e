@@ -4,12 +4,16 @@
     "demo/spatial": "46dcd7d2acfd6a02f3b04339b891010c",
     "demo/spatial-hrtf": "28fca16cb57535a0d114fb88dde0a2a1",
     "demo/spatial-sofa": "d6947b40f0c1694d86a6b7917b6d5f90",
+    "demo/spatial-voice": "1d1205780b95eae400871cd4adea24a5",
+    "hrtf-data": "ab3527585c0a4375a3d97cfaf4c9a201",
     "occlusion/spatial": "0fb11edc2607b90f7391d813b4b2a65e",
     "occlusion/spatial-hrtf": "a7d2a03c8c78d3dfbb79b97de3a6e82d",
     "occlusion/spatial-sofa": "25c1bbd0295f1642ad159594d11f2fd8",
+    "occlusion/spatial-voice": "1c430d8829d50ca550a08195232e8159",
     "positional/spatial": "e8920827626aa6797fd96341c9d3f176",
     "positional/spatial-hrtf": "3d6c756082d6801902f231779366894c",
-    "positional/spatial-sofa": "b96e823f42e3765e48748d7688fc5129"
+    "positional/spatial-sofa": "b96e823f42e3765e48748d7688fc5129",
+    "positional/spatial-voice": "ae56f7cb9f7f34627829846f3b19842f"
   },
   "linux-x86_64": {
     "demo/base": "80c008474f2494e5d905bfc85cc11bf5",
