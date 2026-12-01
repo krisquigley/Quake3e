@@ -654,10 +654,16 @@ static struct {
 	int					sceneTris;
 	int					lastSimMs;					// duration of the last simulation step
 
-	// audio-side cost, for s_info
-	double				mixSeconds;					// spent in Process/Output since the last report
-	int					mixBlocks;
-	int					mixSlots;					// slot blocks processed
+	// audio-side cost, for s_info: running totals the render side keeps and
+	// publishes after each block, and SPH_ReflectionsDescribe's view of them
+	// at its last report (the differences are since that report)
+	double				mixSeconds;					// spent in Process/Output; render side
+	unsigned int		mixBlocks;					// render side
+	unsigned int		mixSlots;					// slot blocks processed; render side
+	sndAtomic_t			pubMixUs;					// mixSeconds in microseconds, wrapping
+	sndAtomic_t			pubMixBlocks;
+	sndAtomic_t			pubMixSlots;
+	unsigned int		seenMixUs, seenMixBlocks, seenMixSlots;	// game side
 
 	// worker-owned
 	IPLScene			scene;
@@ -1357,12 +1363,26 @@ qboolean SPH_ReflectionsActive( void ) {
 }
 
 
+// render side: a block's output is done; publish the mixing cost for s_info
+static void SA_MixDone( double start ) {
+	sar.mixSeconds += SA_TimeSec() - start;
+	sar.mixBlocks++;
+	Snd_AtomicSet( &sar.pubMixUs, (int)(unsigned int)(long long)( sar.mixSeconds * 1e6 ) );
+	Snd_AtomicSet( &sar.pubMixBlocks, (int)sar.mixBlocks );
+	Snd_AtomicSet( &sar.pubMixSlots, (int)sar.mixSlots );
+}
+
+
 const char *SPH_ReflectionsDescribe( void ) {
 	if ( !sar.active )
 		return "off";
 	Snd_Lock( &sar.dataLock );
 	if ( sar.sceneName[0] ) {
-		const double audio = sar.mixBlocks ? (double)sar.mixBlocks * sa.audio.frameSize / sa.audio.samplingRate : 0.0;
+		const unsigned int mixUs = (unsigned int)Snd_AtomicGet( &sar.pubMixUs );
+		const unsigned int mixBlocks = (unsigned int)Snd_AtomicGet( &sar.pubMixBlocks );
+		const unsigned int mixSlots = (unsigned int)Snd_AtomicGet( &sar.pubMixSlots );
+		const unsigned int blocks = mixBlocks - sar.seenMixBlocks;
+		const double audio = blocks ? (double)blocks * sa.audio.frameSize / sa.audio.samplingRate : 0.0;
 		char pathing[128];
 		if ( !sar.pathingAvailable )
 			Q_strncpyz( pathing, "pathing unavailable", sizeof( pathing ) );
@@ -1377,10 +1397,11 @@ const char *SPH_ReflectionsDescribe( void ) {
 			Q_strncpyz( pathing, "pathing: no probes", sizeof( pathing ) );
 		Com_sprintf( sar.desc, sizeof( sar.desc ), "%s%s, %i rays, %i bounces every %i ms; %s, %i triangles, last simulation %i ms, mixing %.1f%% of a core (%.1f positions); %s",
 			sar.convolution ? "convolution" : "hybrid", sar.embree ? " (Embree)" : "", sar.rays, sar.bounces, sar.intervalMs,
-			sar.sceneName, sar.sceneTris, sar.lastSimMs, audio > 0.0 ? 100.0 * sar.mixSeconds / audio : 0.0,
-			sar.mixBlocks ? (double)sar.mixSlots / sar.mixBlocks : 0.0, pathing );
-		sar.mixSeconds = 0.0;
-		sar.mixBlocks = sar.mixSlots = 0;
+			sar.sceneName, sar.sceneTris, sar.lastSimMs, audio > 0.0 ? 100.0 * ( mixUs - sar.seenMixUs ) * 1e-6 / audio : 0.0,
+			blocks ? (double)( mixSlots - sar.seenMixSlots ) / blocks : 0.0, pathing );
+		sar.seenMixUs = mixUs;
+		sar.seenMixBlocks = mixBlocks;
+		sar.seenMixSlots = mixSlots;
 	}
 	else
 		Q_strncpyz( sar.desc, "no level loaded", sizeof( sar.desc ) );
@@ -1844,8 +1865,7 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 	params.binaural = binaural ? IPL_TRUE : IPL_FALSE;
 	sa.DecodeApply( sar.decode, &params, &in, &out );
 	SA_ReflectionsFinish( outL, outR, qtrue );
-	sar.mixSeconds += SA_TimeSec() - start;
-	sar.mixBlocks++;
+	SA_MixDone( start );
 }
 
 
@@ -1870,8 +1890,7 @@ int SPH_ReflectionsBus( float *const *bus, float *pathL, float *pathR ) {
 	SA_ReflectionsGather();
 	AMB_Rotate( SA_CHANNELS, sar.toEngine, sar.toEngine, (const float *const *)sar.amb, bus, sa.audio.frameSize );
 	SA_ReflectionsFinish( pathL, pathR, qfalse );
-	sar.mixSeconds += SA_TimeSec() - start;
-	sar.mixBlocks++;
+	SA_MixDone( start );
 	return SA_ORDER;
 }
 
