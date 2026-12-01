@@ -71,7 +71,7 @@ Calls the engine makes into `vmMain`. Arguments are `int`.
 | 36 | `G_GET_USERCMD` | `int clientNum`, `usercmd_t *cmd` | 0 | Copies the client's last usercmd. `ERR_DROP` if out of range. |
 | 37 | `G_GET_ENTITY_TOKEN` | `char *buf`, `int size` | `qboolean` | Checked (`buf`, `size`). Next token from the map's entity string. Returns `qfalse` once the string is exhausted. Copies with `strncpy` semantics and always terminates (written this way because the defrag mod relies on it). |
 | 38 | `G_FS_GETFILELIST` | `const char *path`, `const char *ext`, `char *buf`, `int size` | `int` count | Checked (`buf`, `size`). Names are written back-to-back, NUL-separated; stops at the first name that doesn't fit. `path` `$modlist` returns the mod list instead. |
-| 39 | `G_DEBUG_POLYGON_CREATE` | `int color`, `int numPoints`, `vec3_t *points` | `int` id, 0 on failure | Bot debug polygon. Quirk: `numPoints` isn't checked against the 128-point storage. |
+| 39 | `G_DEBUG_POLYGON_CREATE` | `int color`, `int numPoints`, `vec3_t *points` | `int` id, 0 on failure | Checked (`points`, `numPoints` × 12 bytes). Bot debug polygon; returns 0 if `numPoints` is outside 0–128. |
 | 40 | `G_DEBUG_POLYGON_DELETE` | `int id` | 0 | Out-of-range ids are ignored |
 | 41 | `G_REAL_TIME` | `qtime_t *qtime` (may be NULL) | `int` Unix time | `Com_RealTime`: fills local date and time. Not deterministic. |
 | 42 | `G_SNAPVECTOR` | `float *v` | 0 | `Sys_SnapVector`: rounds the three components to the nearest integer in place |

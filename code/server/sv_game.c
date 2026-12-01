@@ -548,6 +548,9 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 		}
 
 	case G_DEBUG_POLYGON_CREATE:
+		if ( args[2] < 0 || args[2] > MAX_DEBUGPOLYGON_POINTS )
+			return 0;	// more points than a debug polygon holds
+		VM_CHECKBOUNDS( gvm, args[3], args[2] * sizeof( vec3_t ) );
 		return BotImport_DebugPolygonCreate( args[1], args[2], VMA(3) );
 	case G_DEBUG_POLYGON_DELETE:
 		BotImport_DebugPolygonDelete( args[1] );

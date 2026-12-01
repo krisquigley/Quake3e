@@ -142,8 +142,8 @@ Numbers 112–117 are implicit: they follow `CG_ACOS` in the enum. Discover them
 | # | Name | GetValue key | Arguments | Returns | Behaviour |
 |---|---|---|---|---|---|
 | 112 | `CG_R_ADDREFENTITYTOSCENE2` | `trap_R_AddRefEntityToScene2` | `const refEntity_t *ent` | 0 | `re.AddRefEntityToScene( ent, qtrue )`: the renderer reads `ent->shaderTime` as integer milliseconds (`shaderTime.i * 0.001`) instead of float seconds, which avoids float precision loss late in long maps |
-| 113 | `CG_R_FORCEFIXEDDLIGHTS` | `trap_R_ForceFixedDLights` | none | 0 | Creates `r_dlightMode` (default 1) if needed and restricts it to 1–2, so the legacy dlight mode 0 can't be used |
-| 114 | `CG_R_ADDLINEARLIGHTTOSCENE` | `trap_R_AddLinearLightToScene_Q3E` (only advertised if the renderer has it) | `const vec3_t start`, `const vec3_t end`, `float intensity`, `float r`, `float g`, `float b` | 0 | `re.AddLinearLightToScene`: a dynamic light along a line segment. Quirk: the handler calls it even if the renderer doesn't provide it (NULL function pointer), so only call it after a successful lookup. |
+| 113 | `CG_R_FORCEFIXEDDLIGHTS` | `trap_R_ForceFixedDLights` | none | 0 | Creates `r_dlightMode` (default 1) if needed and restricts it to 1–2, so the legacy dlight mode 0 can't be used. The engine restores the 0–2 range (and a 0 the clamp raised to 1) when the cgame shuts down. |
+| 114 | `CG_R_ADDLINEARLIGHTTOSCENE` | `trap_R_AddLinearLightToScene_Q3E` (only advertised if the renderer has it) | `const vec3_t start`, `const vec3_t end`, `float intensity`, `float r`, `float g`, `float b` | 0 | `re.AddLinearLightToScene`: a dynamic light along a line segment. Ignored if the renderer doesn't provide it. |
 | 115 | `CG_IS_RECORDING_DEMO` | `trap_IsRecordingDemo` | none | `qboolean` | Whether the client is recording a demo |
 | 116 | `CG_CVAR_SETDESCRIPTION` | `trap_Cvar_SetDescription_Q3E` | `const char *name`, `const char *description` | 0 | `Cvar_SetDescription2`; ignored if the cvar is missing or the description is NULL, empty or too long (1024+) |
 | 117 | `CG_KEY_CAPSLOCK_ON` | `trap_Key_CapsLockOn_Q3E` | none | `qboolean` | Caps Lock state from the input backend |
