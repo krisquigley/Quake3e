@@ -324,7 +324,11 @@
     <ClCompile Include="..\..\qcommon\unzip.c" />
     <ClCompile Include="..\..\qcommon\phys_vm.c" />
     <ClCompile Include="..\..\qcommon\skel_vm.c" />
-    <ClCompile Include="..\..\skeleton\skel.c" />
+    <ClCompile Include="..\..\skeleton\skel.c">
+      <!-- strict IEEE single precision for bit-identical poses (code/skeleton/skel_public.h) -->
+      <FloatingPointModel>Precise</FloatingPointModel>
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='Win32'">StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
     <ClCompile Include="..\..\qcommon\vm.c" />
     <ClCompile Include="..\..\qcommon\vm_aarch64.c">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</ExcludedFromBuild>

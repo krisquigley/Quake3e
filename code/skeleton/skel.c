@@ -62,24 +62,29 @@ static int RangeOK( unsigned int offset, unsigned int count, unsigned int size, 
 }
 
 
-/* copies the text-block string at offset into out; 0 if it isn't a valid string that fits */
+/*
+Copies the text-block string at offset into out, cut to SKEL_NAME_LEN - 1
+characters as the renderer's tag names are not; 0 if the string isn't
+terminated inside the text block.
+*/
 static int ReadName( const unsigned char *file, const unsigned int *h, unsigned int offset, char *out ) {
-	const unsigned char *text = file + h[H_OFS_TEXT];
+	const unsigned char *text;
 	unsigned int i;
 
 	if ( offset >= h[H_NUM_TEXT] ) {
 		return 0;
 	}
+	text = file + h[H_OFS_TEXT] + offset;
 	for ( i = 0; offset + i < h[H_NUM_TEXT]; i++ ) {
-		if ( i >= SKEL_NAME_LEN ) {
-			return 0;
+		if ( i < SKEL_NAME_LEN - 1 ) {
+			out[i] = (char)text[i];
 		}
-		out[i] = (char)text[offset + i];
-		if ( !out[i] ) {
+		if ( !text[i] ) {
+			out[ i < SKEL_NAME_LEN - 1 ? i : SKEL_NAME_LEN - 1 ] = 0;
 			return 1;
 		}
 	}
-	return 0;	/* not terminated inside the text block */
+	return 0;
 }
 
 
@@ -121,8 +126,8 @@ static size_t Align8( size_t n ) {
 skelModel_t *Skel_LoadIQM( const void *data, int length, void *( *alloc )( size_t bytes ), char *err, int errSize ) {
 	const unsigned char *file = (const unsigned char *)data;
 	unsigned int h[H_COUNT];
-	unsigned int fileSize, numJoints, numFrames, numAnims, channels, i, j;
-	size_t size, ofsNames, ofsParents, ofsBase, ofsFrames, ofsAnims;
+	unsigned int fileSize, numJoints, numFrames, numAnims, channels = 0, i, j;
+	size_t size, ofsNames, ofsParents, ofsBase, ofsChannels, ofsFrames, ofsAnims;
 	skelModel_t *m;
 	unsigned char *block;
 	const unsigned char *frameData;
@@ -185,7 +190,6 @@ skelModel_t *Skel_LoadIQM( const void *data, int length, void *( *alloc )( size_
 			return NULL;
 		}
 		/* the channels the poses' masks read must be the channels each frame has */
-		channels = 0;
 		for ( i = 0; i < numJoints; i++ ) {
 			unsigned int mask = ReadU32( file + h[H_OFS_POSES] + i * IQM_POSE_SIZE + 4 );
 			for ( j = 0; j < 10; j++ ) {
@@ -200,11 +204,6 @@ skelModel_t *Skel_LoadIQM( const void *data, int length, void *( *alloc )( size_
 			Fail( err, errSize, "frames outside the file" );
 			return NULL;
 		}
-	}
-
-	if ( (unsigned long long)numFrames * numJoints > SKEL_MAX_FRAME_TRANSFORMS ) {
-		Fail( err, errSize, "too much animation data" );
-		return NULL;
 	}
 
 	/* everything that can still fail, before allocating */
@@ -242,8 +241,9 @@ skelModel_t *Skel_LoadIQM( const void *data, int length, void *( *alloc )( size_
 	ofsNames = Align8( sizeof( skelModel_t ) );
 	ofsParents = Align8( ofsNames + (size_t)numJoints * SKEL_NAME_LEN );
 	ofsBase = Align8( ofsParents + (size_t)numJoints * sizeof( int ) );
-	ofsFrames = Align8( ofsBase + (size_t)numJoints * sizeof( skelTransform_t ) );
-	ofsAnims = Align8( ofsFrames + (size_t)numFrames * numJoints * sizeof( skelTransform_t ) );
+	ofsChannels = Align8( ofsBase + (size_t)numJoints * sizeof( skelTransform_t ) );
+	ofsFrames = Align8( ofsChannels + (size_t)numJoints * sizeof( skelChannels_t ) );
+	ofsAnims = Align8( ofsFrames + (size_t)numFrames * channels * sizeof( unsigned short ) );
 	size = ofsAnims + (size_t)numAnims * sizeof( skelAnim_t );
 	block = (unsigned char *)alloc( size );
 	if ( !block ) {
@@ -255,10 +255,12 @@ skelModel_t *Skel_LoadIQM( const void *data, int length, void *( *alloc )( size_
 	m->numJoints = (int)numJoints;
 	m->numFrames = (int)numFrames;
 	m->numAnims = (int)numAnims;
+	m->numChannels = (int)channels;
 	m->jointNames = (char (*)[ SKEL_NAME_LEN ])( block + ofsNames );
 	m->parents = (int *)( block + ofsParents );
 	m->base = (skelTransform_t *)( block + ofsBase );
-	m->frames = (skelTransform_t *)( block + ofsFrames );
+	m->channels = (skelChannels_t *)( block + ofsChannels );
+	m->frameData = (unsigned short *)( block + ofsFrames );
 	m->anims = (skelAnim_t *)( block + ofsAnims );
 
 	for ( i = 0; i < numJoints; i++ ) {
@@ -278,26 +280,25 @@ skelModel_t *Skel_LoadIQM( const void *data, int length, void *( *alloc )( size_
 		QuatNormalize( rotate, t->rotate );
 	}
 
-	/* frames, decoded as the renderer does: offset + value * scale per channel */
-	frameData = file + h[H_OFS_FRAMES];
-	for ( i = 0; i < numFrames; i++ ) {
+	/* frames stay quantised, as in the file; Sample decodes them */
+	if ( numFrames ) {
+		int first = 0;
 		for ( j = 0; j < numJoints; j++ ) {
 			const unsigned char *pose = file + h[H_OFS_POSES] + j * IQM_POSE_SIZE;
-			unsigned int mask = ReadU32( pose + 4 );
-			skelTransform_t *t = &m->frames[ i * numJoints + j ];
-			float v[10];
-			unsigned int c;
+			skelChannels_t *c = &m->channels[j];
+			unsigned int k;
 
-			for ( c = 0; c < 10; c++ ) {
-				v[c] = ReadF32( pose + 8 + 4 * c );
-				if ( mask & ( 1u << c ) ) {
-					v[c] += (float)ReadU16( frameData ) * ReadF32( pose + 48 + 4 * c );
-					frameData += 2;
-				}
+			c->mask = ReadU32( pose + 4 ) & 0x3ff;
+			c->first = first;
+			for ( k = 0; k < 10; k++ ) {
+				c->offset[k] = ReadF32( pose + 8 + 4 * k );
+				c->scale[k] = ReadF32( pose + 48 + 4 * k );
+				first += ( c->mask >> k ) & 1;
 			}
-			t->translate[0] = v[0]; t->translate[1] = v[1]; t->translate[2] = v[2];
-			QuatNormalize( v + 3, t->rotate );
-			t->scale[0] = v[7]; t->scale[1] = v[8]; t->scale[2] = v[9];
+		}
+		frameData = file + h[H_OFS_FRAMES];
+		for ( i = 0; i < numFrames * channels; i++ ) {
+			m->frameData[i] = (unsigned short)ReadU16( frameData + 2 * i );
 		}
 	}
 
@@ -328,6 +329,25 @@ int Skel_JointIndex( const skelModel_t *model, const char *name ) {
 		}
 	}
 	return -1;
+}
+
+
+/* one joint of one frame, decoded as the renderer does: offset + value * scale per channel */
+static void Decode( const skelModel_t *m, int frame, int joint, skelTransform_t *t ) {
+	const skelChannels_t *c = &m->channels[joint];
+	const unsigned short *d = m->frameData + (size_t)frame * m->numChannels + c->first;
+	float v[10];
+	int k;
+
+	for ( k = 0; k < 10; k++ ) {
+		v[k] = c->offset[k];
+		if ( c->mask & ( 1u << k ) ) {
+			v[k] += (float)*d++ * c->scale[k];
+		}
+	}
+	t->translate[0] = v[0]; t->translate[1] = v[1]; t->translate[2] = v[2];
+	QuatNormalize( v + 3, t->rotate );
+	t->scale[0] = v[7]; t->scale[1] = v[8]; t->scale[2] = v[9];
 }
 
 
@@ -372,7 +392,12 @@ static void Sample( const skelModel_t *m, const skelLayer_t *layer, int joint, s
 	}
 
 	if ( loop ) {
-		frame -= (float)count * floorf( frame / (float)count );
+		/* fmodf is exact, so frame ends in [0, count] for any size; adding
+		   count to a tiny negative remainder can round up to count */
+		frame = fmodf( frame, (float)count );
+		if ( frame < 0.0f ) {
+			frame += (float)count;
+		}
 		f0 = (int)floorf( frame );
 		frac = frame - (float)f0;
 		if ( f0 >= count ) {	/* rounding at the top end */
@@ -399,10 +424,12 @@ static void Sample( const skelModel_t *m, const skelLayer_t *layer, int joint, s
 	}
 
 	if ( frac == 0.0f || f0 == f1 ) {
-		*out = m->frames[ ( first + f0 ) * m->numJoints + joint ];
+		Decode( m, first + f0, joint, out );
 	} else {
-		Lerp( &m->frames[ ( first + f0 ) * m->numJoints + joint ],
-			&m->frames[ ( first + f1 ) * m->numJoints + joint ], frac, out );
+		skelTransform_t a, b;
+		Decode( m, first + f0, joint, &a );
+		Decode( m, first + f1, joint, &b );
+		Lerp( &a, &b, frac, out );
 	}
 }
 

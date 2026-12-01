@@ -104,6 +104,28 @@ def base_only_model():
     return m
 
 
+def long_name_model():
+    """a joint and an animation with names longer than the engine keeps"""
+    m = test_model()
+    name, parent, base = m.joints[3]
+    m.joints[3] = ("tag_weapon_" + "x" * 70, parent, base)
+    a = m.anims[1]
+    m.anims[1] = ("swing_" + "y" * 80,) + a[1:]
+    return m
+
+
+def empty_frames_iqm(joints=128, frames=8192):
+    """frames whose channels never change: no frame data in the file at all, so
+    a small file declares many frames (the loader must not decode them up front)"""
+    m = Model()
+    m.joints = [(f"j{i}", i - 1, ((0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0))) for i in range(joints)]
+    m.frames = [[j[2] for j in m.joints]] * 2
+    m.anims = [("all", 0, frames, 30.0, True)]
+    data = bytearray(write_iqm(m))
+    struct.pack_into("<I", data, 16 + 4 * 19, frames)     # num_frames
+    return bytes(data)
+
+
 class Text:
     def __init__(self):
         self.data = bytearray(b"\0")
@@ -240,7 +262,9 @@ def sample(m, anim, frame, joint, slerp=False):
         frame = 0.0
     frame = f32(frame)
     if loop:
-        frame = frame - count * math.floor(frame / count)
+        frame = math.fmod(frame, count)     # exact, as fmodf
+        if frame < 0:
+            frame = f32(frame + count)
         f0 = int(math.floor(frame))
         frac = frame - f0
         if f0 >= count:

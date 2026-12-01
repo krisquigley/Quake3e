@@ -4,7 +4,9 @@ trap_SkeletonBatch_KQ: skeletons and animation poses for game and cgame
 modules (#47).
 
 Discover it with trap_GetValue( buf, size, "trap_SkeletonBatch_KQ" ), which
-gives the system call number (1002 in both game and cgame). Then:
+gives the system call number (1002 in both game and cgame), and
+"trap_SkeletonBatch_KQ_version", which gives SB_VERSION: a module needing
+ops from a later version checks it before sending them. Then:
 
     int trap_SkeletonBatch_KQ( const void *cmds, int cmdBytes, void *results, int resultBytes );
 
@@ -21,6 +23,10 @@ with an error, like any other bad system call argument.
 Models come from IQM files (the format the renderers draw; meshes are
 ignored). Each module has its own list of up to SB_MAX_MODELS, freed when
 the module unloads; registering the same name again gives the same handle.
+A name that failed (missing or unusable file) keeps failing, and keeps its
+slot, until the module unloads, so register models once their files are
+there (after downloads, as for renderer models). An empty name fails
+without taking a slot.
 
 Poses are computed from the arguments alone: the engine keeps no animation
 state, so a module rolling back only restores its own. See

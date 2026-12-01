@@ -253,9 +253,10 @@ void BG_SkeletonSelfTest( void (*print)( const char *msg ), bgLerpTagFunc_t lerp
 	Q_strncpyz( reg->name, BG_SKELTEST_MODEL, sizeof( reg->name ) );
 	reg = BG_SB_Add( &b, SB_REGISTER_MODEL, sizeof( *reg ) );
 	Q_strncpyz( reg->name, "models/skeltest/missing.iqm", sizeof( reg->name ) );
+	BG_SB_Add( &b, SB_REGISTER_MODEL, sizeof( *reg ) );	// an empty name: refused, not fatal
 	n = BG_SB_Run( &b, sk_results, sizeof( sk_results ) );
 	mr = (const sbModelResult_t *)BG_SB_Result( sk_results, sizeof( sk_results ), 0 );
-	if ( n != 3 || !mr || mr->model == SB_INVALID_MODEL ) {
+	if ( n != 4 || !mr || mr->model == SB_INVALID_MODEL ) {
 		print( "skeltest: " BG_SKELTEST_MODEL " didn't load\n" );
 		return;
 	}
@@ -270,6 +271,13 @@ void BG_SkeletonSelfTest( void (*print)( const char *msg ), bgLerpTagFunc_t lerp
 	mr = (const sbModelResult_t *)BG_SB_Result( sk_results, sizeof( sk_results ), 2 );
 	if ( mr->model != SB_INVALID_MODEL ) {
 		setup = "missing";
+	}
+	mr = (const sbModelResult_t *)BG_SB_Result( sk_results, sizeof( sk_results ), 3 );
+	if ( mr->model != SB_INVALID_MODEL ) {
+		setup = "empty name";
+	}
+	if ( !trap_GetValue( line, sizeof( line ), "trap_SkeletonBatch_KQ_version" ) || atoi( line ) != SB_VERSION ) {
+		setup = "version";
 	}
 
 	for ( i = 0; i < SK_JOINTS; i++ ) {

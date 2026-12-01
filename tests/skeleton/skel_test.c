@@ -1,7 +1,8 @@
 /*
 Test driver for code/skeleton/skel.c (#47), run by run_skeleton_tests.py.
 
-  skel_test load FILE          "ok joints J frames F anims A" or "error: reason"
+  skel_test load FILE          "ok joints J frames F anims A bytes B" (B: the
+                               model's memory) or "error: reason"
   skel_test info FILE          joint names and parents, then animations
   skel_test pose FILE          reads layer lists from stdin, one per line:
                                  n  anim frame weight root  (n times)
@@ -41,11 +42,18 @@ static unsigned char *ReadFile( const char *path, int *length ) {
 	return data;
 }
 
+static size_t allocated;
+
+static void *CountingAlloc( size_t bytes ) {
+	allocated += bytes;
+	return malloc( bytes );
+}
+
 static skelModel_t *Load( const char *path ) {
 	char err[128];
 	int length;
 	unsigned char *data = ReadFile( path, &length );
-	skelModel_t *m = Skel_LoadIQM( data, length, malloc, err, sizeof( err ) );
+	skelModel_t *m = Skel_LoadIQM( data, length, CountingAlloc, err, sizeof( err ) );
 
 	free( data );
 	if ( !m ) {
@@ -57,7 +65,7 @@ static skelModel_t *Load( const char *path ) {
 
 static int Load_f( const char *path ) {
 	skelModel_t *m = Load( path );
-	printf( "ok joints %i frames %i anims %i\n", m->numJoints, m->numFrames, m->numAnims );
+	printf( "ok joints %i frames %i anims %i bytes %lu\n", m->numJoints, m->numFrames, m->numAnims, (unsigned long)allocated );
 	free( m );
 	return 0;
 }
@@ -172,10 +180,27 @@ static void PoseRandomly( const skelModel_t *m ) {
 	skelLayer_t layers[4];
 	int i, n = (int)( Rand() % 5 );
 
+	/* now and then a value at the edges of float */
+	static const float special[] = { 2.70587814e16f, -2.70587814e16f, 2147483648.0f, -2147483904.0f, 3.4e38f,
+		-3.4e38f, 1e-40f, -1e-9f, 0.0f, -0.0f };
+	float nan = 0.0f, inf = 1e38f;
+
+	nan = nan / nan;
+	inf = inf * 1e10f;
 	for ( i = 0; i < n; i++ ) {
+		unsigned int pick = Rand() % 16;
 		layers[i].anim = (int)( Rand() % ( m->numAnims + 2 ) ) - 1;
 		layers[i].frame = (float)( (int)( Rand() % 2000 ) - 1000 ) * 0.37f;
 		layers[i].weight = (float)( Rand() % 100 ) / 80.0f;
+		if ( pick < 10 ) {
+			layers[i].frame = special[ pick ];
+		} else if ( pick == 10 ) {
+			layers[i].frame = nan;
+			layers[i].weight = nan;
+		} else if ( pick == 11 ) {
+			layers[i].frame = -inf;
+			layers[i].weight = inf;
+		}
 		layers[i].rootJoint = (int)( Rand() % ( m->numJoints + 2 ) ) - 1;
 	}
 	if ( Skel_Pose( m, layers, n, pose ) ) {

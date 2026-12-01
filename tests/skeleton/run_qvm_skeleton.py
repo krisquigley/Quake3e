@@ -16,7 +16,9 @@ The test model from iqm.py is installed as models/skeltest/skeltest.iqm. Then:
     difference must be the one iqm.py predicts from the two methods
 
 Every run must report setup ok and partial ok, and all runs must give the same
-pose hash: the server and the client see the same bones.
+pose hash: on one machine, the server's and the client's modules, interpreted
+or compiled, see the same bones. (Across machines, the bits depend on how
+skel.c is compiled; run_skeleton_tests.py compares the release builds.)
 
     make release qvm-pk3
     tests/skeleton/run_qvm_skeleton.py [--basepath ~/Downloads/q3a]
@@ -65,9 +67,11 @@ def main():
     args = ap.parse_args()
     basepath = os.path.expanduser(args.basepath)
 
-    ded, client, pk3 = find("quake3e.ded.*"), find("quake3e.x*"), find("baseq3/zz-quake3e-game.pk3")
-    if not ded or not pk3:
-        print("Build the engine and QVMs first: make release qvm-pk3", file=sys.stderr)
+    clients = [p for p in glob.glob(os.path.join(REPO, "build", "release-*", "quake3e.*")) if ".ded." not in p]
+    ded, pk3 = find("quake3e.ded.*"), find("baseq3/zz-quake3e-game.pk3")
+    client = sorted(clients)[-1] if clients else None
+    if not ded or not client or not pk3:
+        print("Build the engine, client and QVMs first: make release qvm-pk3", file=sys.stderr)
         return 2
     if not os.path.isfile(os.path.join(basepath, "baseq3", "pak0.pk3")):
         print(f"No baseq3/pak0.pk3 in {basepath}; pass --basepath.", file=sys.stderr)
@@ -90,7 +94,7 @@ def main():
         out = run([ded] + common + ["+set", "dedicated", "1", "+set", "vm_game", vm,
                                     "+map", args.map, "+wait", "5", "+exec", "ded.cfg"])
         results.append((f"dedicated vm_game {vm}", out, 3, 0))
-        if client:
+        if True:
             env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")
             out = run([client] + common + ["+set", "vm_game", vm, "+set", "vm_cgame", vm, "+set", "vm_ui", "2",
                                            "+set", "r_mode", "-1", "+set", "r_customwidth", "320",

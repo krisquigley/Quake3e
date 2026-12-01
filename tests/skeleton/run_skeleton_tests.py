@@ -35,26 +35,54 @@ sys.path.insert(0, HERE)
 import iqm  # noqa: E402
 
 SOURCES = [os.path.join(HERE, "skel_test.c"), os.path.join(REPO, "code", "skeleton", "skel.c")]
-FLAGS = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-I", os.path.join(REPO, "code", "skeleton")]
+FLAGS = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-I", os.path.join(REPO, "code", "skeleton")]
+# the Makefile's SKEL_CFLAGS, after the engine's own flags
+SKEL = ["-fno-fast-math", "-ffp-contract=off"]
+SKEL_X86 = SKEL + ["-msse2", "-mfpmath=sse"]
+# release flags from the Makefile: MinGW x86-64, and 32-bit x86 (x87 by default)
+FAST64 = ["-O2", "-ffast-math"]
+X87 = ["-m32", "-O2", "-march=i586", "-mtune=i686", "-ffast-math"]
+
+
+def compile_(cc, flags, out, check=True):
+    r = subprocess.run([cc] + flags + SOURCES + ["-o", out, "-lm"], capture_output=True, text=True)
+    if r.returncode and check:
+        raise SystemExit(f"{cc} {' '.join(flags)} failed:\n{r.stderr}")
+    return r.returncode == 0
 
 
 def build(cache):
-    builds = {}
+    """(builds that must agree, sanitizer build, control builds without SKEL_CFLAGS)"""
+    builds, controls = {}, {}
     for cc in ("gcc", "clang"):
         if not shutil.which(cc):
             continue
         for opt in ("-O0", "-O2"):
             out = os.path.join(cache, f"skel_test_{cc}{opt}")
-            subprocess.run([cc, opt] + FLAGS + SOURCES + ["-o", out, "-lm"], check=True)
+            compile_(cc, [opt] + FLAGS + SKEL, out)
             builds[f"{cc} {opt}"] = out
     if not builds:
-        return None, None
+        return None, None, None
+    cc = "gcc" if shutil.which("gcc") else "clang"
+    out = os.path.join(cache, "skel_test_fast64")
+    compile_(cc, FAST64 + FLAGS + SKEL, out)
+    builds["x86-64 release (-ffast-math)"] = out
+    out = os.path.join(cache, "skel_test_fast64_control")
+    compile_(cc, FAST64 + FLAGS, out)
+    controls["x86-64 -ffast-math without SKEL_CFLAGS"] = out
+    out = os.path.join(cache, "skel_test_x87")
+    if compile_(cc, X87 + FLAGS + SKEL_X86, out, check=False):
+        builds["32-bit x86 release (i586, -ffast-math)"] = out
+        out = os.path.join(cache, "skel_test_x87_control")
+        compile_(cc, X87 + FLAGS + ["-ffp-contract=off"], out)
+        controls["32-bit x86 x87 without SKEL_CFLAGS"] = out
+    else:
+        print(f"skip 32-bit x86 build: {cc} -m32 doesn't work here (no multilib)")
     cc = "clang" if shutil.which("clang") else "gcc"
     asan = os.path.join(cache, "skel_test_asan")
-    subprocess.run([cc, "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"] + FLAGS + SOURCES
-                   + ["-o", asan, "-lm"], check=True)
+    compile_(cc, ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"] + FLAGS + SKEL, asan)
     builds["sanitizers"] = asan
-    return builds, asan
+    return builds, asan, controls
 
 
 def run(exe, *args, stdin=None):
@@ -64,7 +92,8 @@ def run(exe, *args, stdin=None):
 
 def pose_cases(m):
     nan, inf = float("nan"), float("inf")
-    frames = [-1.5, 0.0, 0.25, 0.5, 1.0, 2.5, 3.0, 3.9, 4.0, 5.5, 7.3, 11.99, 100.0, -100.0, nan, inf, -inf]
+    frames = [-1.5, 0.0, 0.25, 0.5, 1.0, 2.5, 3.0, 3.9, 4.0, 5.5, 7.3, 11.99, 100.0, -100.0, nan, inf, -inf,
+              -1e-9, 2147483648.0, -3e9, 2.70587814e16, 1e30, -3.4e38]
     cases = [[]]
     for a in range(-1, len(m.anims)):
         for f in frames:
@@ -160,6 +189,11 @@ def damaged(good):
     return out
 
 
+def good_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fuzz", type=int, default=20000, help="random corruptions to try")
@@ -167,7 +201,7 @@ def main():
 
     cache = os.path.expanduser("~/.cache/quake3e-tests/skeleton")
     os.makedirs(cache, exist_ok=True)
-    builds, asan = build(cache)
+    builds, asan, controls = build(cache)
     if not builds:
         print("No gcc or clang.", file=sys.stderr)
         return 2
@@ -190,6 +224,7 @@ def main():
     want = f"ok joints {len(model.joints)} frames {len(model.frames)} anims {len(model.anims)}"
     _, out2, _ = run(exe, "load", base_path)
     want2 = f"ok joints {len(base.joints)} frames 0 anims 0"
+    out, out2 = out.split(" bytes")[0], out2.split(" bytes")[0]
     _, info, _ = run(exe, "info", path)
     want_info = [f"joint {i} {n} {p}" for i, (n, p, _) in enumerate(model.joints)]
     want_info += [f"anim {i} {n} {a} {c} {r:g} {int(l)}" for i, (n, a, c, r, l) in enumerate(model.anims)]
@@ -199,6 +234,34 @@ def main():
         failed = True
     else:
         print(f"pass load: {want}; base-pose-only model loads; names, parents and animations right")
+
+    # long names are cut to 63 characters, as the engine keeps them
+    long_ = iqm.long_name_model()
+    long_path = os.path.join(work, "long.iqm")
+    with open(long_path, "wb") as f:
+        f.write(iqm.write_iqm(long_))
+    _, info, _ = run(exe, "info", long_path)
+    if f"joint 3 {long_.joints[3][0][:63]} 2" not in info.splitlines() or \
+            not any(l.startswith(f"anim 1 {long_.anims[1][0][:63]} ") for l in info.splitlines()):
+        print(f"FAIL long names: {info}")
+        failed = True
+    else:
+        print("pass long joint and animation names load, cut to 63 characters")
+
+    # memory in proportion to the file: frames are kept quantised, not decoded
+    empty = iqm.empty_frames_iqm()
+    empty_path = os.path.join(work, "empty.iqm")
+    with open(empty_path, "wb") as f:
+        f.write(empty)
+    code, out, _ = run(exe, "load", empty_path)
+    used = int(out.split("bytes")[1]) if code == 0 and "bytes" in out else None
+    if used is None or used > 64 * 1024:
+        print(f"FAIL memory: a {len(empty)} byte file with 128 joints and 8192 frames: {out.strip()}")
+        failed = True
+    else:
+        _, out, _ = run(exe, "load", path)
+        print(f"pass memory: a {len(empty)} byte file declaring 128 joints x 8192 frames takes {used} bytes; "
+              f"the test model's {len(good_bytes(path))} bytes take {out.split('bytes')[1].strip()}")
 
     # 2. poses against the reference, in every build
     for label, b in builds.items():
@@ -240,7 +303,13 @@ def main():
         print("FAIL builds disagree:\n" + "\n".join(f"  {k}: {v}" for k, v in hashes.items()))
         failed = True
     else:
-        print(f"pass every build gives {next(iter(hashes.values()))}")
+        print(f"pass all {len(hashes)} builds ({', '.join(hashes)}) give {next(iter(hashes.values()))}")
+    # without SKEL_CFLAGS the release builds give other bits: the check can tell
+    same = next(iter(hashes.values()))
+    for label, b in controls.items():
+        _, out, _ = run(b, "hash", path)
+        print(f"     control, {label}: {out.strip()}" + (" (differs, as expected)" if out.strip() != same else
+                                                       " (same: this control shows nothing here)"))
 
     shutil.rmtree(work, ignore_errors=True)
     print("FAILED" if failed else "all passed")

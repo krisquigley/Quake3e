@@ -14,14 +14,19 @@ Poses are a pure function of the model and the layers asked for: nothing
 is kept between calls, so rolling back needs no saved state here. The
 mod's own animation state (which animation, which frame) is the state.
 
-Determinism: the interpolation uses only +, -, *, / and sqrt, which IEEE
-754 defines exactly, so a build without fused multiply-add (the Makefile
-passes -ffp-contract=off) gives bit-identical poses on every platform.
+Determinism: the pose code uses only +, -, *, /, sqrt and fmod, which IEEE
+754 defines exactly. skel.c must therefore be compiled with strict IEEE
+single precision whatever the rest of the engine uses: no fast-math, no
+fused multiply-add, and SSE2 rather than the x87 FPU on 32-bit x86. The
+Makefile, CMakeLists.txt and the MSVC 2017 projects set this for skel.c
+alone (SKEL_CFLAGS); tests/skeleton checks that x86-64, 32-bit x86 and
+-ffast-math builds give the same bits. Not yet checked: ARM64 and MSVC.
 Rotations are blended with normalised linear interpolation, not the
 renderer's slerp, for that reason. At whole frames the joints are the
 renderer's tags (R_IQMLerpTag) to float precision. Between frames the two
 differ by at most 0.01 degrees for a joint turning 20 degrees in a frame,
-0.3 for 60 and 0.9 for 90; tests/skeleton checks this against the renderer.
+0.3 for 60 and 0.9 for 90 (tests/skeleton/README.md); the tests check the
+difference against the renderer for the test model.
 ===========================================================================
 */
 
@@ -37,8 +42,7 @@ extern "C" {
 #define SKEL_MAX_JOINTS		128		/* as the renderers (IQM_MAX_JOINTS) */
 #define SKEL_MAX_FRAMES		65536
 #define SKEL_MAX_ANIMS		1024
-#define SKEL_MAX_FRAME_TRANSFORMS	( 1 << 20 )	/* frames x joints: 40 MB decoded */
-#define SKEL_NAME_LEN		64		/* joint and animation names, with the terminating 0 */
+#define SKEL_NAME_LEN		64		/* joint and animation names, with the terminating 0; longer ones are cut */
 
 typedef struct {
 	float	translate[3];
@@ -54,14 +58,25 @@ typedef struct {
 	int		loop;
 } skelAnim_t;
 
+/* how a joint's frames are stored: as in the file, offset + u16 value * scale per channel */
+typedef struct {
+	unsigned int	mask;			/* channels (translate xyz, rotate xyzw, scale xyz) with a value in each frame */
+	int				first;			/* index of the joint's first value within a frame */
+	float			offset[10];
+	float			scale[10];
+} skelChannels_t;
+
 typedef struct skelModel_s {
 	int					numJoints;
 	int					numFrames;		/* 0: the model has only its base pose */
 	int					numAnims;
+	int					numChannels;	/* values per frame */
 	char				(*jointNames)[ SKEL_NAME_LEN ];
 	int					*parents;		/* -1 for a root; a parent always comes before its children */
 	skelTransform_t		*base;			/* the base (bind) pose, joint-relative */
-	skelTransform_t		*frames;		/* numFrames * numJoints, joint-relative */
+	skelChannels_t		*channels;		/* numJoints */
+	unsigned short		*frameData;		/* numFrames * numChannels, decoded when sampled so memory
+										   stays in proportion to the file */
 	skelAnim_t			*anims;
 } skelModel_t;
 

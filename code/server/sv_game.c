@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // sv_game.c -- interface to the game dll
 
 #include "server.h"
+#include "../skeleton/skel_batch.h"
 
 #include "../botlib/botlib.h"
 
@@ -382,6 +383,12 @@ static qboolean SV_GetValue( char* value, int valueSize, const char* key )
 	if ( !Q_stricmp( key, "trap_SkeletonBatch_KQ" ) )
 	{
 		Com_sprintf( value, valueSize, "%i", G_SKELETON_BATCH );
+		return qtrue;
+	}
+
+	if ( !Q_stricmp( key, "trap_SkeletonBatch_KQ_version" ) )
+	{
+		Com_sprintf( value, valueSize, "%i", SB_VERSION );
 		return qtrue;
 	}
 

@@ -88,6 +88,9 @@ static int SB_RegisterModel( sbModule_t *m, const char *requested ) {
 	int i, length;
 
 	Q_strncpyz( name, requested, sizeof( name ) );
+	if ( !name[0] ) {
+		return SB_INVALID_MODEL;	/* FS_ReadFile would stop the engine */
+	}
 	for ( i = 0; i < m->numModels; i++ ) {
 		if ( !Q_stricmp( m->models[i].name, name ) ) {
 			return m->models[i].model ? i : SB_INVALID_MODEL;
