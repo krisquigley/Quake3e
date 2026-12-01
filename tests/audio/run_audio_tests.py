@@ -93,6 +93,8 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(REPO, "tools", "audio"))
+from erb import erb_bands  # noqa: E402  (tools/audio, shared with the HRTF cooker)
 GOLDEN = os.path.join(HERE, "golden.json")
 
 POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
@@ -685,13 +687,6 @@ def itd_track(audio, rate):
     delta = np.clip(delta, -0.5, 0.5)
     # a positive lag means the left ear's signal comes later
     return (k - lag + delta) / rate * 1e6
-
-
-def erb_bands(lo, hi):
-    """Band edges in Hz, one ERB wide (Glasberg and Moore 1990)."""
-    erbs = lambda f: 21.4 * np.log10(1 + 0.00437 * f)
-    inv = lambda e: (10 ** (e / 21.4) - 1) / 0.00437
-    return inv(np.arange(erbs(lo), erbs(hi), 1.0))
 
 
 def ild_track(audio, rate):
