@@ -37,6 +37,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_local.h"
 #include "snd_renderer.h"
+#include "snd_ambisonics.h"
 #include "../steamaudio/include/phonon.h"
 
 #include "snd_thread.h"
@@ -661,6 +662,7 @@ static struct {
 	qboolean			pathingEnabled;			// s_pathing, under dataLock
 	IPLPathEffect		pathEffects[SA_MAX_SLOTS];
 	float				*pathAmb[SA_CHANNELS];	// summed path output for the current block
+	float				toEngine[SA_CHANNELS * SA_CHANNELS];	// Steam Audio's Ambisonics to the engine's (SA_EngineMatrix)
 	IPLProbeBatch		probes;					// worker-owned; NULL until baked or loaded
 	qboolean			pathReady;				// probes are in the simulator (dataLock)
 	qboolean			slotPathed[SA_MAX_SLOTS];	// the slot's last simulation included pathing (dataLock)
@@ -1102,6 +1104,33 @@ static void SA_InitDiffuse( void ) {
 }
 
 
+/*
+================
+SA_EngineMatrix
+
+The matrix that turns Steam Audio's Ambisonics into the engine's
+(snd_ambisonics.h). Measured with iplAmbisonicsEncodeEffect at orders 0 to
+3: Steam Audio's channels are the engine's spherical harmonics divided by
+sqrt(4 pi) (orthonormal against N3D), with no sign changes, in the frame
+(forward, left, up) = (-z, -x, y) of Steam Audio's coordinates. The game's
+direction q is (q0, q2, -q1) there (SA_Direction), so Steam Audio encodes q
+as Y(G q) / sqrt(4 pi) with G q = (q1, -q0, q2). The engine's channels in
+the game's world frame are then sqrt(4 pi) R(G^-1) times Steam Audio's,
+where R(m) Y(d) = Y(m d) (AMB_Rotation).
+================
+*/
+static void SA_EngineMatrix( float *m ) {
+	static const float ginv[3][3] = { { 0.0f, -1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
+	static ambRotator_t rot;
+	const float scale = (float)sqrt( 4.0 * M_PI );
+	int i;
+	AMB_InitRotator( &rot, SA_ORDER );
+	AMB_Rotation( &rot, ginv, m );
+	for ( i = 0; i < SA_CHANNELS * SA_CHANNELS; i++ )
+		m[i] *= scale;
+}
+
+
 static void SA_Diffuse( void ) {
 	const int n = sa.audio.frameSize;
 	float *h = sar.wHistory;
@@ -1229,6 +1258,7 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 		return qfalse;
 	}
 
+	SA_EngineMatrix( sar.toEngine );
 	for ( i = 0; i < SA_CHANNELS; i++ ) {
 		sar.amb[i] = calloc( sa.audio.frameSize, sizeof( float ) );
 		sar.ambTmp[i] = calloc( sa.audio.frameSize, sizeof( float ) );
@@ -1754,12 +1784,38 @@ Decodes this block's reflections to stereo (binaural with the HRTF, or
 plain panning) into outL/outR, and clears the mix for the next block.
 ================
 */
+// the block's Ambisonics: the diffusion, then the paths, which arrive from a direction
+static void SA_ReflectionsGather( void ) {
+	int c, i;
+	SA_Diffuse();
+	for ( c = 0; c < SA_CHANNELS; c++ ) {
+		for ( i = 0; i < sa.audio.frameSize; i++ )
+			sar.amb[c][i] += sar.pathAmb[c][i];
+		Com_Memset( sar.pathAmb[c], 0, sa.audio.frameSize * sizeof( float ) );
+	}
+}
+
+
+// the paths rendered as point sources (s_pathingRender source) into outL
+// and outR, adding when add, and the block's mixes emptied for the next
+static void SA_ReflectionsFinish( float *outL, float *outR, qboolean add ) {
+	int c;
+	for ( c = 0; c < SA_CHANNELS; c++ )
+		Com_Memset( sar.amb[c], 0, sa.audio.frameSize * sizeof( float ) );
+	for ( c = 0; c < sa.audio.frameSize; c++ ) {
+		outL[c] = ( add ? outL[c] : 0.0f ) + sar.pathL[c];
+		outR[c] = ( add ? outR[c] : 0.0f ) + sar.pathR[c];
+	}
+	Com_Memset( sar.pathL, 0, sa.audio.frameSize * sizeof( float ) );
+	Com_Memset( sar.pathR, 0, sa.audio.frameSize * sizeof( float ) );
+}
+
+
 void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 	IPLAmbisonicsDecodeEffectParams params;
 	IPLAudioBuffer in, out;
 	float *outData[2];
 	double start;
-	int c;
 
 	if ( !sar.active ) {
 		Com_Memset( outL, 0, sa.audio.frameSize * sizeof( float ) );
@@ -1768,21 +1824,13 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 	}
 
 	start = SA_TimeSec();
+	SA_ReflectionsGather();
+
 	outData[0] = outL;
 	outData[1] = outR;
 	in.numChannels = SA_CHANNELS;
 	in.numSamples = sa.audio.frameSize;
 	in.data = sar.amb;
-
-	SA_Diffuse();
-	// paths arrive from a direction: added after the diffusion
-	for ( c = 0; c < SA_CHANNELS; c++ ) {
-		int i;
-		for ( i = 0; i < sa.audio.frameSize; i++ )
-			sar.amb[c][i] += sar.pathAmb[c][i];
-		Com_Memset( sar.pathAmb[c], 0, sa.audio.frameSize * sizeof( float ) );
-	}
-
 	out.numChannels = 2;
 	out.numSamples = sa.audio.frameSize;
 	out.data = outData;
@@ -1793,15 +1841,39 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 	params.orientation = sar.listenerSpace;
 	params.binaural = binaural ? IPL_TRUE : IPL_FALSE;
 	sa.DecodeApply( sar.decode, &params, &in, &out );
-	for ( c = 0; c < SA_CHANNELS; c++ )
-		Com_Memset( sar.amb[c], 0, sa.audio.frameSize * sizeof( float ) );
-	// paths rendered as point sources (s_pathingRender source)
-	for ( c = 0; c < sa.audio.frameSize; c++ ) {
-		outL[c] += sar.pathL[c];
-		outR[c] += sar.pathR[c];
-	}
-	Com_Memset( sar.pathL, 0, sa.audio.frameSize * sizeof( float ) );
-	Com_Memset( sar.pathR, 0, sa.audio.frameSize * sizeof( float ) );
+	SA_ReflectionsFinish( outL, outR, qtrue );
 	sar.mixSeconds += SA_TimeSec() - start;
 	sar.mixBlocks++;
+}
+
+
+/*
+================
+SPH_ReflectionsBus
+
+This block's reflections as Ambisonics in the engine's convention, in the
+game's world frame (snd_ambisonics.h; SA_EngineMatrix), into bus, for a
+decoder of the engine's own; the paths rendered as point sources go
+binaural into pathL and pathR. Empties the mixes for the next block, as
+SPH_ReflectionsOutput does. Returns the order, or -1 when reflections are
+off (bus and paths untouched).
+================
+*/
+int SPH_ReflectionsBus( float *const *bus, float *pathL, float *pathR ) {
+	double start;
+
+	if ( !sar.active )
+		return -1;
+	start = SA_TimeSec();
+	SA_ReflectionsGather();
+	AMB_Rotate( SA_CHANNELS, sar.toEngine, sar.toEngine, (const float *const *)sar.amb, bus, sa.audio.frameSize );
+	SA_ReflectionsFinish( pathL, pathR, qfalse );
+	sar.mixSeconds += SA_TimeSec() - start;
+	sar.mixBlocks++;
+	return SA_ORDER;
+}
+
+
+int SPH_ReflectionsOrder( void ) {
+	return sar.active ? SA_ORDER : -1;
 }
