@@ -113,7 +113,7 @@ Worked through for a hypothetical cgame call `trap_Example( const vec3_t in, vec
    }
    ```
    Add the availability condition to the `if` when the feature can be missing.
-5. **Scope any state to the module.** If the call switches on engine behaviour, store that in client or server state and clear it when the module loads and unloads (`CL_ShutdownCGame`, `CL_ShutdownUI`, `SV_ShutdownGameProgs`). `trap_DeterministicMath_KQ` keeps its flag per `vmIndex_t` in `vm.c` and clears it in `VM_Create` and `VM_Free`.
+5. **Scope any state to the module.** If the call switches on engine behaviour, store that in client or server state and clear it when the module loads and unloads (`CL_ShutdownCGame`, `CL_ShutdownUI`, `SV_ShutdownGameProgs`). `trap_DeterministicMath_KQ` keeps its flag per `vmIndex_t` in `vm.c` and clears it in `VM_Create` and `VM_Free`; `trap_PhysicsBatch_KQ` keeps a physics world per `vmIndex_t` (`phys_vm.c`) and frees it in `VM_Free`.
 6. **Keep it deterministic** if game logic or prediction can depend on the result: no wall clock, no unseeded randomness, the same answer on every platform and in QVM and native builds.
 7. **Document it** in the interface reference ([cgame.md](cgame.md)) and the key table in [README.md](README.md#keys-that-exist-today): number, key, arguments, return value, behaviour and errors.
 8. **Test it.** Run the retail baseq3 and CPMA regression (rule 6), plus a test that exercises the new call and checks it does nothing when the mod doesn't call it.

@@ -222,4 +222,7 @@ equ trap_BotLibLoadSource				-579
 equ trap_BotLibFreeSource				-580
 equ trap_BotLibReadToken				-581
 equ trap_BotLibSourceFileAndLine		-582
- 
+
+; this engine's extensions (docs/game-api); numbers from trap_GetValue are
+; called through a function pointer, see bg_physics.c
+equ trap_GetValue						-701

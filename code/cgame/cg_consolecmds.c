@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // executed by a key binding
 
 #include "cg_local.h"
+#include "../game/bg_physics.h"
 #ifdef MISSIONPACK
 #include "../ui/ui_shared.h"
 extern menuDef_t *menuScoreboard;
@@ -450,7 +451,23 @@ typedef struct {
 	void	(*function)(void);
 } consoleCommand_t;
 
+static void CG_PhysTestPrint( const char *msg ) {
+	CG_Printf( "%s", msg );
+}
+
+/*
+==================
+CG_PhysTest_f
+
+Runs the trap_PhysicsBatch_KQ self test in the cgame's physics world.
+==================
+*/
+static void CG_PhysTest_f( void ) {
+	BG_PhysicsSelfTest( CG_PhysTestPrint );
+}
+
 static consoleCommand_t	commands[] = {
+	{ "cg_phystest", CG_PhysTest_f },
 	{ "testgun", CG_TestGun_f },
 	{ "testmodel", CG_TestModel_f },
 	{ "nextframe", CG_TestModelNextFrame_f },

@@ -428,6 +428,10 @@ static void *VM_ArgPtr( intptr_t intValue ) {
 }
 
 
+// trap_PhysicsBatch_KQ( cmds, cmdBytes, results, resultBytes ): opt-in
+// extension, only in engines built with physics. Runs a buffer of physics
+// commands against this module's own Jolt world; see code/physics/phys_batch.h.
+//
 // trap_DeterministicMath_KQ( int enable ): opt-in extension. While enabled
 // (or with com_deterministic 1), sin, cos, atan2, sqrt and acos
 // give bit-identical results on every platform. Returns the
@@ -438,6 +442,11 @@ static qboolean CL_GetValue( char* value, int valueSize, const char* key ) {
 
 	if ( !Q_stricmp( key, "trap_DeterministicMath_KQ" ) ) {
 		Com_sprintf( value, valueSize, "%i", CG_DETERMINISTIC_MATH );
+		return qtrue;
+	}
+
+	if ( !Q_stricmp( key, "trap_PhysicsBatch_KQ" ) && PhysVM_Available() ) {
+		Com_sprintf( value, valueSize, "%i", CG_PHYSICS_BATCH );
 		return qtrue;
 	}
 
@@ -841,6 +850,9 @@ static intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 
 	case CG_DETERMINISTIC_MATH:
 		return VM_SetDeterministicMath( VM_CGAME, args[1] ? qtrue : qfalse );
+
+	case CG_PHYSICS_BATCH:
+		return PhysVM_Batch( cgvm, args[1], args[2], args[3], args[4] );
 
 	case CG_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );

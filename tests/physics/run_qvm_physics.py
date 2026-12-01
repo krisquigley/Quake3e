@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""
+trap_PhysicsBatch_KQ end to end: runs the physics self test (BG_PhysicsSelfTest
+in code/game/bg_physics.c) inside this repo's QVMs and compares the results.
+
+  - game QVM in a dedicated server, interpreted (vm_game 1) and compiled (2),
+    including across a map change, which must free and rebuild the world
+  - cgame and game QVMs in a headless client with a local server, at both VM levels
+
+Every run must report setup, rollback, ray and player checks ok, and all of them
+must give the same state hash.
+
+    make release qvm-pk3
+    tests/physics/run_qvm_physics.py [--basepath ~/Downloads/q3a]
+
+Needs retail baseq3 (pak0.pk3) for a map. Exit status 0 pass, 1 fail, 2 setup missing.
+"""
+
+import argparse
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+LINE = re.compile(r"phystest: (.*?) frames (\d+) hash ([0-9a-f]{16}) rollback (\S+) ray (\S+) players (\S+)")
+
+
+def find(pattern):
+    found = sorted(glob.glob(os.path.join(REPO, "build", "release-*", pattern)))
+    return found[-1] if found else None
+
+
+def run(cmd, env=None, timeout=120):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        out = r.stdout + r.stderr
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        out += "\nTIMEOUT"
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--basepath", default="~/Downloads/q3a")
+    ap.add_argument("--map", default="q3dm17")
+    args = ap.parse_args()
+    basepath = os.path.expanduser(args.basepath)
+
+    ded, client, pk3 = find("quake3e.ded.*"), find("quake3e.x*"), find("baseq3/zz-quake3e-game.pk3")
+    if not ded or not pk3:
+        print("Build the engine and QVMs first: make release qvm-pk3", file=sys.stderr)
+        return 2
+    if not os.path.isfile(os.path.join(basepath, "baseq3", "pak0.pk3")):
+        print(f"No baseq3/pak0.pk3 in {basepath}; pass --basepath.", file=sys.stderr)
+        return 2
+
+    work = tempfile.mkdtemp(prefix="q3phys-")
+    home = os.path.join(work, "home")
+    os.makedirs(os.path.join(home, "baseq3"))
+    shutil.copy(pk3, os.path.join(home, "baseq3"))
+    with open(os.path.join(home, "baseq3", "ded.cfg"), "w") as f:
+        f.write("phystest\nmap q3dm6\nwait 5\nphystest\nquit\n")
+    with open(os.path.join(home, "baseq3", "client.cfg"), "w") as f:
+        f.write("wait 300\ncg_phystest\nphystest\nquit\n")
+
+    common = ["+set", "fs_basepath", basepath, "+set", "fs_homepath", home, "+set", "sv_pure", "0"]
+    results = []
+    for vm in ("1", "2"):
+        out = run([ded] + common + ["+set", "dedicated", "1", "+set", "vm_game", vm,
+                                    "+map", args.map, "+wait", "5", "+exec", "ded.cfg"])
+        results.append((f"dedicated vm_game {vm}", out, 2))
+        if client:
+            env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")
+            out = run([client] + common + ["+set", "vm_game", vm, "+set", "vm_cgame", vm, "+set", "vm_ui", "2",
+                                           "+set", "r_mode", "-1", "+set", "r_customwidth", "320",
+                                           "+set", "r_customheight", "240", "+set", "s_initsound", "0",
+                                           "+map", args.map, "+exec", "client.cfg"], env=env)
+            results.append((f"client cgame+game vm {vm}", out, 2))
+
+    failed = False
+    hashes = set()
+    for name, out, expected in results:
+        lines = LINE.findall(out)
+        ok = len(lines) == expected and all(
+            l[0] == "setup ok" and l[3] == "ok" and l[4] == "ok" and l[5] == "ok" for l in lines)
+        for l in lines:
+            hashes.add(l[2])
+        print(f"{'pass' if ok else 'FAIL'} {name}: {len(lines)} of {expected} self tests"
+              + (f", hash {lines[0][2]}" if lines else ""))
+        if not ok:
+            failed = True
+            print("\n".join(l for l in out.splitlines() if "phystest" in l or "rror" in l or "TIMEOUT" in l))
+
+    if len(hashes) > 1:
+        print(f"FAIL runs disagree: {sorted(hashes)}")
+        failed = True
+    elif hashes:
+        print(f"pass every run gives hash {hashes.pop()}")
+
+    shutil.rmtree(work, ignore_errors=True)
+    print("FAILED" if failed else "all passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

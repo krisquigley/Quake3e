@@ -156,6 +156,7 @@ int				Phys_Step( physWorld_t *world, float deltaTime, int collisionSteps );
 /* contacts that began or persisted during the last Phys_Step, in a fixed
    order; returns how many were copied */
 int				Phys_GetContacts( const physWorld_t *world, physContact_t *out, int maxContacts );
+int				Phys_NumContacts( const physWorld_t *world );
 
 /* closest hit along start->end, ignoring bodies whose group is not in mask;
    returns 1 on a hit */

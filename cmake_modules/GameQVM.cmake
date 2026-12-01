@@ -82,14 +82,14 @@ SET(QVM_SHARED qcommon/q_math.c qcommon/q_shared.c)
 
 SET(QAGAME_QVM_SRCS)
 FOREACH(F g_main ai_chat ai_cmd ai_dmnet ai_dmq3 ai_main ai_team ai_vcmd bg_misc
-		bg_pmove bg_slidemove bg_lib g_active g_arenas g_bot g_client g_cmds
+		bg_pmove bg_slidemove bg_lib bg_physics g_active g_arenas g_bot g_client g_cmds
 		g_combat g_items g_mem g_misc g_missile g_mover g_session g_spawn
 		g_svcmds g_target g_team g_trigger g_utils g_weapon)
 	LIST(APPEND QAGAME_QVM_SRCS game/${F}.c)
 ENDFOREACH()
 ADD_QVM(qagame QAGAME game/g_syscalls.asm ${QAGAME_QVM_SRCS} ${QVM_SHARED})
 
-SET(CGAME_QVM_SRCS cgame/cg_main.c game/bg_misc.c game/bg_pmove.c game/bg_slidemove.c game/bg_lib.c)
+SET(CGAME_QVM_SRCS cgame/cg_main.c game/bg_misc.c game/bg_pmove.c game/bg_slidemove.c game/bg_lib.c game/bg_physics.c)
 FOREACH(F cg_consolecmds cg_draw cg_drawtools cg_effects cg_ents cg_event cg_info
 		cg_localents cg_marks cg_particles cg_players cg_playerstate cg_predict
 		cg_scoreboard cg_servercmds cg_snapshot cg_view cg_weapons)

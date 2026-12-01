@@ -652,6 +652,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\qcommon\phys_vm.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\qcommon\vm.c"
 				>
 			</File>

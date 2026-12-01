@@ -790,3 +790,13 @@ int trap_PC_ReadToken( int handle, pc_token_t *pc_token ) {
 int trap_PC_SourceFileAndLine( int handle, char *filename, int *line ) {
 	return syscall( BOTLIB_PC_SOURCE_FILE_AND_LINE, handle, filename, line );
 }
+
+// this engine's extensions (docs/game-api/policy.md)
+qboolean trap_GetValue( char *value, int valueSize, const char *key ) {
+	return syscall( G_TRAP_GETVALUE, value, valueSize, key ) ? qtrue : qfalse;
+}
+
+// num comes from trap_GetValue( "trap_PhysicsBatch_KQ" ); see bg_physics.c
+int trap_PhysicsBatch_KQ( int num, const void *cmds, int cmdBytes, void *results, int resultBytes ) {
+	return syscall( num, cmds, cmdBytes, results, resultBytes );
+}

@@ -591,6 +591,11 @@ int Phys_Step( physWorld_t *world, float deltaTime, int collisionSteps )
 	return 1;
 }
 
+int Phys_NumContacts( const physWorld_t *world )
+{
+	return world ? (int)world->contactRecorder.contacts.size() : 0;
+}
+
 int Phys_GetContacts( const physWorld_t *world, physContact_t *out, int maxContacts )
 {
 	if ( !world || !out || maxContacts <= 0 )

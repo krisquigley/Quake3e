@@ -1,0 +1,506 @@
+/*
+===========================================================================
+trap_PhysicsBatch_KQ: runs a module's buffer of physics commands
+(code/physics/phys_batch.h) against that module's own Jolt world
+(code/physics/phys_public.h).
+
+One world per module (game, cgame), created on first use and destroyed in
+VM_Free, so the next module starts clean. Saved states for rollback stay in
+engine memory, in PB_MAX_SAVE_SLOTS slots per module.
+
+Built only with USE_JOLT; without it the extension is not advertised and
+the call stops the module with an error.
+===========================================================================
+*/
+
+#include "vm_local.h"
+
+#ifdef USE_JOLT
+
+#include "../physics/phys_public.h"
+#include "../physics/phys_batch.h"
+
+/* the wire values must match the C API */
+typedef char pb_check_shape[ ( PB_SHAPE_CONVEX_HULL == PHYS_SHAPE_CONVEX_HULL && PB_SHAPE_CAPSULE == PHYS_SHAPE_CAPSULE
+	&& PB_SHAPE_BOX == PHYS_SHAPE_BOX && PB_SHAPE_SPHERE == PHYS_SHAPE_SPHERE ) ? 1 : -1 ];
+typedef char pb_check_motion[ ( PB_MOTION_STATIC == PHYS_MOTION_STATIC && PB_MOTION_KINEMATIC == PHYS_MOTION_KINEMATIC
+	&& PB_MOTION_DYNAMIC == PHYS_MOTION_DYNAMIC ) ? 1 : -1 ];
+typedef char pb_check_group[ ( PB_GROUP_WORLD == PHYS_GROUP_WORLD && PB_MASK_ALL == PHYS_MASK_ALL
+	&& PB_INVALID_BODY == (int)PHYS_INVALID_BODY ) ? 1 : -1 ];
+
+#define PB_MAX_GET_STATES	4096
+#define PB_MAX_CONTACTS		1024
+
+typedef struct {
+	physWorld_t		*world;
+	byte			*slots[ PB_MAX_SAVE_SLOTS ];
+	int				slotSize[ PB_MAX_SAVE_SLOTS ];		/* bytes saved */
+	int				slotAlloc[ PB_MAX_SAVE_SLOTS ];		/* bytes allocated */
+} pbModule_t;
+
+static pbModule_t	pb_modules[ VM_COUNT ];
+static qboolean		pb_initialised;
+
+
+static void PB_Print( const char *msg ) {
+	Com_Printf( "%s", msg );
+}
+
+
+static void PB_FreeModule( pbModule_t *m ) {
+	int i;
+
+	if ( m->world ) {
+		Phys_DestroyWorld( m->world );
+	}
+	for ( i = 0; i < PB_MAX_SAVE_SLOTS; i++ ) {
+		if ( m->slots[i] ) {
+			Z_Free( m->slots[i] );
+		}
+	}
+	Com_Memset( m, 0, sizeof( *m ) );
+}
+
+
+static physWorld_t *PB_World( pbModule_t *m ) {
+	if ( !pb_initialised ) {
+		Phys_Init( PB_Print );
+		pb_initialised = qtrue;
+	}
+	if ( !m->world ) {
+		m->world = Phys_CreateWorld( NULL );
+	}
+	return m->world;
+}
+
+
+/*
+A module address as a pointer, bounds-checked for QVMs. Native modules
+pass real pointers.
+*/
+static byte *PB_Ptr( const vm_t *vm, intptr_t addr, int length ) {
+	if ( length < 0 ) {
+		Com_Error( ERR_DROP, "trap_PhysicsBatch_KQ: negative length" );
+	}
+	if ( vm->entryPoint ) {
+		return (byte *)addr;
+	}
+	VM_CheckBounds( vm, (unsigned int)addr, (unsigned int)length );
+	return (byte *)vm->dataBase + (unsigned int)addr;
+}
+
+
+static void PB_BadCommand( const char *what, int op, int size ) {
+	Com_Error( ERR_DROP, "trap_PhysicsBatch_KQ: %s (op %i, size %i)", what, op, size );
+}
+
+
+static void PB_CheckSize( const pbHeader_t *hdr, int expected ) {
+	if ( hdr->size != expected ) {
+		PB_BadCommand( "wrong size for this op", hdr->op, hdr->size );
+	}
+}
+
+
+static physBody_t PB_AddBody( physWorld_t *world, const byte *cmd, const pbHeader_t *hdr ) {
+	static float points[ PB_MAX_HULL_POINTS * 3 ];
+	pbAddBody_t c;
+	physBodyDesc_t d;
+
+	if ( hdr->size < (int)sizeof( c ) ) {
+		PB_BadCommand( "wrong size for this op", hdr->op, hdr->size );
+	}
+	Com_Memcpy( &c, cmd, sizeof( c ) );
+	if ( c.numPoints < 0 || c.numPoints > PB_MAX_HULL_POINTS
+		|| hdr->size != (int)sizeof( c ) + c.numPoints * 3 * (int)sizeof( float ) ) {
+		PB_BadCommand( "bad hull point count", hdr->op, hdr->size );
+	}
+
+	Com_Memset( &d, 0, sizeof( d ) );
+	d.shape = (physShapeType_t)c.shape;
+	d.motion = (physMotionType_t)c.motion;
+	d.radius = c.radius;
+	d.halfHeight = c.halfHeight;
+	VectorCopy( c.halfExtents, d.halfExtents );
+	VectorCopy( c.origin, d.origin );
+	Vector4Copy( c.quat, d.quat );
+	VectorCopy( c.linearVelocity, d.linearVelocity );
+	VectorCopy( c.angularVelocity, d.angularVelocity );
+	d.mass = c.mass;
+	d.friction = c.friction;
+	d.restitution = c.restitution;
+	d.linearDamping = c.linearDamping;
+	d.angularDamping = c.angularDamping;
+	d.gravityFactor = c.gravityFactor;
+	d.allowSleeping = c.allowSleeping;
+	d.isSensor = c.isSensor;
+	d.group = (unsigned int)c.group;
+	d.mask = (unsigned int)c.mask;
+	d.userData = (unsigned int)c.userData;
+	if ( c.numPoints > 0 ) {
+		Com_Memcpy( points, cmd + sizeof( c ), c.numPoints * 3 * sizeof( float ) );
+		d.points = points;
+		d.numPoints = c.numPoints;
+	}
+
+	/* an unknown shape or motion type is refused by the wrapper, not an error */
+	if ( c.shape < PB_SHAPE_SPHERE || c.shape > PB_SHAPE_CONVEX_HULL
+		|| c.motion < PB_MOTION_STATIC || c.motion > PB_MOTION_DYNAMIC ) {
+		return PHYS_INVALID_BODY;
+	}
+
+	if ( c.index >= 0 ) {
+		return Phys_AddBodyAt( world, &d, c.index );
+	}
+	return Phys_AddBody( world, &d );
+}
+
+
+static int PB_SaveSlot( pbModule_t *m, int slot ) {
+	int size;
+
+	size = -Phys_SaveState( m->world, NULL, 0 );
+	if ( size <= 0 ) {
+		return 0;
+	}
+	if ( m->slotAlloc[slot] < size ) {
+		if ( m->slots[slot] ) {
+			Z_Free( m->slots[slot] );
+		}
+		m->slots[slot] = Z_Malloc( size );
+		m->slotAlloc[slot] = size;
+	}
+	m->slotSize[slot] = Phys_SaveState( m->world, m->slots[slot], m->slotAlloc[slot] );
+	return m->slotSize[slot] > 0 ? m->slotSize[slot] : 0;
+}
+
+
+static void PB_WriteResult( byte *out, int op, int size, int value ) {
+	pbResult_t r;
+
+	r.hdr.op = op;
+	r.hdr.size = size;
+	r.value = value;
+	Com_Memcpy( out, &r, sizeof( r ) );
+}
+
+
+/*
+====================
+PhysVM_Batch
+
+Runs the commands in order and returns how many ran. Stops early, without
+running the command, when its result would not fit.
+====================
+*/
+intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t resultAddr, int resultBytes ) {
+	pbModule_t *m;
+	physWorld_t *world;
+	const byte *cmds;
+	byte *results;
+	int pos, rpos, count;
+
+	if ( (unsigned)vm->index >= VM_COUNT ) {
+		Com_Error( ERR_DROP, "trap_PhysicsBatch_KQ: bad module" );
+	}
+	if ( cmdBytes < 0 || resultBytes < 0 ) {
+		Com_Error( ERR_DROP, "trap_PhysicsBatch_KQ: negative length" );
+	}
+
+	cmds = PB_Ptr( vm, cmdAddr, cmdBytes );
+	results = PB_Ptr( vm, resultAddr, resultBytes );
+	m = &pb_modules[ vm->index ];
+	world = PB_World( m );
+
+	pos = rpos = count = 0;
+	while ( pos < cmdBytes ) {
+		const byte *cmd = cmds + pos;
+		pbHeader_t hdr;
+		int need = sizeof( pbResult_t );
+		int numContacts = 0;
+		int numStates = 0;
+
+		if ( cmdBytes - pos < (int)sizeof( hdr ) ) {
+			PB_BadCommand( "truncated command", 0, cmdBytes - pos );
+		}
+		Com_Memcpy( &hdr, cmd, sizeof( hdr ) );
+		if ( hdr.size < (int)sizeof( hdr ) || ( hdr.size & 3 ) || hdr.size > cmdBytes - pos ) {
+			PB_BadCommand( "bad command size", hdr.op, hdr.size );
+		}
+
+		/* how much room the result needs */
+		switch ( hdr.op ) {
+		case PB_GET_STATES: {
+			pbGetStates_t c;
+			if ( hdr.size < (int)sizeof( c ) ) {
+				PB_BadCommand( "wrong size for this op", hdr.op, hdr.size );
+			}
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			if ( c.numBodies < 0 || c.numBodies > PB_MAX_GET_STATES
+				|| hdr.size != (int)sizeof( c ) + c.numBodies * (int)sizeof( int ) ) {
+				PB_BadCommand( "bad body count", hdr.op, hdr.size );
+			}
+			numStates = c.numBodies;
+			need = sizeof( pbStatesResult_t ) + numStates * sizeof( pbBodyState_t );
+			break;
+		}
+		case PB_GET_CONTACTS: {
+			pbGetContacts_t c;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			numContacts = Phys_NumContacts( world );
+			if ( numContacts > c.maxContacts ) {
+				numContacts = c.maxContacts;
+			}
+			if ( numContacts < 0 ) {
+				numContacts = 0;
+			}
+			if ( numContacts > PB_MAX_CONTACTS ) {
+				numContacts = PB_MAX_CONTACTS;
+			}
+			need = sizeof( pbContactsResult_t ) + numContacts * sizeof( pbContact_t );
+			break;
+		}
+		case PB_CAST_RAY:
+			need = sizeof( pbRayResult_t );
+			break;
+		case PB_HASH_STATE:
+			need = sizeof( pbHashResult_t );
+			break;
+		default:
+			break;
+		}
+		if ( resultBytes - rpos < need ) {
+			break;
+		}
+
+		switch ( hdr.op ) {
+		case PB_RESET_WORLD: {
+			pbResetWorld_t c;
+			physWorldDesc_t d;
+			int i;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			Com_Memset( &d, 0, sizeof( d ) );
+			d.maxBodies = c.maxBodies;
+			d.maxContacts = c.maxContacts;
+			d.unitsPerMeter = c.unitsPerMeter;
+			VectorCopy( c.gravity, d.gravity );
+			if ( d.maxBodies > 65536 ) {
+				d.maxBodies = 65536;
+			}
+			if ( d.maxContacts > PB_MAX_CONTACTS ) {
+				d.maxContacts = PB_MAX_CONTACTS;
+			}
+			Phys_DestroyWorld( m->world );
+			m->world = world = Phys_CreateWorld( &d );
+			for ( i = 0; i < PB_MAX_SAVE_SLOTS; i++ ) {
+				m->slotSize[i] = 0;
+			}
+			PB_WriteResult( results + rpos, hdr.op, need, 1 );
+			break;
+		}
+
+		case PB_ADD_BODY:
+			PB_WriteResult( results + rpos, hdr.op, need, (int)PB_AddBody( world, cmd, &hdr ) );
+			break;
+
+		case PB_REMOVE_BODY: {
+			pbBody_t c;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			Phys_RemoveBody( world, (physBody_t)c.body );
+			PB_WriteResult( results + rpos, hdr.op, need, 1 );
+			break;
+		}
+
+		case PB_SET_TRANSFORM: {
+			pbSetTransform_t c;
+			physBodyState_t st;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			Phys_SetBodyTransform( world, (physBody_t)c.body, c.origin, c.quat );
+			PB_WriteResult( results + rpos, hdr.op, need, Phys_GetBodyState( world, (physBody_t)c.body, &st ) );
+			break;
+		}
+
+		case PB_SET_VELOCITY: {
+			pbSetVelocity_t c;
+			physBodyState_t st;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			Phys_SetBodyVelocity( world, (physBody_t)c.body, c.linear, c.angular );
+			PB_WriteResult( results + rpos, hdr.op, need, Phys_GetBodyState( world, (physBody_t)c.body, &st ) );
+			break;
+		}
+
+		case PB_ADD_IMPULSE: {
+			pbAddImpulse_t c;
+			physBodyState_t st;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			Phys_AddImpulse( world, (physBody_t)c.body, c.impulse, c.atPoint ? c.point : NULL );
+			PB_WriteResult( results + rpos, hdr.op, need, Phys_GetBodyState( world, (physBody_t)c.body, &st ) );
+			break;
+		}
+
+		case PB_MOVE_KINEMATIC: {
+			pbMoveKinematic_t c;
+			physBodyState_t st;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			Phys_MoveKinematic( world, (physBody_t)c.body, c.origin, c.quat, c.deltaTime );
+			PB_WriteResult( results + rpos, hdr.op, need, Phys_GetBodyState( world, (physBody_t)c.body, &st ) );
+			break;
+		}
+
+		case PB_STEP: {
+			pbStep_t c;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			if ( c.collisionSteps > 16 ) {
+				c.collisionSteps = 16;
+			}
+			PB_WriteResult( results + rpos, hdr.op, need, Phys_Step( world, c.deltaTime, c.collisionSteps ) );
+			break;
+		}
+
+		case PB_GET_STATES: {
+			pbStatesResult_t r;
+			int i;
+			r.hdr.op = hdr.op;
+			r.hdr.size = need;
+			r.numBodies = numStates;
+			Com_Memcpy( results + rpos, &r, sizeof( r ) );
+			for ( i = 0; i < numStates; i++ ) {
+				physBodyState_t st;
+				pbBodyState_t out;
+				int body;
+				Com_Memcpy( &body, cmd + sizeof( pbGetStates_t ) + i * sizeof( int ), sizeof( int ) );
+				Com_Memset( &out, 0, sizeof( out ) );
+				out.body = body;
+				if ( Phys_GetBodyState( world, (physBody_t)body, &st ) ) {
+					out.valid = 1;
+					out.active = st.active;
+					out.userData = (int)st.userData;
+					VectorCopy( st.origin, out.origin );
+					Vector4Copy( st.quat, out.quat );
+					VectorCopy( st.linearVelocity, out.linearVelocity );
+					VectorCopy( st.angularVelocity, out.angularVelocity );
+				}
+				Com_Memcpy( results + rpos + sizeof( r ) + i * sizeof( out ), &out, sizeof( out ) );
+			}
+			break;
+		}
+
+		case PB_GET_CONTACTS: {
+			static physContact_t contacts[ PB_MAX_CONTACTS ];
+			pbContactsResult_t r;
+			int i, n;
+			n = Phys_GetContacts( world, contacts, numContacts );
+			r.hdr.op = hdr.op;
+			r.hdr.size = need;
+			r.numContacts = n;
+			Com_Memcpy( results + rpos, &r, sizeof( r ) );
+			for ( i = 0; i < n; i++ ) {
+				pbContact_t out;
+				out.body1 = (int)contacts[i].body1;
+				out.body2 = (int)contacts[i].body2;
+				VectorCopy( contacts[i].point, out.point );
+				VectorCopy( contacts[i].normal, out.normal );
+				out.depth = contacts[i].depth;
+				out.isNew = contacts[i].isNew;
+				Com_Memcpy( results + rpos + sizeof( r ) + i * sizeof( out ), &out, sizeof( out ) );
+			}
+			break;
+		}
+
+		case PB_CAST_RAY: {
+			pbCastRay_t c;
+			pbRayResult_t r;
+			physRayResult_t ray;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			Com_Memset( &r, 0, sizeof( r ) );
+			r.hdr.op = hdr.op;
+			r.hdr.size = need;
+			r.hit = Phys_CastRay( world, c.start, c.end, (unsigned int)c.mask, &ray );
+			r.body = (int)ray.body;
+			r.fraction = ray.fraction;
+			VectorCopy( ray.endpos, r.endpos );
+			VectorCopy( ray.normal, r.normal );
+			Com_Memcpy( results + rpos, &r, sizeof( r ) );
+			break;
+		}
+
+		case PB_SAVE_STATE:
+		case PB_RESTORE_STATE: {
+			pbSlot_t c;
+			int value = 0;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			if ( c.slot < 0 || c.slot >= PB_MAX_SAVE_SLOTS ) {
+				PB_BadCommand( "bad save slot", hdr.op, c.slot );
+			}
+			if ( hdr.op == PB_SAVE_STATE ) {
+				value = PB_SaveSlot( m, c.slot );
+			} else if ( m->slotSize[ c.slot ] > 0 ) {
+				value = Phys_RestoreState( world, m->slots[ c.slot ], m->slotSize[ c.slot ] );
+			}
+			PB_WriteResult( results + rpos, hdr.op, need, value );
+			break;
+		}
+
+		case PB_HASH_STATE: {
+			pbHashResult_t r;
+			unsigned long long h;
+			PB_CheckSize( &hdr, sizeof( pbHeader_t ) );
+			h = Phys_HashState( world );
+			r.hdr.op = hdr.op;
+			r.hdr.size = need;
+			r.low = (int)( h & 0xffffffffu );
+			r.high = (int)( h >> 32 );
+			Com_Memcpy( results + rpos, &r, sizeof( r ) );
+			break;
+		}
+
+		default:
+			PB_BadCommand( "unknown op", hdr.op, hdr.size );
+			break;
+		}
+
+		pos += hdr.size;
+		rpos += need;
+		count++;
+	}
+
+	return count;
+}
+
+
+void PhysVM_Free( vmIndex_t index ) {
+	if ( (unsigned)index < VM_COUNT ) {
+		PB_FreeModule( &pb_modules[ index ] );
+	}
+}
+
+
+qboolean PhysVM_Available( void ) {
+	return qtrue;
+}
+
+#else /* !USE_JOLT */
+
+intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t resultAddr, int resultBytes ) {
+	Com_Error( ERR_DROP, "trap_PhysicsBatch_KQ: this engine was built without physics" );
+	return 0;
+}
+
+void PhysVM_Free( vmIndex_t index ) {
+}
+
+qboolean PhysVM_Available( void ) {
+	return qfalse;
+}
+
+#endif /* USE_JOLT */

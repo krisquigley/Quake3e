@@ -2004,8 +2004,10 @@ void VM_Free( vm_t *vm ) {
 		}
 	}
 
-	if ( (unsigned)vm->index < VM_COUNT )
+	if ( (unsigned)vm->index < VM_COUNT ) {
 		vm_detMath[ vm->index ] = qfalse;
+		PhysVM_Free( vm->index );
+	}
 
 	if ( vm->destroy )
 		vm->destroy( vm );
