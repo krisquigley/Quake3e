@@ -75,63 +75,90 @@ const sndRenderer_t *SR_Start( const char *name, int rate, int frameSize ) {
 
 /*
 ================
-SR_FrontResponse
+SR_PinkResponse
 
-How loud the renderer makes a sound straight ahead: the average per-ear
-RMS of the output divided by the RMS of the input, for pink noise (game
-audio has most of its energy in the low and mid range). Datasets and
-renderers are normalised differently, so the mixer uses this to keep
-loudness consistent. Deterministic.
+How loud render makes pink noise (game audio has most of its energy in the
+low and mid range): the average per-ear RMS of the output divided by the
+RMS of the input, after a few blocks for the filters to fill.
+Deterministic.
 ================
 */
-float SR_FrontResponse( const sndRenderer_t *r, int frameSize ) {
+float SR_PinkResponse( srBlockFn_t render, void *ctx, int frameSize ) {
 	const int blocks = 64, warmup = 4, n = frameSize;
-	const vec3_t front = { 1.0f, 0.0f, 0.0f };
 	sndPinkNoise_t pink;
 	double inSum = 0.0, outSum = 0.0;
-	float *in, *l, *rr;
-	void *voice, *bus = NULL;
+	float *in, *l, *r;
 	int b, i;
 
-	if ( !r || n <= 0 )
+	if ( n <= 0 )
 		return 0.0f;
-
-	if ( r->CreateBus ) {
-		bus = r->CreateBus();
-		if ( !bus )
-			return 0.0f;
-	}
-	voice = r->CreateVoice( bus );
-	if ( !voice ) {
-		if ( bus )
-			r->ReleaseBus( &bus );
-		return 0.0f;
-	}
-
 	in = malloc( n * 3 * sizeof( float ) );
+	if ( !in )
+		return 0.0f;
 	l = in + n;
-	rr = l + n;
+	r = l + n;
 	SND_PinkNoiseInit( &pink, 12345 );
 
 	for ( b = 0; b < blocks; b++ ) {
 		SND_PinkNoiseFill( &pink, in, n );
+		render( ctx, in, l, r );
 		if ( b >= warmup ) {
-			for ( i = 0; i < n; i++ )
+			for ( i = 0; i < n; i++ ) {
 				inSum += in[i] * in[i];
-		}
-		r->Process( voice, in, front, front, l, rr );
-		if ( bus )
-			r->MixBus( bus, l, rr );
-		if ( b >= warmup ) {
-			for ( i = 0; i < n; i++ )
-				outSum += 0.5 * ( l[i] * l[i] + rr[i] * rr[i] );
+				outSum += 0.5 * ( l[i] * l[i] + r[i] * r[i] );
+			}
 		}
 	}
-
 	free( in );
-	r->ReleaseVoice( &voice );
-	if ( bus )
-		r->ReleaseBus( &bus );
-
 	return ( inSum > 0.0 ) ? (float)sqrt( outSum / inSum ) : 0.0f;
+}
+
+
+typedef struct {
+	const sndRenderer_t	*r;
+	void				*voice, *bus;
+} srFront_t;
+
+static void SR_FrontBlock( void *ctx, const float *in, float *outL, float *outR ) {
+	const srFront_t *f = ctx;
+	const vec3_t front = { 1.0f, 0.0f, 0.0f };
+	f->r->Process( f->voice, in, front, front, outL, outR );
+	if ( f->bus )
+		f->r->MixBus( f->bus, outL, outR );
+}
+
+
+/*
+================
+SR_FrontResponse
+
+How loud the renderer makes a sound straight ahead (SR_PinkResponse).
+Datasets and renderers are normalised differently, so the mixer uses this
+to keep loudness consistent.
+================
+*/
+float SR_FrontResponse( const sndRenderer_t *r, int frameSize ) {
+	srFront_t f;
+	float response;
+
+	if ( !r || frameSize <= 0 )
+		return 0.0f;
+	f.r = r;
+	f.bus = NULL;
+	if ( r->CreateBus ) {
+		f.bus = r->CreateBus();
+		if ( !f.bus )
+			return 0.0f;
+	}
+	f.voice = r->CreateVoice( f.bus );
+	if ( !f.voice ) {
+		if ( f.bus )
+			r->ReleaseBus( &f.bus );
+		return 0.0f;
+	}
+	response = SR_PinkResponse( SR_FrontBlock, &f, frameSize );
+	r->ReleaseVoice( &f.voice );
+	if ( f.bus )
+		r->ReleaseBus( &f.bus );
+	return response;
 }

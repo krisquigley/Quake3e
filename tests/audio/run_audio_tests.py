@@ -109,10 +109,14 @@ POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
 DEMO = "four"
 OCCLUSION_MAP = "q3dm1"
 REFL_VARIANT = "spatial-refl"
+REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine's MagLS decoder (--hrtf-data)
+REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
 REFL_T60 = (0.2, 3.0)                # seconds
 REFL_MAX_HF_CORR = 0.75              # ear correlation of the tail above 1 kHz (diffuse field)
+REFL_COHERENCE_RANGE = (100.0, 8000.0)  # Hz: the tail's coherence against the tables' COHR (MagLS decoder)
+REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0.28 at SA_DIFFUSE_GAIN 1, 0.37-0.76 at 0.5 or less
 REFL_REPEAT_DB = 1.5                 # run-to-run tolerance (ray tracing is randomised)
 REFL_REPEAT_T60 = 0.2                # relative
 AB_REFL_MIN_ENVELOPE_CORR = 0.75
@@ -674,11 +678,26 @@ def reflection_metrics(path):
     spec[np.fft.rfftfreq(len(tail), 1 / rate) < 1000] = 0
     hf = np.fft.irfft(spec, n=len(tail), axis=0)
     corr = float(np.corrcoef(hf[:, 0], hf[:, 1])[0, 1]) if (hf ** 2).sum() > 0 else 1.0
-    return level, t60, corr
+    return level, t60, corr, tail, rate
 
 
-def test_reflections(args, work, results):
-    variant = REFL_VARIANT
+def band_coherence(x, rate, bands, seg=4096):
+    """Interaural coherence of x (frames x 2) in each band (rows of low, high Hz):
+    the real part of the cross power over the geometric mean of the ears'
+    powers, from half-overlapping Hann-windowed segments."""
+    win = np.hanning(seg)[:, None]
+    spec = np.array([np.fft.rfft(x[i:i + seg] * win, axis=0) for i in range(0, len(x) - seg + 1, seg // 2)])
+    cross = (spec[:, :, 0] * np.conj(spec[:, :, 1])).real.sum(0)
+    pl, pr = [(np.abs(spec[:, :, c]) ** 2).sum(0) for c in (0, 1)]
+    freqs = np.fft.rfftfreq(seg, 1 / rate)
+    out = []
+    for lo, hi in bands:
+        k = (freqs >= lo) & (freqs < hi)
+        out.append(cross[k].sum() / np.sqrt(pl[k].sum() * pr[k].sum()) if k.any() else np.nan)
+    return np.array(out)
+
+
+def test_reflections(args, work, results, variant):
     print(f"reflection test ({variant})")
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
     if len(spawns) <= max(REFL_SPAWNS):
@@ -701,23 +720,41 @@ def test_reflections(args, work, results):
     def ok(name, cond, detail):
         results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
 
+    cohr = None
+    if args.hrtf_data:
+        import hrtf_tables
+        cohr = hrtf_tables.read(args.hrtf_data)[1]["COHR"].astype(np.float64)
+        cohr = cohr[(cohr[:, 0] >= REFL_COHERENCE_RANGE[0]) & (cohr[:, 1] <= REFL_COHERENCE_RANGE[1])]
     for i in REFL_SPAWNS:
         m1 = reflection_metrics(os.path.join(home, "baseq3", f"refl-{i}-1.wav"))
         m2 = reflection_metrics(os.path.join(home, "baseq3", f"refl-{i}-2.wav"))
-        level, t60, corr = m1
+        level, t60, corr, tail, rate = m1
         where = f"spawn {i}"
         ok(f"{where}: reverb level", REFL_LEVEL_DB[0] <= level <= REFL_LEVEL_DB[1],
            "%+.1f dB vs direct (expected %+.0f to %+.0f)" % (level, *REFL_LEVEL_DB))
         ok(f"{where}: decay time", REFL_T60[0] <= t60 <= REFL_T60[1],
            "T60 %.2f s (expected %.1f-%.1f)" % (t60, *REFL_T60))
-        ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR,
-           "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
+        if cohr is not None:
+            # the tail against the diffuse-field coherence of the tables' HRTF
+            got = band_coherence(tail, rate, cohr[:, :2])
+            dev = got - cohr[:, 2]
+            worst = int(np.nanargmax(np.abs(dev)))
+            detail = "largest difference %+.2f at %.0f Hz, RMS %.2f over %d ERB bands from %.0f Hz to %.0f kHz" % (
+                dev[worst], np.sqrt(cohr[worst, 0] * cohr[worst, 1]), np.sqrt(np.nanmean(dev ** 2)), len(dev),
+                REFL_COHERENCE_RANGE[0], REFL_COHERENCE_RANGE[1] / 1000)
+            if variant == REFL_MAGLS_VARIANT:
+                ok(f"{where}: tail coherence follows the HRTF's diffuse field", np.sqrt(np.nanmean(dev ** 2)) <= REFL_COHERENCE_RMS,
+                   detail + " (RMS at most %.2f)" % REFL_COHERENCE_RMS)
+            else:
+                results.add(f"[{variant}] {where}: tail coherence against the tables' diffuse field", "INFO", detail)
+        if variant != REFL_MAGLS_VARIANT:
+            ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR,
+               "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
         ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
 
 
-def test_pathing(args, work, results):
-    variant = REFL_VARIANT
+def test_pathing(args, work, results, variant):
     print(f"pathing test ({variant})")
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
     if len(spawns) < 3:
@@ -1113,7 +1150,7 @@ def test_demo(args, work, results, golden):
                 peak = float(np.abs(a1).max())
                 results.add(f"demo {backend}: limiter keeps the peak below full scale",
                             "PASS" if peak <= LIMITER_CEILING + 1e-3 else "FAIL", "peak %.3f (ceiling %.2f)" % (peak, LIMITER_CEILING))
-            if backend == REFL_VARIANT:
+            if backend in REFL_VARIANTS:
                 # randomised ray tracing: neither bit-exact nor golden
                 captures[backend] = (a1, rate)
                 continue
@@ -1137,7 +1174,7 @@ def test_demo(args, work, results, golden):
         # stereo-pan variant is held to the tight A/B limits
         corr_min, level_max = (AB_HRTF_MIN_ENVELOPE_CORR, AB_HRTF_MAX_LEVEL_DIFF_DB) if other != "spatial" \
             else (AB_MIN_ENVELOPE_CORR, AB_MAX_LEVEL_DIFF_DB)
-        if other == REFL_VARIANT:
+        if other in REFL_VARIANTS:
             corr_min, level_max = AB_REFL_MIN_ENVELOPE_CORR, AB_REFL_MAX_LEVEL_DIFF_DB
         ea, eb = envelope(a, ra), envelope(b, rb)
         m = min(len(ea), len(eb))
@@ -1204,6 +1241,9 @@ def main():
             sofa = os.path.abspath(args.hrtf_file)
             VARIANTS["spatial-sofa"] = hrtf_variant(sofa, 0)
         VARIANTS[REFL_VARIANT] = hrtf_variant(sofa, 1)
+        if args.hrtf_data:
+            VARIANTS[REFL_MAGLS_VARIANT] = VARIANTS[REFL_VARIANT] + [
+                "+set", "s_reflectionDecoder", "magls", "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
     else:
         print("note: no --steamaudio given, Steam Audio's HRTF not tested")
     if args.hrtf_data:
@@ -1220,7 +1260,7 @@ def main():
         # the own renderers' goldens hold only for these tables: when they differ, so do those
         check_golden(results, golden, "hrtf-data", tables_digest(args.hrtf_data), args.update_golden)
     # reflections don't change the direct path these test
-    direct_variants = [v for v in VARIANTS if v not in ("base", REFL_VARIANT)]
+    direct_variants = [v for v in VARIANTS if v not in ("base",) + REFL_VARIANTS]
     if args.only in (None, "positional"):
         for variant in direct_variants:
             test_positional(args, work, results, golden, variant)
@@ -1232,10 +1272,13 @@ def main():
         for variant in direct_variants:
             test_occlusion(args, work, results, golden, variant)
         test_door(args, work, results, "spatial")
-    if args.only in (None, "reflection") and REFL_VARIANT in VARIANTS:
-        test_reflections(args, work, results)
-    if args.only in (None, "pathing") and REFL_VARIANT in VARIANTS:
-        test_pathing(args, work, results)
+    refl_variants = [v for v in REFL_VARIANTS if v in VARIANTS]
+    if args.only in (None, "reflection"):
+        for variant in refl_variants:
+            test_reflections(args, work, results, variant)
+    if args.only in (None, "pathing"):
+        for variant in refl_variants:
+            test_pathing(args, work, results, variant)
     if args.only in (None, "cost"):
         test_cost(args, work, results)
     if args.only in (None, "demo"):

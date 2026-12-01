@@ -207,6 +207,16 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     | ILD error per ERB band, RMS | | 1.03 dB (leave-one-ring-out) | 1.84 dB (at the measured directions) |
 
     The order-5 renderer costs about 74 µs per block for the decode and 0.9 µs per voice, so it is the cheaper of the engine's two from about 14 voices. Its ITD and ILD tracks deviate less than the voice renderer's in all 72 sweeps of the motion test (median 9% and 10% lower), in part because order 5 averages the HRTF over neighbouring directions: its ITD at the side is 14 µs smaller, and its spectra and ILD are further from the measured set's than the voice renderer's interpolation across D1's widest gaps. Compared by ear against `steamaudio` and `voice`, `hoa5` was chosen as the default of `s_hrtfRenderer`.
+  - **Reflections through MagLS (#11, `s_reflectionDecoder magls`).** Steam Audio's reflection bus, converted to the engine's Ambisonics (`SPH_ReflectionsBus`: its channels are the engine's harmonics over √(4π), in a frame turned 90° about the vertical, measured with its encoder), is rotated each block into the listener's frame and decoded by the tables' order-1 MagLS decoder, at the level of the order-5 decoder's front response, as `hoa5`'s direct sound. On q3dm1 (`--only reflection`, two positions), against Steam Audio's decoder:
+
+    | Measure | steamaudio | magls |
+    |---|---|---|
+    | Tail's ear coherence against the HRTF's diffuse field (`COHR`), RMS over 29 ERB bands, 100 Hz to 8 kHz | 0.78, 0.79 | 0.26, 0.29 |
+    | Ear correlation above 1 kHz | 0.81, 0.82 | about 0 |
+    | Reflections against the direct sound, MagLS minus Steam Audio, 125–1,000 Hz | | −0.2 to +1.2 dB |
+    | the same, 2–8 kHz | | +1.5 to +2.5 dB |
+
+    Steam Audio's decoder plays a tail far more coherent between the ears than a diffuse field through the same HRTF (0.67 to 0.99 below 3 kHz, where the diffuse field's is within 0.13 of 0 above 500 Hz); MagLS, with the diffuse-field covariance constraint of #8, follows the HRTF's curve, and keeps the high band an order-1 decoder otherwise loses. `SA_DIFFUSE_GAIN` stays 1: from 0 to 1 the coherence comes closest to the curve at 1 (RMS 0.64 and 0.76 at 0). The default stays `steamaudio` until the two are compared by ear.
   - **Mix lead** (`run_audio_tests.py --only lead`: q3dm6, 8 bots at skill 4, 125 fps, 5 minutes per setting after 20 s of play, macOS's audio device through SDL at `s_volume 0`). SDL's device position moves in 512-frame (10.7 ms) steps (`s_info`), so a lead below one step underruns on every step:
 
     | `s_spatialMixAhead` | main thread: underruns | mixer thread: underruns | mixer thread: longest lock wait / fill | mixer thread: lowest lead before a fill (last second) |

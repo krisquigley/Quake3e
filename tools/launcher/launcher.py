@@ -261,9 +261,14 @@ class State:
         return bool(cooker and self.values.get(cooker))
 
     def products(self, opt):
-        """(cooker, cvar) of each "also_cooks" entry of a path option whose "when" holds."""
-        return [(p["cooker"], p["set"]) for p in opt.get("also_cooks", [])
-                if all(self.values.get(k) in allowed for k, allowed in p.get("when", {}).items())]
+        """(cooker, cvar) of each "also_cooks" entry of a path option whose "when" holds,
+        each pair once: several entries can make the same file under different conditions."""
+        out = []
+        for p in opt.get("also_cooks", []):
+            if all(self.values.get(k) in allowed for k, allowed in p.get("when", {}).items()) \
+                    and (p["cooker"], p["set"]) not in out:
+                out.append((p["cooker"], p["set"]))
+        return out
 
     def cook(self):
         """Makes the cooked files the command line names; False if one fails."""

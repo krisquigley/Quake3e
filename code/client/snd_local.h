@@ -304,6 +304,12 @@ void		SPH_PathingSetEnabled( qboolean enabled );
 qboolean	SPH_PathingArrival( int slot, vec3_t dir, float *spread, float *gain, float *eq );
 void		SPH_PathingSetRender( int mode );			// 0 ambisonic, 1 point source
 void		SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural );
+// the block's reflections as the engine's Ambisonics in the game's world
+// frame (snd_ambisonics.h), for its own decoder, and the paths rendered as
+// point sources; instead of SPH_ReflectionsOutput. Returns the order, or -1
+// when reflections are off.
+int			SPH_ReflectionsBus( float *const *bus, float *pathL, float *pathR );
+int			SPH_ReflectionsOrder( void );		// of SPH_ReflectionsBus; -1 when reflections are off
 
 // Optional requests from the active backend to the device layer, read by
 // SNDDMA_Init. Zero means "no preference". Drivers may ignore them.
