@@ -556,6 +556,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_geometry.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_main.c"
 				>
 			</File>
@@ -565,6 +569,14 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_mix.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_spatial.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_steamaudio.c"
 				>
 			</File>
 			<File
@@ -790,6 +802,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_public.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_thread.h"
 				>
 			</File>
 			<File
