@@ -403,7 +403,8 @@ typedef enum {
 	// this engine's extensions: explicit numbers from 1000, so upstream
 	// additions can never renumber them (docs/game-api/policy.md)
 	G_DETERMINISTIC_MATH = 1000,	// ( int enable ): see trap_DeterministicMath_KQ
-	G_PHYSICS_BATCH = 1001		// ( cmds, cmdBytes, results, resultBytes ): see trap_PhysicsBatch_KQ
+	G_PHYSICS_BATCH = 1001,		// ( cmds, cmdBytes, results, resultBytes ): see trap_PhysicsBatch_KQ
+	G_SKELETON_BATCH = 1002		// ( cmds, cmdBytes, results, resultBytes ): see trap_SkeletonBatch_KQ
 
 } gameImport_t;
 

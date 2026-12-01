@@ -660,6 +660,14 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\qcommon\skel_vm.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\skeleton\skel.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\qcommon\vm.c"
 				>
 			</File>

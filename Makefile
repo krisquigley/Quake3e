@@ -239,6 +239,15 @@ CMDIR=$(MOUNT_DIR)/qcommon
 UDIR=$(MOUNT_DIR)/unix
 W32DIR=$(MOUNT_DIR)/win32
 BLIBDIR=$(MOUNT_DIR)/botlib
+SKELDIR=$(MOUNT_DIR)/skeleton
+
+# for code/skeleton/skel.c: strict IEEE single precision (no fast-math, no
+# fused multiply-add, SSE2 rather than x87 on 32-bit x86), so poses are the
+# same bits on every build; tests/skeleton/run_skeleton_tests.py checks it
+SKEL_CFLAGS = -fno-fast-math -ffp-contract=off
+ifeq ($(ARCH),x86)
+  SKEL_CFLAGS += -msse2 -mfpmath=sse
+endif
 JPDIR=$(MOUNT_DIR)/libjpeg
 OGGDIR=$(MOUNT_DIR)/libogg
 VORBISDIR=$(MOUNT_DIR)/libvorbis
@@ -1108,6 +1117,8 @@ Q3OBJ = \
   $(B)/client/cmd.o \
   $(B)/client/common.o \
   $(B)/client/phys_vm.o \
+  $(B)/client/skel_vm.o \
+  $(B)/client/skel.o \
   $(B)/client/cvar.o \
   $(B)/client/files.o \
   $(B)/client/history.o \
@@ -1388,6 +1399,8 @@ Q3DOBJ = \
   $(B)/ded/cmd.o \
   $(B)/ded/common.o \
   $(B)/ded/phys_vm.o \
+  $(B)/ded/skel_vm.o \
+  $(B)/ded/skel.o \
   $(B)/ded/cvar.o \
   $(B)/ded/files.o \
   $(B)/ded/history.o \
@@ -1490,6 +1503,12 @@ $(B)/client/%.o: $(CDIR)/%.c
 $(B)/client/%.o: $(SDIR)/%.c
 	$(DO_CC)
 
+# skel.c gives bit-identical poses only with strict IEEE single precision,
+# whatever OPTIMIZE says (see code/skeleton/skel_public.h)
+$(B)/client/skel.o: $(SKELDIR)/skel.c
+	$(echo_cmd) "CC $<"
+	$(Q)$(CC) $(CFLAGS) $(SKEL_CFLAGS) -o $@ -c $<
+
 $(B)/client/%.o: $(CMDIR)/%.c
 	$(DO_CC)
 
@@ -1558,6 +1577,10 @@ $(B)/ded/%.o: $(ADIR)/%.s
 
 $(B)/ded/%.o: $(SDIR)/%.c
 	$(DO_DED_CC)
+
+$(B)/ded/skel.o: $(SKELDIR)/skel.c
+	$(echo_cmd) "DED_CC $<"
+	$(Q)$(CC) $(CFLAGS) $(SKEL_CFLAGS) -DDEDICATED -o $@ -c $<
 
 $(B)/ded/%.o: $(CMDIR)/%.c
 	$(DO_DED_CC)
@@ -1699,11 +1722,11 @@ QVM_HEADERS = $(wildcard $(GDIR)/*.h $(CGDIR)/*.h $(Q3UIDIR)/*.h $(UIDIR)/*.h \
 QVM_SHARED = q_math q_shared
 
 QAGAME_SRC = g_main ai_chat ai_cmd ai_dmnet ai_dmq3 ai_main ai_team ai_vcmd \
-  bg_misc bg_pmove bg_slidemove bg_lib bg_physics g_active g_arenas g_bot g_client g_cmds \
+  bg_misc bg_pmove bg_slidemove bg_lib bg_physics bg_skeleton g_active g_arenas g_bot g_client g_cmds \
   g_combat g_items g_mem g_misc g_missile g_mover g_session g_spawn g_svcmds \
   g_target g_team g_trigger g_utils g_weapon
 
-CGAME_SRC = cg_main bg_misc bg_pmove bg_slidemove bg_lib bg_physics cg_consolecmds cg_draw \
+CGAME_SRC = cg_main bg_misc bg_pmove bg_slidemove bg_lib bg_physics bg_skeleton cg_consolecmds cg_draw \
   cg_drawtools cg_effects cg_ents cg_event cg_info cg_localents cg_marks \
   cg_particles cg_players cg_playerstate cg_predict cg_scoreboard \
   cg_servercmds cg_snapshot cg_view cg_weapons

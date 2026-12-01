@@ -72,6 +72,23 @@ ADD_LIBRARY(botlib OBJECT ${BOTLIB_SRCS})
 TARGET_COMPILE_DEFINITIONS(botlib PRIVATE BOTLIB)
 
 AUX_SOURCE_DIRECTORY(code/server SERVER_SRCS)
+# skeletons and poses (#47), used by qcommon/skel_vm.c
+AUX_SOURCE_DIRECTORY(code/skeleton SKELETON_SRCS)
+list(APPEND SERVER_SRCS ${SKELETON_SRCS})
+# strict IEEE single precision for bit-identical poses (code/skeleton/skel_public.h)
+IF(MSVC)
+	IF(CMAKE_SIZEOF_VOID_P EQUAL 4)
+		SET_SOURCE_FILES_PROPERTIES(code/skeleton/skel.c PROPERTIES COMPILE_OPTIONS "/fp:precise;/arch:SSE2")
+	ELSE()
+		SET_SOURCE_FILES_PROPERTIES(code/skeleton/skel.c PROPERTIES COMPILE_OPTIONS "/fp:precise")
+	ENDIF()
+ELSE()
+	IF(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86|i.86")
+		SET_SOURCE_FILES_PROPERTIES(code/skeleton/skel.c PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off;-msse2;-mfpmath=sse")
+	ELSE()
+		SET_SOURCE_FILES_PROPERTIES(code/skeleton/skel.c PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+	ENDIF()
+ENDIF()
 list(REMOVE_ITEM SERVER_SRCS code/server/sv_rankings.c)
 
 # universal binary
