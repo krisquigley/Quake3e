@@ -3811,10 +3811,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionGain = Cvar_Get( "s_reflectionGain", "0.5", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionGain, "0", "4", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionGain, "Spatial backend: level of reflections and reverb. 1 is physically based relative to a sound 1 m away; the default is quieter so nearby sounds stay clear." );
-	s_reflectionDecoder = Cvar_Get( "s_reflectionDecoder", "steamaudio", CVAR_ARCHIVE_ND );
+	// magls by default, chosen by ear over Steam Audio's decoder (#11)
+	s_reflectionDecoder = Cvar_Get( "s_reflectionDecoder", "magls", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_reflectionDecoder, "Spatial backend: what turns the reflections (Ambisonics) into the two ears.\n"
 		" steamaudio - Steam Audio's decoder, with the HRTF of s_hrtfFile\n"
-		" magls      - the engine's MagLS decoder from s_hrtfData (tools/audio/hrtf_cook.py), rotated to the listener every block; Steam Audio's if the tables have none\n"
+		" magls      - the engine's MagLS decoder from s_hrtfData (tools/audio/hrtf_cook.py), rotated to the listener every block; Steam Audio's if the tables have none (default)\n"
 		"Takes effect at once." );
 	s_reflectionType = Cvar_Get( "s_reflectionType", "convolution", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionType, "Spatial backend: \"convolution\" convolves each whole reflection response; \"hybrid\" convolves the first 0.2 s and models the rest (usually slower with few positions). Requires snd_restart." );
