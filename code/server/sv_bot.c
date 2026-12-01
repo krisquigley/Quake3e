@@ -463,12 +463,13 @@ static int bot_svfpsCount = -1;		// likewise for sv_fps
 ==================
 SV_BotSpeedStats
 
-Prints the bots' average horizontal speed every bot_speedstats seconds,
+Prints the bots' average horizontal speed every bot_speedstats seconds, and
+how much of the time they are above 400 ups and below 50 (standing or stuck),
 for comparing movement settings. Off when bot_speedstats is 0.
 ==================
 */
 static void SV_BotSpeedStats( int time ) {
-	static int startTime = -1, samples, fastSamples;
+	static int startTime = -1, samples, fastSamples, stoppedSamples;
 	static double speedSum;
 	const playerState_t *ps;
 	const client_t *cl;
@@ -481,7 +482,7 @@ static void SV_BotSpeedStats( int time ) {
 	}
 	if ( startTime < 0 || time < startTime ) {
 		startTime = time;
-		samples = fastSamples = 0;
+		samples = fastSamples = stoppedSamples = 0;
 		speedSum = 0.0;
 	}
 
@@ -498,16 +499,18 @@ static void SV_BotSpeedStats( int time ) {
 		samples++;
 		if ( speed > 400.0f ) {
 			fastSamples++;
+		} else if ( speed < 50.0f ) {
+			stoppedSamples++;	// standing, or stuck
 		}
 	}
 
 	if ( time - startTime >= bot_speedstats->integer * 1000 ) {
 		if ( samples ) {
-			Com_Printf( "bot speed: average %.0f ups, above 400 ups %.0f%% of the time (%d samples, strafejump %s)\n",
-				speedSum / samples, 100.0 * fastSamples / samples, samples, bot_strafejump->string );
+			Com_Printf( "bot speed: average %.0f ups, above 400 ups %.0f%% of the time, below 50 ups %.0f%% (%d samples, strafejump %s)\n",
+				speedSum / samples, 100.0 * fastSamples / samples, 100.0 * stoppedSamples / samples, samples, bot_strafejump->string );
 		}
 		startTime = time;
-		samples = fastSamples = 0;
+		samples = fastSamples = stoppedSamples = 0;
 		speedSum = 0.0;
 	}
 }
