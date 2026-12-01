@@ -58,7 +58,7 @@
     {
       "title": "Sound",
       "options": [
-        { "id": "sound_profile", "label": "Sound profile", "type": "choice", "default": "classic",
+        { "id": "sound_profile", "label": "Sound profile", "type": "choice", "default": "hrtf",
           "values": ["classic", "pan", "hrtf", "reflections-low", "reflections", "reflections-high"],
           "labels": { "classic": "classic (original mixer)", "pan": "pan (new mixer, stereo)",
                       "hrtf": "hrtf (3D, height)", "reflections-low": "reflections-low",
@@ -90,7 +90,7 @@
         { "id": "hrtf_interpolation", "label": "HRTF interpolation", "type": "choice", "default": "nearest",
           "values": ["nearest", "bilinear"],
           "set": "s_hrtfInterpolation", "probe": "s_hrtfInterpolation", "modes": ["play", "menu", "connect"],
-          "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },
+          "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"], "hrtf_renderer": ["steamaudio"] },
           "help": "Steam Audio renderer only. nearest keeps the time difference between the ears; bilinear blends four measured directions and keeps about 50 us of it (Steam Audio 4.8.1)." },
         { "id": "occlusion_movers", "label": "Doors block sound", "type": "toggle", "default": true,
           "set": "s_occlusionMovers", "probe": "s_occlusionMovers", "modes": ["play", "menu", "connect"],
