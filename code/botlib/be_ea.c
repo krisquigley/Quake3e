@@ -229,6 +229,15 @@ void EA_Jump(int client)
 	} //end if
 } //end of the function EA_Jump
 //===========================================================================
+// Presses jump this frame even if it was pressed the frame before. The
+// strafe-jump code uses it to hold jump while falling so the bot jumps
+// again the moment it lands, without a frame of ground friction.
+//===========================================================================
+void EA_JumpHold(int client)
+{
+	botinputs[client].actionflags |= ACTION_JUMP;
+} //end of the function EA_JumpHold
+//===========================================================================
 //
 // Parameter:			-
 // Returns:				-

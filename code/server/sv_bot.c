@@ -449,6 +449,68 @@ static void BotClientCommand( int client, const char *command ) {
 	}
 }
 
+// bot settings the server passes on to the botlib, and the speed stats
+static cvar_t *bot_strafejump;
+static cvar_t *bot_speedstats;
+static int bot_strafejumpCount = -1;	// cvar modification count last sent to the botlib
+static int bot_svfpsCount = -1;		// likewise for sv_fps
+
+/*
+==================
+SV_BotSpeedStats
+
+Prints the bots' average horizontal speed every bot_speedstats seconds, and
+how much of the time they are above 400 ups and below 50 (standing or stuck),
+for comparing movement settings. Off when bot_speedstats is 0.
+==================
+*/
+static void SV_BotSpeedStats( int time ) {
+	static int startTime = -1, samples, fastSamples, stoppedSamples;
+	static double speedSum;
+	const playerState_t *ps;
+	const client_t *cl;
+	float speed;
+	int i;
+
+	if ( bot_speedstats->integer <= 0 ) {
+		startTime = -1;
+		return;
+	}
+	if ( startTime < 0 || time < startTime ) {
+		startTime = time;
+		samples = fastSamples = stoppedSamples = 0;
+		speedSum = 0.0;
+	}
+
+	for ( i = 0, cl = svs.clients; i < sv.maxclients; i++, cl++ ) {
+		if ( cl->state != CS_ACTIVE || cl->netchan.remoteAddress.type != NA_BOT ) {
+			continue;
+		}
+		ps = SV_GameClientNum( i );
+		if ( ps->pm_type != PM_NORMAL ) {
+			continue;	// dead, spectating or frozen
+		}
+		speed = sqrtf( ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1] );
+		speedSum += speed;
+		samples++;
+		if ( speed > 400.0f ) {
+			fastSamples++;
+		} else if ( speed < 50.0f ) {
+			stoppedSamples++;	// standing, or stuck
+		}
+	}
+
+	if ( time - startTime >= bot_speedstats->integer * 1000 ) {
+		if ( samples ) {
+			Com_Printf( "bot speed: average %.0f ups, above 400 ups %.0f%% of the time, below 50 ups %.0f%% (%d samples, strafejump %s)\n",
+				speedSum / samples, 100.0 * fastSamples / samples, 100.0 * stoppedSamples / samples, samples, bot_strafejump->string );
+		}
+		startTime = time;
+		samples = fastSamples = stoppedSamples = 0;
+		speedSum = 0.0;
+	}
+}
+
 /*
 ==================
 SV_BotFrame
@@ -458,7 +520,16 @@ void SV_BotFrame( int time ) {
 	if (!bot_enable) return;
 	//NOTE: maybe the game is already shutdown
 	if (!gvm) return;
+	if ( botlib_export && bot_strafejump->modificationCount != bot_strafejumpCount ) {
+		botlib_export->BotLibVarSet( "bot_strafejump", bot_strafejump->string );
+		bot_strafejumpCount = bot_strafejump->modificationCount;
+	}
+	if ( botlib_export && sv_fps->modificationCount != bot_svfpsCount ) {
+		botlib_export->BotLibVarSet( "sv_fps", sv_fps->string );	// strafe-jump frame time
+		bot_svfpsCount = sv_fps->modificationCount;
+	}
 	VM_Call( gvm, 1, BOTAI_START_FRAME, time );
+	SV_BotSpeedStats( time );
 }
 
 /*
@@ -493,6 +564,8 @@ int SV_BotLibShutdown( void ) {
 		return -1;
 	}
 
+	bot_strafejumpCount = -1;	// the botlib frees its variables on shutdown
+	bot_svfpsCount = -1;
 	return botlib_export->BotLibShutdown();
 }
 
@@ -530,6 +603,10 @@ void SV_BotInitCvars(void) {
 	Cvar_Get("bot_rocketjump", "1", 0);					//enable rocket jumping
 	Cvar_Get("bot_challenge", "0", 0);					//challenging bot
 	Cvar_Get("bot_minplayers", "0", 0);					//minimum players in a team or the game
+	bot_strafejump = Cvar_Get("bot_strafejump", "0", 0);	//strafe-jump along straight paths (experimental)
+	Cvar_SetDescription( bot_strafejump, "Experimental: bots strafe-jump along straight stretches of their route." );
+	bot_speedstats = Cvar_Get("bot_speedstats", "0", 0);	//print average bot speed every N seconds
+	Cvar_SetDescription( bot_speedstats, "Print the bots' average horizontal speed every N seconds (0 = off)." );
 	Cvar_Get("bot_interbreedchar", "", CVAR_CHEAT);		//bot character used for interbreeding
 	Cvar_Get("bot_interbreedbots", "10", CVAR_CHEAT);	//number of bots used for interbreeding
 	Cvar_Get("bot_interbreedcycle", "20", CVAR_CHEAT);	//bot interbreeding cycle
