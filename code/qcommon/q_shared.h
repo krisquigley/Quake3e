@@ -293,6 +293,10 @@ typedef int		clipHandle_t;
 
 #define	MAX_SAY_TEXT	150
 
+// functional gate syscall number, shared by the game, cgame and ui APIs
+// (g_public.h, cg_public.h, ui_public.h use it, so modules need it too)
+#define COM_TRAP_GETVALUE 700
+
 // parameters for command buffer stuffing
 typedef enum {
 	EXEC_NOW,			// don't return until completed, a VM should NEVER use this,
