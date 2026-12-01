@@ -49,6 +49,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_local.h"
 #include "snd_codec.h"
 #include "snd_noise.h"
+#include "snd_sinc.h"
 #include "client.h"
 
 #include "snd_thread.h"
@@ -316,19 +317,6 @@ static float	*sp_rsPoly;				// [phases][taps]
 static int		sp_rsPhases, sp_rsTaps, sp_rsHalf;
 static int		sp_rsIn = -1, sp_rsOut = -1;
 
-static double SP_BesselI0( double x ) {
-	double sum = 1.0, term = 1.0;
-	int k;
-	for ( k = 1; k < 32; k++ ) {
-		term *= ( x / ( 2.0 * k ) ) * ( x / ( 2.0 * k ) );
-		sum += term;
-		if ( term < sum * 1e-12 )
-			break;
-	}
-	return sum;
-}
-
-
 static int SP_Gcd( int a, int b ) {
 	while ( b ) {
 		const int t = a % b;
@@ -343,18 +331,18 @@ static int SP_Gcd( int a, int b ) {
 ================
 SP_BuildPolyphase
 
-Kaiser-windowed sinc filter bank for inRate -> outRate. For a rational
-ratio in/out = M/L every output sample falls on one of L fractional input
-positions, so the filter is precomputed per position ("phase") and each
-output sample is a plain dot product. Rows are normalised to unity DC gain.
-Downsampling widens the kernel so the cutoff follows the output Nyquist.
+Kaiser-windowed sinc filter bank for inRate -> outRate (snd_sinc.c). For
+a rational ratio in/out = M/L every output sample falls on one of L
+fractional input positions, so the filter is precomputed per position
+("phase") and each output sample is a plain dot product. Rows are
+normalised to unity DC gain. Downsampling widens the kernel so the cutoff
+follows the output Nyquist.
 ================
 */
 static void SP_BuildPolyphase( int inRate, int outRate ) {
 	const double scale = ( outRate < inRate ) ? (double)outRate / inRate : 1.0;
 	const double fc = 0.97 * scale;		// cutoff relative to the input Nyquist frequency
-	const double i0beta = SP_BesselI0( SP_RS_BETA );
-	int L, p, j;
+	int L;
 
 	if ( sp_rsPoly && sp_rsIn == inRate && sp_rsOut == outRate )
 		return;
@@ -366,26 +354,7 @@ static void SP_BuildPolyphase( int inRate, int outRate ) {
 
 	free( sp_rsPoly );
 	sp_rsPoly = malloc( sp_rsPhases * sp_rsTaps * sizeof( float ) );
-
-	for ( p = 0; p < sp_rsPhases; p++ ) {
-		float *row = sp_rsPoly + p * sp_rsTaps;
-		const double frac = (double)p / sp_rsPhases;
-		double sum = 0.0;
-		for ( j = 0; j < sp_rsTaps; j++ ) {
-			// distance from the output position to input sample (centre - half + 1 + j)
-			const double t = frac + ( sp_rsHalf - 1 - j );
-			const double r = t / sp_rsHalf;
-			double v = 0.0;
-			if ( r > -1.0 && r < 1.0 ) {
-				const double s = ( t == 0.0 ) ? 1.0 : sin( M_PI * fc * t ) / ( M_PI * fc * t );
-				v = fc * s * SP_BesselI0( SP_RS_BETA * sqrt( 1.0 - r * r ) ) / i0beta;
-			}
-			row[j] = (float)v;
-			sum += v;
-		}
-		for ( j = 0; j < sp_rsTaps; j++ )
-			row[j] = (float)( row[j] / sum );
-	}
+	SND_SincTable( sp_rsPoly, sp_rsPhases, sp_rsHalf, fc, SP_RS_BETA );
 
 	sp_rsIn = inRate;
 	sp_rsOut = outRate;
