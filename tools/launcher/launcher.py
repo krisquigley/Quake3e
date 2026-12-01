@@ -34,6 +34,17 @@ MANIFEST = os.path.join(HERE, "features.json")
 OS = {"Darwin": "darwin", "Windows": "windows"}.get(platform.system(), "linux")
 LIB_EXT = {"darwin": ".dylib", "windows": ".dll"}.get(OS, ".so")
 
+# "cooked_by" toggles (features.json): the script that cooks a file, and
+# where the cooked copy goes under build/
+COOKERS = {"hrtf_cook": (os.path.join(REPO, "tools", "audio", "hrtf_cook.py"), "hrtf", "_cooked.sofa")}
+
+
+def cooked_path(cooker, path):
+    """Where the cooker writes its copy of path."""
+    _, folder, suffix = COOKERS[cooker]
+    name = os.path.splitext(os.path.basename(path))[0]
+    return os.path.join(REPO, "build", folder, name + suffix)
+
 
 # ---------------------------------------------------------------- settings
 
@@ -218,6 +229,31 @@ class State:
     def active(self, opt):
         return self.visible(opt) and self.available(opt)
 
+    def cooking(self, opt):
+        """True when a "cooked_by" toggle is on for this path option."""
+        cooker = opt.get("cooked_by")
+        return bool(cooker and self.values.get(cooker))
+
+    def cook(self):
+        """Makes the cooked copies the command line names; False if one fails."""
+        for o in self.options:
+            if o["type"] != "path" or not self.active(o) or not self.cooking(o):
+                continue
+            src = os.path.expanduser(self.values.get(o["id"]) or "")
+            if not src:
+                continue
+            dst = cooked_path(o["cooked_by"], src)
+            if os.path.exists(dst):
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            script = COOKERS[o["cooked_by"]][0]
+            print(f"Cooking {src} into {dst}", flush=True)
+            if subprocess.call([sys.executable, script, src, dst]) != 0:
+                print(f"Couldn't cook {src}; {os.path.basename(script)} needs numpy and h5py "
+                      "(tools/audio/README.md), or turn the option off.")
+                return False
+        return True
+
     def problems(self):
         """Reasons the game can't start with these settings."""
         out = []
@@ -248,6 +284,8 @@ class State:
                 val = "1" if val else "0"
             elif o["type"] == "path":
                 val = os.path.expanduser(val or "")
+                if val and self.cooking(o):
+                    val = cooked_path(o["cooked_by"], val)
             elif val is None:
                 continue
             val = str(val)
@@ -300,6 +338,8 @@ def features_report(state):
 # ---------------------------------------------------------------- running
 
 def run_game(state):
+    if not state.cook():
+        return -1
     cmd = state.command()
     print("Starting:", " ".join(shlex.quote(a) for a in cmd), flush=True)
     try:

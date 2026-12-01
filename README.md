@@ -67,7 +67,7 @@ Option ids for `--set` are in `tools/launcher/features.json`. For a headless cli
 **Spatial sound** (sound profiles `hrtf` and above) needs:
 
 * the Steam Audio 4.8.1 library (`libphonon.so`, `libphonon.dylib` or `phonon.dll`); the default path is `~/workspace/steamaudio-4.8.1/steamaudio/lib/<platform>/`;
-* optionally, a full-sphere HRTF in SOFA format. Recommended: SADIE II KU100 `D1_48K_24bit_256tap_FIR_SOFA.sofa` (University of York, Apache 2.0, https://zenodo.org/records/12092466), defaulting to `~/workspace/hrtf-sadie2/D1_HRIR_SOFA/`. Leave the path empty to use Steam Audio's built-in HRTF, which has no data below −45°.
+* optionally, a full-sphere HRTF in SOFA format. Recommended: SADIE II KU100 `D1_48K_24bit_256tap_FIR_SOFA.sofa` (University of York, Apache 2.0, https://zenodo.org/records/12092466), defaulting to `~/workspace/hrtf-sadie2/D1_HRIR_SOFA/`. Leave the path empty to use Steam Audio's built-in HRTF, which has no data below −45°. The "Smooth the HRTF file" option (on by default) loads a copy cooked once by `tools/audio/hrtf_cook.py` into `build/hrtf/`: minimum phase, smoothed spectra, the file's own ITD and no onset delay (1.70 ms less latency with SADIE II D1). It needs Python with numpy and h5py.
 
 **Adding an engine feature to the launcher:** add an entry to `tools/launcher/features.json` with the cvar it sets (`set`) or the command it runs (`cmd`), and a `probe` string to look for in the engine binary (usually the cvar's name). No launcher code changes are needed; the format is described at the top of the file.
 

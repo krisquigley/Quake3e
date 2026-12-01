@@ -97,3 +97,40 @@ If the desktop still stutters while it runs, leave some of the GPU free with
 `HSA_CU_MASK=0:0-27` (ROCm; uses 28 of 40 compute units, ≈15% slower), or run it
 while you're away from the desktop. `--device cpu` avoids the GPU but is about
 50 times slower (≈14 min per sound on 32 threads).
+
+## hrtf_cook.py
+
+First stage of the HRTF cooker (#8). Reads a SimpleFreeFieldHRIR SOFA file
+and writes a copy for Steam Audio (`s_hrtfFile`) whose HRIRs are minimum
+phase, with the magnitude smoothed over 1/3 octave (`--smooth`), delayed per
+ear by the input's low-frequency ITD, and without the input's common onset
+delay. With `s_hrtfInterpolation nearest` the engine then renders the full
+ITD with smoothed spectra; Steam Audio's bilinear interpolation removes most
+of the ITD whatever the file.
+
+```
+python3 tools/audio/hrtf_cook.py D1_48K_24bit_256tap_FIR_SOFA.sofa D1_cooked.sofa --report cook.json
+```
+
+For SADIE II D1 at 48 kHz:
+- the ITD at 90 degrees is -794 us, and cooking keeps every direction's ITD
+  within 5.2 us (RMS 1.4 us);
+- the first arrival moves from sample 83.84 to sample 2.00, so every sound
+  reaches the ear 1.70 ms sooner;
+- `s_spatialSweepTest` (yaw at 90 deg/s, nearest) measures an ITD 95th
+  percentile of 788 us, against 786 us for the original file.
+
+The launcher's "Smooth the HRTF file" option (on by default) cooks the chosen SOFA file this way into `build/hrtf/` before the first launch and loads the copy.
+
+Needs Python 3 with numpy and h5py; tested with numpy 2.2.6 and h5py 3.16.0.
+
+SADIE II is copyright the University of York under the Apache License 2.0,
+stated in each SOFA file's `License` attribute. A cooked file is a byte copy
+of the original with new HRIR values, so it keeps that attribute; the
+processing is recorded in `<cooked file>.txt` beside it, because Steam
+Audio 4.8.1's SOFA reader refuses a file whose attributes were rewritten
+(h5py) or which was written anew (netCDF4). Cite the
+dataset when using it: Armstrong, C., Thresh, L., Murphy, D. and Kearney, G.
+(2018). A perceptual evaluation of individual and non-individual HRTFs: a
+case study of the SADIE II database. Applied Sciences 8(11), 2029,
+https://doi.org/10.3390/app8112029.
