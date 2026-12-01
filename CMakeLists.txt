@@ -14,6 +14,7 @@ OPTION(USE_LOCAL_HEADERS "" ON)
 OPTION(USE_VULKAN "" ON)
 OPTION(USE_SYSTEM_JPEG "" OFF)
 OPTION(USE_RENDERER_DLOPEN "" ON)
+OPTION(BUILD_GAME_QVM "build the game QVMs (qagame, cgame, ui) and the q3lcc/q3asm tools" OFF)
 
 SET(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules)
 
@@ -230,4 +231,9 @@ IF(WIN32)
 ELSE()
 	TARGET_LINK_LIBRARIES(${CNAME}${BINEXT} m ${CMAKE_DL_LIBS})
 	TARGET_LINK_LIBRARIES(${DNAME}${BINEXT} m ${CMAKE_DL_LIBS})
+ENDIF()
+
+# game QVMs (separate module, talks to the engine only through the syscall API)
+IF(BUILD_GAME_QVM)
+	INCLUDE(GameQVM)
 ENDIF()

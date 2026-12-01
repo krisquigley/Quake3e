@@ -53,6 +53,19 @@ Copy the resulting binaries from created `build` directory or use command:
 
 ---
 
+### game QVMs (qagame, cgame, ui)
+
+The game code (`code/game`, `code/cgame`, `code/q3_ui`, see `code/GAME_SOURCE.md`) is built with q3lcc/q3asm, which the build compiles first.
+
+* `make qvm` builds `build/release-<platform>-<arch>/baseq3/vm/{qagame,cgame,ui}.qvm`
+* `make qvm-pk3` also packs them as `baseq3/zz-quake3e-game.pk3`, which sorts after the retail paks and overrides their QVMs; copy it to `baseq3` in your homepath or basepath
+* `make BUILD_GAME_QVM=1` builds the QVMs along with the engine
+* CMake: `-DBUILD_GAME_QVM=ON`, target `qvm-pk3`
+
+`zip` is needed for the pk3. Load the QVMs with `vm_game`, `vm_cgame` and `vm_ui` set to 1 or 2 (interpreted or compiled), and `sv_pure 0` unless clients have the same pk3.
+
+---
+
 ### Arch Linux
 
 The package `quake3e-git` can either be installed through your favourite AUR helper, or manually using these commands:

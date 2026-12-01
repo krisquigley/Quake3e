@@ -390,7 +390,7 @@ void RotatePointAroundVector( vec3_t dst, const vec3_t dir, const vec3_t point,
 	vec3_t matrix[3];
 
 	SetupRotationMatrix(matrix, dir, degrees);
-	VectorRotate(point, matrix, dst);
+	VectorRotate(point, (const vec3_t *)matrix, dst);
 }
 
 /*
@@ -1126,6 +1126,7 @@ float Q_atof( const char *str )
 }
 
 
+#ifndef Q3_VM // no logf/powf in the VM's bg_lib
 /*
 ================
 Q_log2f
@@ -1147,6 +1148,7 @@ float Q_exp2f( float f )
 {
 	return powf( 2.0f, f );
 }
+#endif // !Q3_VM
 
 
 #ifndef Q3_VM

@@ -1386,7 +1386,6 @@ int HuffmanGetSymbol( unsigned int* symbol, const byte* buffer, int bitIndex );
 #define	DLF_NO_UDP		4
 #define	DLF_NO_DISCONNECT 8
 
-// functional gate syscall number
-#define COM_TRAP_GETVALUE 700
+// functional gate syscall number: COM_TRAP_GETVALUE is in q_shared.h
 
 #endif // _QCOMMON_H_
