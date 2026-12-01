@@ -59,6 +59,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #define SP_BLOCK			256			// frames per mix block (fixed, HRTF-friendly)
 #define SP_DEVICE_FRAMES	512			// device period asked of the driver (dmaHints.deviceSamples)
+
+// mix-ahead when s_spatialMixAhead is 0, from #3's lead test (q3dm6, 8 bots,
+// 125 fps, 5 minutes, quake3e-engine-plan.md): with the mixer thread 0.02 s
+// ran with no underrun and a margin of 9.3 ms over a 3 ms longest lock wait,
+// with Steam Audio's HRTF, reflections and pathing as without them; mixing
+// on the main thread needs 0.04 s, as it waits for the game's frames
+#define SP_MIX_AHEAD_THREAD	0.02f
+#define SP_MIX_AHEAD_MAIN	0.04f
 #define SP_MAX_SFX			4096
 #define SP_SFX_HASH			256
 #define SP_RAW_FRAMES		32768		// power of two
@@ -2255,11 +2263,26 @@ static void S_Spatial_Update( int msec ) {
 ================
 SP_Pump
 
-Fills the device buffer up to s_spatialMixAhead past the play position.
+Fills the device buffer up to SP_MixAhead() frames past the play position.
 Runs on the mixer thread when there is one, otherwise from S_Spatial_Update.
 Must not print or touch collision.
 ================
 */
+/*
+================
+SP_MixAhead
+
+Frames mixed ahead of the playback position: s_spatialMixAhead, or with 0
+the measured value for the mixer in use.
+================
+*/
+static int SP_MixAhead( void ) {
+	const float seconds = s_spatialMixAhead->value > 0.0f ? s_spatialMixAhead->value
+		: ( sp_threadRunning ? SP_MIX_AHEAD_THREAD : SP_MIX_AHEAD_MAIN );
+	return (int)( seconds * dma.speed );
+}
+
+
 /*
 ================
 SP_LeadSample
@@ -2310,7 +2333,7 @@ static void SP_Pump( void ) {
 	}
 	before = sp_cursor - sp_soundtime;
 
-	end = sp_soundtime + (int)( s_spatialMixAhead->value * dma.speed );
+	end = sp_soundtime + SP_MixAhead();
 	if ( end - sp_soundtime > dma.fullsamples - SP_BLOCK )
 		end = sp_soundtime + dma.fullsamples - SP_BLOCK;
 	n = end - sp_cursor;
@@ -2389,7 +2412,7 @@ static void S_Spatial_SoundInfo( void ) {
 		Com_Printf( "%5d samplebits (%s)\n", dma.samplebits, dma.isfloat ? "float" : "int" );
 		Com_Printf( "%5d speed\n", dma.speed );
 		Com_Printf( "%5d mix block (frames)\n", SP_BLOCK );
-		Com_Printf( "%5d mix ahead (frames)\n", (int)( s_spatialMixAhead->value * dma.speed ) );
+		Com_Printf( "%5d mix ahead (frames)%s\n", SP_MixAhead(), s_spatialMixAhead->value > 0.0f ? "" : ", chosen for the mixer in use" );
 		Com_Printf( "%5d underruns\n", sp_underruns );
 		if ( sp_leadLast.fills ) {
 			const spLeadStats_t *s = &sp_leadLast;
@@ -2758,7 +2781,7 @@ movement:
         at <rate> units per second, from x = -640 to x = +640
 The voice's parameters are set <updateHz> times per second from the pose at
 that time. The device position advances <chunk> frames at a time (default
-SP_DEVICE_FRAMES), and blocks are mixed up to s_spatialMixAhead past it:
+SP_DEVICE_FRAMES), and blocks are mixed up to SP_MixAhead() past it:
 after each update with "frame" (mixing on the game thread, the default), or
 at each device step with "device" (the mixer thread). The WAV starts at mix
 position 0. Independent of live sound state: the same arguments write the
@@ -2802,7 +2825,7 @@ static void S_Spatial_SweepTest_f( void ) {
 
 	seconds = yaw ? MAX( 2.0f, 720.0f / rate ) : 1280.0f / rate;
 	total = ( (int)( seconds * dma.speed ) + SP_BLOCK - 1 ) / SP_BLOCK * SP_BLOCK;
-	lead = (int)( s_spatialMixAhead->value * dma.speed );
+	lead = SP_MixAhead();
 	updateStep = dma.speed / (double)updateHz;
 
 	// mono pink noise as a sound, one block longer than the render
@@ -3311,9 +3334,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_spatialThread = Cvar_Get( "s_spatialThread", "1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_spatialThread, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_spatialThread, "Spatial backend: mix on a thread of its own (SDL sound driver only), so frame hitches don't cause crackles. Needs snd_restart." );
-	s_spatialMixAhead = Cvar_Get( "s_spatialMixAhead", "0.04", CVAR_ARCHIVE_ND );
-	Cvar_CheckRange( s_spatialMixAhead, "0.01", "0.25", CV_FLOAT );
-	Cvar_SetDescription( s_spatialMixAhead, "Spatial backend: seconds of audio mixed ahead of the playback position. Lower values reduce latency; raise it if you hear crackling (see s_info for underruns)." );
+	s_spatialMixAhead = Cvar_Get( "s_spatialMixAhead", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_spatialMixAhead, "0", "0.25", CV_FLOAT );
+	Cvar_SetDescription( s_spatialMixAhead, "Spatial backend: seconds of audio mixed ahead of the playback position. 0 picks 0.02 with the mixer thread (s_spatialThread) and 0.04 without it. Lower values cut latency; if crackling is heard, raise it and check s_info for underruns." );
 	s_spatialShow = Cvar_Get( "s_spatialShow", "0", 0 );
 	Cvar_SetDescription( s_spatialShow, "Spatial backend: print underruns as they happen." );
 	s_spatialHRTF = Cvar_Get( "s_spatialHRTF", "1", CVAR_ARCHIVE_ND );
