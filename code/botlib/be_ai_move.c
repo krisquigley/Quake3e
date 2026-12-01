@@ -3315,6 +3315,29 @@ static void BotStrafeJump(bot_movestate_t *ms, bot_goal_t *goal, int travelflags
 	VectorCopy(hordir, result->movedir);
 } //end of the function BotStrafeJump
 //===========================================================================
+// The reachability to follow from a jump pad area the bot was launched from:
+// towards the goal if one leads there, else any jump pad reachability of the
+// area. 0 if the area has none.
+//===========================================================================
+static int BotJumpPadReachability(bot_movestate_t *ms, bot_goal_t *goal, int areanum)
+{
+	aas_reachability_t reach;
+	int reachnum;
+
+	reachnum = BotGetReachabilityToGoal(ms->origin, areanum,
+				ms->lastgoalareanum, ms->lastareanum,
+				ms->avoidreach, ms->avoidreachtimes, ms->avoidreachtries,
+				goal, TFL_JUMPPAD, ms->avoidspots, ms->numavoidspots, NULL);
+	if (reachnum) return reachnum;
+	for (reachnum = AAS_NextAreaReachability(areanum, 0); reachnum;
+		reachnum = AAS_NextAreaReachability(areanum, reachnum))
+	{
+		AAS_ReachabilityFromNum(reachnum, &reach);
+		if ((reach.traveltype & TRAVELTYPE_MASK) == TRAVEL_JUMPPAD) return reachnum;
+	} //end for
+	return 0;
+} //end of the function BotJumpPadReachability
+//===========================================================================
 //
 // Parameter:				-
 // Returns:					-
@@ -3712,6 +3735,27 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 				} //end else
 			} //end if
 		} //end for
+		//the trace above looks back over two think frames only, so with a short
+		//bot_thinktime it misses the pad under a bot that a pad launched straight
+		//up; the bot then bounces on the pad for good with nothing to steer by
+		if (!ms->lastreachnum)
+		{
+			VectorCopy(ms->origin, end);
+			end[2] -= 4096;
+			numareas = AAS_TraceAreas(ms->origin, end, areas, NULL, 16);
+			for (i = 0; i < numareas; i++)
+			{
+				if (!AAS_AreaJumpPad(areas[i])) continue;
+				foundjumppad = qtrue;
+				lastreachnum = BotJumpPadReachability(ms, goal, areas[i]);
+				if (lastreachnum)
+				{
+					ms->lastreachnum = lastreachnum;
+					ms->lastareanum = areas[i];
+				} //end if
+				break;
+			} //end for
+		} //end if
 		if (botDeveloper)
 		{
 			//if a jumppad is found with the trace but no reachability is found
@@ -3719,6 +3763,15 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 			{
 				botimport.Print(PRT_MESSAGE, "client %d didn't find jumppad reachability\n", ms->client);
 			} //end if
+		} //end if
+		//a pad with no reachability (one that pushes straight up, say) would
+		//keep the bot bouncing: steer towards the goal to drift off it
+		if (foundjumppad && !ms->lastreachnum)
+		{
+			result->movedir[0] = goal->origin[0] - ms->origin[0];
+			result->movedir[1] = goal->origin[1] - ms->origin[1];
+			result->movedir[2] = 0;
+			if (VectorNormalize(result->movedir) > 1) EA_Move(ms->client, result->movedir, 400);
 		} //end if
 		//
 		if (ms->lastreachnum)
