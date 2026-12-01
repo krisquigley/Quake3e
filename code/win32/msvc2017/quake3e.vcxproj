@@ -292,9 +292,12 @@
     <ClCompile Include="..\..\client\snd_codec_ogg.c" />
     <ClCompile Include="..\..\client\snd_codec_wav.c" />
     <ClCompile Include="..\..\client\snd_dma.c" />
+    <ClCompile Include="..\..\client\snd_geometry.c" />
     <ClCompile Include="..\..\client\snd_main.c" />
     <ClCompile Include="..\..\client\snd_mem.c" />
     <ClCompile Include="..\..\client\snd_mix.c" />
+    <ClCompile Include="..\..\client\snd_spatial.c" />
+    <ClCompile Include="..\..\client\snd_steamaudio.c" />
     <ClCompile Include="..\..\client\snd_wavelet.c" />
     <ClCompile Include="..\..\qcommon\cmd.c" />
     <ClCompile Include="..\..\qcommon\cm_load.c" />
@@ -376,6 +379,7 @@
     <ClInclude Include="..\..\client\keys.h" />
     <ClInclude Include="..\..\client\snd_local.h" />
     <ClInclude Include="..\..\client\snd_public.h" />
+    <ClInclude Include="..\..\client\snd_thread.h" />
     <ClInclude Include="..\..\game\bg_public.h" />
     <ClInclude Include="..\..\game\g_public.h" />
     <ClInclude Include="..\..\qcommon\cm_local.h" />
