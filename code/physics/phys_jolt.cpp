@@ -368,10 +368,14 @@ static ShapeRefC CreateShape( const physWorld_t *w, const physBodyDesc_t *desc )
 	return result.Get();
 }
 
-physBody_t Phys_AddBody( physWorld_t *world, const physBodyDesc_t *desc )
+static physBody_t AddBody( physWorld_t *world, const physBodyDesc_t *desc, int index )
 {
 	if ( !world || !desc )
 		return PHYS_INVALID_BODY;
+	if ( index >= 0 && ( index >= (int)world->system.GetMaxBodies() || index > (int)BodyID::cMaxBodyIndex ) ) {
+		PhysPrintf( "Phys_AddBodyAt: index %d out of range\n", index );
+		return PHYS_INVALID_BODY;
+	}
 
 	ShapeRefC shape = CreateShape( world, desc );
 	if ( !shape )
@@ -412,7 +416,8 @@ physBody_t Phys_AddBody( physWorld_t *world, const physBodyDesc_t *desc )
 	settings.mAllowSleeping = desc->allowSleeping != 0;
 	settings.mIsSensor = desc->isSensor != 0;
 	settings.mUserData = desc->userData;
-	if ( desc->isSensor && motion == EMotionType::Kinematic )
+	// kinematic bodies (swords) report contacts with each other and the world
+	if ( motion == EMotionType::Kinematic )
 		settings.mCollideKinematicVsNonDynamic = true;
 
 	if ( desc->mass > 0.0f && motion == EMotionType::Dynamic ) {
@@ -421,10 +426,24 @@ physBody_t Phys_AddBody( physWorld_t *world, const physBodyDesc_t *desc )
 	}
 
 	BodyInterface &bi = world->system.GetBodyInterfaceNoLock();
-	const BodyID id = bi.CreateAndAddBody( settings, motion == EMotionType::Static ? EActivation::DontActivate : EActivation::Activate );
-	if ( id.IsInvalid() ) {
-		PhysPrintf( "Phys_AddBody: out of bodies\n" );
-		return PHYS_INVALID_BODY;
+	const EActivation activation = motion == EMotionType::Static ? EActivation::DontActivate : EActivation::Activate;
+	BodyID id;
+
+	if ( index >= 0 ) {
+		// a fixed handle: index with sequence number 0
+		const Body *body = bi.CreateBodyWithID( BodyID( (uint32)index, 0 ), settings );
+		if ( !body ) {
+			PhysPrintf( "Phys_AddBodyAt: index %d is in use\n", index );
+			return PHYS_INVALID_BODY;
+		}
+		id = body->GetID();
+		bi.AddBody( id, activation );
+	} else {
+		id = bi.CreateAndAddBody( settings, activation );
+		if ( id.IsInvalid() ) {
+			PhysPrintf( "Phys_AddBody: out of bodies\n" );
+			return PHYS_INVALID_BODY;
+		}
 	}
 
 	world->numBodies++;
@@ -432,6 +451,18 @@ physBody_t Phys_AddBody( physWorld_t *world, const physBodyDesc_t *desc )
 		world->needOptimize = true;
 
 	return id.GetIndexAndSequenceNumber();
+}
+
+physBody_t Phys_AddBody( physWorld_t *world, const physBodyDesc_t *desc )
+{
+	return AddBody( world, desc, -1 );
+}
+
+physBody_t Phys_AddBodyAt( physWorld_t *world, const physBodyDesc_t *desc, int index )
+{
+	if ( index < 0 )
+		return PHYS_INVALID_BODY;
+	return AddBody( world, desc, index );
 }
 
 static bool ValidBody( const physWorld_t *world, physBody_t body )
@@ -498,6 +529,9 @@ void Phys_AddImpulse( physWorld_t *world, physBody_t body, const float impulse[3
 void Phys_MoveKinematic( physWorld_t *world, physBody_t body, const float origin[3], const float quat[4], float deltaTime )
 {
 	if ( !origin || !ValidBody( world, body ) || deltaTime <= 0.0f )
+		return;
+	// Jolt has no motion properties for a static body and would crash
+	if ( world->system.GetBodyInterfaceNoLock().GetMotionType( ToBodyID( body ) ) == EMotionType::Static )
 		return;
 
 	world->system.GetBodyInterfaceNoLock().MoveKinematic( ToBodyID( body ),
@@ -571,7 +605,7 @@ int Phys_GetContacts( const physWorld_t *world, physContact_t *out, int maxConta
 
 int Phys_CastRay( const physWorld_t *world, const float start[3], const float end[3], unsigned int mask, physRayResult_t *out )
 {
-	if ( !world || !out )
+	if ( !world || !out || !start || !end )
 		return 0;
 
 	const Vec3 from = ToMeters( world, start );

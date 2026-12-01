@@ -20,12 +20,14 @@ optimisation levels checks cross-build determinism (tests/physics/run_physics_te
 
 #include "phys_public.h"
 
-#define FRAME_TIME	( 1.0f / 60.0f )
+#define FRAME_TIME		( 1.0f / 60.0f )
+#define THROWN_INDEX	512
 
 typedef struct {
 	physWorld_t	*world;
 	physBody_t	swords[2];
 	physBody_t	players[2];
+	physBody_t	thrown;		/* the last body thrown in */
 	int			frame;
 } scene_t;
 
@@ -162,7 +164,9 @@ static void SceneFrame( scene_t *s )
 		d.linearVelocity[0] = 150;
 		d.linearVelocity[1] = -300;
 		d.angularVelocity[2] = 4;
-		Phys_AddBody( s->world, &d );
+		/* a fixed index, as a game would use the entity number, so a
+		   rollback that removes and re-adds it gets the same handle */
+		s->thrown = Phys_AddBodyAt( s->world, &d, THROWN_INDEX + s->frame / 45 );
 	}
 
 	Phys_Step( s->world, FRAME_TIME, 1 );
@@ -346,7 +350,77 @@ static void CheckBasics( void )
 	Phys_RemoveBody( w, ball ); /* twice is harmless */
 	Check( Phys_NumBodies( w ) == 1, "body count" );
 
+	/* calls that make no sense for a static body are ignored, not a crash */
+	{
+		float to[3] = { 10, 0, -16 }, v[3] = { 0, 0, 100 };
+		unsigned long long h = Phys_HashState( w );
+		Phys_MoveKinematic( w, floor, to, NULL, FRAME_TIME );
+		Phys_SetBodyVelocity( w, floor, v, v );
+		Phys_AddImpulse( w, floor, v, NULL );
+		Check( Phys_HashState( w ) == h, "kinematic moves, velocity and impulses on a static body are ignored" );
+		Check( !Phys_CastRay( w, NULL, end, 0, &ray ), "a ray with no start is refused" );
+	}
+
+	/* fixed handles */
+	d.shape = PHYS_SHAPE_SPHERE;
+	d.radius = 4;
+	Check( Phys_AddBodyAt( w, &d, 77 ) == 77, "Phys_AddBodyAt uses the index as the handle" );
+	Check( Phys_AddBodyAt( w, &d, 77 ) == PHYS_INVALID_BODY, "  ...and refuses an index in use" );
+	Check( Phys_AddBodyAt( w, &d, 1 << 20 ) == PHYS_INVALID_BODY, "  ...and one past maxBodies" );
+	Phys_RemoveBody( w, 77 );
+	Check( Phys_AddBodyAt( w, &d, 77 ) == 77, "  ...and gives the same handle when re-added" );
+
 	Phys_DestroyWorld( w );
+}
+
+/*
+A rollback that crosses a frame where a body was added: the peer removes the
+body, restores, and re-simulates, which adds it again. It must end up in
+exactly the same state as a peer that never rolled back.
+*/
+static void CheckRollbackAcrossAdd( void )
+{
+	scene_t a, b;
+	int i, size, ok = 1;
+	void *buf;
+
+	SceneInit( &a );
+	SceneInit( &b );
+	for ( i = 0; i < 330; i++ ) {
+		SceneFrame( &a );
+		SceneFrame( &b );
+	}
+
+	size = -Phys_SaveState( b.world, NULL, 0 );
+	buf = malloc( (size_t)size );
+	Phys_SaveState( b.world, buf, size );
+
+	/* both cross frame 335, which throws a body in */
+	for ( i = 0; i < 10; i++ ) {
+		SceneFrame( &a );
+		SceneFrame( &b );
+	}
+
+	/* b rolls back to 330: undo the add, restore, re-simulate */
+	Phys_RemoveBody( b.world, b.thrown );
+	ok &= Phys_RestoreState( b.world, buf, size );
+	b.frame = 330;
+	for ( i = 0; i < 10; i++ )
+		SceneFrame( &b );
+
+	for ( i = 0; i < 300 && ok; i++ ) {
+		SceneFrame( &a );
+		SceneFrame( &b );
+		if ( Phys_HashState( a.world ) != Phys_HashState( b.world ) ) {
+			printf( "  differ at frame %d\n", a.frame );
+			ok = 0;
+		}
+	}
+	Check( ok, "rolling back across a body being added matches a peer that did not (300 frames)" );
+
+	free( buf );
+	SceneFree( &a );
+	SceneFree( &b );
 }
 
 int main( int argc, char **argv )
@@ -364,6 +438,7 @@ int main( int argc, char **argv )
 		CheckBasics();
 		CheckRepeatable();
 		CheckRollback();
+		CheckRollbackAcrossAdd();
 		Phys_Shutdown();
 		printf( "%s\n", failures ? "FAILED" : "all passed" );
 		return failures ? 1 : 0;

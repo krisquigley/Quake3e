@@ -82,6 +82,9 @@ def main():
             diff = next((i for i, (a, b) in enumerate(zip(ref, h)) if a != b), None)
             if diff is None and len(ref) == len(h):
                 print(f"pass {label} matches {ref_label} for {args.frames} frames")
+            elif diff is None:
+                print(f"FAIL {label} gave {len(h) - 1} hashes, {ref_label} gave {len(ref) - 1}")
+                failed = True
             else:
                 print(f"FAIL {label} differs from {ref_label} at line {diff}: {ref[diff]!r} vs {h[diff]!r}")
                 failed = True

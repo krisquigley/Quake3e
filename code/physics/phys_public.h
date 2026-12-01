@@ -22,8 +22,10 @@ Determinism
 Save and restore
   Phys_SaveState() records the dynamic state of every body and the contact
   cache. Phys_RestoreState() puts it back into a world that holds the same
-  bodies (same creation order), so a world can be rewound and re-simulated
-  for rollback. It does not record bodies being added or removed.
+  bodies (same handles), so a world can be rewound and re-simulated for
+  rollback. It does not record bodies being added or removed: undo those
+  yourself, and add such bodies with Phys_AddBodyAt so a re-added body gets
+  the same handle as before.
 ===========================================================================
 */
 
@@ -57,7 +59,8 @@ typedef enum {
 
 typedef enum {
 	PHYS_MOTION_STATIC,
-	PHYS_MOTION_KINEMATIC,	/* moved by Phys_MoveKinematic, pushes dynamic bodies */
+	PHYS_MOTION_KINEMATIC,	/* moved by Phys_MoveKinematic, pushes dynamic bodies,
+							   reports contacts with static and kinematic ones */
 	PHYS_MOTION_DYNAMIC
 } physMotionType_t;
 
@@ -132,6 +135,12 @@ physWorld_t		*Phys_CreateWorld( const physWorldDesc_t *desc );
 void			Phys_DestroyWorld( physWorld_t *world );
 
 physBody_t		Phys_AddBody( physWorld_t *world, const physBodyDesc_t *desc );
+/* the same, with a handle chosen by the caller from index (0 .. maxBodies-1),
+   for example an entity number; fails if that index is in use. Use this for
+   any body added or removed inside a rollback window: Phys_AddBody gives a
+   re-added body a new handle, and handles order the simulation, so a peer
+   that removed and re-added a body would drift from one that did not. */
+physBody_t		Phys_AddBodyAt( physWorld_t *world, const physBodyDesc_t *desc, int index );
 void			Phys_RemoveBody( physWorld_t *world, physBody_t body );
 int				Phys_NumBodies( const physWorld_t *world );
 
