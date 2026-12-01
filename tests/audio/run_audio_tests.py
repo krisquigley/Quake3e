@@ -137,7 +137,7 @@ ITD_MAX_LAG = 0.001                        # seconds
 ILD_BAND_RANGE = (250.0, 15000.0)          # Hz, one ERB per band
 TRACK_SMOOTH_HZ = 10.0                     # cutoff of the smoother that stands in for the movement
 ITD_DEVIATION_US = 20.0                    # windows further than this from the smoothed track are counted
-MIX_BLOCK = 256                            # SP_BLOCK in snd_spatial.c
+MIX_BLOCK = 256                            # s_spatialBlock, pinned for every run
 DEVICE_FRAMES = 512                        # SP_DEVICE_FRAMES in snd_spatial.c
 
 # name -> extra engine arguments. "spatial" is pinned to stereo panning with
@@ -261,6 +261,8 @@ def run_engine(args, home, extra, audio_device=False, timeout=None):
         "+set", "fs_homepath", home,
         "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240",
         "+set", "r_fullscreen", "0", "+set", "in_nograb", "1", "+set", "com_skipIdLogo", "1",
+        # the goldens and the block-boundary measurements are for 256-frame blocks
+        "+set", "s_spatialBlock", str(MIX_BLOCK),
     ] + extra
     p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, errors="replace", timeout=timeout or args.timeout)
