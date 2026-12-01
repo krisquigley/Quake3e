@@ -612,6 +612,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_pathvoice.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>
@@ -886,6 +890,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_pathing.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_pathvoice.h"
 				>
 			</File>
 			<File

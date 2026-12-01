@@ -306,6 +306,7 @@
     <ClCompile Include="..\..\client\snd_hoa.c" />
     <ClCompile Include="..\..\client\snd_ambisonics.c" />
     <ClCompile Include="..\..\client\snd_pathing.c" />
+    <ClCompile Include="..\..\client\snd_pathvoice.c" />
     <ClCompile Include="..\..\client\snd_spatial.c" />
     <ClCompile Include="..\..\client\snd_steamaudio.c" />
     <ClCompile Include="..\..\client\snd_wavelet.c" />
@@ -404,6 +405,7 @@
     <ClInclude Include="..\..\client\snd_sh.h" />
     <ClInclude Include="..\..\client\snd_ambisonics.h" />
     <ClInclude Include="..\..\client\snd_pathing.h" />
+    <ClInclude Include="..\..\client\snd_pathvoice.h" />
     <ClInclude Include="..\..\client\snd_thread.h" />
     <ClInclude Include="..\..\game\bg_public.h" />
     <ClInclude Include="..\..\game\g_public.h" />
