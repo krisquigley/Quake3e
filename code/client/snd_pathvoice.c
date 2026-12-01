@@ -171,7 +171,11 @@ void PTHV_Render( pthVoices_t *pv, const float *mono, vec3_t axis[3], int n, flo
 			in[i] = x;
 		}
 		if ( v->voice ) {
-			pv->renderer->Process( v->voice, in, start, end, l, r );
+			srPose_t ps, pe;
+			VectorCopy( start, ps.dir );
+			VectorCopy( end, pe.dir );
+			ps.width = pe.width = 0.0f;
+			pv->renderer->Process( v->voice, in, &ps, &pe, l, r );
 			for ( i = 0; i < n; i++ ) {
 				outL[i] += l[i];
 				outR[i] += r[i];

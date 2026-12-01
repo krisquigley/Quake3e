@@ -312,8 +312,9 @@ static void SB_DelayRead( const float *in, float d0, float d1, int n, float *__r
 }
 
 
-static void SB_Process( void *voice, const float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR ) {
+static void SB_Process( void *voice, const float *mono, const srPose_t *start, const srPose_t *end, float *outL, float *outR ) {
 	sbVoice_t *v = voice;
+	const float *dirStart = start->dir, *dirEnd = end->dir;
 	const int n = sb.block, taps = sb.taps;
 	float *in = v->mono + sb.hist;
 	float *out[2];
@@ -369,6 +370,7 @@ static void SB_Process( void *voice, const float *mono, const vec3_t dirStart, c
 
 static qboolean SB_Tail( void *voice, float *outL, float *outR ) {
 	sbVoice_t *v = voice;
+	srPose_t pose;
 	int left;
 	if ( !v->primed || v->tailLeft <= 0 ) {
 		Com_Memset( outL, 0, sb.block * sizeof( float ) );
@@ -376,7 +378,9 @@ static qboolean SB_Tail( void *voice, float *outL, float *outR ) {
 		return qfalse;
 	}
 	left = v->tailLeft - sb.block;
-	SB_Process( voice, sb_zero, v->dir, v->dir, outL, outR );
+	VectorCopy( v->dir, pose.dir );
+	pose.width = 0.0f;
+	SB_Process( voice, sb_zero, &pose, &pose, outL, outR );
 	v->tailLeft = left;
 	return left > 0;
 }

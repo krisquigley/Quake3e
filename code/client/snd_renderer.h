@@ -21,7 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * snd_renderer.h -- binaural renderers of the spatial mixer's direct sound
  *
  * Each provider turns a voice's mono blocks into the two ears' blocks for a
- * direction that moves from dirStart to dirEnd over the block:
+ * pose (srPose_t) that moves from start to end over the block:
  * - steamaudio: Steam Audio's binaural effect (snd_steamaudio.c), loaded at
  *   runtime with the SOFA file of s_hrtfFile;
  * - voice: the engine's own (snd_binaural.c), from the tables that
@@ -44,6 +44,16 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "../qcommon/q_shared.h"
 
+// Where a voice's sound comes from at one instant, in the listener's frame.
+// Each property of a voice that a renderer needs per block is a field here,
+// so a new one (#13's distance) changes this struct and not every provider's
+// Process.
+typedef struct {
+	vec3_t	dir;		// unit vector to the source's centre (forward, left, up)
+	float	width;		// half-angle of the cone the source fills, radians: 0 for
+						// a point source, M_PI for one all round the listener (#88)
+} srPose_t;
+
 typedef struct {
 	const char	*name;			// the value of s_hrtfRenderer that picks it
 
@@ -57,9 +67,10 @@ typedef struct {
 	void		(*ReleaseVoice)( void **voice );	// sets *voice to NULL
 	void		(*ResetVoice)( void *voice );		// silence: a new sound starts
 
-	// one block; directions are unit vectors in the listener's frame
-	// (forward, left, up); writes (does not add) outL and outR
-	void		(*Process)( void *voice, const float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR );
+	// one block, the pose moving from start to end over it; writes (does
+	// not add) outL and outR. A provider that has no width renders the
+	// point source at dir.
+	void		(*Process)( void *voice, const float *mono, const srPose_t *start, const srPose_t *end, float *outL, float *outR );
 	// the next block of output after the input stopped; qtrue while more remains
 	qboolean	(*Tail)( void *voice, float *outL, float *outR );
 
