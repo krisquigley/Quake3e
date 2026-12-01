@@ -217,6 +217,15 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     | the same, 2–8 kHz | | +1.5 to +2.5 dB |
 
     Steam Audio's decoder plays a tail far more coherent between the ears than a diffuse field through the same HRTF (0.67 to 0.99 below 3 kHz, where the diffuse field's is within 0.13 of 0 above 500 Hz); MagLS, with the diffuse-field covariance constraint of #8, follows the HRTF's curve, and keeps the high band an order-1 decoder otherwise loses. `SA_DIFFUSE_GAIN` stays 1: from 0 to 1 the coherence comes closest to the curve at 1 (RMS 0.64 and 0.76 at 0). Compared by ear, `magls` became the default of `s_reflectionDecoder`: its reflections sound stronger, and better.
+  - **Pathing without Steam Audio (#87), first step.** `snd_pathing.c` links the probes of `SP_PlaceProbes` by Steam Audio's rule (more than 30% of 9 rays clear, up to 24 m; one home in `snd_pathing.h`, which Steam Audio's bake now reads), with collision traces, and searches the shortest paths from a sound to the listener (A* towards the listener, pulled taut, alternatives from other directions). `s_pathingCompare` prints both systems' answers for two points; `--only pathing` runs it between spawn points whose straight line is blocked:
+
+    | | q3dm1 | q3dm6 |
+    |---|---|---|
+    | Probes, links, bake | 287, 6,924, 0.0 s | 565, 11,559, 0.1 s |
+    | Blocked pairs: both find a way round; neither; Steam Audio only | 14; 0; 0 | 33; 11; 1 |
+    | Steam Audio's mean arrival against the engine's nearest path: median, 90th percentile | 5.2°, 16.2° | 6.7°, 40.0° |
+
+    The losses per bend, the rendering through the engine's renderers, `s_pathingEngine` and pathing without Steam Audio's reflections follow.
   - **Mix lead** (`run_audio_tests.py --only lead`: q3dm6, 8 bots at skill 4, 125 fps, 5 minutes per setting after 20 s of play, macOS's audio device through SDL at `s_volume 0`). SDL's device position moves in 512-frame (10.7 ms) steps (`s_info`), so a lead below one step underruns on every step:
 
     | `s_spatialMixAhead` | main thread: underruns | mixer thread: underruns | mixer thread: longest lock wait / fill | mixer thread: lowest lead before a fill (last second) |
