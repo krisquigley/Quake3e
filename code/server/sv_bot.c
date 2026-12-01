@@ -457,6 +457,7 @@ SV_BotFrame
 static cvar_t *bot_strafejump;
 static cvar_t *bot_speedstats;
 static int bot_strafejumpCount = -1;	// cvar modification count last sent to the botlib
+static int bot_svfpsCount = -1;		// likewise for sv_fps
 
 /*
 ==================
@@ -524,6 +525,10 @@ void SV_BotFrame( int time ) {
 		botlib_export->BotLibVarSet( "bot_strafejump", bot_strafejump->string );
 		bot_strafejumpCount = bot_strafejump->modificationCount;
 	}
+	if ( botlib_export && sv_fps->modificationCount != bot_svfpsCount ) {
+		botlib_export->BotLibVarSet( "sv_fps", sv_fps->string );	// strafe-jump frame time
+		bot_svfpsCount = sv_fps->modificationCount;
+	}
 	VM_Call( gvm, 1, BOTAI_START_FRAME, time );
 	SV_BotSpeedStats( time );
 }
@@ -561,6 +566,7 @@ int SV_BotLibShutdown( void ) {
 	}
 
 	bot_strafejumpCount = -1;	// the botlib frees its variables on shutdown
+	bot_svfpsCount = -1;
 	return botlib_export->BotLibShutdown();
 }
 

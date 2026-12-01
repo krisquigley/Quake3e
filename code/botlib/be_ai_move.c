@@ -3017,7 +3017,10 @@ static bot_moveresult_t BotMoveInGoalArea(bot_movestate_t *ms, bot_goal_t *goal)
 #define SJ_MAXROUTELINKS	12
 #define SJ_LOOKAHEAD		768		//route distance checked for a straight run
 #define SJ_MINRUN			200		//shortest straight run checked
-#define SJ_AIRTIME			0.675f	//seconds in the air per jump (2 * 270 / 800)
+//Movement physics come from the mod through the botlib's phys_* libvars
+//(trap_BotLibVarSet before the map loads; VQ3 values by default), and the
+//server frame time from the engine's sv_fps.
+#define SJ_AIRTIME			SJ_AirTime()	//seconds in the air per jump (2 * jumpvel / gravity)
 #define SJ_LANDMARGIN		48		//straight run needed beyond the landing point
 #define SJ_STARTRUN			1.5f	//jumps of straight run needed to start jumping
 #define SJ_AIRLOOKAHEAD		160		//aim point when the run is not straight
@@ -3025,15 +3028,29 @@ static bot_moveresult_t BotMoveInGoalArea(bot_movestate_t *ms, bot_goal_t *goal)
 #define SJ_SAMPLESTEP		48		//spacing of the floor checks along the run
 #define SJ_JUMPHEIGHT		48		//headroom needed above the run
 #define SJ_MINJUMPSPEED		260		//horizontal speed before the first jump
-#define SJ_WISHSPEED		320		//pm_maxspeed
+#define SJ_WISHSPEED		sj_maxspeed->value	//pm_maxspeed
 //The game turns the bot's move direction into forward/side input relative to
 //where the bot looks, and a diagonal input moves at only 0.71 x pm_maxspeed.
 //The view belongs to the game AI and swings around, so the strafe angle is
 //chosen to gain speed even in that worst case.
 #define SJ_MINWISHSPEED		(SJ_WISHSPEED * 0.7071f)
-#define SJ_AIRACCEL			1.0f	//pm_airaccelerate (VQ3, and CPM forward + strafe)
-#define SJ_FRAMETIME		0.025f	//bot physics frame (sv_fps 40); too long costs less than too short
+#define SJ_AIRACCEL			sj_airaccel->value	//pm_airaccelerate (VQ3, and CPM forward + strafe)
+#define SJ_FRAMETIME		SJ_FrameTime()	//bot physics frame, 1 / sv_fps
 #define SJ_MAXALIGN			45		//degrees between velocity and run to jump again
+
+static libvar_t *sj_svfps, *sj_jumpvel, *sj_gravity, *sj_maxspeed, *sj_airaccel;
+
+static float SJ_AirTime(void)
+{
+	if (sj_gravity->value <= 0) return 1.0f;
+	return 2 * sj_jumpvel->value / sj_gravity->value;
+}
+
+static float SJ_FrameTime(void)
+{
+	if (sj_svfps->value < 1) return 0.05f;
+	return 1.0f / sj_svfps->value;
+}
 
 static float Distance2D(const vec3_t p1, const vec3_t p2)
 {
@@ -3830,6 +3847,12 @@ int BotSetupMoveAI(void)
 	sv_maxstep = LibVar("sv_step", "18");
 	sv_maxbarrier = LibVar("sv_maxbarrier", "32");
 	sv_gravity = LibVar("sv_gravity", "800");
+	sj_svfps = LibVar("sv_fps", "20");
+	//the same libvars and defaults as the AAS movement prediction (be_aas_move.c)
+	sj_jumpvel = LibVar("phys_jumpvel", "270");
+	sj_gravity = LibVar("phys_gravity", "800");
+	sj_maxspeed = LibVar("phys_maxwalkvelocity", "320");
+	sj_airaccel = LibVar("phys_airaccelerate", "1");
 	weapindex_rocketlauncher = LibVar("weapindex_rocketlauncher", "5");
 	weapindex_bfg10k = LibVar("weapindex_bfg10k", "9");
 	weapindex_grapple = LibVar("weapindex_grapple", "10");
