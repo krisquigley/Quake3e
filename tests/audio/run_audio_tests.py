@@ -41,6 +41,17 @@ driver opens a 320x240 window for each run. Checks:
               deterministic) through each backend and extracts the audio.
               Checks run-to-run determinism, golden hashes, and that the
               spatial backend matches the classic one in loudness and timing.
+  lead        Only with --only lead, as it runs for about half an hour.
+              Plays q3dm6 with 8 bots (addbot) at 125 fps for --lead-seconds per
+              setting, at s_spatialMixAhead 0.01, 0.015, 0.02 and 0.04 with
+              s_spatialThread 0 and 1, through the system's audio device at
+              s_volume 0 (SDL's dummy driver keeps different time). After a
+              20 s warm-up it reports the underruns, the lowest mix lead
+              before a fill, and the longest wait for the mixer lock. The
+              waits count frames, so a setting fails if its wall-clock time
+              is over 2 minutes longer than the play it measures (sleep, or a
+              lower frame rate); on macOS, caffeinate -i keeps the computer
+              awake.
 
 Golden hashes depend on the compiler and CPU (floating point), so
 golden.json keeps one table per build, named as the Makefile names the
@@ -72,6 +83,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 import numpy as np
@@ -194,8 +206,10 @@ def choose_video_driver(args, work):
     return "offscreen"
 
 
-def run_engine(args, home, extra):
-    env = dict(os.environ, SDL_AUDIODRIVER="dummy")
+def run_engine(args, home, extra, audio_device=False, timeout=None):
+    env = dict(os.environ)
+    if not audio_device:
+        env["SDL_AUDIODRIVER"] = "dummy"
     if args.video_driver:
         env["SDL_VIDEODRIVER"] = args.video_driver
     cmd = [
@@ -206,7 +220,7 @@ def run_engine(args, home, extra):
         "+set", "r_fullscreen", "0", "+set", "in_nograb", "1", "+set", "com_skipIdLogo", "1",
     ] + extra
     p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       text=True, errors="replace", timeout=args.timeout)
+                       text=True, errors="replace", timeout=timeout or args.timeout)
     return p.stdout
 
 
@@ -793,6 +807,68 @@ def test_motion(args, work, results, variant):
         json.dump(report, f, indent=1)
 
 
+LEAD_MAP = "q3dm6"
+# addbot names at skill 4; sv_maxclients is raised, as its default of 8 leaves room for 7
+LEAD_BOTS = ("sarge", "grunt", "major", "visor", "slash", "bitterman", "keel", "doom")
+LEAD_FPS = 125
+LEAD_MIX_AHEAD = (0.01, 0.015, 0.02, 0.04)  # s_spatialMixAhead, seconds; #3 names 0.01, 0.02 and 0.04
+LEAD_THREADS = (0, 1)                   # s_spatialThread
+LEAD_WARMUP = 20                        # seconds of play before the measured span
+
+
+def test_lead(args, work, results):
+    print(f"lead test ({LEAD_MAP}, {len(LEAD_BOTS)} bots, {LEAD_FPS} fps, {args.lead_seconds} s per setting)")
+    report = []
+    for thread in LEAD_THREADS:
+        for ahead in LEAD_MIX_AHEAD:
+            label = f"s_spatialThread {thread}, s_spatialMixAhead {ahead:g}"
+            home = os.path.join(work, f"lead-{thread}-{int(round(ahead * 1000))}")
+            shutil.rmtree(home, ignore_errors=True)
+            os.makedirs(home)
+            # waits count frames, at LEAD_FPS; the first s_info closes the warm-up
+            script = exec_script(home, "lead", [
+                f"map {LEAD_MAP}", "wait 50"] + [f"addbot {b} 4" for b in LEAD_BOTS] + [
+                f"wait {LEAD_WARMUP * LEAD_FPS}", "s_info",
+                f"wait {args.lead_seconds * LEAD_FPS}", "s_info", "quit"])
+            start = time.time()
+            out = run_engine(args, home, [
+                "+set", "s_backend", "spatial", "+set", "s_volume", "0",
+                "+set", "s_spatialThread", str(thread), "+set", "s_spatialMixAhead", "%g" % ahead,
+                "+set", "com_maxfps", str(LEAD_FPS), "+set", "com_maxfpsUnfocused", str(LEAD_FPS),
+                "+set", "sv_maxclients", "12"] + script + ["+quit"],
+                audio_device=True, timeout=args.lead_seconds + LEAD_WARMUP + 300)
+            wall = time.time() - start
+            expected = args.lead_seconds + LEAD_WARMUP
+            if wall > expected + 120:
+                results.add(f"[lead] {label}", "FAIL",
+                            "%.0f s of wall-clock time for %d s of play at %d fps: the computer slept or the frame "
+                            "rate fell, so the measured span is not %d s" % (wall, expected, LEAD_FPS, args.lead_seconds))
+                continue
+            blocks = out.split("----- Sound Info -----")[1:]
+            if len(blocks) < 3:
+                results.add(f"[lead] {label}", "FAIL", "missing s_info output; engine log:\n" + out[-2000:])
+                continue
+            before, after = blocks[-2], blocks[-1]
+            underruns = int(re.search(r"(\d+) underruns", after).group(1)) - int(re.search(r"(\d+) underruns", before).group(1))
+            lead = re.search(r"lowest before a fill (\d+) frames \(([0-9.]+) ms\), mean before (\d+), mean after (\d+), "
+                             r"highest after a fill (\d+) frames \(([0-9.]+) ms\); (\d+) fills", after)
+            wait = re.search(r"longest wait for the lock (\d+) ms, longest fill (\d+) ms", after)
+            row = dict(thread=thread, mix_ahead=ahead, seconds=args.lead_seconds, wall_seconds=round(wall),
+                       underruns=underruns,
+                       lead_min_frames=int(lead.group(1)) if lead else None,
+                       lead_max_frames=int(lead.group(5)) if lead else None,
+                       lock_wait_max_ms=int(wait.group(1)) if wait else None,
+                       fill_max_ms=int(wait.group(2)) if wait else None)
+            report.append(row)
+            results.add(f"[lead] {label}", "INFO",
+                        "%d underruns in %d s; last second: lowest lead before a fill %s, highest after %s frames; %s"
+                        % (underruns, args.lead_seconds, row["lead_min_frames"], row["lead_max_frames"],
+                           "longest lock wait %d ms, longest fill %d ms" % (row["lock_wait_max_ms"], row["fill_max_ms"])
+                           if wait else "main thread"))
+    with open(os.path.join(work, "lead.json"), "w") as f:
+        json.dump(report, f, indent=1)
+
+
 def capture_demo(args, work, backend, run):
     home = os.path.join(work, f"demo-{backend}-{run}")
     shutil.rmtree(home, ignore_errors=True)
@@ -873,7 +949,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "demo"),
+    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "demo", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -883,6 +959,7 @@ def main():
                     help="full-sphere SOFA file; adds the spatial-sofa variant (needs --steamaudio, env HRTF_FILE)")
     ap.add_argument("--keep", action="store_true", help="keep AVI captures")
     ap.add_argument("--timeout", type=int, default=600)
+    ap.add_argument("--lead-seconds", type=int, default=300, help="measured play per setting in the lead test")
     args = ap.parse_args()
 
     if not os.path.exists(args.engine):
@@ -935,6 +1012,8 @@ def main():
         test_pathing(args, work, results)
     if args.only in (None, "demo"):
         test_demo(args, work, results, golden)
+    if args.only == "lead":
+        test_lead(args, work, results)
 
     if args.update_golden:
         with open(GOLDEN, "w") as f:
