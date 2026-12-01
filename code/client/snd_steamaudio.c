@@ -367,7 +367,7 @@ void SPH_SetInterpolation( qboolean nearest ) {
 }
 
 
-static void *SA_CreateVoice( void ) {
+static void *SA_CreateVoice( void *bus ) {
 	IPLBinauralEffectSettings es;
 	IPLBinauralEffect effect = NULL;
 	if ( !sa.hrtf )
@@ -492,7 +492,10 @@ const sndRenderer_t sr_steamAudio = {
 	SA_ReleaseVoice,
 	SA_ResetVoice,
 	SA_Process,
-	SA_Tail
+	SA_Tail,
+	NULL,			// no bus: each voice renders on its own
+	NULL,
+	NULL
 };
 
 
@@ -1208,7 +1211,7 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 				Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create path effects, pathing disabled\n" );
 				sar.pathingAvailable = sar.pathingEnabled = qfalse;
 			}
-			sar.pathVoices[i] = (IPLBinauralEffect)SA_CreateVoice();	// NULL without an HRTF: ambisonic only
+			sar.pathVoices[i] = (IPLBinauralEffect)SA_CreateVoice( NULL );	// NULL without an HRTF: ambisonic only
 		}
 		sa.SourceAdd( sar.sources[i], sar.simulator );
 		sar.slotDoneGen[i] = -1;

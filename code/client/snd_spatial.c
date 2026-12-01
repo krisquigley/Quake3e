@@ -310,8 +310,11 @@ static cvar_t		*s_reflectionSources;
 static float		sp_hrtfGain = SP_HRTF_FRONT_LEVEL;	// direct sound, through sp_renderer
 static float		sp_saGain = SP_HRTF_FRONT_LEVEL;	// reflections and paths, through Steam Audio's HRTF
 static const sndRenderer_t	*sp_renderer;		// HRTF of the direct sound; NULL: stereo pan
+static void			*sp_bus;				// the main mix's bus, for a renderer with buses
 static int64_t		sp_hrtfUs;				// time in sp_renderer->Process, for s_info
 static int			sp_hrtfBlocks;
+static int64_t		sp_busUs;				// time in sp_renderer->MixBus
+static int			sp_busBlocks;
 extern cvar_t		*s_khz;
 extern cvar_t		*s_show;
 
@@ -1382,9 +1385,38 @@ static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const 
 }
 
 
-// voices of sp_renderer; without one there is no HRTF and sounds are panned
-static void *SP_NewVoice( void ) {
-	return sp_renderer ? sp_renderer->CreateVoice() : NULL;
+// voices of sp_renderer; without one there is no HRTF and sounds are panned.
+// bus: the voice's mix's bus (sp_bus, or a test's own from SP_NewBus)
+static void *SP_NewVoice( void *bus ) {
+	return sp_renderer ? sp_renderer->CreateVoice( bus ) : NULL;
+}
+
+// a bus for a mix of its own; NULL for a renderer without buses
+static void *SP_NewBus( void ) {
+	return ( sp_renderer && sp_renderer->CreateBus ) ? sp_renderer->CreateBus() : NULL;
+}
+
+static void SP_FreeBus( void **bus ) {
+	if ( *bus && sp_renderer )
+		sp_renderer->ReleaseBus( bus );
+	*bus = NULL;
+}
+
+// adds a block of the bus's sound to out (interleaved stereo), after its voices
+static void SP_MixBus( void *bus, float *out ) {
+	float l[SP_BLOCK], r[SP_BLOCK];
+	int64_t t0;
+	int i;
+	if ( !bus )
+		return;
+	t0 = Sys_Microseconds();
+	sp_renderer->MixBus( bus, l, r );
+	sp_busUs += Sys_Microseconds() - t0;
+	sp_busBlocks++;
+	for ( i = 0; i < SP_BLOCK; i++ ) {
+		out[i * 2] += l[i];
+		out[i * 2 + 1] += r[i];
+	}
 }
 
 static void SP_FreeVoice( void **voice ) {
@@ -1700,6 +1732,7 @@ static void SP_MixBlock( float *out ) {
 			}
 		}
 
+		SP_MixBus( sp_bus, tmp );
 		SP_MixReflections( tmp );
 
 		for ( i = 0; i < SP_BLOCK * 2; i++ )
@@ -2285,7 +2318,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 				ent->spatial.primed = qfalse;
 				ent->spatial.reflKey = 1 + i;
 				if ( !ent->spatial.hrtf )
-					ent->spatial.hrtf = SP_NewVoice();
+					ent->spatial.hrtf = SP_NewVoice( sp_bus );
 				SP_ClearVoice( ent->spatial.hrtf );
 			}
 			SP_Spatialize( &ent->spatial, &sp_listener, ent->origin, ent->kill ? SP_MASTER_VOL : SP_SPHERE_VOL, qfalse );
@@ -2556,6 +2589,9 @@ static void S_Spatial_SoundInfo( void ) {
 		if ( sp_hrtfBlocks )
 			Com_Printf( "HRTF cost: %.2f us per voice per block, %.4f%% of a core per voice (%i blocks)\n",
 				(double)sp_hrtfUs / sp_hrtfBlocks, (double)sp_hrtfUs / sp_hrtfBlocks * dma.speed / SP_BLOCK * 1e-4, sp_hrtfBlocks );
+		if ( sp_busBlocks )
+			Com_Printf( "HRTF bus cost: %.2f us per block, %.4f%% of a core (%i blocks)\n",
+				(double)sp_busUs / sp_busBlocks, (double)sp_busUs / sp_busBlocks * dma.speed / SP_BLOCK * 1e-4, sp_busBlocks );
 		Com_Printf( "reflections: %s\n", SPH_ReflectionsDescribe() );
 		Com_Printf( "%5d channels\n", dma.channels );
 		Com_Printf( "%5d samples\n", dma.samples );
@@ -2733,6 +2769,7 @@ static void S_Spatial_Shutdown( void ) {
 		}
 		for ( i = 0; i < MAX_GENTITIES; i++ )
 			SP_FreeVoice( &sp_entities[i].spatial.hrtf );
+		SP_FreeBus( &sp_bus );
 	}
 	if ( sp_renderer )
 		sp_renderer->Shutdown();
@@ -2816,7 +2853,7 @@ static void S_Spatial_Test_f( void ) {
 	spListener_t listener;
 	spSfx_t *sfx;
 	fileHandle_t f;
-	void *hrtf;
+	void *hrtf, *bus;
 	float distance, *buf;
 	short *pcm;
 	int gap, segment, total, p, i;
@@ -2848,7 +2885,8 @@ static void S_Spatial_Test_f( void ) {
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
 
-	hrtf = SP_NewVoice();
+	bus = SP_NewBus();
+	hrtf = SP_NewVoice( bus );
 
 	for ( p = 0; p < numPlacements; p++ ) {
 		spSpatial_t sp;
@@ -2867,6 +2905,7 @@ static void S_Spatial_Test_f( void ) {
 		// keep processing after the sound ends so the filter tail is included
 		for ( b = 0; b < segment; b += SP_BLOCK ) {
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, seg + b * 2 );
+			SP_MixBus( bus, seg + b * 2 );
 		}
 		for ( i = 0; i < segment; i++ ) {
 			sum[0] += seg[i * 2] * seg[i * 2];
@@ -2877,6 +2916,7 @@ static void S_Spatial_Test_f( void ) {
 	}
 
 	SP_FreeVoice( &hrtf );
+	SP_FreeBus( &bus );
 
 	for ( i = 0; i < total * 2; i++ ) {
 		float s = buf[i];
@@ -2945,6 +2985,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	spListener_t listener;
 	spSpatial_t sp;
 	spSfx_t noise;
+	void *bus;
 	sndPinkNoise_t pink;
 	fileHandle_t f;
 	vec3_t origin;
@@ -3004,7 +3045,8 @@ static void S_Spatial_SweepTest_f( void ) {
 	Com_Memset( &listener, 0, sizeof( listener ) );
 	listener.entnum = ENTITYNUM_NONE;
 	Com_Memset( &sp, 0, sizeof( sp ) );
-	sp.hrtf = SP_NewVoice();
+	bus = SP_NewBus();
+	sp.hrtf = SP_NewVoice( bus );
 
 	cursor = 0;
 	soundtime = 0;
@@ -3032,6 +3074,7 @@ static void S_Spatial_SweepTest_f( void ) {
 		}
 		while ( cursor < total && cursor < soundtime + lead ) {
 			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, buf + cursor * 2 );
+			SP_MixBus( bus, buf + cursor * 2 );
 			cursor += SP_BLOCK;
 		}
 		if ( deviceMix )
@@ -3040,6 +3083,7 @@ static void S_Spatial_SweepTest_f( void ) {
 
 	sp_glideSpan = savedGlideSpan;
 	SP_FreeVoice( &sp.hrtf );
+	SP_FreeBus( &bus );
 
 	for ( i = 0; i < total * 2; i++ ) {
 		float s = buf[i];
@@ -3083,7 +3127,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 	fileHandle_t f;
 	float *buf, occl = 0.0f, loss[SP_OCCL_BANDS] = { 0.0f, 0.0f, 0.0f }, usec, worldLoss[SP_OCCL_BANDS];
 	short *pcm;
-	void *hrtf;
+	void *hrtf, *bus;
 	int segment, total, p, i;
 	const int saved = s_occlusion->integer;
 
@@ -3132,7 +3176,8 @@ static void S_Spatial_OcclusionTest_f( void ) {
 	total = segment * 2;
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
-	hrtf = SP_NewVoice();
+	bus = SP_NewBus();
+	hrtf = SP_NewVoice( bus );
 
 	for ( p = 0; p < 2; p++ ) {
 		spSpatial_t sp;
@@ -3148,11 +3193,14 @@ static void S_Spatial_OcclusionTest_f( void ) {
 			occl = sp.occlAmount;
 			VectorCopy( sp.occlTarget, loss );
 		}
-		for ( b = 0; b < segment; b += SP_BLOCK )
+		for ( b = 0; b < segment; b += SP_BLOCK ) {
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, buf + ( p * segment + b ) * 2 );
+			SP_MixBus( bus, buf + ( p * segment + b ) * 2 );
+		}
 	}
 	Cvar_Set( "s_occlusion", va( "%i", saved ) );
 	SP_FreeVoice( &hrtf );
+	SP_FreeBus( &bus );
 
 	{	// cost of one occlusion update for this pair
 		float scratch[SP_OCCL_BANDS];
@@ -3206,7 +3254,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	fileHandle_t f;
 	float *buf;
 	short *pcm;
-	void *hrtf;
+	void *hrtf, *bus;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -3250,7 +3298,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	total = segment * 3;
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
-	hrtf = SP_NewVoice();
+	bus = SP_NewBus();
+	hrtf = SP_NewVoice( bus );
 
 	for ( p = 0; p < 3; p++ ) {
 		spSpatial_t sp;
@@ -3270,6 +3319,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		for ( b = 0; b < segment; b += SP_BLOCK ) {
 			out = buf + ( p * segment + b ) * 2;
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
+			SP_MixBus( bus, out );
 			if ( p > 0 ) {
 				float mono[SP_BLOCK], l[SP_BLOCK], r[SP_BLOCK];
 				const int n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
@@ -3285,6 +3335,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		}
 	}
 	SP_FreeVoice( &hrtf );
+	SP_FreeBus( &bus );
 	SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
 
@@ -3333,7 +3384,7 @@ static void S_Spatial_PathingTest_f( void ) {
 	float spread = 0.0f, pathGain = 0.0f, pathEq[3] = { 0, 0, 0 };
 	qboolean haveArrival = qfalse;
 	short *pcm;
-	void *hrtf;
+	void *hrtf, *bus;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -3385,7 +3436,8 @@ static void S_Spatial_PathingTest_f( void ) {
 	total = segment * 3;
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
-	hrtf = SP_NewVoice();
+	bus = SP_NewBus();
+	hrtf = SP_NewVoice( bus );
 
 	for ( p = 0; p < 3; p++ ) {
 		spSpatial_t sp;
@@ -3410,6 +3462,7 @@ static void S_Spatial_PathingTest_f( void ) {
 		for ( b = 0; b < segment; b += SP_BLOCK ) {
 			out = buf + ( p * segment + b ) * 2;
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
+			SP_MixBus( bus, out );
 			if ( p > 0 ) {
 				float mono[SP_BLOCK], l[SP_BLOCK], r[SP_BLOCK];
 				const int n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
@@ -3425,6 +3478,7 @@ static void S_Spatial_PathingTest_f( void ) {
 		}
 	}
 	SP_FreeVoice( &hrtf );
+	SP_FreeBus( &bus );
 	SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
 
@@ -3628,8 +3682,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 			sp_hrtfGain = ( response > 1e-6f ) ? SP_HRTF_FRONT_LEVEL / response : SP_HRTF_FRONT_LEVEL;
 			Com_Printf( "HRTF %s: front response %.3f, gain %.3f\n", sp_renderer->name, response, sp_hrtfGain );
 		}
+		sp_bus = SP_NewBus();
 		for ( i = 0; i < MAX_CHANNELS; i++ )
-			sp_chanHRTF[i] = SP_NewVoice();
+			sp_chanHRTF[i] = SP_NewVoice( sp_bus );
 	}
 	if ( SPH_Active() ) {
 		if ( s_reflections->integer ) {
