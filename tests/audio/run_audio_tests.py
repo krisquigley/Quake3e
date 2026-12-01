@@ -40,6 +40,9 @@ driver opens a 320x240 window for each run. Checks:
               10 ms windows, the deviation from a smoothed track, and the
               spectral change at mix block boundaries. Reported, not checked,
               apart from the renders being repeatable.
+  cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
+              32 and 96 voices of pink noise moving at once; the time per mix
+              block and the share of a core. Reported, not checked.
   demo        Plays a demo with video capture (fixed frame time, so audio is
               deterministic) through each backend and extracts the audio.
               Checks run-to-run determinism, golden hashes, and that the
@@ -946,6 +949,33 @@ def test_motion(args, work, results, variant):
         json.dump(report, f, indent=1)
 
 
+COST_VOICES = (8, 32, 96)   # s_spatialCostTest: voices at once (#10)
+
+
+def test_cost(args, work, results):
+    report = []
+    for variant in [v for v in VARIANTS if v in HRTF_VARIANTS]:
+        print(f"cost test ({variant})")
+        home = os.path.join(work, f"cost-{variant}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        out = run_engine(args, home, VARIANTS[variant] + exec_script(
+            home, "cost", [f"s_spatialCostTest {n}" for n in COST_VOICES]) + ["+quit"])
+        rows = re.findall(r"costtest: (\w+) renderer, (\d+) voices, \d+ blocks of (\d+) frames: ([\d.]+) us per block "
+                          r"\(([\d.]+) us per voice\), ([\d.]+)% of a core", out)
+        if [int(r[1]) for r in rows] != list(COST_VOICES):
+            results.add(f"[{variant}] cost", "FAIL", "missing s_spatialCostTest output; engine log:\n" + out[-2000:])
+            continue
+        for renderer, voices, block, us, per_voice, core in rows:
+            results.add(f"[{variant}] cost, {voices} voices", "INFO",
+                        "%s renderer: %s us per %s-frame block (%s us per voice), %s%% of a core"
+                        % (renderer, us, block, per_voice, core))
+            report.append(dict(variant=variant, renderer=renderer, voices=int(voices), block=int(block),
+                               us_per_block=float(us), us_per_voice=float(per_voice), core_percent=float(core)))
+    with open(os.path.join(work, "cost.json"), "w") as f:
+        json.dump(report, f, indent=1)
+
+
 LEAD_MAP = "q3dm6"
 # addbot names at skill 4; sv_maxclients is raised, as its default of 8 leaves room for 7
 LEAD_BOTS = ("sarge", "grunt", "major", "visor", "slash", "bitterman", "keel", "doom")
@@ -1103,7 +1133,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "demo", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "cost", "demo", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -1177,6 +1207,8 @@ def main():
         test_reflections(args, work, results)
     if args.only in (None, "pathing") and REFL_VARIANT in VARIANTS:
         test_pathing(args, work, results)
+    if args.only in (None, "cost"):
+        test_cost(args, work, results)
     if args.only in (None, "demo"):
         test_demo(args, work, results, golden)
     if args.only == "lead":

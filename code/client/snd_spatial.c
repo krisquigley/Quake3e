@@ -2783,6 +2783,7 @@ static void S_Spatial_Shutdown( void ) {
 	sp_started = qfalse;
 
 	Cmd_RemoveCommand( "s_spatialTest" );
+	Cmd_RemoveCommand( "s_spatialCostTest" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
@@ -3520,7 +3521,93 @@ static void S_Spatial_PathingTest_f( void ) {
 // Init
 // =======================================================================
 
+/*
+================
+S_Spatial_CostTest_f
+
+s_spatialCostTest <voices> [seconds]: the HRTF renderer's time for that many
+voices at once (#10 compares the renderers at 8, 32 and 96). Each voice plays
+its own pink noise and circles the listener at its own speed (60 to 360
+degrees per second) and elevation, so every voice moves in every block. Only
+the renderer is timed: every voice's Process, then its bus if it has one.
+================
+*/
+#define SP_COST_MAX_VOICES	256
+
+static void S_Spatial_CostTest_f( void ) {
+	static float in[SP_COST_MAX_VOICES][SP_BLOCK];
+	static sndPinkNoise_t pink[SP_COST_MAX_VOICES];
+	void *voices[SP_COST_MAX_VOICES];
+	vec3_t dirs[SP_COST_MAX_VOICES];
+	float l[SP_BLOCK], r[SP_BLOCK];
+	void *bus;
+	int numVoices, blocks, timed = 0, b, v;
+	int64_t us = 0;
+
+	if ( Cmd_Argc() < 2 ) {
+		Com_Printf( "usage: s_spatialCostTest <voices> [seconds]\n" );
+		return;
+	}
+	if ( !sp_started || !sp_renderer ) {
+		Com_Printf( "s_spatialCostTest: no HRTF renderer\n" );
+		return;
+	}
+	numVoices = atoi( Cmd_Argv( 1 ) );
+	if ( numVoices < 1 || numVoices > SP_COST_MAX_VOICES ) {
+		Com_Printf( "s_spatialCostTest: 1 to %i voices\n", SP_COST_MAX_VOICES );
+		return;
+	}
+	blocks = (int)( ( Cmd_Argc() > 2 ? atof( Cmd_Argv( 2 ) ) : 10.0 ) * dma.speed / SP_BLOCK );
+	if ( blocks < 8 )
+		blocks = 8;
+
+	bus = SP_NewBus();
+	for ( v = 0; v < numVoices; v++ ) {
+		voices[v] = SP_NewVoice( bus );
+		if ( !voices[v] ) {
+			Com_Printf( "s_spatialCostTest: the renderer made %i voices\n", v );
+			numVoices = v;
+			break;
+		}
+		SND_PinkNoiseInit( &pink[v], 1000 + v );
+		VectorSet( dirs[v], 1.0f, 0.0f, 0.0f );
+	}
+
+	for ( b = 0; b < blocks && numVoices; b++ ) {
+		const double t = (double)( b + 1 ) * SP_BLOCK / dma.speed;
+		vec3_t ends[SP_COST_MAX_VOICES];
+		int64_t t0;
+		for ( v = 0; v < numVoices; v++ ) {
+			const double speed = 60.0 + 300.0 * v / MAX( numVoices - 1, 1 );
+			const double az = DEG2RAD( 360.0 * v / numVoices + speed * t );
+			const double el = DEG2RAD( -60.0 + 120.0 * ( ( v * 7 ) % numVoices ) / numVoices );
+			SND_PinkNoiseFill( &pink[v], in[v], SP_BLOCK );
+			VectorSet( ends[v], (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
+		}
+		t0 = Sys_Microseconds();
+		for ( v = 0; v < numVoices; v++ )
+			sp_renderer->Process( voices[v], in[v], dirs[v], ends[v], l, r );
+		if ( bus )
+			sp_renderer->MixBus( bus, l, r );
+		if ( b >= 4 ) {		// after the caches warm up
+			us += Sys_Microseconds() - t0;
+			timed++;
+		}
+		for ( v = 0; v < numVoices; v++ )
+			VectorCopy( ends[v], dirs[v] );
+	}
+
+	if ( timed )
+		Com_Printf( "costtest: %s renderer, %i voices, %i blocks of %i frames: %.1f us per block (%.2f us per voice), %.2f%% of a core\n",
+			sp_renderer->name, numVoices, timed, SP_BLOCK, (double)us / timed, (double)us / timed / numVoices,
+			(double)us / timed * dma.speed / SP_BLOCK * 1e-4 );
+	for ( v = 0; v < numVoices; v++ )
+		SP_FreeVoice( &voices[v] );
+	SP_FreeBus( &bus );
+}
+
 static void SPL_Test_f( void ) { SP_LOCKED( S_Spatial_Test_f() ); }
+static void SPL_CostTest_f( void ) { SP_LOCKED( S_Spatial_CostTest_f() ); }
 static void SPL_SweepTest_f( void ) { SP_LOCKED( S_Spatial_SweepTest_f() ); }
 static void SPL_OcclusionTest_f( void ) { SP_LOCKED( S_Spatial_OcclusionTest_f() ); }
 static void SPL_ReflectionTest_f( void ) { SP_LOCKED( S_Spatial_ReflectionTest_f() ); }
@@ -3704,6 +3791,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	S_Spatial_StopAllSounds();
 
 	Cmd_AddCommand( "s_spatialTest", SPL_Test_f );
+	Cmd_AddCommand( "s_spatialCostTest", SPL_CostTest_f );
 	Cmd_AddCommand( "s_spatialSweepTest", SPL_SweepTest_f );
 	Cmd_AddCommand( "s_occlusionTest", SPL_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", SPL_ReflectionTest_f );
