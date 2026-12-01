@@ -28,7 +28,11 @@ driver opens a 320x240 window for each run. Checks:
   pathing     With Steam Audio, in q3dm1: a sound behind walls must also come
               round them (Steam Audio pathing, baked for the level on first
               use), a sound in the open must get nothing extra, and the saved
-              bake must give the same result as a fresh one.
+              bake must give the same result as a fresh one. Then, on q3dm1
+              and q3dm6, s_pathingCompare between spawn points whose straight
+              line is blocked: the engine's own pathing (#87) against Steam
+              Audio's, reported (who finds a way round, and the angle between
+              the arrivals).
   motion      With Steam Audio, s_spatialSweepTest renders a turning listener
               and a passing source with the timing of live play, at several
               update rates, with the game thread's and the mixer thread's
@@ -754,6 +758,80 @@ def test_reflections(args, work, results, variant):
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
 
 
+PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
+PATH_COMPARE_PAIRS = 60                 # spawn pairs per map, at most
+
+
+def unit(az, el):
+    a, e = np.radians(az), np.radians(el)
+    return np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+
+
+def test_path_compare(args, work, results):
+    """s_pathingCompare between spawn points whose straight line is blocked:
+    whether the engine's pathing and Steam Audio's find a way round, and how
+    far Steam Audio's mean arrival is from the engine's nearest path and from
+    its shortest. Reported, not checked."""
+    variant = REFL_VARIANT
+    report = []
+    for mapname in PATH_COMPARE_MAPS:
+        print(f"path comparison ({mapname})")
+        pts = [(x, y, z + EYE_HEIGHT) for x, y, z in spawn_points(args.basepath, mapname)]
+        pairs = [(a, b) for i, a in enumerate(pts) for b in pts[i + 1:]][:PATH_COMPARE_PAIRS]
+        if not pairs:
+            results.add(f"[paths] {mapname}", "FAIL", "no spawn points")
+            continue
+        home = os.path.join(work, f"paths-{mapname}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        # the first line again at the start: Steam Audio bakes its paths on its first simulation
+        cmds = ["s_pathingCompare " + " ".join("%g" % v for v in a + b) for a, b in [pairs[0]] + pairs]
+        out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_pathing", "1", "+map", mapname]
+                         + exec_script(home, "paths", cmds) + ["+quit"], timeout=args.timeout)
+        lines = re.findall(r"pathcompare: straight (\d+) blocked (\d); engine (\d+):([^;]*); steamaudio: ([^\n]*)", out)[1:]
+        graph = re.search(r"pathing graph: \S+, (.*)", out)
+        if len(lines) != len(pairs):
+            results.add(f"[paths] {mapname}", "FAIL", "missing s_pathingCompare output; engine log:\n" + out[-2000:])
+            continue
+        both = engine_only = sa_only = neither = 0
+        nearest, shortest = [], []
+        for straight, blocked, count, paths, sa in lines:
+            if blocked != "1":
+                continue
+            vals = [float(v) for v in paths.split()]
+            arrivals = [unit(vals[k + 1], vals[k + 2]) for k in range(0, len(vals), 4)]
+            sa_vals = sa.split()
+            sa_dir = unit(float(sa_vals[0]), float(sa_vals[1])) if len(sa_vals) == 4 else None
+            if arrivals and sa_dir is not None:
+                both += 1
+                angles = [np.degrees(np.arccos(np.clip(a @ sa_dir, -1, 1))) for a in arrivals]
+                nearest.append(min(angles))
+                shortest.append(angles[0])
+            elif arrivals:
+                engine_only += 1
+            elif sa_dir is not None:
+                sa_only += 1
+            else:
+                neither += 1
+        blocked_n = both + engine_only + sa_only + neither
+        row = dict(map=mapname, graph=graph.group(1) if graph else None, blocked=blocked_n, both=both,
+                   engine_only=engine_only, steamaudio_only=sa_only, neither=neither,
+                   nearest_median_deg=float(np.median(nearest)) if nearest else None,
+                   nearest_p90_deg=float(np.percentile(nearest, 90)) if nearest else None,
+                   shortest_median_deg=float(np.median(shortest)) if shortest else None)
+        report.append(row)
+        results.add(f"[paths] {mapname}: graph", "INFO", row["graph"] or "no graph line")
+        results.add(f"[paths] {mapname}: who finds a way round", "INFO",
+                    "%d blocked pairs: both %d, engine only %d, Steam Audio only %d, neither %d"
+                    % (blocked_n, both, engine_only, sa_only, neither))
+        if nearest:
+            results.add(f"[paths] {mapname}: arrival against Steam Audio's", "INFO",
+                        "nearest engine path: median %.1f, 90th percentile %.1f degrees; shortest path: median %.1f degrees"
+                        % (row["nearest_median_deg"], row["nearest_p90_deg"], row["shortest_median_deg"]))
+    with open(os.path.join(work, "paths.json"), "w") as f:
+        json.dump(report, f, indent=1)
+
+
 def test_pathing(args, work, results, variant):
     print(f"pathing test ({variant})")
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
@@ -1280,6 +1358,8 @@ def main():
     if args.only in (None, "pathing"):
         for variant in refl_variants:
             test_pathing(args, work, results, variant)
+        if REFL_VARIANT in VARIANTS:
+            test_path_compare(args, work, results)
     if args.only in (None, "cost"):
         test_cost(args, work, results)
     if args.only in (None, "demo"):

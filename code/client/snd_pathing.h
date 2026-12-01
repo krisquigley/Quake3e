@@ -1,0 +1,70 @@
+/*
+===========================================================================
+This file is part of Quake III Arena source code.
+
+Quake III Arena source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+
+Quake III Arena source code is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Quake III Arena source code; if not, write to the Free Software
+Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+===========================================================================
+*/
+/*
+ * snd_pathing.h -- sound finding its way round corners with the engine's own
+ * code (#87): a visibility graph over the level's pathing probes
+ * (SP_PlaceProbes in snd_spatial.c) and the shortest paths through it from a
+ * sound to the listener
+ *
+ * Main thread only: the graph and the paths are built with collision traces
+ * (CM_BoxTrace), which are not thread-safe.
+ */
+
+#ifndef SND_PATHING_H
+#define SND_PATHING_H
+
+#include "../qcommon/q_shared.h"
+
+// linking two probes, also used by Steam Audio's bake (snd_steamaudio.c), so
+// the two graphs compare
+#define PTH_RADIUS		16.0f		// units round a probe where its rays start (0.5 m)
+#define PTH_SAMPLES		3			// points per probe: PTH_SAMPLES^2 rays per pair
+#define PTH_THRESHOLD	0.3f		// share of the rays that must get through
+#define PTH_VISRANGE	768.0f		// units: probes further apart are not linked (24 m)
+#define PTH_RANGE		2048.0f		// units: longer paths are dropped (64 m)
+
+#define PTH_MAX_PATHS	4
+#define PTH_MAX_POINTS	32
+
+// one way from a sound to the listener, pulled taut round the corners
+typedef struct {
+	int		numPoints;
+	vec3_t	points[PTH_MAX_POINTS];	// the sound, the corners, the listener
+	float	length;					// units along the points
+	vec3_t	arrival;				// unit vector from the listener towards the last corner
+} pthPath_t;
+
+// the level's probes (copied) and an earlier bake of them (cache, may be
+// NULL); a cache of other probes is ignored and the graph baked again
+void		PTH_SetLevel( const vec3_t *probes, int numProbes, const byte *cache, int cacheSize );
+void		PTH_Clear( void );
+// bakes for up to budgetMs; qtrue once the graph is ready
+qboolean	PTH_Bake( int budgetMs );
+qboolean	PTH_Ready( void );
+// the finished graph as saved to disk (malloc'd), once after each bake;
+// NULL when there is nothing new to save
+byte		*PTH_TakeBake( int *size );
+// probes, links, and how the graph was made
+const char	*PTH_Describe( void );
+// up to max paths from source to listener, shortest first; others only when
+// they arrive from another direction. Returns how many.
+int			PTH_FindPaths( const vec3_t listener, const vec3_t source, pthPath_t *paths, int max );
+
+#endif
