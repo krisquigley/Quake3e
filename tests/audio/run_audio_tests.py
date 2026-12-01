@@ -144,6 +144,10 @@ VARIANTS = {
     "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0", "+set", "s_limiter", "0"],
 }
 
+# variants that render with an HRTF, and those whose HRTF covers the full sphere
+HRTF_VARIANTS = ("spatial-hrtf", "spatial-sofa", "spatial-voice")
+FULL_SPHERE_VARIANTS = ("spatial-sofa", "spatial-voice")
+
 # s_limiter's ceiling (SP_LIM_CEILING in snd_spatial.c)
 LIMITER_CEILING = 0.98
 
@@ -332,7 +336,7 @@ def check_golden(results, golden, key, digest, update):
 # tests
 
 def test_positional(args, work, results, golden, variant):
-    hrtf = variant in ("spatial-hrtf", "spatial-sofa")
+    hrtf = variant in HRTF_VARIANTS
     print(f"positional test ({variant})")
     home = os.path.join(work, f"positional-{variant}")
     shutil.rmtree(home, ignore_errors=True)
@@ -343,6 +347,9 @@ def test_positional(args, work, results, golden, variant):
     ])
     if hrtf and "HRTF)" not in out:
         results.add(f"[{variant}] HRTF active", "FAIL", "Steam Audio did not load; engine log:\n" + out[-2000:])
+        return
+    if variant == "spatial-voice" and "voice renderer" not in out:
+        results.add(f"[{variant}] voice renderer", "FAIL", "the voice renderer did not start; engine log:\n" + out[-2000:])
         return
     if variant == "spatial-sofa" and "built-in HRTF" in out:
         results.add(f"[{variant}] HRTF file loaded", "FAIL", "fell back to the built-in HRTF; engine log:\n" + out[-2000:])
@@ -390,7 +397,7 @@ def test_positional(args, work, results, golden, variant):
         ok("front/back differ", differs("front", "back") > 1e-4, "rms diff %.5f" % differs("front", "back"))
         # the built-in HRTF has no data below about -45 degrees
         d_low = differs("below", "front_down")
-        if variant == "spatial-sofa":
+        if variant in FULL_SPHERE_VARIANTS:
             ok("directly below differs from 45 degrees below", d_low > 1e-4, "rms diff %.5f" % d_low)
         else:
             results.add(f"[{variant}] directly below differs from 45 degrees below",
@@ -994,6 +1001,9 @@ def main():
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"),
                     help="path to libphonon.so, libphonon.dylib or phonon.dll; adds the spatial-hrtf variant (env STEAMAUDIO_LIB)")
+    ap.add_argument("--hrtf-data", default=os.environ.get("HRTF_DATA"),
+                    help="HRTF tables (.hrtf, tools/audio/hrtf_cook.py) for the spatial-voice variant: "
+                         "the engine's own renderer (s_hrtfRenderer voice), without Steam Audio")
     ap.add_argument("--hrtf-file", default=os.environ.get("HRTF_FILE"),
                     help="full-sphere SOFA file; adds the spatial-sofa variant (needs --steamaudio, env HRTF_FILE)")
     ap.add_argument("--keep", action="store_true", help="keep AVI captures")
@@ -1028,7 +1038,13 @@ def main():
             VARIANTS["spatial-sofa"] = hrtf_variant(sofa, 0)
         VARIANTS[REFL_VARIANT] = hrtf_variant(sofa, 1)
     else:
-        print("note: no --steamaudio given, HRTF not tested")
+        print("note: no --steamaudio given, Steam Audio's HRTF not tested")
+    if args.hrtf_data:
+        if not os.path.exists(args.hrtf_data):
+            sys.exit(f"HRTF tables not found: {args.hrtf_data}")
+        VARIANTS["spatial-voice"] = ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
+                                     "+set", "s_steamAudioLib", "", "+set", "s_reflections", "0",
+                                     "+set", "s_hrtfRenderer", "voice", "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
 
     golden_file, golden = load_golden(build)
     results = Results()
