@@ -150,6 +150,7 @@ Server game, `SV_GetValue` (`code/server/sv_game.c`):
 | `SVF_SELF_PORTAL2_Q3E` | `131072` (`SVF_SELF_PORTAL2`, `0x20000`) | `svFlags` bit. When set on a client's own entity, that client's snapshot also includes entities visible from `ent->r.s.origin2` (the `entityState_t` copy inside `entityShared_t`, not `ent->s`). See `SV_AddEntitiesVisibleFromPoint` in `sv_snapshot.c`. |
 | `trap_Cvar_SetDescription_Q3E` | `582` (`G_CVAR_SETDESCRIPTION`) | Syscall: set a cvar's console description |
 | `trap_DeterministicMath_KQ` | `1000` (`G_DETERMINISTIC_MATH`) | Syscall: opt in to bit-identical maths ([game.md](game.md#extensions)) |
+| `trap_PhysicsBatch_KQ` | `1001` (`G_PHYSICS_BATCH`), only in engines built with physics | Syscall: run a batch of rigid-body physics commands ([game.md](game.md#extensions)) |
 
 Client game, `CL_GetValue` (`code/client/cl_cgame.c`):
 
@@ -162,6 +163,7 @@ Client game, `CL_GetValue` (`code/client/cl_cgame.c`):
 | `trap_Cvar_SetDescription_Q3E` | `116` | Always | Syscall: set a cvar description |
 | `trap_Key_CapsLockOn_Q3E` | `117` | Always | Syscall: Caps Lock state |
 | `trap_DeterministicMath_KQ` | `1000` | Always | Syscall: opt in to bit-identical maths |
+| `trap_PhysicsBatch_KQ` | `1001` | Built with physics (`USE_JOLT`) | Syscall: run a batch of rigid-body physics commands |
 
 User interface, `UI_GetValue` (`code/client/cl_ui.c`):
 

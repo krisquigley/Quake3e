@@ -104,3 +104,6 @@ equ	testPrintInt				-110
 equ	testPrintFloat				-111
 equ acos						-112
 
+; this engine's extensions (docs/game-api); numbers from trap_GetValue are
+; called through a function pointer, see bg_physics.c
+equ trap_GetValue						-701

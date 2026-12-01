@@ -74,6 +74,8 @@ Rigid-body physics (`code/physics`) wraps [Jolt Physics](https://github.com/jrou
 
 It needs CMake 3.20+ and a C++17 compiler. Jolt is built in its cross-platform deterministic mode (no FMA, nothing beyond SSE4.2 on x86), so results match across compilers and CPUs. `tests/physics/run_physics_tests.py` builds it with each installed compiler at -O0 and -O2 and checks that they agree frame by frame.
 
+The engine links it for the `trap_PhysicsBatch_KQ` extension (see `code/physics/phys_batch.h`). The Makefile builds it through CMake into `build/<config>/physics`; it is on by default and off when cross-compiling. `make USE_JOLT=0` (CMake: `-DUSE_JOLT=OFF`) builds without it, and the extension is then not advertised. The MSVC projects don't build it yet.
+
 ---
 
 ### Arch Linux

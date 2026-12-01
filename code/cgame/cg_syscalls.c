@@ -446,3 +446,13 @@ qboolean trap_GetEntityToken( char *buffer, int bufferSize ) {
 qboolean trap_R_inPVS( const vec3_t p1, const vec3_t p2 ) {
 	return syscall( CG_R_INPVS, p1, p2 );
 }
+
+// this engine's extensions (docs/game-api/policy.md)
+qboolean trap_GetValue( char *value, int valueSize, const char *key ) {
+	return syscall( CG_TRAP_GETVALUE, value, valueSize, key ) ? qtrue : qfalse;
+}
+
+// num comes from trap_GetValue( "trap_PhysicsBatch_KQ" ); see bg_physics.c
+int trap_PhysicsBatch_KQ( int num, const void *cmds, int cmdBytes, void *results, int resultBytes ) {
+	return syscall( num, cmds, cmdBytes, results, resultBytes );
+}

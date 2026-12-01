@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // this file holds commands that can be executed by the server console, but not remote clients
 
 #include "g_local.h"
+#include "bg_physics.h"
 
 
 /*
@@ -442,6 +443,10 @@ void	Svcmd_ForceTeam_f( void ) {
 
 char	*ConcatArgs( int start );
 
+static void G_PhysTestPrint( const char *msg ) {
+	G_Printf( "%s", msg );
+}
+
 /*
 =================
 ConsoleCommand
@@ -465,6 +470,11 @@ qboolean	ConsoleCommand( void ) {
 
 	if (Q_stricmp (cmd, "game_memory") == 0) {
 		Svcmd_GameMem_f();
+		return qtrue;
+	}
+
+	if ( Q_stricmp( cmd, "phystest" ) == 0 ) {
+		BG_PhysicsSelfTest( G_PhysTestPrint );
 		return qtrue;
 	}
 

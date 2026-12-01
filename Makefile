@@ -136,6 +136,22 @@ ifndef MOUNT_DIR
 MOUNT_DIR=code
 endif
 
+# rigid-body physics (code/physics: Jolt Physics, a git submodule) for the
+# trap_PhysicsBatch_KQ extension; needs cmake and a C++17 compiler.
+# Off when cross-compiling (or set USE_JOLT=0); the extension is then absent.
+ifndef USE_JOLT
+  ifeq ($(CROSS_COMPILING),1)
+    USE_JOLT = 0
+  else
+    USE_JOLT = 1
+  endif
+endif
+ifeq ($(USE_JOLT),1)
+  ifeq ($(wildcard $(MOUNT_DIR)/thirdparty/JoltPhysics/Jolt/Jolt.cmake),)
+    $(error Jolt Physics is missing: run 'git submodule update --init', or build with USE_JOLT=0)
+  endif
+endif
+
 ifndef BUILD_DIR
 BUILD_DIR=build
 endif
@@ -362,6 +378,10 @@ endif
 
 ifeq ($(GENERATE_DEPENDENCIES),1)
   BASE_CFLAGS += -MMD
+endif
+
+ifeq ($(USE_JOLT),1)
+  BASE_CFLAGS += -DUSE_JOLT
 endif
 
 
@@ -1087,6 +1107,7 @@ Q3OBJ = \
   \
   $(B)/client/cmd.o \
   $(B)/client/common.o \
+  $(B)/client/phys_vm.o \
   $(B)/client/cvar.o \
   $(B)/client/files.o \
   $(B)/client/history.o \
@@ -1288,11 +1309,41 @@ endif # !USE_SDL
 
 endif # !MINGW
 
+# physics: Jolt and the C wrapper, built by CMake (code/physics/CMakeLists.txt)
+# into $(B)/physics. cmake runs every time and rebuilds only what changed.
+
+PHYS_LIBS =
+PHYS_LDLIBS =
+ifeq ($(USE_JOLT),1)
+  PHYS_BUILD = $(B)/physics
+  PHYS_LIBS = $(PHYS_BUILD)/lib/libqphys.a $(PHYS_BUILD)/lib/libJolt.a
+  ifeq ($(COMPILE_PLATFORM),darwin)
+    PHYS_LDLIBS = -lc++
+  else
+    PHYS_LDLIBS = -lstdc++
+  endif
+  PHYS_JOBS := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+endif
+
+ifeq ($(USE_JOLT),1)
+$(PHYS_BUILD)/lib/libqphys.a: FORCE
+	$(echo_cmd) "CMAKE physics"
+	$(Q)cmake -S $(MOUNT_DIR)/physics -B $(PHYS_BUILD) -DCMAKE_BUILD_TYPE=Release > $(PHYS_BUILD).log 2>&1 \
+		|| { cat $(PHYS_BUILD).log; exit 1; }
+	$(Q)cmake --build $(PHYS_BUILD) --target qphys --parallel $(PHYS_JOBS) >> $(PHYS_BUILD).log 2>&1 \
+		|| { cat $(PHYS_BUILD).log; exit 1; }
+
+$(PHYS_BUILD)/lib/libJolt.a: $(PHYS_BUILD)/lib/libqphys.a
+	@:
+endif
+
+FORCE:
+
 # client binary
 
-$(B)/$(TARGET_CLIENT): $(Q3OBJ)
+$(B)/$(TARGET_CLIENT): $(Q3OBJ) $(PHYS_LIBS)
 	$(echo_cmd) "LD $@"
-	$(Q)$(CC) -o $@ $(Q3OBJ) $(CLIENT_LDFLAGS) $(LDFLAGS)
+	$(Q)$(CC) -o $@ $(Q3OBJ) $(PHYS_LIBS) $(CLIENT_LDFLAGS) $(LDFLAGS) $(PHYS_LDLIBS)
 
 # modular renderers
 
@@ -1335,6 +1386,7 @@ Q3DOBJ = \
   $(B)/ded/cm_trace.o \
   $(B)/ded/cmd.o \
   $(B)/ded/common.o \
+  $(B)/ded/phys_vm.o \
   $(B)/ded/cvar.o \
   $(B)/ded/files.o \
   $(B)/ded/history.o \
@@ -1419,10 +1471,10 @@ ifeq ($(HAVE_VM_COMPILED),true)
   endif
 endif
 
-$(B)/$(TARGET_SERVER): $(Q3DOBJ)
+$(B)/$(TARGET_SERVER): $(Q3DOBJ) $(PHYS_LIBS)
 	$(echo_cmd) $(Q3DOBJ)
 	$(echo_cmd) "LD $@"
-	$(Q)$(CC) -o $@ $(Q3DOBJ) $(LDFLAGS)
+	$(Q)$(CC) -o $@ $(Q3DOBJ) $(PHYS_LIBS) $(LDFLAGS) $(PHYS_LDLIBS)
 
 #############################################################################
 ## CLIENT/SERVER RULES
@@ -1646,11 +1698,11 @@ QVM_HEADERS = $(wildcard $(GDIR)/*.h $(CGDIR)/*.h $(Q3UIDIR)/*.h $(UIDIR)/*.h \
 QVM_SHARED = q_math q_shared
 
 QAGAME_SRC = g_main ai_chat ai_cmd ai_dmnet ai_dmq3 ai_main ai_team ai_vcmd \
-  bg_misc bg_pmove bg_slidemove bg_lib g_active g_arenas g_bot g_client g_cmds \
+  bg_misc bg_pmove bg_slidemove bg_lib bg_physics g_active g_arenas g_bot g_client g_cmds \
   g_combat g_items g_mem g_misc g_missile g_mover g_session g_spawn g_svcmds \
   g_target g_team g_trigger g_utils g_weapon
 
-CGAME_SRC = cg_main bg_misc bg_pmove bg_slidemove bg_lib cg_consolecmds cg_draw \
+CGAME_SRC = cg_main bg_misc bg_pmove bg_slidemove bg_lib bg_physics cg_consolecmds cg_draw \
   cg_drawtools cg_effects cg_ents cg_event cg_info cg_localents cg_marks \
   cg_particles cg_players cg_playerstate cg_predict cg_scoreboard \
   cg_servercmds cg_snapshot cg_view cg_weapons
@@ -1766,6 +1818,6 @@ ifneq ($(strip $(D_FILES)),)
  include $(D_FILES)
 endif
 
-.PHONY: all clean clean2 clean-debug clean-release copyfiles \
+.PHONY: FORCE all clean clean2 clean-debug clean-release copyfiles \
 	debug default dist distclean makedirs release \
 	targets tools toolsclean qvm qvm-targets qvm-pk3

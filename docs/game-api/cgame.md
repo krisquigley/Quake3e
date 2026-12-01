@@ -135,7 +135,7 @@ See [README.md](README.md#shared-traps-100106).
 | 110 | `CG_TESTPRINTFLOAT` | `char *buf`, `float f` | `int` length | `sprintf`, not bounds-checked |
 | 111 | `CG_ACOS` | `float x` | float bits | `Q_acos`: `acos` with the result capped at π. The input is not clamped, so values outside −1…1 give NaN. |
 
-## Extensions (112–117, 700, 1000)
+## Extensions (112–117, 700, 1000–1001)
 
 Numbers 112–117 are implicit: they follow `CG_ACOS` in the enum. Discover them with `trap_GetValue` rather than hard-coding.
 
@@ -149,3 +149,4 @@ Numbers 112–117 are implicit: they follow `CG_ACOS` in the enum. Discover them
 | 117 | `CG_KEY_CAPSLOCK_ON` | `trap_Key_CapsLockOn_Q3E` | none | `qboolean` | Caps Lock state from the input backend |
 | 700 | `CG_TRAP_GETVALUE` | — | `char *value`, `int size`, `const char *key` | `qboolean` | Checked (`value`, `size`). `CL_GetValue`; see [README.md](README.md#extension-discovery-trap_getvalue). |
 | 1000 | `CG_DETERMINISTIC_MATH` | `trap_DeterministicMath_KQ` | `int enable` | `qboolean`, the previous setting | Opt-in to bit-identical maths on every platform for `TRAP_SIN`, `TRAP_COS`, `TRAP_ATAN2`, `TRAP_SQRT` and `CG_ACOS`. Off by default and whenever the module is loaded or unloaded; also on while `com_deterministic` is set. Sin and cos return NaN beyond ±1.6e6 radians. Explicitly numbered. |
+| 1001 | `CG_PHYSICS_BATCH` | `trap_PhysicsBatch_KQ` (only advertised when the engine is built with physics, `USE_JOLT`) | `const void *cmds`, `int cmdBytes`, `void *results`, `int resultBytes` | `int`, the number of commands run | Checked (`cmds`, `results`). Runs a buffer of physics commands, in order, against this module's own Jolt world and writes one result record per command. Stops before a command whose result would not fit. The world is created on first use and destroyed when the module unloads, along with its 64 save slots. A malformed command (bad size, unknown op, bad slot) stops the module with `ERR_DROP`. The wire format is `code/physics/phys_batch.h`; `code/game/bg_physics.c` has a builder and a self test. Explicitly numbered. |

@@ -23,3 +23,18 @@ ARM and Windows builds still need checking on real hardware.
 
 The scene is an arena with a stack of crates, two capsule "players" pushed together,
 kinematic "swords" swinging around them, and spheres and hulls thrown in over time.
+
+## In the engine: `trap_PhysicsBatch_KQ`
+
+```sh
+make release qvm-pk3
+tests/physics/run_qvm_physics.py     # needs retail baseq3 in ~/Downloads/q3a (--basepath)
+```
+
+This runs `BG_PhysicsSelfTest` (`code/game/bg_physics.c`) through the extension. It covers
+the game QVM in a dedicated server and the cgame plus game in a headless client, each
+interpreted and compiled, with a map change in between. The scene builds a world, runs
+160 frames, rolls back 60 frames across a body being added, and re-simulates. It also
+checks a ray and two body states. Every run must pass, and all runs must give the same hash.
+
+By hand: `phystest` in the server console, or `cg_phystest` in the client.

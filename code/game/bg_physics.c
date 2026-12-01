@@ -1,0 +1,335 @@
+// bg_physics.c -- trap_PhysicsBatch_KQ for game and cgame
+//
+// The extension's system call number comes from trap_GetValue, so it is
+// called through a function pointer in a QVM (a negative address is a
+// system call: ~num) and through the syscall pointer in a native module.
+
+#include "../qcommon/q_shared.h"
+#include "bg_public.h"
+#include "bg_physics.h"
+
+qboolean	trap_GetValue( char *value, int valueSize, const char *key );
+void		trap_Cvar_VariableStringBuffer( const char *var_name, char *buffer, int bufsize );
+#ifndef Q3_VM
+int			trap_PhysicsBatch_KQ( int num, const void *cmds, int cmdBytes, void *results, int resultBytes );
+#endif
+
+static int	pb_syscall = -1;		// -1 = not asked yet, 0 = not available
+
+qboolean BG_PhysicsAvailable( void ) {
+	char buf[32];
+
+	if ( pb_syscall < 0 ) {
+		pb_syscall = 0;
+		// an engine without the extension system has no //trap_GetValue
+		// cvar, and calling 700 there would stop the module
+		trap_Cvar_VariableStringBuffer( "//trap_GetValue", buf, sizeof( buf ) );
+		if ( atoi( buf ) != 700 ) {
+			return qfalse;
+		}
+		if ( trap_GetValue( buf, sizeof( buf ), "trap_PhysicsBatch_KQ" ) ) {
+			pb_syscall = atoi( buf );
+		}
+	}
+	return pb_syscall > 0 ? qtrue : qfalse;
+}
+
+int BG_PhysicsBatch( const void *cmds, int cmdBytes, void *results, int resultBytes ) {
+	if ( !BG_PhysicsAvailable() ) {
+		return 0;
+	}
+#ifdef Q3_VM
+	return ( (int (*)( const void *, int, void *, int ))( ~pb_syscall ) )( cmds, cmdBytes, results, resultBytes );
+#else
+	return trap_PhysicsBatch_KQ( pb_syscall, cmds, cmdBytes, results, resultBytes );
+#endif
+}
+
+void BG_PB_Init( pbBuffer_t *buf, void *data, int size ) {
+	buf->data = (byte *)data;
+	buf->size = size;
+	buf->used = 0;
+	buf->count = 0;
+}
+
+void *BG_PB_Add( pbBuffer_t *buf, int op, int size ) {
+	pbHeader_t *hdr;
+
+	size = ( size + 3 ) & ~3;
+	if ( buf->used + size > buf->size ) {
+		return NULL;
+	}
+	hdr = (pbHeader_t *)( buf->data + buf->used );
+	memset( hdr, 0, size );
+	hdr->op = op;
+	hdr->size = size;
+	buf->used += size;
+	buf->count++;
+	return hdr;
+}
+
+int BG_PB_Run( pbBuffer_t *buf, void *results, int resultBytes ) {
+	int n = BG_PhysicsBatch( buf->data, buf->used, results, resultBytes );
+	buf->used = 0;
+	buf->count = 0;
+	return n;
+}
+
+const pbHeader_t *BG_PB_Result( const void *results, int resultBytes, int n ) {
+	const byte *p = (const byte *)results;
+	int pos = 0;
+
+	while ( pos + (int)sizeof( pbHeader_t ) <= resultBytes ) {
+		const pbHeader_t *hdr = (const pbHeader_t *)( p + pos );
+		if ( hdr->size < (int)sizeof( pbHeader_t ) ) {
+			return NULL;
+		}
+		if ( n-- == 0 ) {
+			return hdr;
+		}
+		pos += hdr->size;
+	}
+	return NULL;
+}
+
+
+/*
+===============================================================================
+
+SELF TEST
+
+===============================================================================
+*/
+
+#define ST_SAVE_FRAME	100
+#define ST_ADD_FRAME	130
+#define ST_FRAMES		160
+#define ST_FRAME_TIME	( 1.0f / 60.0f )
+#define ST_PLAYER		100		// fixed handles, as a game would use entity numbers
+#define ST_SWORD		102
+#define ST_THROWN		200
+
+static int	st_cmds[2048];		// ints, so records are 4-byte aligned
+static int	st_results[2048];
+
+static void ST_Box( pbBuffer_t *b, int index, int motion, float x, float y, float z, float half ) {
+	pbAddBody_t *c = BG_PB_Add( b, PB_ADD_BODY, sizeof( *c ) );
+	c->index = index;
+	c->shape = PB_SHAPE_BOX;
+	c->motion = motion;
+	VectorSet( c->origin, x, y, z );
+	VectorSet( c->halfExtents, half, half, motion == PB_MOTION_STATIC ? 16 : half );
+	if ( motion == PB_MOTION_STATIC ) {
+		c->halfExtents[0] = c->halfExtents[1] = 512;
+	}
+	c->friction = 0.6f;
+}
+
+static void ST_Setup( pbBuffer_t *b ) {
+	pbResetWorld_t *r;
+	pbAddBody_t *c;
+	int i, j;
+
+	r = BG_PB_Add( b, PB_RESET_WORLD, sizeof( *r ) );
+	r->maxBodies = 256;
+
+	ST_Box( b, -1, PB_MOTION_STATIC, 0, 0, -16, 0 );
+	for ( i = 0; i < 3; i++ ) {
+		for ( j = 0; j < 3; j++ ) {
+			ST_Box( b, -1, PB_MOTION_DYNAMIC, -33.0f + j * 33.0f, 0, 16.0f + i * 33.0f, 16 );
+		}
+	}
+
+	for ( i = 0; i < 2; i++ ) {
+		c = BG_PB_Add( b, PB_ADD_BODY, sizeof( *c ) );
+		c->index = ST_PLAYER + i;
+		c->shape = PB_SHAPE_CAPSULE;
+		c->motion = PB_MOTION_DYNAMIC;
+		c->radius = 15;
+		c->halfHeight = 13;
+		VectorSet( c->origin, i ? 120.0f : -120.0f, 0, 28 );
+		c->mass = 80;
+		c->group = 0x0004 << i;
+	}
+
+	c = BG_PB_Add( b, PB_ADD_BODY, sizeof( *c ) );
+	c->index = ST_SWORD;
+	c->shape = PB_SHAPE_BOX;
+	c->motion = PB_MOTION_KINEMATIC;
+	VectorSet( c->halfExtents, 20, 1, 3 );
+	VectorSet( c->origin, -80, 0, 40 );
+	c->group = 0x0010;
+	c->mask = PB_MASK_ALL & ~0x0004;
+}
+
+// everything here depends only on the frame number, so a re-simulated
+// frame sends exactly the same commands
+static void ST_Frame( pbBuffer_t *b, int frame ) {
+	pbMoveKinematic_t *k;
+	pbAddImpulse_t *imp;
+	pbStep_t *s;
+	pbHashResult_t *h;
+	float angle = frame * 0.05f;
+	int i;
+
+	k = BG_PB_Add( b, PB_MOVE_KINEMATIC, sizeof( *k ) );
+	k->body = ST_SWORD;
+	// a polygon path rather than sin/cos, so it needs no maths syscalls
+	VectorSet( k->origin, -80.0f + ( frame % 40 ) * 2.0f, ( frame % 20 ) * 1.5f - 15.0f, 40 );
+	k->quat[2] = angle - (int)angle;	// normalised by the engine
+	k->quat[3] = 1;
+	k->deltaTime = ST_FRAME_TIME;
+
+	if ( frame % 10 == 0 ) {
+		for ( i = 0; i < 2; i++ ) {
+			imp = BG_PB_Add( b, PB_ADD_IMPULSE, sizeof( *imp ) );
+			imp->body = ST_PLAYER + i;
+			imp->impulse[0] = i ? -800.0f : 800.0f;
+		}
+	}
+
+	if ( frame == ST_ADD_FRAME ) {
+		pbAddBody_t *c = BG_PB_Add( b, PB_ADD_BODY, sizeof( *c ) + 6 * 3 * sizeof( float ) );
+		static const float hull[] = { -8, -8, -8, 8, -8, -8, -8, 8, -8, 8, 8, -8, 0, 0, 12, -4, 6, 4 };
+		c->index = ST_THROWN;
+		c->shape = PB_SHAPE_CONVEX_HULL;
+		c->motion = PB_MOTION_DYNAMIC;
+		VectorSet( c->origin, 0, 100, 150 );
+		VectorSet( c->linearVelocity, 0, -200, 0 );
+		c->numPoints = 6;
+		memcpy( c + 1, hull, sizeof( hull ) );
+	}
+
+	s = BG_PB_Add( b, PB_STEP, sizeof( *s ) );
+	s->deltaTime = ST_FRAME_TIME;
+	h = BG_PB_Add( b, PB_HASH_STATE, sizeof( pbHeader_t ) );
+	(void)h;
+}
+
+static qboolean ST_RunFrame( int frame, int *low, int *high ) {
+	pbBuffer_t b;
+	const pbHashResult_t *h;
+	int n;
+
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	ST_Frame( &b, frame );
+	n = b.count;
+	if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) != n ) {
+		return qfalse;
+	}
+	h = (const pbHashResult_t *)BG_PB_Result( st_results, sizeof( st_results ), n - 1 );
+	if ( !h || h->hdr.op != PB_HASH_STATE ) {
+		return qfalse;
+	}
+	*low = h->low;
+	*high = h->high;
+	return qtrue;
+}
+
+static int ST_Value( int op, int size, int value ) {
+	// a one-command batch returning pbResult_t.value
+	pbBuffer_t b;
+	pbSlot_t *c;
+	const pbResult_t *r;
+
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	c = BG_PB_Add( &b, op, size );
+	if ( size >= (int)sizeof( pbSlot_t ) ) {
+		c->slot = value;
+	}
+	if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) != 1 ) {
+		return -1;
+	}
+	r = (const pbResult_t *)st_results;
+	return r->value;
+}
+
+void BG_PhysicsSelfTest( void (*print)( const char *msg ) ) {
+	static int lows[ ST_FRAMES ], highs[ ST_FRAMES ];
+	pbBuffer_t b;
+	pbCastRay_t *ray;
+	pbGetStates_t *gs;
+	const pbRayResult_t *rr;
+	const pbStatesResult_t *sr;
+	const pbBodyState_t *ps;
+	int frame, n, low, high, rollbackOk = 1, setupOk, worldNew;
+	char line[256];
+
+	if ( !BG_PhysicsAvailable() ) {
+		print( "phystest: trap_PhysicsBatch_KQ not available\n" );
+		return;
+	}
+
+	// a module that was just loaded or restarted must get a new, empty world:
+	// a player body from an earlier run means the world was kept
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	gs = BG_PB_Add( &b, PB_GET_STATES, sizeof( *gs ) + sizeof( int ) );
+	gs->numBodies = 1;
+	( (int *)( gs + 1 ) )[0] = ST_PLAYER;
+	BG_PB_Run( &b, st_results, sizeof( st_results ) );
+	sr = (const pbStatesResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 );
+	worldNew = ( sr && sr->numBodies == 1 && !( (const pbBodyState_t *)( sr + 1 ) )->valid );
+
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	ST_Setup( &b );
+	n = b.count;
+	setupOk = BG_PB_Run( &b, st_results, sizeof( st_results ) ) == n;
+	{
+		// every body was added (setup results after RESET_WORLD are body handles)
+		int i;
+		for ( i = 1; i < n && setupOk; i++ ) {
+			const pbResult_t *r = (const pbResult_t *)BG_PB_Result( st_results, sizeof( st_results ), i );
+			if ( !r || r->value == PB_INVALID_BODY ) {
+				setupOk = 0;
+			}
+		}
+	}
+
+	for ( frame = 0; frame < ST_FRAMES; frame++ ) {
+		if ( frame == ST_SAVE_FRAME && ST_Value( PB_SAVE_STATE, sizeof( pbSlot_t ), 0 ) <= 0 ) {
+			setupOk = 0;
+		}
+		if ( !ST_RunFrame( frame, &lows[frame], &highs[frame] ) ) {
+			setupOk = 0;
+		}
+	}
+
+	// roll back: undo the add, restore, re-simulate
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	{
+		pbBody_t *rm = BG_PB_Add( &b, PB_REMOVE_BODY, sizeof( *rm ) );
+		rm->body = ST_THROWN;
+	}
+	BG_PB_Run( &b, st_results, sizeof( st_results ) );
+	if ( ST_Value( PB_RESTORE_STATE, sizeof( pbSlot_t ), 0 ) != 1 ) {
+		rollbackOk = 0;
+	}
+	for ( frame = ST_SAVE_FRAME; frame < ST_FRAMES && rollbackOk; frame++ ) {
+		if ( !ST_RunFrame( frame, &low, &high ) || low != lows[frame] || high != highs[frame] ) {
+			rollbackOk = 0;
+		}
+	}
+
+	// queries: a ray down onto the floor, and the players' states
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	ray = BG_PB_Add( &b, PB_CAST_RAY, sizeof( *ray ) );
+	VectorSet( ray->start, 300, 300, 100 );
+	VectorSet( ray->end, 300, 300, -100 );
+	gs = BG_PB_Add( &b, PB_GET_STATES, sizeof( *gs ) + 2 * sizeof( int ) );
+	gs->numBodies = 2;
+	( (int *)( gs + 1 ) )[0] = ST_PLAYER;
+	( (int *)( gs + 1 ) )[1] = ST_PLAYER + 1;
+	n = BG_PB_Run( &b, st_results, sizeof( st_results ) );
+	rr = (const pbRayResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 );
+	sr = (const pbStatesResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 1 );
+	ps = sr ? (const pbBodyState_t *)( sr + 1 ) : NULL;
+
+	Com_sprintf( line, sizeof( line ), "phystest: %s frames %i hash %08x%08x rollback %s ray %s players %s world %s x %i %i\n",
+		setupOk ? "setup ok" : "setup FAILED", ST_FRAMES, highs[ST_FRAMES - 1], lows[ST_FRAMES - 1],
+		rollbackOk ? "ok" : "FAILED",
+		( n == 2 && rr && rr->hit && rr->endpos[2] > -0.01f && rr->endpos[2] < 0.01f ) ? "ok" : "FAILED",
+		( ps && ps[0].valid && ps[1].valid ) ? "ok" : "FAILED",
+		worldNew ? "new" : "kept",
+		ps ? (int)ps[0].origin[0] : 0, ps ? (int)ps[1].origin[0] : 0 );
+	print( line );
+}
