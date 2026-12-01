@@ -170,6 +170,20 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
 - **Master limiter** (`s_limiter`, on). HRTF, reflections and paths add energy, so loud fights went over full scale and were hard-clipped, heard as pops: a 5-minute CPMA demo clipped 42 times with the reflections profile (classic mixer 12, hrtf 5). A peak limiter with no lookahead (instant attack, 80 ms release; #2 allows no lookahead on the direct path) keeps the peak at 0.98 with no clipping.
 - The mixer thread only starts with the SDL sound driver; MSVC builds use WASAPI (`win_snd.c`), so they mix on the main thread.
 - Fixed: the hang on map change (#53, PR #65). Stale mover handles raised an error under the mixer lock, and the error's cleanup deadlocked on that lock. 320 map changes in a stress test now pass.
+- **Motion and latency measurements (#3)**, on macOS arm64 (M4 Max) with Steam Audio 4.8.1 and SADIE II D1. `tests/audio/run_audio_tests.py` runs on Linux and macOS and keeps one golden table per build (`linux-x86_64`, `darwin-aarch64`). Not yet measured on Linux or Windows.
+  - **Interaural time difference** (`run_audio_tests.py --steamaudio <libphonon> --hrtf-file <SADIE II D1 SOFA> --only motion`). With `IPL_HRTFINTERPOLATION_BILINEAR`, Steam Audio keeps about 50 µs of the ITD: a footstep at 90° left/right measures −46/+49 µs, against −794/+789 µs in the SADIE II D1 HRIRs, and −791/+786 µs with nearest (built-in HRTF: −68/+77 µs bilinear, −715/+711 µs nearest). The ILD stays at about 11 dB. (#28 adds `s_hrtfInterpolation`.)
+  - **Direction steps** (`s_spatialSweepTest`, nearest, game-thread schedule). RMS deviation of the ITD track from a smoothed track: 6–7 µs for a 90 °/s turn; at 60/125/250 updates/s, 17.5/12.4/11.0 µs for 360 °/s and 34.0/25.8/22.0 µs for 720 °/s. With bilinear the ITD's 95th percentile is about 140 µs, and the deviation measures noise.
+  - **Mix lead** (`run_audio_tests.py --only lead`: q3dm6, 8 bots at skill 4, 125 fps, 5 minutes per setting after 20 s of play, macOS's audio device through SDL at `s_volume 0`). SDL's device position moves in 512-frame (10.7 ms) steps (`s_info`), so a lead below one step underruns on every step:
+
+    | `s_spatialMixAhead` | main thread: underruns | mixer thread: underruns | mixer thread: longest lock wait / fill | mixer thread: lowest lead before a fill (last second) |
+    |---|---|---|---|---|
+    | 0.01 (480 frames) | 28,100 | 28,147 | 4 / 2 ms | 0 |
+    | 0.015 (720) | 36 | 0 | 6 / 1 ms | 208 frames (4.3 ms) |
+    | 0.02 (960) | 29 | 0 | 3 / 1 ms | 448 frames (9.3 ms) |
+    | 0.04 (1,920) | 0 | 0 | 6 / 3 ms | 1,408 frames (29.3 ms) |
+
+    With the mixer thread, 20 ms ran 5 minutes with no underrun and kept a margin above the longest lock wait: 20 ms less latency than the 40 ms default. 15 ms also ran with no underrun, but its lowest margin (4.3 ms) is below the longest lock wait seen (6 ms). On the main thread at 125 fps, only 40 ms ran clean.
+  - **macOS against Linux.** The reflection tail's ear correlation above 1 kHz measures 0.81–0.83 on macOS (harness limit 0.75; ≈0.2–0.35 on Linux), where Steam Audio uses its built-in ray tracer because Embree is not loaded. Spawn 0's T60 measured 0.78–0.99 s over three runs. The renders without Steam Audio (`positional/spatial`, `occlusion/spatial`) hash the same on macOS arm64 and Linux x86-64.
 - Next: doors and platforms in reflections (they're only in occlusion so far).
 
 ## Core principles
