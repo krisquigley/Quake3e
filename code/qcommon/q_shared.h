@@ -672,6 +672,16 @@ int Q_log2(int val);
 
 float Q_acos(float c);
 
+// deterministic maths: bit-identical on every platform (see q_math.c)
+#ifndef Q3_VM
+float DM_Sin( float f );
+float DM_Cos( float f );
+float DM_Atan2( float y, float x );
+float DM_Sqrt( float f );
+float DM_Acos( float c );
+void DM_AngleVectors( const vec3_t angles, vec3_t forward, vec3_t right, vec3_t up );
+#endif
+
 int		Q_rand( int *seed );
 float	Q_random( int *seed );
 float	Q_crandom( int *seed );

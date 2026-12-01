@@ -184,6 +184,7 @@ typedef enum {
 	CG_IS_RECORDING_DEMO,
 	CG_CVAR_SETDESCRIPTION,
 	CG_KEY_CAPSLOCK_ON,
+	CG_DETERMINISTIC_MATH,		// ( int enable ): see trap_DeterministicMath_Q3E
 	CG_TRAP_GETVALUE = COM_TRAP_GETVALUE,
 
 } cgameImport_t;

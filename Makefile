@@ -315,6 +315,10 @@ endif
 
 BASE_CFLAGS =
 
+# no fused multiply-add contraction, so floating-point results match on every
+# target (collision on client and server, deterministic maths for QVMs)
+BASE_CFLAGS += -ffp-contract=off
+
 ifeq ($(USE_SYSTEM_JPEG),1)
   BASE_CFLAGS += -DUSE_SYSTEM_JPEG
 endif

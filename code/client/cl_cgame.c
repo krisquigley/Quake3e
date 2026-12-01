@@ -425,7 +425,20 @@ static void *VM_ArgPtr( intptr_t intValue ) {
 }
 
 
+// trap_DeterministicMath_Q3E( int enable ): opt-in extension. While enabled
+// (or with com_deterministic 1), sin, cos, atan2, sqrt, acos and
+// AngleVectors give bit-identical results on every platform. Returns the
+// previous setting.
+static qboolean cl_cgameDetMath;
+
+#define CG_DETMATH ( cl_cgameDetMath || com_deterministic->integer )
+
 static qboolean CL_GetValue( char* value, int valueSize, const char* key ) {
+
+	if ( !Q_stricmp( key, "trap_DeterministicMath_Q3E" ) ) {
+		Com_sprintf( value, valueSize, "%i", CG_DETERMINISTIC_MATH );
+		return qtrue;
+	}
 
 	if ( !Q_stricmp( key, "trap_R_AddRefEntityToScene2" ) ) {
 		Com_sprintf( value, valueSize, "%i", CG_R_ADDREFENTITYTOSCENE2 );
@@ -708,13 +721,13 @@ static intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		Q_strncpy( VMA(1), VMA(2), args[3] );
 		return args[1];
 	case TRAP_SIN:
-		return FloatAsInt( sin( VMF(1) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Sin( VMF(1) ) : sin( VMF(1) ) );
 	case TRAP_COS:
-		return FloatAsInt( cos( VMF(1) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Cos( VMF(1) ) : cos( VMF(1) ) );
 	case TRAP_ATAN2:
-		return FloatAsInt( atan2( VMF(1), VMF(2) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Atan2( VMF(1), VMF(2) ) : atan2( VMF(1), VMF(2) ) );
 	case TRAP_SQRT:
-		return FloatAsInt( sqrt( VMF(1) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Sqrt( VMF(1) ) : sqrt( VMF(1) ) );
 
 	case CG_FLOOR:
 		return FloatAsInt( floor( VMF(1) ) );
@@ -725,7 +738,7 @@ static intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 	case CG_TESTPRINTFLOAT:
 		return sprintf( VMA(1), "%f", VMF(2) );
 	case CG_ACOS:
-		return FloatAsInt( Q_acos( VMF(1) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Acos( VMF(1) ) : Q_acos( VMF(1) ) );
 
 	case CG_PC_ADD_GLOBAL_DEFINE:
 		return botlib_export->PC_AddGlobalDefine( VMA(1) );
@@ -802,6 +815,13 @@ static intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 
 	case CG_IS_RECORDING_DEMO:
 		return clc.demorecording;
+
+	case CG_DETERMINISTIC_MATH:
+		{
+			const qboolean old = cl_cgameDetMath;
+			cl_cgameDetMath = args[1] ? qtrue : qfalse;
+			return old;
+		}
 
 	case CG_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );

@@ -398,6 +398,7 @@ typedef enum {
 
 	// engine extensions
 	G_CVAR_SETDESCRIPTION,
+	G_DETERMINISTIC_MATH,		// ( int enable ): see trap_DeterministicMath_Q3E
 	G_TRAP_GETVALUE = COM_TRAP_GETVALUE
 
 } gameImport_t;

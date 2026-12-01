@@ -351,8 +351,22 @@ void *GVM_ArgPtr( intptr_t intValue )
 }
 
 
+// trap_DeterministicMath_Q3E( int enable ): opt-in extension. While enabled
+// (or with com_deterministic 1), sin, cos, atan2, sqrt, acos and
+// AngleVectors give bit-identical results on every platform. Returns the
+// previous setting.
+static qboolean sv_gameDetMath;
+
+#define SV_DETMATH ( sv_gameDetMath || com_deterministic->integer )
+
 static qboolean SV_GetValue( char* value, int valueSize, const char* key )
 {
+	if ( !Q_stricmp( key, "trap_DeterministicMath_Q3E" ) )
+	{
+		Com_sprintf( value, valueSize, "%i", G_DETERMINISTIC_MATH );
+		return qtrue;
+	}
+
 	if ( !Q_stricmp( key, "SVF_SELF_PORTAL2_Q3E" ) )
 	{
 		Com_sprintf( value, valueSize, "%i", SVF_SELF_PORTAL2 );
@@ -943,23 +957,26 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 		return args[1];
 
 	case TRAP_SIN:
-		return FloatAsInt( sin( VMF(1) ) );
+		return FloatAsInt( SV_DETMATH ? DM_Sin( VMF(1) ) : sin( VMF(1) ) );
 
 	case TRAP_COS:
-		return FloatAsInt( cos( VMF(1) ) );
+		return FloatAsInt( SV_DETMATH ? DM_Cos( VMF(1) ) : cos( VMF(1) ) );
 
 	case TRAP_ATAN2:
-		return FloatAsInt( atan2( VMF(1), VMF(2) ) );
+		return FloatAsInt( SV_DETMATH ? DM_Atan2( VMF(1), VMF(2) ) : atan2( VMF(1), VMF(2) ) );
 
 	case TRAP_SQRT:
-		return FloatAsInt( sqrt( VMF(1) ) );
+		return FloatAsInt( SV_DETMATH ? DM_Sqrt( VMF(1) ) : sqrt( VMF(1) ) );
 
 	case G_MATRIXMULTIPLY:
 		MatrixMultiply( VMA(1), VMA(2), VMA(3) );
 		return 0;
 
 	case G_ANGLEVECTORS:
-		AngleVectors( VMA(1), VMA(2), VMA(3), VMA(4) );
+		if ( SV_DETMATH )
+			DM_AngleVectors( VMA(1), VMA(2), VMA(3), VMA(4) );
+		else
+			AngleVectors( VMA(1), VMA(2), VMA(3), VMA(4) );
 		return 0;
 
 	case G_PERPENDICULARVECTOR:
@@ -977,6 +994,13 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 
 	case G_TESTPRINTFLOAT:
 		return sprintf( VMA(1), "%f", VMF(2) );
+
+	case G_DETERMINISTIC_MATH:
+		{
+			const qboolean old = sv_gameDetMath;
+			sv_gameDetMath = args[1] ? qtrue : qfalse;
+			return old;
+		}
 
 	case G_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );

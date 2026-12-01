@@ -759,7 +759,20 @@ static void *VM_ArgPtr( intptr_t intValue ) {
 }
 
 
+// trap_DeterministicMath_Q3E( int enable ): opt-in extension. While enabled
+// (or with com_deterministic 1), sin, cos, atan2, sqrt, acos and
+// AngleVectors give bit-identical results on every platform. Returns the
+// previous setting.
+static qboolean cl_uiDetMath;
+
+#define UI_DETMATH ( cl_uiDetMath || com_deterministic->integer )
+
 static qboolean UI_GetValue( char* value, int valueSize, const char* key ) {
+
+	if ( !Q_stricmp( key, "trap_DeterministicMath_Q3E" ) ) {
+		Com_sprintf( value, valueSize, "%i", UI_DETERMINISTIC_MATH );
+		return qtrue;
+	}
 
 	if ( !Q_stricmp( key, "trap_R_AddRefEntityToScene2" ) ) {
 		Com_sprintf( value, valueSize, "%i", UI_R_ADDREFENTITYTOSCENE2 );
@@ -1101,16 +1114,16 @@ static intptr_t CL_UISystemCalls( intptr_t *args ) {
 		return args[1];
 
 	case TRAP_SIN:
-		return FloatAsInt( sin( VMF(1) ) );
+		return FloatAsInt( UI_DETMATH ? DM_Sin( VMF(1) ) : sin( VMF(1) ) );
 
 	case TRAP_COS:
-		return FloatAsInt( cos( VMF(1) ) );
+		return FloatAsInt( UI_DETMATH ? DM_Cos( VMF(1) ) : cos( VMF(1) ) );
 
 	case TRAP_ATAN2:
-		return FloatAsInt( atan2( VMF(1), VMF(2) ) );
+		return FloatAsInt( UI_DETMATH ? DM_Atan2( VMF(1), VMF(2) ) : atan2( VMF(1), VMF(2) ) );
 
 	case TRAP_SQRT:
-		return FloatAsInt( sqrt( VMF(1) ) );
+		return FloatAsInt( UI_DETMATH ? DM_Sqrt( VMF(1) ) : sqrt( VMF(1) ) );
 
 	case UI_FLOOR:
 		return FloatAsInt( floor( VMF(1) ) );
@@ -1173,6 +1186,13 @@ static intptr_t CL_UISystemCalls( intptr_t *args ) {
 	case UI_R_ADDLINEARLIGHTTOSCENE:
 		re.AddLinearLightToScene( VMA(1), VMA(2), VMF(3), VMF(4), VMF(5), VMF(6) );
 		return 0;
+
+	case UI_DETERMINISTIC_MATH:
+		{
+			const qboolean old = cl_uiDetMath;
+			cl_uiDetMath = args[1] ? qtrue : qfalse;
+			return old;
+		}
 
 	case UI_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );

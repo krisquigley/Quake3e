@@ -1178,3 +1178,229 @@ float Q_acos(float c) {
 	return angle;
 }
 #endif
+
+
+#ifndef Q3_VM
+/*
+==============================================================================
+
+DETERMINISTIC MATHS
+
+sin, cos, atan2, acos and sqrt that give bit-identical results on every
+platform, compiler and C library, for simulations that must match across
+machines (determinism tests, rollback netcode). libm's versions differ between
+C libraries in the last bits.
+
+Only IEEE-754 double +, -, *, / and sqrt are used (all correctly rounded), plus
+floor and exact bit operations, evaluated in a fixed order. This needs SSE2 or
+NEON doubles (no x87 extended precision) and no fused multiply-add contraction:
+the engine builds with -ffp-contract=off, and the pragmas below cover compilers
+that honour them. Results are rounded to float and are within about 1 ulp of
+the correctly rounded value for game-sized arguments.
+
+==============================================================================
+*/
+
+// keep this code exact even when the file is built with -ffast-math (MinGW
+// GCC) or /fp:fast: no reassociation, reciprocal approximations or
+// contraction. Clang with -ffast-math is NOT supported: it assumes NaN and
+// infinity never occur and folds away the special-value checks.
+#if defined( __clang__ )
+#pragma float_control( precise, on, push )
+#pragma clang fp contract( off ) reassociate( off )
+#elif defined( __GNUC__ )
+#pragma GCC push_options
+#pragma GCC optimize( "no-fast-math", "fp-contract=off" )
+#elif defined( _MSC_VER )
+#pragma float_control( precise, on, push )
+#pragma fp_contract( off )
+#endif
+
+#define DM_PI		3.14159265358979311600e+00
+#define DM_PIO2		1.57079632679489655800e+00
+#define DM_PIO6		5.23598775598298815659e-01
+#define DM_SQRT3	1.73205080756887719318e+00
+#define DM_TAN_PI12	2.67949192431122696e-01
+#define DM_2OPI		6.36619772367581382433e-01
+#define DM_PIO2_1	1.57079632673412561417e+00	// first 33 bits of pi/2
+#define DM_PIO2_1T	6.07710050650619224932e-11	// pi/2 - DM_PIO2_1
+
+// NaN and infinity tests on the bits, since -ffast-math assumes neither exists
+static int DM_NotFinite( float f ) {
+	floatint_t fi;
+	fi.f = f;
+	return ( fi.u & 0x7f800000u ) == 0x7f800000u;
+}
+
+static int DM_IsNaN( float f ) {
+	floatint_t fi;
+	fi.f = f;
+	return ( fi.u & 0x7fffffffu ) > 0x7f800000u;
+}
+
+static int DM_IsInf( float f ) {
+	floatint_t fi;
+	fi.f = f;
+	return ( fi.u & 0x7fffffffu ) == 0x7f800000u;
+}
+
+static float DM_NaN( void ) {
+	floatint_t fi;
+	fi.u = 0x7fc00000u;
+	return fi.f;
+}
+
+static double DM_SinKernel( double r ) {	// |r| <= pi/4
+	const double r2 = r * r;
+	return r * ( 1.0 + r2 * ( -1.66666666666666666667e-01 + r2 * ( 8.33333333333333333333e-03
+		+ r2 * ( -1.98412698412698412698e-04 + r2 * ( 2.75573192239858906526e-06
+		+ r2 * ( -2.50521083854417187751e-08 + r2 * 1.60590438368216145994e-10 ) ) ) ) ) );
+}
+
+static double DM_CosKernel( double r ) {	// |r| <= pi/4
+	const double r2 = r * r;
+	return 1.0 + r2 * ( -0.5 + r2 * ( 4.16666666666666666667e-02 + r2 * ( -1.38888888888888888889e-03
+		+ r2 * ( 2.48015873015873015873e-05 + r2 * ( -2.75573192239858906526e-07
+		+ r2 * ( 2.08767569878680989792e-09 + r2 * -1.14707455977297247139e-11 ) ) ) ) ) );
+}
+
+// x = k * pi/2 + r with |r| <= pi/4; returns k mod 4
+static int DM_Reduce( double x, double *r ) {
+	const double k = floor( x * DM_2OPI + 0.5 );
+	*r = ( x - k * DM_PIO2_1 ) - k * DM_PIO2_1T;
+	return (int)( (long long)k & 3 );
+}
+
+float DM_Sin( float f ) {
+	double r;
+	int q;
+	if ( DM_NotFinite( f ) )
+		return DM_NaN();
+	q = DM_Reduce( f, &r );
+	switch ( q ) {
+	case 0: return (float)DM_SinKernel( r );
+	case 1: return (float)DM_CosKernel( r );
+	case 2: return (float)-DM_SinKernel( r );
+	default: return (float)-DM_CosKernel( r );
+	}
+}
+
+float DM_Cos( float f ) {
+	double r;
+	int q;
+	if ( DM_NotFinite( f ) )
+		return DM_NaN();
+	q = DM_Reduce( f, &r );
+	switch ( q ) {
+	case 0: return (float)DM_CosKernel( r );
+	case 1: return (float)-DM_SinKernel( r );
+	case 2: return (float)-DM_CosKernel( r );
+	default: return (float)DM_SinKernel( r );
+	}
+}
+
+static double DM_AtanSeries( double u ) {	// |u| <= tan(pi/12)
+	const double u2 = u * u;
+	return u * ( 1.0 + u2 * ( -1.0 / 3.0 + u2 * ( 1.0 / 5.0 + u2 * ( -1.0 / 7.0 + u2 * ( 1.0 / 9.0
+		+ u2 * ( -1.0 / 11.0 + u2 * ( 1.0 / 13.0 + u2 * ( -1.0 / 15.0 + u2 * ( 1.0 / 17.0
+		+ u2 * ( -1.0 / 19.0 + u2 * ( 1.0 / 21.0 + u2 * ( -1.0 / 23.0 ) ) ) ) ) ) ) ) ) ) ) );
+}
+
+static double DM_Atan( double t ) {	// t >= 0
+	double base = 0.0, sign = 1.0, a;
+	if ( t > 1.0 ) {		// atan(t) = pi/2 - atan(1/t)
+		t = 1.0 / t;
+		base = DM_PIO2;
+		sign = -1.0;
+	}
+	if ( t > DM_TAN_PI12 ) {	// atan(t) = pi/6 + atan((t*sqrt3 - 1) / (t + sqrt3))
+		a = DM_PIO6 + DM_AtanSeries( ( t * DM_SQRT3 - 1.0 ) / ( t + DM_SQRT3 ) );
+	} else {
+		a = DM_AtanSeries( t );
+	}
+	return base + sign * a;
+}
+
+static int DM_SignBit( float f ) {
+	floatint_t fi;
+	fi.f = f;
+	return (int)( fi.u >> 31 );
+}
+
+float DM_Atan2( float y, float x ) {
+	double a;
+	if ( DM_IsNaN( y ) || DM_IsNaN( x ) )
+		return DM_NaN();
+	if ( y == 0.0f ) {
+		// as C99 atan2: +-0 for x > 0 or +0, +-pi for x < 0 or -0
+		if ( x > 0.0f || ( x == 0.0f && !DM_SignBit( x ) ) )
+			return y;
+		return DM_SignBit( y ) ? (float)-DM_PI : (float)DM_PI;
+	}
+	if ( x == 0.0f ) {
+		return y > 0.0f ? (float)DM_PIO2 : (float)-DM_PIO2;
+	}
+	if ( DM_IsInf( x ) || DM_IsInf( y ) ) {
+		const int xinf = DM_IsInf( x ), yinf = DM_IsInf( y );
+		if ( xinf && yinf )
+			a = x > 0.0f ? 0.25 * DM_PI : 0.75 * DM_PI;
+		else if ( yinf )
+			a = DM_PIO2;
+		else
+			a = x > 0.0f ? 0.0 : DM_PI;
+		return y < 0.0f ? (float)-a : (float)a;
+	}
+	a = DM_Atan( fabs( (double)y ) / fabs( (double)x ) );
+	if ( x < 0.0f )
+		a = DM_PI - a;
+	return y < 0.0f ? (float)-a : (float)a;
+}
+
+float DM_Sqrt( float f ) {
+	return (float)sqrt( (double)f );	// IEEE sqrt is correctly rounded everywhere
+}
+
+float DM_Acos( float c ) {
+	double d = c;
+	if ( DM_IsNaN( c ) )
+		return DM_NaN();
+	if ( d >= 1.0 )
+		return 0.0f;
+	if ( d <= -1.0 )
+		return (float)DM_PI;
+	// acos(c) = atan2(sqrt(1 - c^2), c)
+	return DM_Atan2( (float)sqrt( ( 1.0 - d ) * ( 1.0 + d ) ), c );
+}
+
+void DM_AngleVectors( const vec3_t angles, vec3_t forward, vec3_t right, vec3_t up ) {
+	// same results as AngleVectors up to rounding, computed in double in a fixed order
+	const double sy = DM_Sin( (float)( angles[YAW] * ( DM_PI / 180.0 ) ) );
+	const double cy = DM_Cos( (float)( angles[YAW] * ( DM_PI / 180.0 ) ) );
+	const double sp = DM_Sin( (float)( angles[PITCH] * ( DM_PI / 180.0 ) ) );
+	const double cp = DM_Cos( (float)( angles[PITCH] * ( DM_PI / 180.0 ) ) );
+	const double sr = DM_Sin( (float)( angles[ROLL] * ( DM_PI / 180.0 ) ) );
+	const double cr = DM_Cos( (float)( angles[ROLL] * ( DM_PI / 180.0 ) ) );
+
+	if ( forward ) {
+		forward[0] = (float)( cp * cy );
+		forward[1] = (float)( cp * sy );
+		forward[2] = (float)( 0.0 - sp );
+	}
+	if ( right ) {
+		right[0] = (float)( cr * sy - sr * sp * cy );
+		right[1] = (float)( 0.0 - sr * sp * sy - cr * cy );
+		right[2] = (float)( 0.0 - sr * cp );
+	}
+	if ( up ) {
+		up[0] = (float)( cr * sp * cy + sr * sy );
+		up[1] = (float)( cr * sp * sy - sr * cy );
+		up[2] = (float)( cr * cp );
+	}
+}
+
+#if defined( __clang__ ) || defined( _MSC_VER )
+#pragma float_control( pop )
+#elif defined( __GNUC__ )
+#pragma GCC pop_options
+#endif
+#endif // !Q3_VM
