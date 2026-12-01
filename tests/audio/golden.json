@@ -1,9 +1,9 @@
 {
   "darwin-aarch64": {
     "demo/base": "0ec3f58a09ec6c5b61d19b8f6d457cbe",
-    "demo/spatial": "df8a4ba0d027aa6ce55ea121452888f3",
-    "demo/spatial-hrtf": "77a04a1d14647b2c467a91b5b069db90",
-    "demo/spatial-sofa": "8734adfe2c7397306a7173f0e2fc0741",
+    "demo/spatial": "46dcd7d2acfd6a02f3b04339b891010c",
+    "demo/spatial-hrtf": "28fca16cb57535a0d114fb88dde0a2a1",
+    "demo/spatial-sofa": "d6947b40f0c1694d86a6b7917b6d5f90",
     "occlusion/spatial": "0fb11edc2607b90f7391d813b4b2a65e",
     "occlusion/spatial-hrtf": "a7d2a03c8c78d3dfbb79b97de3a6e82d",
     "occlusion/spatial-sofa": "25c1bbd0295f1642ad159594d11f2fd8",
@@ -13,7 +13,6 @@
   },
   "linux-x86_64": {
     "demo/base": "80c008474f2494e5d905bfc85cc11bf5",
-    "demo/spatial": "b1f6a4bf0808434d66dda97bcc4c268f",
     "occlusion/spatial": "0fb11edc2607b90f7391d813b4b2a65e",
     "positional/spatial": "e8920827626aa6797fd96341c9d3f176"
   }

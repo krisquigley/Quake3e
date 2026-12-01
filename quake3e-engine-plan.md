@@ -173,6 +173,16 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
 - **Motion and latency measurements (#3)**, on macOS arm64 (M4 Max) with Steam Audio 4.8.1 and SADIE II D1. `tests/audio/run_audio_tests.py` runs on Linux and macOS and keeps one golden table per build (`linux-x86_64`, `darwin-aarch64`). Not yet measured on Linux or Windows.
   - **Interaural time difference** (`run_audio_tests.py --steamaudio <libphonon> --hrtf-file <SADIE II D1 SOFA> --only motion`). With `IPL_HRTFINTERPOLATION_BILINEAR`, Steam Audio keeps about 50 µs of the ITD: a footstep at 90° left/right measures −46/+49 µs, against −794/+789 µs in the SADIE II D1 HRIRs, and −791/+786 µs with nearest (built-in HRTF: −68/+77 µs bilinear, −715/+711 µs nearest). The ILD stays at about 11 dB. (#28 adds `s_hrtfInterpolation`.)
   - **Direction steps** (`s_spatialSweepTest`, nearest, game-thread schedule). RMS deviation of the ITD track from a smoothed track: 6–7 µs for a 90 °/s turn; at 60/125/250 updates/s, 17.5/12.4/11.0 µs for 360 °/s and 34.0/25.8/22.0 µs for 720 °/s. With bilinear the ITD's 95th percentile is about 140 µs, and the deviation measures noise.
+  - **Glide between updates (#4, `s_spatialGlide`).** Same motion test, with the cooked SADIE II D1 set and nearest, on the game-thread schedule. RMS deviation of the ITD track from a smoothed track for glide 0 (each update over one block, as before) / 1 (interpolate) / 2 (interpolate, with the direction extrapolated one update ahead), and the lag of 1 and 2 behind 0:
+
+    | Sweep | 0 | 1 | 2 | lag of 1 / 2 |
+    |---|---|---|---|---|
+    | yaw 360 °/s, 60 updates/s | 17.0 µs | 10.0 µs | 10.4 µs | +6.7 / −10.1 ms |
+    | yaw 720 °/s, 60 updates/s | 34.7 µs | 18.6 µs | 20.8 µs | +6.3 / −9.4 ms |
+    | yaw 360 °/s, 125 updates/s | 12.2 µs | 10.0 µs | 10.2 µs | +0.6 / −5.1 ms |
+    | pass 320 u/s, 60 updates/s | 6.0 µs | 3.9 µs | 4.1 µs | +6.1 / −8.4 ms |
+
+    At 250 updates/s the glides change nothing, as updates come faster than the 256-frame blocks; what remains there (10.8 µs at 360 °/s) is the step between neighbouring measured directions of nearest interpolation. The default is 2: as smooth as 1, and ahead of 0 instead of behind. A constant-rate sweep does not show its cost, an overshoot of one update's turn when a turn stops.
   - **Mix lead** (`run_audio_tests.py --only lead`: q3dm6, 8 bots at skill 4, 125 fps, 5 minutes per setting after 20 s of play, macOS's audio device through SDL at `s_volume 0`). SDL's device position moves in 512-frame (10.7 ms) steps (`s_info`), so a lead below one step underruns on every step:
 
     | `s_spatialMixAhead` | main thread: underruns | mixer thread: underruns | mixer thread: longest lock wait / fill | mixer thread: lowest lead before a fill (last second) |
