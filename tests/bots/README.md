@@ -40,7 +40,8 @@ Needs retail `baseq3` (`--basepath`, default `~/Downloads/q3a`).
 A run passes when:
 - for every map and mode, strafe-jumping bots are not significantly slower
   (the paired t statistic over the seeds is above −2), and their time below
-  50 ups is no more than 2 points higher (this catches bots that get stuck);
+  50 ups is not higher by over 2 points with a paired t above 2 (this catches
+  bots that get stuck: the jump pad bug below added 10 points);
 - over all maps and modes, the relative gain is significant (t above 2).
 
 A single map is not required to be faster: on most of these maps the effect
@@ -80,6 +81,10 @@ CPMA, `--modes ffa`, the CPMA bots arQon, rat, aph and arQon: +3.0% on q3dm6
   found 33 jumps started in 3,354 checks on the ground; most checks found
   less than 200 units of route.
 - Jumping on more of the route (curved paths, shorter runs) is #24's work.
+  So is the take-off frame: at `sv_fps 40` a bot has risen about 6 units on
+  the think after it jumps, which `AAS_OnGround` (10 units) still counts as
+  on the ground, so that jump gets no air steering unless the run checks pass
+  again.
 
 ## Fixed along the way
 

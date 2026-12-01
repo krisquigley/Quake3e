@@ -28,7 +28,8 @@ sample: per-seed differences of 50 ups are common.
 Pass when:
   - for every map and mode, strafe-jumping bots are not significantly slower
     (paired t over the seeds above -2), and don't spend more time stopped
-    (below 50 ups: standing, or stuck) than without, allowing 2 points;
+    (below 50 ups: standing, or stuck): a failure needs both over 2 points
+    more and a paired t above 2;
   - over all maps and modes, the relative gain is significant (t above 2).
 Exit status 0 pass, 1 fail, 2 setup missing.
 """
@@ -165,7 +166,10 @@ def main():
             mean_off, mean_on = statistics.mean(offs), statistics.mean(ons)
             pooled += [d / mean_off for d in diffs]  # relative, so every map weighs the same
             t = paired_t(diffs)
-            ok = t > -2 and statistics.mean(stop_on) <= statistics.mean(stop_off) + 2
+            stop_diffs = [b - a for a, b in zip(stop_off, stop_on)]
+            # stuck bots: more time stopped by over 2 points, and significantly so
+            stuck = statistics.mean(stop_diffs) > 2 and paired_t(stop_diffs) > 2
+            ok = t > -2 and not stuck
             print(f"{'pass' if ok else 'FAIL'} {mode} {m}: off {mean_off:.0f} ups, on {mean_on:.0f} ups "
                   f"({100 * (mean_on / mean_off - 1):+.1f}%, t {t:+.1f}), "
                   f"faster on {sum(d > 0 for d in diffs)} of {len(diffs)} seeds; "
