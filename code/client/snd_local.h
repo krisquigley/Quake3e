@@ -242,6 +242,7 @@ qboolean	SPH_Init( const char *libName, const char *sofaPath, int rate, int fram
 float		SPH_FrontResponse( void );
 void		SPH_Shutdown( void );
 qboolean	SPH_Active( void );
+void		SPH_SetInterpolation( qboolean nearest );	// HRTF interpolation, nearest or bilinear
 const char	*SPH_Describe( void );
 void		*SPH_CreateVoice( void );
 void		SPH_ReleaseVoice( void **voice );
