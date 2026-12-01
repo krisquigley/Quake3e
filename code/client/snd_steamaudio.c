@@ -38,6 +38,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_local.h"
 #include "snd_renderer.h"
 #include "snd_ambisonics.h"
+#include "snd_pathing.h"
 #include "../steamaudio/include/phonon.h"
 
 #include "snd_thread.h"
@@ -514,12 +515,13 @@ const sndRenderer_t sr_steamAudio = {
 // pathing: probes are spheres of SA_PATH_RADIUS; two probes are linked when
 // more than SA_PATH_THRESHOLD of the rays between them get through, up to
 // SA_PATH_VISRANGE apart, and paths longer than SA_PATH_RANGE are dropped
-// (sound that far round has faded anyway)
-#define SA_PATH_RADIUS		0.5f		// metres
-#define SA_PATH_SAMPLES		3			// points per probe for visibility (9 rays per pair)
-#define SA_PATH_THRESHOLD	0.3f
-#define SA_PATH_VISRANGE	24.0f		// metres
-#define SA_PATH_RANGE		64.0f
+// (sound that far round has faded anyway). The engine's own graph links
+// probes by the same rule (snd_pathing.h), so the two compare.
+#define SA_PATH_RADIUS		( PTH_RADIUS / SA_UNITS_PER_METRE )		// 0.5 m
+#define SA_PATH_SAMPLES		PTH_SAMPLES								// points per probe (9 rays per pair)
+#define SA_PATH_THRESHOLD	PTH_THRESHOLD
+#define SA_PATH_VISRANGE	( PTH_VISRANGE / SA_UNITS_PER_METRE )	// 24 m
+#define SA_PATH_RANGE		( PTH_RANGE / SA_UNITS_PER_METRE )		// 64 m
 #define SA_PATH_THREADS		4
 #define SA_PATH_MAGIC		0x48545053	// "SPTH"
 #define SA_PATH_VERSION		1
