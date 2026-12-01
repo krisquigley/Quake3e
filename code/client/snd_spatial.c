@@ -31,7 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *  - Forward-only mixing. The classic mixer re-mixes the next s_mixAhead
  *    seconds from scratch every frame. That cannot work with stateful
  *    filters (HRTF convolution), so here every output frame is mixed exactly
- *    once, in fixed blocks of SP_BLOCK frames, with a small lead over the
+ *    once, in fixed blocks of sp_block frames (s_spatialBlock), with a small lead over the
  *    device playback position (s_spatialMixAhead).
  *  - Floating point mixing, output at >= 44.1 kHz (48 kHz requested).
  *  - Sounds are resampled to the output rate once, at load time, with a
@@ -63,7 +63,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // Constants
 // =======================================================================
 
-#define SP_BLOCK			256			// frames per mix block (fixed, HRTF-friendly)
+#define SP_MAX_BLOCK		256			// largest mix block (s_spatialBlock); arrays are sized by it
 #define SP_DEVICE_FRAMES	512			// device period asked of the driver (dmaHints.deviceSamples)
 
 // mix-ahead when s_spatialMixAhead is 0, from #3's lead test (q3dm6, 8 bots,
@@ -222,6 +222,7 @@ static spSfx_t		*sp_sfxHash[SP_SFX_HASH];
 static spChannel_t	sp_channels[MAX_CHANNELS];
 static spEntity_t	sp_entities[MAX_GENTITIES];
 static spListener_t	sp_listener;
+static int			sp_block = SP_MAX_BLOCK;	// frames per mix block (s_spatialBlock, latched)
 static int			sp_glideSpan;			// frames over which SP_Spatialize's targets are reached (0: one block)
 static int			sp_respatializeTime;	// cls.realtime at the last S_Spatial_Respatialize
 
@@ -271,7 +272,7 @@ static spLeadStats_t	sp_lead;		// the window in progress
 static spLeadStats_t	sp_leadLast;	// the last complete window
 
 // mixed but not yet delivered output (one partial block at most)
-static float		sp_stage[SP_BLOCK * 2];
+static float		sp_stage[SP_MAX_BLOCK * 2];
 static int			sp_stageStart;		// first undelivered frame in sp_stage
 static int			sp_stageEnd;		// frames valid in sp_stage
 
@@ -285,6 +286,7 @@ static snd_stream_t	*sp_music;
 static char			sp_musicLoop[MAX_QPATH];
 
 static cvar_t		*s_spatialMixAhead;
+static cvar_t		*s_spatialBlock;
 static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_spatialGlide;
@@ -888,7 +890,7 @@ across the block. Unoccluded voices are left untouched.
 ================
 */
 static void SP_Occlude( spSpatial_t *sp, float *a, float *b ) {
-	const float maxStep = 60.0f * SP_BLOCK / ( SP_OCCL_GLIDE * dma.speed );
+	const float maxStep = 60.0f * sp_block / ( SP_OCCL_GLIDE * dma.speed );
 	float g0[SP_OCCL_BANDS], dg[SP_OCCL_BANDS];
 	float c1, c2;
 	float *chans[2];
@@ -906,7 +908,7 @@ static void SP_Occlude( spSpatial_t *sp, float *a, float *b ) {
 		if ( from > 0.0f || to > 0.0f )
 			any = qtrue;
 		g0[k] = powf( 10.0f, -from / 20.0f );
-		dg[k] = ( powf( 10.0f, -to / 20.0f ) - g0[k] ) / SP_BLOCK;
+		dg[k] = ( powf( 10.0f, -to / 20.0f ) - g0[k] ) / sp_block;
 	}
 	if ( !any ) {
 		sp->occlEngaged = qfalse;
@@ -926,7 +928,7 @@ static void SP_Occlude( spSpatial_t *sp, float *a, float *b ) {
 			st[0] = st[1] = x[0];
 			st[2] = st[3] = 0.0f;
 		}
-		for ( i = 0; i < SP_BLOCK; i++ ) {
+		for ( i = 0; i < sp_block; i++ ) {
 			float low, rest, mid;
 			st[0] += c1 * ( x[i] - st[0] );
 			st[1] += c1 * ( st[0] - st[1] );
@@ -963,9 +965,9 @@ typedef struct {
 	float		sumWeight;
 	int			lastFed;			// sp_mixtime of the last block with input
 	qboolean	fed;				// has input this block
-	float		in[SP_BLOCK];
+	float		in[SP_MAX_BLOCK];
 	qboolean	pathFed;
-	float		pathIn[SP_BLOCK];	// the blocked part of the slot's sounds, for pathing
+	float		pathIn[SP_MAX_BLOCK];	// the blocked part of the slot's sounds, for pathing
 	int			lastPathFed;		// sp_mixtime of the last block with pathing input
 	// the engine's pathing (#87): the paths' voices (searched on the main thread, played by the mixer)
 	pthVoices_t	paths;
@@ -1015,8 +1017,8 @@ static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
 
 static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 	// to the block's end values (SP_GlideBlock)
-	const float g0 = sp->reflCurrent, dg = ( sp->end[3] - sp->reflCurrent ) / SP_BLOCK;
-	const float p0 = sp->pathCurrent, dp = ( sp->end[4] - sp->pathCurrent ) / SP_BLOCK;
+	const float g0 = sp->reflCurrent, dg = ( sp->end[3] - sp->reflCurrent ) / sp_block;
+	const float p0 = sp->pathCurrent, dp = ( sp->end[4] - sp->pathCurrent ) / sp_block;
 	spReflSlot_t *slot;
 	int i;
 
@@ -1030,7 +1032,7 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 			Com_Memset( slot->in, 0, sizeof( slot->in ) );
 			slot->fed = qtrue;
 		}
-		for ( i = 0; i < SP_BLOCK; i++ )
+		for ( i = 0; i < sp_block; i++ )
 			slot->in[i] += src[i] * ( g0 + dg * i );
 	}
 	if ( p0 != 0.0f || sp->end[4] != 0.0f ) {
@@ -1038,7 +1040,7 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 			Com_Memset( slot->pathIn, 0, sizeof( slot->pathIn ) );
 			slot->pathFed = qtrue;
 		}
-		for ( i = 0; i < SP_BLOCK; i++ )
+		for ( i = 0; i < sp_block; i++ )
 			slot->pathIn[i] += src[i] * ( p0 + dp * i );
 		slot->lastPathFed = sp_mixtime;
 	}
@@ -1091,7 +1093,7 @@ static spReflDecode_t	sp_reflDecode;		// the main mix's
 static void SP_NewReflDecode( spReflDecode_t *d ) {
 	Com_Memset( d, 0, sizeof( *d ) );
 	if ( sp_reflDecoder.h )
-		d->bus = AMB_CreateBus( &sp_reflDecoder, SP_BLOCK );
+		d->bus = AMB_CreateBus( &sp_reflDecoder, sp_block );
 }
 
 static void SP_FreeReflDecode( spReflDecode_t *d ) {
@@ -1115,10 +1117,10 @@ static void SP_ReflDecodeInit( void ) {
 	AMB_InitRotator( &sp_reflRotator, order );
 	// the level reference: the tables' highest-order decoder, else this one
 	if ( !AMB_LoadDecoder( &reference, path, dma.speed, SND_SH_MAX_ORDER ) ) {
-		response = AMB_FrontResponse( &reference, SP_BLOCK );
+		response = AMB_FrontResponse( &reference, sp_block );
 		AMB_FreeDecoder( &reference );
 	} else {
-		response = AMB_FrontResponse( &sp_reflDecoder, SP_BLOCK );
+		response = AMB_FrontResponse( &sp_reflDecoder, sp_block );
 	}
 	sp_reflDecodeGain = ( response > 1e-6f && sp_saGain > 0.0f ) ? SP_HRTF_FRONT_LEVEL / response / sp_saGain : 0.0f;
 	SP_NewReflDecode( &sp_reflDecode );
@@ -1144,7 +1146,7 @@ s_reflectionDecoder picks; axis is the listener's (forward, left, up).
 ================
 */
 static void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
-	float world[AMB_MAX_CHANNELS][SP_BLOCK], pl[SP_BLOCK], pr[SP_BLOCK];
+	float world[AMB_MAX_CHANNELS][SP_MAX_BLOCK], pl[SP_MAX_BLOCK], pr[SP_MAX_BLOCK];
 	float *w[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
 	float R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
 	const int channels = sp_reflDecoder.channels;
@@ -1157,8 +1159,8 @@ static void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, floa
 	for ( c = 0; c < channels; c++ )
 		w[c] = world[c];
 	if ( SPH_ReflectionsBus( w, pl, pr ) < 0 ) {
-		Com_Memset( l, 0, SP_BLOCK * sizeof( float ) );
-		Com_Memset( r, 0, SP_BLOCK * sizeof( float ) );
+		Com_Memset( l, 0, sp_block * sizeof( float ) );
+		Com_Memset( r, 0, sp_block * sizeof( float ) );
 		return;
 	}
 	for ( i = 0; i < 3; i++ )
@@ -1170,10 +1172,10 @@ static void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, floa
 	}
 	for ( c = 0; c < channels; c++ )
 		in[c] = AMB_BusInput( d->bus, c );
-	AMB_Rotate( channels, d->R, R, (const float *const *)w, in, SP_BLOCK );
+	AMB_Rotate( channels, d->R, R, (const float *const *)w, in, sp_block );
 	Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
 	AMB_Decode( d->bus, l, r );
-	for ( i = 0; i < SP_BLOCK; i++ ) {
+	for ( i = 0; i < sp_block; i++ ) {
 		l[i] = l[i] * sp_reflDecodeGain + pl[i];
 		r[i] = r[i] * sp_reflDecodeGain + pr[i];
 	}
@@ -1184,7 +1186,7 @@ static void SP_MixReflections( float *out ) {
 	const int hold = (int)( SP_REFL_HOLD * dma.speed );
 	vec3_t origins[SP_REFL_SLOTS];
 	qboolean active[SP_REFL_SLOTS];
-	float l[SP_BLOCK], r[SP_BLOCK];
+	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	spReflSlot_t *slot;
 	int i;
 
@@ -1216,7 +1218,7 @@ static void SP_MixReflections( float *out ) {
 		return;		// the engine's pathing alone: the slots' paths are played by SP_MixPaths
 
 	SP_ReflectionsOut( &sp_reflDecode, sp_listener.axis, l, r );
-	for ( i = 0; i < SP_BLOCK; i++ ) {
+	for ( i = 0; i < sp_block; i++ ) {
 		out[i * 2] += l[i];
 		out[i * 2 + 1] += r[i];
 	}
@@ -1438,7 +1440,7 @@ static void SP_PathVoicesFree( void ) {
 
 // the slots' paths into out (interleaved stereo); before the bus is mixed
 static void SP_MixPaths( float *out ) {
-	float l[SP_BLOCK], r[SP_BLOCK];
+	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	qboolean any = qfalse;
 	int i;
 
@@ -1450,12 +1452,12 @@ static void SP_MixPaths( float *out ) {
 		spReflSlot_t *slot = &sp_refl[i];
 		if ( !PTHV_Playing( &slot->paths ) )
 			continue;
-		PTHV_Render( &slot->paths, slot->pathFed ? slot->pathIn : NULL, sp_listener.axis, SP_BLOCK, l, r );
+		PTHV_Render( &slot->paths, slot->pathFed ? slot->pathIn : NULL, sp_listener.axis, sp_block, l, r );
 		any = qtrue;
 	}
 	if ( !any )
 		return;
-	for ( i = 0; i < SP_BLOCK; i++ ) {
+	for ( i = 0; i < sp_block; i++ ) {
 		out[i * 2] += l[i];
 		out[i * 2 + 1] += r[i];
 	}
@@ -1574,8 +1576,8 @@ static void SP_GlideBlock( spSpatial_t *sp ) {
 	float to[SP_GAINS], f = 1.0f;
 	int i;
 
-	if ( sp->glideLen > SP_BLOCK && sp->glidePos + SP_BLOCK < sp->glideLen )
-		f = (float)( sp->glidePos + SP_BLOCK ) / sp->glideLen;
+	if ( sp->glideLen > sp_block && sp->glidePos + sp_block < sp->glideLen )
+		f = (float)( sp->glidePos + sp_block ) / sp->glideLen;
 	SP_GainTargets( sp, to );
 	for ( i = 0; i < SP_GAINS; i++ )	// at f = 1 the targets themselves, not from + (to - from)
 		sp->end[i] = f >= 1.0f ? to[i] : sp->from[i] + ( to[i] - sp->from[i] ) * f;
@@ -1696,7 +1698,7 @@ static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const 
 		VectorCopy( sp->dir, sp->prevDir );
 	}
 	SP_GainCurrents( sp, sp->from );
-	sp->glideLen = MAX( sp_glideSpan, SP_BLOCK );
+	sp->glideLen = MAX( sp_glideSpan, sp_block );
 	sp->glidePos = 0;
 }
 
@@ -1720,7 +1722,7 @@ static void SP_FreeBus( void **bus ) {
 
 // adds a block of the bus's sound to out (interleaved stereo), after its voices
 static void SP_MixBus( void *bus, float *out ) {
-	float l[SP_BLOCK], r[SP_BLOCK];
+	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	int64_t t0;
 	int i;
 	if ( !bus )
@@ -1729,7 +1731,7 @@ static void SP_MixBus( void *bus, float *out ) {
 	sp_renderer->MixBus( bus, l, r );
 	sp_busUs += Sys_Microseconds() - t0;
 	sp_busBlocks++;
-	for ( i = 0; i < SP_BLOCK; i++ ) {
+	for ( i = 0; i < sp_block; i++ ) {
 		out[i * 2] += l[i];
 		out[i * 2 + 1] += r[i];
 	}
@@ -1772,10 +1774,10 @@ static qboolean SP_UseHRTF( const spSpatial_t *sp ) {
 ================
 SP_Read
 
-Reads up to SP_BLOCK frames of a voice from *phase, advancing by rate per
+Reads up to sp_block frames of a voice from *phase, advancing by rate per
 frame, into left/right (or mono when right is NULL, stereo sounds are
 averaged). Unread frames are zeroed. Returns the frames read (less than
-SP_BLOCK only for a one-shot that ended).
+sp_block only for a one-shot that ended).
 ================
 */
 static int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, float *left, float *right ) {
@@ -1788,7 +1790,7 @@ static int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loo
 		// one-shot at native rate: integer stepping
 		const int p = (int)*phase;
 		n = frames - p;
-		if ( n > SP_BLOCK ) n = SP_BLOCK;
+		if ( n > sp_block ) n = sp_block;
 		if ( n < 0 ) n = 0;
 		for ( i = 0; i < n; i++ ) {
 			float l, r;
@@ -1808,7 +1810,7 @@ static int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loo
 		*phase = p + n;
 	} else if ( data && frames > 0 ) {
 		// looping and/or resampled (doppler): linear interpolation
-		for ( i = 0; i < SP_BLOCK; i++ ) {
+		for ( i = 0; i < sp_block; i++ ) {
 			double ph = *phase;
 			int a, b;
 			float f, l, r;
@@ -1841,7 +1843,7 @@ static int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loo
 		}
 	}
 
-	for ( i = n; i < SP_BLOCK; i++ ) {
+	for ( i = n; i < sp_block; i++ ) {
 		left[i] = 0.0f;
 		if ( right )
 			right[i] = 0.0f;
@@ -1859,8 +1861,8 @@ from the previous block's values to the targets. Returns the frames read.
 ================
 */
 static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, float *out ) {
-	float a[SP_BLOCK], b[SP_BLOCK];
-	const float step = 1.0f / SP_BLOCK;
+	float a[SP_MAX_BLOCK], b[SP_MAX_BLOCK];
+	const float step = 1.0f / sp_block;
 	int i, n;
 
 	vec3_t startDir;
@@ -1869,12 +1871,12 @@ static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean
 	SP_GlideBlock( sp );
 
 	if ( SP_UseHRTF( sp ) ) {
-		float l[SP_BLOCK], r[SP_BLOCK];
+		float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 		const float g0 = sp->monoCurrent, dg = ( sp->end[2] - sp->monoCurrent ) * step;
 		n = SP_Read( sfx, phase, rate, loop, a, NULL );
 		SP_ReflSend( sp, a );
 		SP_Occlude( sp, a, NULL );
-		for ( i = 0; i < SP_BLOCK; i++ )
+		for ( i = 0; i < sp_block; i++ )
 			a[i] *= g0 + dg * i;
 		{
 			const int64_t t0 = Sys_Microseconds();
@@ -1882,7 +1884,7 @@ static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean
 			sp_hrtfUs += Sys_Microseconds() - t0;
 			sp_hrtfBlocks++;
 		}
-		for ( i = 0; i < SP_BLOCK; i++ ) {
+		for ( i = 0; i < sp_block; i++ ) {
 			out[i * 2] += l[i];
 			out[i * 2 + 1] += r[i];
 		}
@@ -1892,20 +1894,20 @@ static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean
 		const float r0 = sp->current[1], dr = ( sp->end[1] - sp->current[1] ) * step;
 		n = SP_Read( sfx, phase, rate, loop, a, b );
 		if ( SP_SlotsActive() && sp->reflKey ) {
-			float m[SP_BLOCK];
-			for ( i = 0; i < SP_BLOCK; i++ )
+			float m[SP_MAX_BLOCK];
+			for ( i = 0; i < sp_block; i++ )
 				m[i] = 0.5f * ( a[i] + b[i] );
 			SP_ReflSend( sp, m );
 		}
 		SP_Occlude( sp, a, b );
-		for ( i = 0; i < SP_BLOCK; i++ ) {
+		for ( i = 0; i < sp_block; i++ ) {
 			out[i * 2] += a[i] * ( l0 + dl * i );
 			out[i * 2 + 1] += b[i] * ( r0 + dr * i );
 		}
 	}
 
 	SP_SetCurrents( sp, sp->end );
-	sp->glidePos += SP_BLOCK;
+	sp->glidePos += sp_block;
 	return n;
 }
 
@@ -1918,12 +1920,12 @@ Mixes the remaining output of a voice's HRTF filter after its sound ended.
 ================
 */
 static void SP_MixTail( spSpatial_t *sp, float *out ) {
-	float l[SP_BLOCK], r[SP_BLOCK];
+	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	int i;
 	if ( !sp->hrtf || !sp->tail )
 		return;
 	sp->tail = sp_renderer->Tail( sp->hrtf, l, r );
-	for ( i = 0; i < SP_BLOCK; i++ ) {
+	for ( i = 0; i < sp_block; i++ ) {
 		out[i * 2] += l[i];
 		out[i * 2 + 1] += r[i];
 	}
@@ -1990,7 +1992,7 @@ static void SP_Limit( float *buf, int frames ) {
 ================
 SP_MixBlock
 
-Mixes exactly SP_BLOCK frames starting at sp_mixtime into out.
+Mixes exactly sp_block frames starting at sp_mixtime into out.
 ================
 */
 static void SP_MixBlock( float *out ) {
@@ -2000,10 +2002,10 @@ static void SP_MixBlock( float *out ) {
 	spEntity_t *ent;
 	int i, t;
 
-	Com_Memset( out, 0, SP_BLOCK * 2 * sizeof( float ) );
+	Com_Memset( out, 0, sp_block * 2 * sizeof( float ) );
 
 	// streamed audio is not scaled by s_volume (matches the classic mixer)
-	for ( t = sp_mixtime, i = 0; i < SP_BLOCK; i++, t++ ) {
+	for ( t = sp_mixtime, i = 0; i < sp_block; i++, t++ ) {
 		if ( t - sp_rawEnd >= 0 )
 			break;
 		out[i * 2] = sp_raw[t & ( SP_RAW_FRAMES - 1 )][0];
@@ -2011,7 +2013,7 @@ static void SP_MixBlock( float *out ) {
 	}
 
 	if ( master > 0.0f ) {
-		float tmp[SP_BLOCK * 2];
+		float tmp[SP_MAX_BLOCK * 2];
 		Com_Memset( tmp, 0, sizeof( tmp ) );
 
 		// one-shot sounds
@@ -2052,19 +2054,19 @@ static void SP_MixBlock( float *out ) {
 		SP_MixBus( sp_bus, tmp );
 		SP_MixReflections( tmp );
 
-		for ( i = 0; i < SP_BLOCK * 2; i++ )
+		for ( i = 0; i < sp_block * 2; i++ )
 			out[i] += tmp[i] * master;
 	}
 
 	if ( s_testsound->integer ) {
-		for ( i = 0; i < SP_BLOCK; i++ )
+		for ( i = 0; i < sp_block; i++ )
 			out[i * 2] = out[i * 2 + 1] = sin( ( sp_mixtime + i ) * 0.1 ) * ( 20000.0f / 32768.0f );
 	}
 
 	if ( s_limiter->integer )
-		SP_Limit( out, SP_BLOCK );
+		SP_Limit( out, sp_block );
 
-	sp_mixtime += SP_BLOCK;
+	sp_mixtime += sp_block;
 }
 
 
@@ -2081,7 +2083,7 @@ static void SP_Render( float *out, int frames ) {
 		if ( sp_stageStart >= sp_stageEnd ) {
 			SP_MixBlock( sp_stage );
 			sp_stageStart = 0;
-			sp_stageEnd = SP_BLOCK;
+			sp_stageEnd = sp_block;
 		}
 		n = sp_stageEnd - sp_stageStart;
 		if ( n > frames )
@@ -2831,8 +2833,8 @@ static void SP_Pump( void ) {
 	before = sp_cursor - sp_soundtime;
 
 	end = sp_soundtime + SP_MixAhead();
-	if ( end - sp_soundtime > dma.fullsamples - SP_BLOCK )
-		end = sp_soundtime + dma.fullsamples - SP_BLOCK;
+	if ( end - sp_soundtime > dma.fullsamples - sp_block )
+		end = sp_soundtime + dma.fullsamples - sp_block;
 	n = end - sp_cursor;
 	if ( n > SP_RAW_FRAMES )
 		n = SP_RAW_FRAMES;
@@ -2909,10 +2911,10 @@ static void S_Spatial_SoundInfo( void ) {
 			Com_Printf( "Steam Audio (reflections): %s\n", SPH_Describe() );
 		if ( sp_hrtfBlocks )
 			Com_Printf( "HRTF cost: %.2f us per voice per block, %.4f%% of a core per voice (%i blocks)\n",
-				(double)sp_hrtfUs / sp_hrtfBlocks, (double)sp_hrtfUs / sp_hrtfBlocks * dma.speed / SP_BLOCK * 1e-4, sp_hrtfBlocks );
+				(double)sp_hrtfUs / sp_hrtfBlocks, (double)sp_hrtfUs / sp_hrtfBlocks * dma.speed / sp_block * 1e-4, sp_hrtfBlocks );
 		if ( sp_busBlocks )
 			Com_Printf( "HRTF bus cost: %.2f us per block, %.4f%% of a core (%i blocks)\n",
-				(double)sp_busUs / sp_busBlocks, (double)sp_busUs / sp_busBlocks * dma.speed / SP_BLOCK * 1e-4, sp_busBlocks );
+				(double)sp_busUs / sp_busBlocks, (double)sp_busUs / sp_busBlocks * dma.speed / sp_block * 1e-4, sp_busBlocks );
 		Com_Printf( "reflections: %s\n", SPH_ReflectionsDescribe() );
 		if ( SP_EnginePathing() ) {
 			int i, playing = 0;
@@ -2929,7 +2931,7 @@ static void S_Spatial_SoundInfo( void ) {
 		Com_Printf( "%5d samples\n", dma.samples );
 		Com_Printf( "%5d samplebits (%s)\n", dma.samplebits, dma.isfloat ? "float" : "int" );
 		Com_Printf( "%5d speed\n", dma.speed );
-		Com_Printf( "%5d mix block (frames)\n", SP_BLOCK );
+		Com_Printf( "%5d mix block (frames)\n", sp_block );
 		Com_Printf( "%5d mix ahead (frames)%s\n", SP_MixAhead(), s_spatialMixAhead->value > 0.0f ? "" : ", chosen for the mixer in use" );
 		Com_Printf( "%5d underruns\n", sp_underruns );
 		if ( sp_leadLast.fills ) {
@@ -3218,7 +3220,7 @@ static void S_Spatial_Test_f( void ) {
 	listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
 
 	gap = dma.speed / 4;
-	segment = ( ( sfx->frames + gap + SP_BLOCK - 1 ) / SP_BLOCK ) * SP_BLOCK;
+	segment = ( ( sfx->frames + gap + sp_block - 1 ) / sp_block ) * sp_block;
 	total = segment * numPlacements;
 
 	buf = calloc( total * 2, sizeof( float ) );
@@ -3242,7 +3244,7 @@ static void S_Spatial_Test_f( void ) {
 		SP_Spatialize( &sp, &listener, origin, SP_MASTER_VOL, qfalse );
 
 		// keep processing after the sound ends so the filter tail is included
-		for ( b = 0; b < segment; b += SP_BLOCK ) {
+		for ( b = 0; b < segment; b += sp_block ) {
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, seg + b * 2 );
 			SP_MixBus( bus, seg + b * 2 );
 		}
@@ -3329,7 +3331,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	fileHandle_t f;
 	vec3_t origin;
 	qboolean yaw, deviceMix;
-	float rate, updateHz, seconds, tmp[SP_BLOCK], *buf;
+	float rate, updateHz, seconds, tmp[SP_MAX_BLOCK], *buf;
 	double updateStep, phase = 0.0;
 	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, i, j;
 	short *pcm;
@@ -3360,7 +3362,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	}
 
 	seconds = yaw ? MAX( 2.0f, 720.0f / rate ) : 1280.0f / rate;
-	total = ( (int)( seconds * dma.speed ) + SP_BLOCK - 1 ) / SP_BLOCK * SP_BLOCK;
+	total = ( (int)( seconds * dma.speed ) + sp_block - 1 ) / sp_block * sp_block;
 	lead = SP_MixAhead();
 	updateStep = dma.speed / (double)updateHz;
 
@@ -3368,11 +3370,11 @@ static void S_Spatial_SweepTest_f( void ) {
 	Com_Memset( &noise, 0, sizeof( noise ) );
 	Q_strncpyz( noise.name, "*pinknoise", sizeof( noise.name ) );
 	noise.channels = 1;
-	noise.frames = total + SP_BLOCK;
+	noise.frames = total + sp_block;
 	noise.data = malloc( noise.frames * sizeof( short ) );
 	SND_PinkNoiseInit( &pink, 1 );
-	for ( i = 0; i < noise.frames; i += SP_BLOCK ) {
-		const int n = MIN( SP_BLOCK, noise.frames - i );
+	for ( i = 0; i < noise.frames; i += sp_block ) {
+		const int n = MIN( sp_block, noise.frames - i );
 		SND_PinkNoiseFill( &pink, tmp, n );
 		for ( j = 0; j < n; j++ )
 			noise.data[i + j] = (short)lrintf( Com_Clamp( -1.0f, 1.0f, tmp[j] ) * 32767.0f );
@@ -3414,7 +3416,7 @@ static void S_Spatial_SweepTest_f( void ) {
 		while ( cursor < total && cursor < soundtime + lead ) {
 			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, buf + cursor * 2 );
 			SP_MixBus( bus, buf + cursor * 2 );
-			cursor += SP_BLOCK;
+			cursor += sp_block;
 		}
 		if ( deviceMix )
 			soundtime += chunk;
@@ -3511,7 +3513,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 		Cvar_Set( "s_occlusionMovers", va( "%i", savedMovers ) );
 	}
 
-	segment = ( ( sfx->frames + dma.speed / 4 + SP_BLOCK - 1 ) / SP_BLOCK ) * SP_BLOCK;
+	segment = ( ( sfx->frames + dma.speed / 4 + sp_block - 1 ) / sp_block ) * sp_block;
 	total = segment * 2;
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
@@ -3532,7 +3534,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 			occl = sp.occlAmount;
 			VectorCopy( sp.occlTarget, loss );
 		}
-		for ( b = 0; b < segment; b += SP_BLOCK ) {
+		for ( b = 0; b < segment; b += sp_block ) {
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, buf + ( p * segment + b ) * 2 );
 			SP_MixBus( bus, buf + ( p * segment + b ) * 2 );
 		}
@@ -3634,7 +3636,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	SPH_ReflectionsSetSync( qtrue );
 	SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
 
-	segment = ( ( sfx->frames + (int)( 2.0f * dma.speed ) + SP_BLOCK - 1 ) / SP_BLOCK ) * SP_BLOCK;
+	segment = ( ( sfx->frames + (int)( 2.0f * dma.speed ) + sp_block - 1 ) / sp_block ) * sp_block;
 	total = segment * 3;
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
@@ -3657,18 +3659,18 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		if ( p == 2 )
 			sp.monoTarget = sp.monoCurrent = sp.target[0] = sp.target[1] = sp.current[0] = sp.current[1] = 0.0f;
 
-		for ( b = 0; b < segment; b += SP_BLOCK ) {
+		for ( b = 0; b < segment; b += sp_block ) {
 			out = buf + ( p * segment + b ) * 2;
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
 			SP_MixBus( bus, out );
 			if ( p > 0 ) {
-				float mono[SP_BLOCK], l[SP_BLOCK], r[SP_BLOCK];
+				float mono[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 				const int n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
-				for ( i = 0; i < SP_BLOCK; i++ )
+				for ( i = 0; i < sp_block; i++ )
 					mono[i] *= sp.reflTarget;
 				SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
 				SP_ReflectionsOut( &refl, listener.axis, l, r );
-				for ( i = 0; i < SP_BLOCK; i++ ) {
+				for ( i = 0; i < sp_block; i++ ) {
 					out[i * 2] += l[i];
 					out[i * 2 + 1] += r[i];
 				}
@@ -3786,7 +3788,7 @@ static void S_Spatial_PathingTest_f( void ) {
 		return;
 	}
 
-	segment = ( ( sfx->frames + (int)( 0.5f * dma.speed ) + SP_BLOCK - 1 ) / SP_BLOCK ) * SP_BLOCK;
+	segment = ( ( sfx->frames + (int)( 0.5f * dma.speed ) + sp_block - 1 ) / sp_block ) * sp_block;
 	total = segment * 3;
 	buf = calloc( total * 2, sizeof( float ) );
 	pcm = malloc( total * 2 * sizeof( short ) );
@@ -3840,22 +3842,22 @@ static void S_Spatial_PathingTest_f( void ) {
 		if ( p == 2 )
 			sp.monoTarget = sp.monoCurrent = sp.target[0] = sp.target[1] = sp.current[0] = sp.current[1] = 0.0f;
 
-		for ( b = 0; b < segment; b += SP_BLOCK ) {
-			float mono[SP_BLOCK], l[SP_BLOCK], r[SP_BLOCK];
+		for ( b = 0; b < segment; b += sp_block ) {
+			float mono[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 			int n = 0;
 			out = buf + ( p * segment + b ) * 2;
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
 			if ( p > 0 ) {
 				n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
-				for ( i = 0; i < SP_BLOCK; i++ )
+				for ( i = 0; i < sp_block; i++ )
 					mono[i] *= sendLevel;
 			}
 			if ( p > 0 && engine ) {
 				// the engine's paths go into the bus before it is mixed
 				Com_Memset( l, 0, sizeof( l ) );
 				Com_Memset( r, 0, sizeof( r ) );
-				PTHV_Render( &pathVoices, n > 0 ? mono : NULL, listener.axis, SP_BLOCK, l, r );
-				for ( i = 0; i < SP_BLOCK; i++ ) {
+				PTHV_Render( &pathVoices, n > 0 ? mono : NULL, listener.axis, sp_block, l, r );
+				for ( i = 0; i < sp_block; i++ ) {
 					out[i * 2] += l[i];
 					out[i * 2 + 1] += r[i];
 				}
@@ -3864,7 +3866,7 @@ static void S_Spatial_PathingTest_f( void ) {
 			if ( p > 0 && !engine ) {
 				SPH_ReflectionsProcess( slot, NULL, n > 0 ? mono : NULL );
 				SP_ReflectionsOut( &refl, listener.axis, l, r );
-				for ( i = 0; i < SP_BLOCK; i++ ) {
+				for ( i = 0; i < sp_block; i++ ) {
 					out[i * 2] += l[i];
 					out[i * 2 + 1] += r[i];
 				}
@@ -3931,11 +3933,11 @@ the renderer is timed: every voice's Process, then its bus if it has one.
 #define SP_COST_MAX_VOICES	256
 
 static void S_Spatial_CostTest_f( void ) {
-	static float in[SP_COST_MAX_VOICES][SP_BLOCK];
+	static float in[SP_COST_MAX_VOICES][SP_MAX_BLOCK];
 	static sndPinkNoise_t pink[SP_COST_MAX_VOICES];
 	void *voices[SP_COST_MAX_VOICES];
 	vec3_t dirs[SP_COST_MAX_VOICES];
-	float l[SP_BLOCK], r[SP_BLOCK];
+	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	void *bus;
 	int numVoices, blocks, timed = 0, b, v;
 	int64_t us = 0;
@@ -3953,7 +3955,7 @@ static void S_Spatial_CostTest_f( void ) {
 		Com_Printf( "s_spatialCostTest: 1 to %i voices\n", SP_COST_MAX_VOICES );
 		return;
 	}
-	blocks = (int)( ( Cmd_Argc() > 2 ? atof( Cmd_Argv( 2 ) ) : 10.0 ) * dma.speed / SP_BLOCK );
+	blocks = (int)( ( Cmd_Argc() > 2 ? atof( Cmd_Argv( 2 ) ) : 10.0 ) * dma.speed / sp_block );
 	if ( blocks < 8 )
 		blocks = 8;
 
@@ -3970,14 +3972,14 @@ static void S_Spatial_CostTest_f( void ) {
 	}
 
 	for ( b = 0; b < blocks && numVoices; b++ ) {
-		const double t = (double)( b + 1 ) * SP_BLOCK / dma.speed;
+		const double t = (double)( b + 1 ) * sp_block / dma.speed;
 		vec3_t ends[SP_COST_MAX_VOICES];
 		int64_t t0;
 		for ( v = 0; v < numVoices; v++ ) {
 			const double speed = 60.0 + 300.0 * v / MAX( numVoices - 1, 1 );
 			const double az = DEG2RAD( 360.0 * v / numVoices + speed * t );
 			const double el = DEG2RAD( -60.0 + 120.0 * ( ( v * 7 ) % numVoices ) / numVoices );
-			SND_PinkNoiseFill( &pink[v], in[v], SP_BLOCK );
+			SND_PinkNoiseFill( &pink[v], in[v], sp_block );
 			VectorSet( ends[v], (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
 		}
 		t0 = Sys_Microseconds();
@@ -3995,8 +3997,8 @@ static void S_Spatial_CostTest_f( void ) {
 
 	if ( timed )
 		Com_Printf( "costtest: %s renderer, %i voices, %i blocks of %i frames: %.1f us per block (%.2f us per voice), %.2f%% of a core\n",
-			sp_renderer->name, numVoices, timed, SP_BLOCK, (double)us / timed, (double)us / timed / numVoices,
-			(double)us / timed * dma.speed / SP_BLOCK * 1e-4 );
+			sp_renderer->name, numVoices, timed, sp_block, (double)us / timed, (double)us / timed / numVoices,
+			(double)us / timed * dma.speed / sp_block * 1e-4 );
 	for ( v = 0; v < numVoices; v++ )
 		SP_FreeVoice( &voices[v] );
 	SP_FreeBus( &bus );
@@ -4111,6 +4113,13 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_spatialMixAhead = Cvar_Get( "s_spatialMixAhead", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_spatialMixAhead, "0", "0.25", CV_FLOAT );
 	Cvar_SetDescription( s_spatialMixAhead, "Spatial backend: seconds of audio mixed ahead of the playback position. 0 picks 0.02 with the mixer thread (s_spatialThread) and 0.04 without it. Lower values cut latency; if crackling is heard, raise it and check s_info for underruns." );
+	s_spatialBlock = Cvar_Get( "s_spatialBlock", "256", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_SetDescription( s_spatialBlock, "Spatial backend: frames per mix block, 64, 128 or 256. Smaller blocks follow movement and reach the device sooner, at more cost per frame. Requires snd_restart." );
+	sp_block = s_spatialBlock->integer;
+	if ( sp_block != 64 && sp_block != 128 && sp_block != 256 ) {
+		Com_Printf( S_COLOR_YELLOW "s_spatialBlock: %i is not 64, 128 or 256, using 256\n", sp_block );
+		sp_block = 256;
+	}
 	s_spatialShow = Cvar_Get( "s_spatialShow", "0", 0 );
 	Cvar_SetDescription( s_spatialShow, "Spatial backend: print underruns as they happen." );
 	s_spatialHRTF = Cvar_Get( "s_spatialHRTF", "1", CVAR_ARCHIVE_ND );
@@ -4243,16 +4252,16 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		int i;
 		// Steam Audio, when it loads, gives the reflections and paths their
 		// HRTF whichever renderer plays the direct sound
-		if ( SPH_Init( s_steamAudioLib->string, s_hrtfFile->string, dma.speed, SP_BLOCK ) ) {
-			const float response = SR_FrontResponse( &sr_steamAudio, SP_BLOCK );
+		if ( SPH_Init( s_steamAudioLib->string, s_hrtfFile->string, dma.speed, sp_block ) ) {
+			const float response = SR_FrontResponse( &sr_steamAudio, sp_block );
 			sp_saGain = ( response > 1e-6f ) ? SP_HRTF_FRONT_LEVEL / response : SP_HRTF_FRONT_LEVEL;
 		}
-		sp_renderer = SR_Start( s_hrtfRenderer->string, dma.speed, SP_BLOCK );
+		sp_renderer = SR_Start( s_hrtfRenderer->string, dma.speed, sp_block );
 		if ( sp_renderer == &sr_steamAudio ) {
 			sp_hrtfGain = sp_saGain;
 			Com_Printf( "HRTF front response %.3f, gain %.3f\n", SP_HRTF_FRONT_LEVEL / sp_hrtfGain, sp_hrtfGain );
 		} else if ( sp_renderer ) {
-			const float response = SR_FrontResponse( sp_renderer, SP_BLOCK );
+			const float response = SR_FrontResponse( sp_renderer, sp_block );
 			sp_hrtfGain = ( response > 1e-6f ) ? SP_HRTF_FRONT_LEVEL / response : SP_HRTF_FRONT_LEVEL;
 			Com_Printf( "HRTF %s: front response %.3f, gain %.3f\n", sp_renderer->name, response, sp_hrtfGain );
 		}
