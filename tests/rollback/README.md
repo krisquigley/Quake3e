@@ -13,7 +13,7 @@ the physics wrapper (`code/physics`), with scripted fighters in place of players
 - **Moves:** three swing types (horizontal, overhead, thrust) with windup, strike and recovery frames. A blade on a body during the strike is a hit. Facing the attacker while blocking turns it into a block, and blade on blade is a clash.
 - **Game rules:** turning is capped (360°/s, 180°/s mid-swing). Hits cause stun and knockback.
 - **Netcode:** a fixed 60 Hz tick, with inputs only on the wire. Each packet carries the last 16 inputs, so a lost packet costs nothing unless several are lost in a row. Remote input is predicted by repeating the last one, or by also extrapolating the aim. A late input that differs from the prediction rewinds the peer to that tick and re-simulates.
-- **Scripted fighters:** they close to sword range, circle and step in and out, aim with a wandering error, swing every 20–45 ticks when in range, and block about a third of the swings they see coming. Each decides from its own peer's view, mispredictions included. Aim changes almost every frame, as with a mouse.
+- **Scripted fighters:** they close to sword range, circle and step in and out, aim with a wandering error, swing every 20–45 ticks when in range, and often block a swing they see coming (a 12% chance each frame of its windup). Each decides from its own peer's view, mispredictions included. Aim changes almost every frame, as with a mouse.
 - **Determinism check:** after each run every input is delivered. Both peers must then match, tick for tick, a reference run that had every input on time. All 32 runs below do. A copy that skips restoring the game state fails at tick 0, so the check works.
 
 ## Results
@@ -21,7 +21,7 @@ the physics wrapper (`code/physics`), with scripted fighters in place of players
 Five minutes of continuous close combat per row. "One way" is half the round trip, so 50 ms one way is a 100 ms ping. Distances are in game units (32 per metre); 8 units is 25 cm.
 
 - **opp jump:** how far the opponent's body moves when a rollback lands.
-- **blended max /frame:** the biggest movement in one frame when the jump is eased out instead (20% of the gap per frame).
+- **blended max /frame:** when the jump is eased out instead (20% of the gap per frame), the largest part of one frame's movement that comes from the correction.
 - **false hits:** hits a player saw that never happened.
 - **late hits:** real hits that a player first saw after the fact.
 
@@ -62,32 +62,59 @@ These hit counts are per player, against roughly 35–60 real hits a minute.
 | 100 ms | 33 ms | 5% | 2 (33 ms) | aim | 36.7 | 5.2 / 8 | 21.9 / 44.3 | 339.5 | 8.4 | 32.5 | 13.5 | 53.2 | 10.80 | 17.3 (1.6 / 5) | 0.08 / 0.11 | yes |
 | 100 ms | 33 ms | 5% | 3 (50 ms) | aim | 36.6 | 4.2 / 7 | 17.3 / 38.0 | 253.3 | 7.6 | 27.0 | 10.3 | 48.8 | 7.30 | 9.0 (1.7 / 4) | 0.07 / 0.11 | yes |
 
-The frame times come from one machine (a desktop CPU) and change between runs; every other column is the same on every run.
+The frame times come from one machine (a desktop CPU) and change between runs; every other column is the same on every run of the same seed.
+
+Every row above is seed 1, and each row is a different match: the fighters decide from what they see, so they fight differently in each setup. Differences under about 1 hit a minute between rows are noise. The ranges below are over seeds 1–6, 5 minutes each:
+
+| one way | delay | rolled back (frames) | predict | hits /min | false hits /min | late hits /min |
+|---|---|---|---|---|---|---|
+| 50 ms | 0 | 3 | repeat | 40–50 | 6.1–9.7 | 8.0–9.8 |
+| 50 ms | 1 (16 ms) | 2 | repeat | 40–45 | 2.0–4.3 | 4.8–6.1 |
+| 50 ms | 2 (33 ms) | 1 | repeat | 34–40 | 0.2–1.0 | 0.7–1.6 |
+| 50 ms | 2 (33 ms) | 1 | aim | 34–40 | 0.4–1.2 | 0.3–0.7 |
+| 100 ms | 2 (33 ms) | 4 | repeat | 48–55 | 6.5–7.3 | 12.6–13.9 |
+| 100 ms | 3 (50 ms) | 3 | repeat | 46–54 | 3.6–4.7 | 7.1–10.2 |
+| 100 ms | 3 (50 ms) | 3 | aim | 43–48 | 4.4–7.2 | 4.2–6.0 |
+| 100 ms | 4 (66 ms) | 2 | repeat | 39–51 | 2.1–3.5 | 3.4–5.5 |
+| 100 ms | 5 (83 ms) | 1 | repeat | 35–43 | 0.2–1.1 | 1.0–1.9 |
+| 100 ms | 5 (83 ms) | 1 | aim | 35–43 | 0.2–1.0 | 0.3–1.0 |
+
+    for s in 1 2 3 4 5 6; do rollback_proto --latency 6 --delay 5 --seed $s; done
 
 ## Findings
 
-1. **Determinism holds.** Jolt swords collide, deflect and get rewound about 60 times a second, and both peers still end bit-identical to the reference in all 32 runs (5 minutes each).
-2. **CPU cost is negligible at this size.** A tick costs about 10 µs, and the worst frame, re-simulating 10 ticks, takes under 1 ms. The real scene will cost more: the map's collision, more bones per fighter (#47). Re-measure then. The budget is about 8 re-simulated ticks inside a 16 ms frame, so a tick must stay under about 0.5 ms.
-3. **At 100 ms ping, rollback with a 2-frame (33 ms) input delay is clean.**
-   - About 0.2–0.5 false hits a minute, and late hits at most 1 frame late.
-   - Opponent corrections are at most 6 units (19 cm), and blended they move about 1 unit a frame.
-   - With some jitter and loss: 1.5–1.8 false hits a minute, and opponent jumps reach 19–25 units.
-   - Without input delay, about 40% of hits are wrong: roughly 9 false and 8 late a minute, against 40 real hits.
-   - This matches what fighting games settled on (GGPO's default is 2 frames).
-4. **At 200 ms ping, rollback alone doesn't keep hits clean.** Even with 50 ms of input delay there are 4–7 false hits a minute and 4–13 late ones, a quarter to a third of all hits. Raising the delay towards half the ping fixes the hits but makes the controls feel heavier.
-5. **The opponent needs blending.** Without it, the body jumps up to 19–59 units, several times a second. Easing the correction out keeps every frame under about 6 units at 100 ms ping (1.3 with a 2-frame delay and a steady connection), and under 12 at 200 ms.
-6. **Aim extrapolation doesn't help.** It is no better than repeating the last input, so repeat it.
+1. **Determinism holds, in one binary.** Jolt swords collide, deflect and get rewound about 60 times a second, and both peers still end bit-identical to the reference in all 32 runs (5 minutes each). Skipping either the physics restore or the game-state restore fails the check. This is the same binary on one CPU. Matching across machines and compilers is what `tests/physics` checks, for the physics alone.
+2. **CPU cost is negligible at this size.** A tick costs about 10 µs, and the slowest frames stay under 1 ms. The few frames near 1 ms are scheduling noise, also seen on rows that roll back only 3 ticks. The real scene will cost more: the map's collision, more bones per fighter (#47). Re-measure then. About 8 re-simulated ticks have to fit in a 16 ms frame, so a tick must stay under about 0.5 ms.
+3. **What decides hit quality is how many frames get rolled back, not the ping.**
+   - With about 1 frame rolled back (input delay = one-way latency − 1 frame), hits are nearly clean at either ping: 0.2–1.1 false and 0.3–1.9 late hits a minute, out of 35–45.
+   - At 2 frames that rises to 2–4 false and 3–6 late.
+   - At 3 or more, to 4–10 false and 7–14 late, a quarter to half of all hits.
+   - Late hits are at most 1 frame late when only 1 frame is rolled back.
+4. **So input delay tracks ping.**
+   - At 100 ms ping, 2 frames (33 ms) is enough, as with fighting games (GGPO's default is 2 frames).
+   - At 200 ms ping it takes 5 frames (83 ms), which makes the controls feel heavier.
+   - With jitter and loss the effective latency is higher, and so is the delay needed.
+5. **The opponent needs blending.** Without it, the body jumps up to 19–59 units, several times a second. Easing the correction out keeps the correction's share of each frame's movement under about 6 units at 100 ms ping (1.3 with a 2-frame delay and a steady connection), and under 12 at 200 ms.
+6. **Aim extrapolation is a trade, not a win.**
+   - It turns some late hits into false ones.
+   - At 1 frame rolled back it roughly halves late hits, for about the same false hits.
+   - At 3 frames it cuts late hits by a third but adds false ones.
+   - Extrapolating only over a frame or two is worth trying in the real game, with people.
+7. **False hits are short-lived.** Measured with a variant that records how long each false hit stays on screen:
+   - At 100 ms ping with no delay, 93 of 97 were gone within 3 frames, and none lasted more than 4.
+   - At 200 ms with jitter, loss and a 2-frame delay, 48 of 61 were gone within 3 frames, and none lasted more than 7.
 
 ## Recommendation: go, with conditions
 
 Use rollback for melee, with these conditions:
 
-- **Input delay:** 2 frames by default, and adaptive: about half the ping minus 3 rollback frames, capped at 4–5 frames.
-- **Matchmaking:** keep pings at or under about 150 ms by region, and show the ping. Expect 200 ms matches to feel worse; that is a design limit, not a bug.
+- **Input delay:** adaptive, so that about 1 frame is rolled back: the one-way latency in frames minus 1, from 2 frames at 100 ms ping to 5 at 200 ms. Allowing 2 rollback frames to keep the controls lighter at high ping doubles the wrong hits, but may be the better trade there; that is for play-testing.
+- **Matchmaking:** prefer low ping, and show it. Somewhere between 100 and 200 ms the delay starts to feel heavy; play-testing should set the limit, since only those two pings were run.
 - **Blending:** blend remote corrections, for bodies and for blades not mid-swing. Never blend the local player's own position. A late hit on you is the knockback itself.
-- **Hit feedback:** hold back the sounds and effects that confirm a hit until it is past the rollback window (2–3 frames). Show the swing's contact right away and the score effects on confirmation. That hides most false hits.
-- **Swing design:** windups of at least about 8 frames (133 ms) leave room to see an attack and block it after a rollback. Shorter, twitchier attacks raise the false-hit rate.
+- **Hit feedback:** hold back the sounds and effects that confirm a hit by about 3 frames (finding 7). Show the swing's contact right away and the score effects on confirmation.
+- **Prediction:** repeat the remote player's last input, and try short aim extrapolation as a tuning option.
 
 **What this doesn't answer:**
-- **Feel:** these are scripted fighters, not people. Human inputs change less often than the bots' aim does, so the bots are probably a worst case, but play-testing is still needed. Do that once the skeleton (#47) and the rollback netcode (#49) give a playable build.
+- **Feel:** these are scripted fighters, not people. Their aim changes almost every frame, so they are probably a worst case, but play-testing is still needed. Do that once the skeleton (#47) and the rollback netcode (#49) give a playable build.
+- **Swing timing:** windup lengths weren't varied. Shorter windups probably make rollback harder, but that wasn't measured.
 - **Clocks:** the peers here share a perfect clock. A real implementation needs time sync and drift correction.

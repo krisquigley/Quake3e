@@ -1071,7 +1071,7 @@ int main( int argc, char **argv ) {
 		else if ( !strcmp( a, "--matrix" ) ) { matrix = 1; }
 		else { fprintf( stderr, "unknown option %s\n", a ); return 2; }
 	}
-	if ( c.seconds < 1 || c.seconds > MAX_SECONDS || c.latency < 0 || c.delay < 0 || c.delay > 30
+	if ( c.seconds < 1 || c.seconds > MAX_SECONDS || c.latency < 1 || c.delay < 0 || c.delay > 30
 		|| c.latency + c.jitter + REDUNDANCY >= HISTORY ) {
 		fprintf( stderr, "out of range\n" );
 		return 2;
