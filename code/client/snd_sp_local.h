@@ -1,0 +1,285 @@
+/*
+===========================================================================
+Copyright (C) 1999-2005 Id Software, Inc.
+
+This file is part of Quake III Arena source code.
+
+Quake III Arena source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+
+Quake III Arena source code is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Quake III Arena source code; if not, write to the Free Software
+Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+===========================================================================
+*/
+
+/*
+ * snd_sp_local.h -- shared by the spatial backend's files (s_backend spatial)
+ *
+ * snd_spatial.c     the interface (soundInterface_t), sounds, music, s_info, test commands
+ * snd_sp_link.c     the link between the game side and the render side
+ * snd_sp_mixer.c    the render side: voices, spatialization, reflections, limiter
+ * snd_sp_occlusion.c  occlusion traces (game side)
+ * snd_sp_drive.c    render output to the device; the mixer thread
+ */
+#ifndef SND_SP_LOCAL_H
+#define SND_SP_LOCAL_H
+
+#include "snd_local.h"
+#include "snd_codec.h"
+#include "snd_renderer.h"
+#include "snd_ambisonics.h"
+#include "snd_hrtfdata.h"
+#include "snd_pathing.h"
+#include "client.h"
+#include "snd_thread.h"
+
+// =======================================================================
+// Constants
+// =======================================================================
+
+#define SP_MAX_BLOCK		256			// largest mix block (s_spatialBlock); arrays are sized by it
+#define SP_DEVICE_FRAMES	512			// device period asked of the driver (dmaHints.deviceSamples)
+
+// mix-ahead when s_spatialMixAhead is 0, from #3's lead test (q3dm6, 8 bots,
+// 125 fps, 5 minutes, quake3e-engine-plan.md): with the mixer thread 0.02 s
+// ran with no underrun and a margin of 9.3 ms over a 3 ms longest lock wait,
+// with Steam Audio's HRTF, reflections and pathing as without them; mixing
+// on the main thread needs 0.04 s, as it waits for the game's frames
+#define SP_MIX_AHEAD_THREAD	0.02f
+#define SP_MIX_AHEAD_MAIN	0.04f
+#define SP_MAX_SFX			4096
+#define SP_SFX_HASH			256
+#define SP_RAW_FRAMES		32768		// power of two
+#define SP_RAW_AHEAD		16384		// how far ahead music is decoded
+#define SP_MIN_SPEED		44100
+
+// classic loudness model, kept so the backends match in level
+#define SP_FULLVOLUME		80.0f
+#define SP_ATTENUATE		0.0008f
+#define SP_MASTER_VOL		127.0f
+#define SP_SPHERE_VOL		90.0f
+
+// In HRTF mode a sound straight ahead gets the same per-ear level as with
+// the classic pan law (0.5 per ear). The HRTF's own gain is measured at
+// startup (SR_FrontResponse), since datasets and renderers are normalised differently.
+#define SP_HRTF_FRONT_LEVEL	0.5f
+
+// occlusion
+#define SP_OCCL_RAYS		5			// centre plus four around the source
+#define SP_OCCL_RADIUS		24.0f		// apparent size of a sound source, in game units
+#define SP_OCCL_PULLBACK	4.0f		// stop short of the source so it doesn't block itself
+#define SP_OCCL_RATE		30			// traces per second per voice
+#define SP_OCCL_GLIDE		0.08f		// seconds for occlusion to change by 60 dB
+#define SP_GLIDE_SNAP_MS	100			// a longer gap between updates is not glided across (s_spatialGlide)
+#define SP_GAINS			5			// glided gains: left, right, mono (HRTF), reflection send, path send
+#define SP_OCCL_BANDS		3			// below 500 Hz, 500 Hz - 2 kHz, above 2 kHz
+#define SP_OCCL_STEP		8.0f		// stepping through walls, in game units
+#define SP_OCCL_MAX_WALLS	8
+#define SP_OCCL_MAX_THICK	256.0f		// thicker than this counts as this
+#define SP_OCCL_REF_THICK	16.0f		// the wall the reference losses are for (about 0.5 m)
+#define SP_MAX_MOVERS		128
+#define SP_UNITS_PER_METRE	32.0f		// as Steam Audio is given positions			// doors, platforms and other brush entities traced for occlusion
+
+// reflections
+#define SP_REFL_SLOTS		32			// sound positions simulated at once
+#define SP_REFL_HOLD		4.0f		// longest a slot may ring out after its last input
+#define SP_REFL_GROUP		160.0f		// sounds this close (about 5 m) share reflections
+
+#ifdef _WIN32
+#define SP_STEAMAUDIO_LIB	"phonon.dll"
+#else
+#define SP_STEAMAUDIO_LIB	"libphonon" DLL_EXT
+#endif
+
+// resampler
+#define SP_RS_HALFWIDTH		12			// input samples each side of the centre
+#define SP_RS_MAXPHASES		4096		// filter phases for unusual rate ratios
+#define SP_RS_BETA			8.0			// Kaiser window shape
+
+// =======================================================================
+// Types
+//
+// The backend has two sides (#5). The game side is everything the game
+// thread calls: sound registration, channel choice, the loop set, the
+// listener, occlusion traces, music decoding, cvars. The render side mixes:
+// voices, spatialization, reflections, the limiter. The render side reads
+// no cvars, collision map, file system or console; it hears from the game
+// side only through the link: a queue of commands, in order, and a snapshot
+// of the game state that the latest S_Respatialize and S_Update published.
+// The drive turns render output into device audio, on the mixer thread when
+// there is one, otherwise on the main thread in S_Update (push mode); with
+// push mode the render side takes every command and snapshot as soon as it
+// is published, so the output is what it was with one shared lock.
+// =======================================================================
+
+typedef struct spSfx_s {
+	char			name[MAX_QPATH];
+	short			*data;			// interleaved, at dma.speed; data, frames and channels never change once loaded
+	int				frames;
+	int				channels;
+	qboolean		defaultSound;
+	int				lastTimeUsed;
+	struct spSfx_s	*hashNext;
+} spSfx_t;
+
+typedef struct {
+	vec3_t	origin;
+	vec3_t	axis[3];				// forward, left, up
+	int		entnum;
+} spListener_t;
+
+// what occlusion takes off a sound, from the game side's traces
+typedef struct {
+	float		amount;				// fraction of rays blocked (for reporting)
+	float		loss[3];			// dB per band: below 500 Hz, to 2 kHz, above
+} spOccl_t;
+
+// the cvars the render side uses, as the game side last published them
+typedef struct {
+	float		volume;				// s_volume
+	qboolean	hrtf;				// s_spatialHRTF
+	qboolean	testsound;			// s_testsound
+	qboolean	limiter;			// s_limiter
+	int			reflSources;		// s_reflectionSources
+	int			reflBounces;		// s_reflectionBounces
+	int			reflInterval;		// s_reflectionInterval
+	float		reflGain;			// s_reflectionGain
+	qboolean	reflMagLS;			// s_reflectionDecoder magls
+	qboolean	pathing;			// s_pathing, and the level's pathing probes are in place
+	float		pathingGain;		// s_pathingGain
+	qboolean	pathSource;			// s_pathingRender "source" (with s_spatialHRTF)
+	int			glide;				// s_spatialGlide
+} spSettings_t;
+
+// per-voice spatial state (render side)
+typedef struct {
+	float		target[2];			// per-ear gains wanted after the next block (pan mode, head-locked sounds)
+	float		current[2];			// per-ear gains applied at the end of the last block
+	float		monoTarget;			// distance gain for HRTF mode
+	float		monoCurrent;
+	vec3_t		dir;				// direction to the source in the listener frame (forward, left, up)
+	qboolean	headLocked;			// the listener's own sounds: not positioned
+	qboolean	primed;				// current values are valid
+	void		*hrtf;				// binaural state, NULL without Steam Audio
+	qboolean	tail;				// binaural state may still have output after the input stopped
+	// occlusion, from the game side's traces
+	float		occlAmount;			// fraction of rays blocked (for reporting)
+	float		occlTarget[3];		// loss per band in dB: below 500 Hz, to 2 kHz, above
+	float		occlCurrent[3];		// smoothed values applied at the end of the last block
+	qboolean	occlEngaged;		// filter running (state valid)
+	float		occlState[2][4];	// band-split filter state per channel
+	// reflections
+	vec3_t		origin;				// world position (the listener's for head-locked sounds)
+	int			reflKey;			// voices with the same key share reflections; 0 = none
+	float		reflTarget;			// send level into the reflection simulation
+	float		reflCurrent;
+	// pathing: what occlusion takes off the direct sound goes round the obstacles
+	float		pathTarget;			// send level into the path simulation
+	float		pathCurrent;
+	// glide (s_spatialGlide): each update's targets are reached over glideLen
+	// frames of output, from the values the voice had when the update came
+	float		from[SP_GAINS];		// gains when the update came (SP_GainCurrents order)
+	float		end[SP_GAINS];		// gains at the end of the block being mixed
+	vec3_t		fromDir;			// direction when the update came
+	vec3_t		toDir;				// direction the glide ends at: dir, or extrapolated from prevDir
+	vec3_t		prevDir;			// the previous update's dir
+	vec3_t		endDir;				// direction at the end of the block being mixed
+	int			glideLen;			// frames from the update to its targets
+	int			glidePos;			// frames mixed since the update
+} spSpatial_t;
+
+// a one-shot sound playing in a channel slot (render side)
+typedef struct {
+	spSfx_t		*sfx;				// NULL: the slot is free
+	int			seq;				// the START that put it there
+	float		masterVol;			// 0..255 before spatialization
+	int			pos;				// next frame to play
+	spSpatial_t	spatial;
+} spChannel_t;
+
+// an entity's looping sound (render side)
+typedef struct {
+	qboolean	active;				// in the game's loop set, as last published
+	qboolean	doppler;
+	float		dopplerScale;
+	spSfx_t		*playing;			// NULL: silent
+	double		phase;
+	spSpatial_t	spatial;
+} spEntity_t;
+
+// the game side's occlusion schedule for one voice: traced when the voice
+// starts, then at most SP_OCCL_RATE times a second
+typedef struct {
+	spOccl_t	occl;
+	int			time;				// render clock (sp_mixtime) of the last trace
+} spOcclState_t;
+
+// a channel slot as the game side sees it
+typedef struct {
+	spSfx_t		*sfx;
+	int			seq;				// its START; 0 = free. Busy until the render side reports this seq done
+	int			allocTime;
+	int			entnum;
+	int			entchannel;
+	qboolean	fixedOrigin;
+	vec3_t		origin;
+	spOcclState_t	occl;
+} spGameChannel_t;
+
+// an entity as the game side sees it: set by the game every frame
+typedef struct {
+	vec3_t		origin;				// also the entity's position for entity-following sounds
+	vec3_t		velocity;
+	spSfx_t		*sfx;
+	qboolean	active;
+	qboolean	kill;				// AddLoopingSound (cleared each frame) vs AddRealLoopingSound
+	qboolean	doppler;
+	float		dopplerScale;
+	void		*voice;				// its loop's renderer voice, made at its first loop
+	spOcclState_t	occl;
+} spGameEntity_t;
+
+
+// =======================================================================
+// snd_spatial.c
+// =======================================================================
+
+extern int			sp_block;
+extern float		sp_hrtfGain;
+extern float		sp_saGain;
+extern const sndRenderer_t	*sp_renderer;
+extern void			*sp_bus;
+extern qboolean		sp_reflActive;
+extern spSfx_t		sp_sfx[SP_MAX_SFX];
+extern cvar_t		*s_occlusion;
+extern cvar_t		*s_occlusionStrength;
+extern cvar_t		*s_occlusionMaxLoss;
+extern cvar_t		*s_occlusionMovers;
+
+// =======================================================================
+// snd_sp_occlusion.c (game side)
+// =======================================================================
+
+// doors, platforms and other brush entities, traced for occlusion
+typedef struct {
+	clipHandle_t	model;
+	vec3_t			origin;
+	vec3_t			angles;
+	vec3_t			absmin, absmax;		// world-space bounds (a sphere's box if rotated)
+} spMover_t;
+
+extern spMover_t	sp_movers[SP_MAX_MOVERS];
+extern int			sp_numMovers;
+void SP_UpdateMovers( void );
+float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OCCL_BANDS] );
+void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, const vec3_t listener, const vec3_t source );
+
+#endif // SND_SP_LOCAL_H
