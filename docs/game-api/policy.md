@@ -19,7 +19,7 @@ It applies to all three module interfaces ([game](game.md), [cgame](cgame.md), [
 
 **Rule 2.** The id 1.32 syscall tables, which retail baseq3 and CPMA use, are permanent: they are never retired. N/N-1 applies to everything built on top of them:
 
-- **Extensions.** When an extension has to change, the new form gets a new number and a new key (for example `trap_Foo_v2_<suffix>`). The previous form keeps working, usually as a shim that converts its arguments and calls the new implementation. The pair `CG_R_ADDREFENTITYTOSCENE` / `CG_R_ADDREFENTITYTOSCENE2` already works this way: both reach `re.AddRefEntityToScene`, with a flag for the difference. A version older than N-1 may be removed only after it has been marked deprecated in these docs for at least one release, and only if no mod in the regression set uses it.
+- **Extensions.** When an extension has to change, the new form gets a new number and a new key (for example `trap_Foo_v2_KQ`). The previous form keeps working, usually as a shim that converts its arguments and calls the new implementation. The pair `CG_R_ADDREFENTITYTOSCENE` / `CG_R_ADDREFENTITYTOSCENE2` already works this way: both reach `re.AddRefEntityToScene`, with a flag for the difference. A version older than N-1 may be removed only after it has been marked deprecated in these docs for at least one release, and only if no mod in the regression set uses it.
 - **Interface versions.** Today only the UI exchanges a version number (`UI_GETAPIVERSION`, accepting 6 and 4). Game and cgame have none; see [README.md](README.md#versions-are-not-negotiated-for-game-and-cgame). If a version bump is ever needed, the engine must keep accepting N-1 and route its calls through a translation table rather than refuse to load it.
 
 **Rule 3.** A mod that never calls an extension must see exactly the old behaviour. An extension that changes engine behaviour, rather than just answering a query, switches on only when the mod calls it, and switches off again when that module unloads so the next mod starts clean. New cvars that change existing behaviour default to the old behaviour. Existing counter-example: `CG_R_FORCEFIXEDDLIGHTS` narrows the range of `r_dlightMode` and never restores it, so the change outlives the cgame that asked for it. New extensions must not do that.
@@ -82,7 +82,7 @@ Rules for numbers in `gameImport_t`, `cgameImport_t` and `uiImport_t`:
 
 QVMs encode a syscall as a negative call address (`~number`), and native modules pass it as an `intptr_t`, so any non-negative `int` works for both. The first allocation is 1000, `*_DETERMINISTIC_MATH`, in all three interfaces. Upstream Quake3e and ioquake3 weren't checked for this document; check their current headers before the next one.
 
-4. **Keys.** Each extension gets a `trap_GetValue` key named after its trap function plus a project suffix. Quake3e's keys use `_Q3E` (`trap_Cvar_SetDescription_Q3E`); some older keys have no suffix. This engine's keys need their own suffix so they can't clash with upstream's. The suffix hasn't been chosen yet; that's an open decision for the maintainer. A changed version of an extension gets a new key (`_v2` before the suffix) as well as a new number. Flags and constants, as opposed to syscalls, can be exposed the same way (see `SVF_SELF_PORTAL2_Q3E`).
+4. **Keys.** Each extension gets a `trap_GetValue` key named after its trap function plus a project suffix. Quake3e's keys use `_Q3E` (`trap_Cvar_SetDescription_Q3E`); some older keys have no suffix. This engine's keys use **`_KQ`** (`trap_DeterministicMath_KQ`), so they can't clash with upstream's. A changed version of an extension gets a new key (`_v2` before the suffix) as well as a new number. Flags and constants, as opposed to syscalls, can be exposed the same way (see `SVF_SELF_PORTAL2_Q3E`).
 
 5. **Exports** (`gameExport_t` and friends) are append-only. `vmMain` takes at most three arguments, so a new export with more data passes a pointer the module returns from an earlier call. Whether an existing module tolerates an export number it doesn't know depends on its `vmMain`, which the engine can't inspect, so a new export may only be called after the module has opted in through an extension call.
 
@@ -107,13 +107,13 @@ Worked through for a hypothetical cgame call `trap_Example( const vec3_t in, vec
    - Keep to the native argument limit: 13 arguments for game, 9 for cgame and ui (see [README.md](README.md#how-a-call-reaches-the-handler)), or raise the array in `SV_DllSyscall` / `CL_DllSyscall` / `UI_DllSyscall` in the same change.
 4. **Advertise it** in `CL_GetValue` (or `SV_GetValue` / `UI_GetValue`):
    ```c
-   if ( !Q_stricmp( key, "trap_Example_<suffix>" ) ) {
+   if ( !Q_stricmp( key, "trap_Example_KQ" ) ) {
        Com_sprintf( value, valueSize, "%i", CG_EXAMPLE );
        return qtrue;
    }
    ```
    Add the availability condition to the `if` when the feature can be missing.
-5. **Scope any state to the module.** If the call switches on engine behaviour, store that in client or server state and clear it when the module loads and unloads (`CL_ShutdownCGame`, `CL_ShutdownUI`, `SV_ShutdownGameProgs`). `trap_DeterministicMath_Q3E` keeps its flag per `vmIndex_t` in `vm.c` and clears it in `VM_Create` and `VM_Free`.
+5. **Scope any state to the module.** If the call switches on engine behaviour, store that in client or server state and clear it when the module loads and unloads (`CL_ShutdownCGame`, `CL_ShutdownUI`, `SV_ShutdownGameProgs`). `trap_DeterministicMath_KQ` keeps its flag per `vmIndex_t` in `vm.c` and clears it in `VM_Create` and `VM_Free`.
 6. **Keep it deterministic** if game logic or prediction can depend on the result: no wall clock, no unseeded randomness, the same answer on every platform and in QVM and native builds.
 7. **Document it** in the interface reference ([cgame.md](cgame.md)) and the key table in [README.md](README.md#keys-that-exist-today): number, key, arguments, return value, behaviour and errors.
 8. **Test it.** Run the retail baseq3 and CPMA regression (rule 6), plus a test that exercises the new call and checks it does nothing when the mod doesn't call it.
@@ -138,6 +138,5 @@ What that means for this project:
 
 ## Open questions
 
-- The project suffix for this engine's `trap_GetValue` keys.
 - Whether to add a real version handshake for game and cgame (for example a `trap_GetValue` key reporting the engine's extension set version) or keep discovery per feature only.
 - Field-by-field documentation of the shared structures.

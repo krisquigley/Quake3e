@@ -188,7 +188,7 @@ typedef enum {
 
 	// this engine's extensions: explicit numbers from 1000, so upstream
 	// additions can never renumber them (docs/game-api/policy.md)
-	CG_DETERMINISTIC_MATH = 1000	// ( int enable ): see trap_DeterministicMath_Q3E
+	CG_DETERMINISTIC_MATH = 1000	// ( int enable ): see trap_DeterministicMath_KQ
 ,
 
 } cgameImport_t;
