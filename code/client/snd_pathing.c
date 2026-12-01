@@ -60,7 +60,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define PTH_END_TESTS	24			// the nearest probes tried for those
 #define PTH_ALT_RATIO	1.5f
 #define PTH_ALT_ANGLE	45.0f		// degrees
-#define PTH_UNITS_PER_METRE	32.0f	// a player (56 units) is about 1.75 m, as for Steam Audio
+#define PTH_UNITS_PER_METRE	SND_UNITS_PER_METRE
 #define PTH_LOSS_BASE		1.4f	// dB at the lowest band's centre, once the path has turned
 #define PTH_LOSS_PER_RADIAN	0.48f	// dB
 #define PTH_TURN_ONSET		DEG2RAD( 15.0f )
