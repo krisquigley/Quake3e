@@ -116,6 +116,8 @@ REFL_VARIANT = "spatial-refl"
 REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine's MagLS decoder (--hrtf-data)
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
 PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
+PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no Steam Audio (#87, --hrtf-data)
+ENGINE_PATH_VARIANTS = (PATH_ENGINE_VARIANT, PATHS_VARIANT)
 NOT_GOLDEN = REFL_VARIANTS + (PATH_ENGINE_VARIANT,)  # ray tracing is randomised
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
@@ -914,7 +916,7 @@ def test_pathing(args, work, results, variant):
     azimuth, spread, clear = (float(v) for v in m.groups())
     ok("pathing: the paths arrive through open space", clear >= 64.0 and 0.0 < spread <= 1.0,
        "azimuth %.1f, spread %.3f, clear sight along the arrival %.0f units" % (azimuth, spread, clear))
-    if variant == PATH_ENGINE_VARIANT:
+    if variant in ENGINE_PATH_VARIANTS:
         return      # s_pathingRender chooses how Steam Audio plays its paths; the engine's go through the HRTF renderer
     cmd = f"+s_pathingTest {POSITIONAL_SOUND} path-source-blocked.wav " + " ".join("%g" % v for v in listener + cases["blocked"])
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "1", "+set", "s_pathing", "1",
@@ -1358,6 +1360,8 @@ def main():
             VARIANTS[variant] = ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
                                  "+set", "s_steamAudioLib", "", "+set", "s_reflections", "0",
                                  "+set", "s_hrtfRenderer", renderer, "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
+        # Steam-free: the engine's renderer and its own pathing, deterministic, so it has goldens
+        VARIANTS[PATHS_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_pathing", "1", "+set", "s_pathingEngine", "engine"]
 
     golden_file, golden = load_golden(build)
     results = Results()
@@ -1365,7 +1369,9 @@ def main():
         # the own renderers' goldens hold only for these tables: when they differ, so do those
         check_golden(results, golden, "hrtf-data", tables_digest(args.hrtf_data), args.update_golden)
     # reflections don't change the direct path these test
-    direct_variants = [v for v in VARIANTS if v not in ("base",) + NOT_GOLDEN]
+    # spatial-paths differs from spatial-hoa5 only by its pathing, which the
+    # direct-sound tests don't run: it has the demo and the pathing test
+    direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT) + NOT_GOLDEN]
     if args.only in (None, "positional"):
         for variant in direct_variants:
             test_positional(args, work, results, golden, variant)
@@ -1382,7 +1388,7 @@ def main():
         for variant in refl_variants:
             test_reflections(args, work, results, variant)
     if args.only in (None, "pathing"):
-        for variant in refl_variants + [v for v in (PATH_ENGINE_VARIANT,) if v in VARIANTS]:
+        for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)
         if REFL_VARIANT in VARIANTS:
             test_path_compare(args, work, results)
