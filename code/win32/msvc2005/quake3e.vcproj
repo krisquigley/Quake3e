@@ -584,6 +584,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_binaural.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>

@@ -56,6 +56,7 @@ typedef struct {
 } sndRenderer_t;
 
 extern const sndRenderer_t	sr_steamAudio;	// snd_steamaudio.c
+extern const sndRenderer_t	sr_voice;		// snd_binaural.c
 
 // the provider named name, or NULL
 const sndRenderer_t	*SR_Find( const char *name );

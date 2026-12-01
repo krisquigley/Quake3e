@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 static const sndRenderer_t *const sr_providers[] = {
 	&sr_steamAudio,
+	&sr_voice,
 };
 #define SR_NUM_PROVIDERS ( (int)ARRAY_LEN( sr_providers ) )
 
