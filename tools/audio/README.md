@@ -156,6 +156,37 @@ vector in the listener's frame: forward, left, up) as follows:
    and filter it by its HRIR. The smallest delay in the file is 0, so the
    delay line's own latency adds to every delay.
 
+The file also holds Ambisonics binaural decoders at orders 1, 3 and 5, for
+the order-5 renderer of direct sounds (#10) and for reflections (#11), and
+the diffuse-field interaural coherence per ERB band, for the reflections'
+tail (#11). `hrtf_magls.py` designs them from the cooked set itself, the
+minimum-phase HRIRs with their delays, so that every renderer approximates
+one set:
+- weighted least squares below `--transition` (default 1.5 kHz, the top of
+  the band the cooker measures the ITD in), phase included, so the low band
+  keeps the ITD; each direction weighs the area of its spherical Voronoi
+  cell;
+- magnitude least squares (MagLS) above it, after Schörkhuber, Zaunschirm
+  and Höldrich 2018. Each frequency takes the phase that the decoder of the
+  frequency below gives at each direction, advanced by the delay of the head
+  centre (half way between the ears' delays). Without the advance the high
+  band's group delay falls to 0 and half of it lands before the filter's
+  start;
+- a 2 × 2 matrix per frequency that makes the decoders' interaural
+  covariance in a diffuse field equal the cooked set's, with the least
+  change to the decoders (Zaunschirm, Schörkhuber and Höldrich 2018);
+- 128 taps (`--decoder-taps`), designed on a 512-point FFT, cut at sample
+  0 and at the last tap. The decoders come out `DLAT` = 8 samples later than
+  the HRIRs with their delays (0.17 ms at 48 kHz), the same as the voice
+  renderer's fractional-delay kernel, so both renderers play a sound at the
+  same time.
+
+Ambisonics in the engine follow `sh.py`: real spherical harmonics in ACN
+order with N3D normalisation and no Condon-Shortley phase, in the tables'
+frame (x forward, y left, z up). A plane wave from direction d is the signal
+times Y(d), so W carries it at gain 1. A decoder's output for one ear is the
+sum over channels c of channel c convolved with `DECn`[c][ear].
+
 The file is little-endian (`hrtf_tables.py` writes and reads it):
 
 | Field | Type | Meaning |
@@ -177,7 +208,7 @@ Each chunk:
 | data | | text is padded with zero bytes to a multiple of 4 |
 
 A reader skips chunks it does not know, so chunks are added without a new
-version. Version 1 has (n directions, t triangles):
+version. Version 1 has (n directions, t triangles, b bands):
 
 | Id | Type | Shape | Contents |
 |---|---|---|---|
@@ -189,6 +220,11 @@ version. Version 1 has (n directions, t triangles):
 | `TNBR` | int32 | t × 3 | the triangle across the edge opposite each vertex |
 | `TINV` | float32 | t × 3 × 3 | inverse of the matrix whose columns are the triangle's directions |
 | `CELL` | int32 | 180 × 360 | a triangle holding the centre of each 1 × 1 degree cell, by elevation then azimuth |
+| `DEC1` | float32 | 4 × 2 × dtaps | order-1 binaural decoder: channel (ACN, N3D), ear, tap |
+| `DEC3` | float32 | 16 × 2 × dtaps | order-3 decoder, as `DEC1` |
+| `DEC5` | float32 | 36 × 2 × dtaps | order-5 decoder, as `DEC1` |
+| `DLAT` | int32 | 1 | samples the decoders add: a plane wave from a measured direction comes out `DLAY` + `DLAT` late |
+| `COHR` | float32 | b × 3 | diffuse-field interaural coherence per ERB band from 50 Hz to 20 kHz: low edge (Hz), high edge (Hz), coherence |
 
 The cooker reads the file back before it ends, and refuses to keep one that
 does not read back identically. It reports (`hrtf_report.py`):
@@ -202,7 +238,13 @@ does not read back identically. It reports (`hrtf_report.py`):
   ERB bands from 100 Hz to 18 kHz, both ears) against the left-out
   direction's own cooked HRIRs;
 - the walk over the file's float32 tables from the cell table, and the
-  energy of the minimum-phase HRIRs past `--taps`.
+  energy of the minimum-phase HRIRs past `--taps`;
+- each decoder, for a plane wave from every measured direction: the ITD
+  error and the spectral distortion as above, and the energy that the cut at
+  sample 0 removes; in a diffuse field, the error of the interaural
+  coherence and of each ear's level per ERB band; and the ITD error and
+  spectral distortion with the transition at 1, 1.5, 2 and 3 kHz;
+- the diffuse-field coherence of the cooked set against the measured set's.
 
 SADIE II at 48 kHz, 1/3-octave smoothing, 128 taps:
 
@@ -215,12 +257,33 @@ SADIE II at 48 kHz, 1/3-octave smoothing, 128 taps:
 | Leave-one-ring-out ITD error, RMS / max: triangle / nearest | 8.1 / 42 us, 34.5 / 104 us | 53.7 / 573 us, 68.8 / 711 us |
 | Leave-one-ring-out spectral distortion, mean: triangle / nearest | 0.85 dB, 1.12 dB | 1.23 dB, 1.81 dB |
 | Energy past 128 taps, worst direction | -32.9 dB | -25.3 dB |
+| Decoder ITD error, RMS / max: order 1, 3, 5 | 175 / 438, 14.0 / 36, 8.2 / 31 us | 204 / 831, 68.8 / 641, 56.2 / 578 us |
+| Decoder spectral distortion, mean / 95%: order 1, 3, 5 | 3.42 / 6.27, 1.88 / 3.82, 1.20 / 2.52 dB | 5.72 / 14.6, 3.57 / 10.9, 2.57 / 8.72 dB |
+| Decoder diffuse-field coherence error, largest: order 1, 3, 5 | 0.107, 0.013, 0.016 | 0.049, 0.018, 0.016 |
+| Decoder diffuse-field level error, largest: order 1, 3, 5 | 0.60, 0.22, 0.26 dB | 0.37, 0.21, 0.21 dB |
+| Order-5 energy before sample 0, mean / worst direction | -30.0 / -22.9 dB | -29.9 / -23.6 dB |
+| Diffuse-field coherence at 250, 500, 1000 Hz | 0.57, 0.06, -0.01 | 0.55, 0.06, -0.06 |
 
 H4's large errors are all below -45 degrees. At -65 and -75 degrees its
 measured ITD departs from both neighbouring rings and from the mirror
 direction on the other side (az 283.3, el -64.8: +1013 us; az 77.5, el
 -64.8: -271 us), and no band limit of the GCC removes it, so the cooker
-reports those directions. It does not repair them.
+reports those directions. It does not repair them. The decoders, which
+change slowly with direction, do not follow them either: below -45 degrees H4's order-5
+ITD error is 115 us RMS, against 11 to 18 us in the other regions.
+
+The decoders' settings come from the report, for D1:
+- Transition: at 1 kHz the low band no longer holds the ITD (order 5:
+  63 us RMS); at 2 and 3 kHz the ITD gains 2 us while the spectral
+  distortion grows (order 3: 1.99 and 2.29 dB, against 1.88 at 1.5 kHz).
+- Latency: with 0 samples the order-5 decoder's ITD error is 16.6 us RMS and
+  its coherence error 0.064, against 8.2 us and 0.016 at 8 samples; 16
+  samples gains less than 1 us.
+- Length: 256 taps change order 5's ITD error from 8.2 to 6.5 us RMS and
+  its spectral distortion by 0.01 dB, at twice the convolution's cost.
+- Order 1 holds no ITD above about 600 Hz at any transition. Its coherence
+  and level in a diffuse field, which the reflections' tail depends on, are
+  within 0.11 and 0.6 dB.
 
 ### Licence
 

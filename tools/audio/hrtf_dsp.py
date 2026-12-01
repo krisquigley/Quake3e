@@ -76,12 +76,17 @@ def fade(h):
     return h
 
 
+def shift(spectrum, delay, rate):
+    """spectrum (rfft bins of any even length) delayed by delay samples
+    (fractional, per spectrum)."""
+    freqs = np.fft.rfftfreq(2 * (spectrum.shape[-1] - 1), 1 / rate)
+    return spectrum * np.exp(-2j * np.pi * freqs * np.asarray(delay)[..., None] / rate)
+
+
 def delayed(spectrum, delay, rate, taps):
     """The first taps samples of the impulse response of spectrum (rfft bins
     of NFFT), delayed by delay samples (fractional, per spectrum)."""
-    freqs = np.fft.rfftfreq(NFFT, 1 / rate)
-    shifted = spectrum * np.exp(-2j * np.pi * freqs * np.asarray(delay)[..., None] / rate)
-    return np.fft.irfft(shifted, NFFT, axis=-1)[..., :taps]
+    return np.fft.irfft(shift(spectrum, delay, rate), NFFT, axis=-1)[..., :taps]
 
 
 def smoothed_minphase(ir, rate, fraction):
