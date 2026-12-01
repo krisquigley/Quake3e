@@ -1420,9 +1420,9 @@ static qboolean ConstOptimize( vm_t *vm, instruction_t *ci, instruction_t *ni )
 			rx[0] = alloc_rx( R16 );
 			emit(VLDRi(sx[0], rPROCBASE, 8)); // s0 = [procBase + 8]
 			if ( ci->value == ~TRAP_SIN )
-				emit_MOVXi(rx[0], (intptr_t)sinf);
+				emit_MOVXi(rx[0], (intptr_t)VM_SinFunc( vm->index ));
 			else
-				emit_MOVXi(rx[0], (intptr_t)cosf);
+				emit_MOVXi(rx[0], (intptr_t)VM_CosFunc( vm->index ));
 			emit(BLR(rx[0]));
 			unmask_rx( rx[0] );
 			store_sx_opstack( sx[0] );        // *opstack = s0

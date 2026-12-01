@@ -426,12 +426,10 @@ static void *VM_ArgPtr( intptr_t intValue ) {
 
 
 // trap_DeterministicMath_Q3E( int enable ): opt-in extension. While enabled
-// (or with com_deterministic 1), sin, cos, atan2, sqrt, acos and
-// AngleVectors give bit-identical results on every platform. Returns the
+// (or with com_deterministic 1), sin, cos, atan2, sqrt and acos
+// give bit-identical results on every platform. Returns the
 // previous setting.
-static qboolean cl_cgameDetMath;
-
-#define CG_DETMATH ( cl_cgameDetMath || com_deterministic->integer )
+#define CG_DETMATH VM_DeterministicMath( VM_CGAME )
 
 static qboolean CL_GetValue( char* value, int valueSize, const char* key ) {
 
@@ -817,11 +815,7 @@ static intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return clc.demorecording;
 
 	case CG_DETERMINISTIC_MATH:
-		{
-			const qboolean old = cl_cgameDetMath;
-			cl_cgameDetMath = args[1] ? qtrue : qfalse;
-			return old;
-		}
+		return VM_SetDeterministicMath( VM_CGAME, args[1] ? qtrue : qfalse );
 
 	case CG_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );

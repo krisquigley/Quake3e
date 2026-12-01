@@ -72,6 +72,15 @@ int main( void ) {
 	const float specials[] = { 0.0f, -0.0f, 1.0f, -1.0f, 0.5f, 1.5707964f, 3.1415927f, -3.1415927f,
 		6.2831855f, 1e-30f, -1e-30f, 1e30f, -1e30f, INFINITY, -INFINITY, NAN };
 	int i, j;
+	long rangeErrors = 0;
+
+	/* sin, cos of every magnitude: [-1, 1] up to the reduction limit, NaN beyond */
+	for ( i = 0; i < 200000; i++ ) {
+		float x = random_float( 3e38f );
+		float s = DM_Sin( x ), c = DM_Cos( x );
+		if ( fabsf( x ) <= 1.6e6f ? !( s >= -1.0f && s <= 1.0f && c >= -1.0f && c <= 1.0f ) : !( s != s && c != c ) )
+			rangeErrors++;
+	}
 
 	/* sin, cos: game-sized angles, random bits up to 1e6, specials */
 	for ( i = 0; i < 200000; i++ ) {
@@ -106,6 +115,8 @@ int main( void ) {
 		float x = i < 100000 ? uniform( 0.0f, 1e6f ) : fabsf( random_float( 1e38f ) );
 		add( &st[4], DM_Sqrt( x ), sqrt( (double)x ), i >= 100000 );
 	}
+	for ( i = 0; i < (int)( sizeof( specials ) / sizeof( specials[0] ) ); i++ )
+		add( &st[4], DM_Sqrt( specials[i] ), NAN, 1 );
 
 	/* AngleVectors: hash only (reference would need the same float rounding) */
 	for ( i = 0; i < 50000; i++ ) {
@@ -121,6 +132,6 @@ int main( void ) {
 	for ( i = 0; i < 6; i++ )
 		printf( "%s\"%s\": {\"hash\": \"%016llx\", \"max_ulp\": %.3f, \"max_ulp_wide\": %.3g, \"count\": %ld}", i ? ", " : "",
 			st[i].name, (unsigned long long)st[i].hash, st[i].maxulp, st[i].maxulpWide < 1e300 ? st[i].maxulpWide : 1e300, st[i].count );
-	printf( "}\n" );
+	printf( ", \"range_errors\": %ld}\n", rangeErrors );
 	return 0;
 }

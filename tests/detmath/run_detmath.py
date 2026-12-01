@@ -86,6 +86,11 @@ def main():
         print("FAIL: nothing built")
         return 1
 
+    for lbl, res in results.items():
+        bad = res.pop("range_errors", 0)
+        if bad:
+            ok = False
+            print(f"FAIL: {lbl}: {bad} sin/cos results outside [-1, 1] (or not NaN beyond the reduction limit)")
     names = list(next(iter(results.values())).keys())
     ref_label = next(iter(results))
     print()

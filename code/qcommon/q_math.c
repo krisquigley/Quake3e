@@ -1223,7 +1223,9 @@ the correctly rounded value for game-sized arguments.
 #define DM_TAN_PI12	2.67949192431122696e-01
 #define DM_2OPI		6.36619772367581382433e-01
 #define DM_PIO2_1	1.57079632673412561417e+00	// first 33 bits of pi/2
-#define DM_PIO2_1T	6.07710050650619224932e-11	// pi/2 - DM_PIO2_1
+#define DM_PIO2_2	6.07710050630396597660e-11	// next 33 bits
+#define DM_PIO2_2T	2.02226624879595063154e-21	// pi/2 - DM_PIO2_1 - DM_PIO2_2
+#define DM_TRIG_MAX	1.6e6	// below 2^20 * pi/2, so k < 2^20 and k * DM_PIO2_1, k * DM_PIO2_2 are exact
 
 // NaN and infinity tests on the bits, since -ffast-math assumes neither exists
 static int DM_NotFinite( float f ) {
@@ -1264,17 +1266,18 @@ static double DM_CosKernel( double r ) {	// |r| <= pi/4
 		+ r2 * ( 2.08767569878680989792e-09 + r2 * -1.14707455977297247139e-11 ) ) ) ) ) );
 }
 
-// x = k * pi/2 + r with |r| <= pi/4; returns k mod 4
+// x = k * pi/2 + r with |r| <= pi/4 (three-part Cody-Waite, |x| < DM_TRIG_MAX);
+// returns k mod 4, computed without integer casts so it's exact on every target
 static int DM_Reduce( double x, double *r ) {
 	const double k = floor( x * DM_2OPI + 0.5 );
-	*r = ( x - k * DM_PIO2_1 ) - k * DM_PIO2_1T;
-	return (int)( (long long)k & 3 );
+	*r = ( ( x - k * DM_PIO2_1 ) - k * DM_PIO2_2 ) - k * DM_PIO2_2T;
+	return (int)( k - 4.0 * floor( k * 0.25 ) );
 }
 
 float DM_Sin( float f ) {
 	double r;
 	int q;
-	if ( DM_NotFinite( f ) )
+	if ( DM_NotFinite( f ) || f > DM_TRIG_MAX || f < -DM_TRIG_MAX )	// no accurate reduction beyond that
 		return DM_NaN();
 	q = DM_Reduce( f, &r );
 	switch ( q ) {
@@ -1288,7 +1291,7 @@ float DM_Sin( float f ) {
 float DM_Cos( float f ) {
 	double r;
 	int q;
-	if ( DM_NotFinite( f ) )
+	if ( DM_NotFinite( f ) || f > DM_TRIG_MAX || f < -DM_TRIG_MAX )	// no accurate reduction beyond that
 		return DM_NaN();
 	q = DM_Reduce( f, &r );
 	switch ( q ) {
@@ -1357,6 +1360,8 @@ float DM_Atan2( float y, float x ) {
 }
 
 float DM_Sqrt( float f ) {
+	if ( DM_IsNaN( f ) || f < 0.0f )	// the NaN sign from sqrt( negative ) differs between CPUs
+		return DM_NaN();
 	return (float)sqrt( (double)f );	// IEEE sqrt is correctly rounded everywhere
 }
 

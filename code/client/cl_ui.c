@@ -760,12 +760,10 @@ static void *VM_ArgPtr( intptr_t intValue ) {
 
 
 // trap_DeterministicMath_Q3E( int enable ): opt-in extension. While enabled
-// (or with com_deterministic 1), sin, cos, atan2, sqrt, acos and
-// AngleVectors give bit-identical results on every platform. Returns the
+// (or with com_deterministic 1), sin, cos, atan2, sqrt
+// give bit-identical results on every platform. Returns the
 // previous setting.
-static qboolean cl_uiDetMath;
-
-#define UI_DETMATH ( cl_uiDetMath || com_deterministic->integer )
+#define UI_DETMATH VM_DeterministicMath( VM_UI )
 
 static qboolean UI_GetValue( char* value, int valueSize, const char* key ) {
 
@@ -1188,11 +1186,7 @@ static intptr_t CL_UISystemCalls( intptr_t *args ) {
 		return 0;
 
 	case UI_DETERMINISTIC_MATH:
-		{
-			const qboolean old = cl_uiDetMath;
-			cl_uiDetMath = args[1] ? qtrue : qfalse;
-			return old;
-		}
+		return VM_SetDeterministicMath( VM_UI, args[1] ? qtrue : qfalse );
 
 	case UI_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );

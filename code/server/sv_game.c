@@ -355,9 +355,7 @@ void *GVM_ArgPtr( intptr_t intValue )
 // (or with com_deterministic 1), sin, cos, atan2, sqrt, acos and
 // AngleVectors give bit-identical results on every platform. Returns the
 // previous setting.
-static qboolean sv_gameDetMath;
-
-#define SV_DETMATH ( sv_gameDetMath || com_deterministic->integer )
+#define SV_DETMATH VM_DeterministicMath( VM_GAME )
 
 static qboolean SV_GetValue( char* value, int valueSize, const char* key )
 {
@@ -996,11 +994,7 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 		return sprintf( VMA(1), "%f", VMF(2) );
 
 	case G_DETERMINISTIC_MATH:
-		{
-			const qboolean old = sv_gameDetMath;
-			sv_gameDetMath = args[1] ? qtrue : qfalse;
-			return old;
-		}
+		return VM_SetDeterministicMath( VM_GAME, args[1] ? qtrue : qfalse );
 
 	case G_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );
