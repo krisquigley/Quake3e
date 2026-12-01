@@ -373,6 +373,46 @@ static void CheckBasics( void )
 	Phys_DestroyWorld( w );
 }
 
+/* level geometry: hulls in one compound body, degenerate ones skipped */
+static void CheckCompound( void )
+{
+	static const float points[] = {
+		/* a 64-unit floor slab, z -8..0 */
+		-32, -32, -8,  32, -32, -8,  -32, 32, -8,  32, 32, -8,
+		-32, -32,  0,  32, -32,  0,  -32, 32,  0,  32, 32,  0,
+		/* a flat quad: no volume */
+		0, 0, 50,  10, 0, 50,  0, 10, 50,  10, 10, 50,
+		/* two points */
+		0, 0, 0,  1, 1, 1,
+		/* a pillar at x 100, z 0..64 */
+		96, -4, 0,  104, -4, 0,  96, 4, 0,  104, 4, 0,
+		96, -4, 64, 104, -4, 64, 96, 4, 64, 104, 4, 64
+	};
+	static const int counts[] = { 8, 4, 2, 8 };
+	physWorldDesc_t wd;
+	physBodyDesc_t d;
+	physRayResult_t ray;
+	physWorld_t *w;
+	physBody_t body;
+	int skipped = -1;
+	float down[2][3] = { { 0, 0, 100 }, { 0, 0, -100 } };
+	float across[2][3] = { { 50, 0, 32 }, { 200, 0, 32 } };
+
+	memset( &wd, 0, sizeof( wd ) );
+	w = Phys_CreateWorld( &wd );
+	memset( &d, 0, sizeof( d ) );
+	d.motion = PHYS_MOTION_STATIC;
+	body = Phys_AddCompound( w, &d, -1, points, counts, 4, &skipped );
+	Check( body != PHYS_INVALID_BODY && skipped == 2, "a compound of hulls, the two degenerate ones skipped" );
+	Check( Phys_CastRay( w, down[0], down[1], 0, &ray ) && ray.body == body && fabsf( ray.endpos[2] ) < 0.01f,
+		"  ...a ray hits the slab's top at z=0" );
+	Check( Phys_CastRay( w, across[0], across[1], 0, &ray ) && fabsf( ray.endpos[0] - 96.0f ) < 0.01f,
+		"  ...and the pillar's face at x=96" );
+	Check( Phys_AddCompound( w, &d, -1, points + 8 * 3, counts + 1, 2, &skipped ) == PHYS_INVALID_BODY && skipped == 2,
+		"  ...nothing usable gives no body" );
+	Phys_DestroyWorld( w );
+}
+
 /*
 A rollback that crosses a frame where a body was added: the peer removes the
 body, restores, and re-simulates, which adds it again. It must end up in
@@ -439,6 +479,7 @@ int main( int argc, char **argv )
 		CheckRepeatable();
 		CheckRollback();
 		CheckRollbackAcrossAdd();
+		CheckCompound();
 		Phys_Shutdown();
 		printf( "%s\n", failures ? "FAILED" : "all passed" );
 		return failures ? 1 : 0;

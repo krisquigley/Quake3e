@@ -455,6 +455,13 @@ static void CG_PhysTestPrint( const char *msg ) {
 	CG_Printf( "%s", msg );
 }
 
+static void CG_PhysTestTrace( const vec3_t start, const vec3_t end, float *fraction, qboolean *startSolid ) {
+	trace_t tr;
+	trap_CM_BoxTrace( &tr, start, end, NULL, NULL, 0, CONTENTS_SOLID );
+	*fraction = tr.fraction;
+	*startSolid = tr.startsolid;
+}
+
 /*
 ==================
 CG_PhysTest_f
@@ -463,7 +470,7 @@ Runs the trap_PhysicsBatch_KQ self test in the cgame's physics world.
 ==================
 */
 static void CG_PhysTest_f( void ) {
-	BG_PhysicsSelfTest( CG_PhysTestPrint );
+	BG_PhysicsSelfTest( CG_PhysTestPrint, CG_PhysTestTrace );
 }
 
 static consoleCommand_t	commands[] = {

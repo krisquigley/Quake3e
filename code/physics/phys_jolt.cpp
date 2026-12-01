@@ -27,6 +27,7 @@ Collision filtering uses Jolt's group/mask object layers (16 + 16 bits).
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 
@@ -368,19 +369,31 @@ static ShapeRefC CreateShape( const physWorld_t *w, const physBodyDesc_t *desc )
 	return result.Get();
 }
 
-static physBody_t AddBody( physWorld_t *world, const physBodyDesc_t *desc, int index )
+static bool ValidIndex( const physWorld_t *world, int index )
 {
-	if ( !world || !desc )
-		return PHYS_INVALID_BODY;
 	if ( index >= 0 && ( index >= (int)world->system.GetMaxBodies() || index > (int)BodyID::cMaxBodyIndex ) ) {
 		PhysPrintf( "Phys_AddBodyAt: index %d out of range\n", index );
-		return PHYS_INVALID_BODY;
+		return false;
 	}
+	return true;
+}
+
+static physBody_t AddBodyWithShape( physWorld_t *world, const physBodyDesc_t *desc, int index, const ShapeRefC &shape );
+
+static physBody_t AddBody( physWorld_t *world, const physBodyDesc_t *desc, int index )
+{
+	if ( !world || !desc || !ValidIndex( world, index ) )
+		return PHYS_INVALID_BODY;
 
 	ShapeRefC shape = CreateShape( world, desc );
 	if ( !shape )
 		return PHYS_INVALID_BODY;
 
+	return AddBodyWithShape( world, desc, index, shape );
+}
+
+static physBody_t AddBodyWithShape( physWorld_t *world, const physBodyDesc_t *desc, int index, const ShapeRefC &shape )
+{
 	EMotionType motion;
 	uint32 group = desc->group ? desc->group : PHYS_GROUP_DEFAULT;
 	const uint32 mask = desc->mask ? desc->mask : PHYS_MASK_ALL;
@@ -456,6 +469,60 @@ static physBody_t AddBody( physWorld_t *world, const physBodyDesc_t *desc, int i
 physBody_t Phys_AddBody( physWorld_t *world, const physBodyDesc_t *desc )
 {
 	return AddBody( world, desc, -1 );
+}
+
+physBody_t Phys_AddCompound( physWorld_t *world, const physBodyDesc_t *desc, int index,
+	const float *points, const int *hullCounts, int numHulls, int *numSkipped )
+{
+	int skipped = 0, used = 0, offset = 0;
+
+	if ( numSkipped )
+		*numSkipped = 0;
+	if ( !world || !desc || !points || !hullCounts || numHulls <= 0 || !ValidIndex( world, index ) )
+		return PHYS_INVALID_BODY;
+
+	// each hull on its own first, so one degenerate brush can't sink the rest
+	StaticCompoundShapeSettings compound;
+	Array<Vec3> hull;
+	for ( int i = 0; i < numHulls; i++ ) {
+		const int n = hullCounts[i];
+		if ( n < 0 )
+			return PHYS_INVALID_BODY;
+		hull.clear();
+		for ( int j = 0; j < n; j++ )
+			hull.push_back( ToMeters( world, points + ( offset + j ) * 3 ) );
+		offset += n;
+
+		if ( n < 4 ) {
+			skipped++;
+			continue;
+		}
+		ShapeSettings::ShapeResult r = ConvexHullShapeSettings( hull ).Create();
+		// Jolt accepts a flat hull; level geometry with no volume is left out
+		if ( r.HasError() || r.Get()->GetVolume() < 1.0e-8f ) {
+			skipped++;
+			continue;
+		}
+		compound.AddShape( Vec3::sZero(), Quat::sIdentity(), r.Get() );
+		used++;
+	}
+
+	if ( numSkipped )
+		*numSkipped = skipped;
+	if ( !used )
+		return PHYS_INVALID_BODY;
+
+	ShapeSettings::ShapeResult result = compound.Create();
+	if ( result.HasError() ) {
+		PhysPrintf( "Phys_AddCompound: %s\n", result.GetError().c_str() );
+		return PHYS_INVALID_BODY;
+	}
+
+	physBodyDesc_t d = *desc;
+	d.mass = 0.0f;	// level geometry: static or kinematic, never dynamic
+	if ( d.motion == PHYS_MOTION_DYNAMIC )
+		d.motion = PHYS_MOTION_KINEMATIC;
+	return AddBodyWithShape( world, &d, index, result.Get() );
 }
 
 physBody_t Phys_AddBodyAt( physWorld_t *world, const physBodyDesc_t *desc, int index )

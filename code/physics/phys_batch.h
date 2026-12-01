@@ -68,6 +68,7 @@ typedef enum {
 	PB_SAVE_STATE,			/* pbSlot_t -> pbResult_t (value = bytes saved; 0 on failure, or past 32 MB of saves per module) */
 	PB_RESTORE_STATE,		/* pbSlot_t -> pbResult_t (value 1, 0 if refused or slot empty) */
 	PB_HASH_STATE,			/* pbHeader_t -> pbHashResult_t */
+	PB_ADD_MAP_MODEL,		/* pbAddMapModel_t -> pbMapModelResult_t */
 	PB_NUM_OPS
 } pbOp_t;
 
@@ -175,6 +176,27 @@ typedef struct {
 	int			slot;				/* 0 .. PB_MAX_SAVE_SLOTS-1, kept by the engine */
 } pbSlot_t;
 
+/*
+The loaded map's brushes as one body: each brush whose contents match
+becomes a convex hull, all of them in one compound shape. Model 0 is the
+world; 1 and up are the inline models (doors, platforms: "*1", "*2", ...),
+best added as kinematic bodies and moved with PB_MOVE_KINEMATIC to the
+entity's origin. Curved surfaces (patches) are not included yet.
+*/
+typedef struct {
+	pbHeader_t	hdr;
+	int			index;				/* -1 = any; else a fixed handle */
+	int			model;
+	int			motion;				/* PB_MOTION_STATIC or PB_MOTION_KINEMATIC */
+	int			contents;			/* brush contents to include; 0 = CONTENTS_SOLID */
+	float		origin[3];
+	float		friction;
+	float		restitution;
+	int			group;
+	int			mask;
+	int			userData;
+} pbAddMapModel_t;
+
 /* ---- results, one per command, in command order ---- */
 
 typedef struct {
@@ -226,5 +248,12 @@ typedef struct {
 	int			low;				/* the 64-bit state hash */
 	int			high;
 } pbHashResult_t;
+
+typedef struct {
+	pbHeader_t	hdr;
+	int			body;				/* PB_INVALID_BODY if no brush could be used */
+	int			numBrushes;			/* brushes that matched */
+	int			numSkipped;			/* of those, degenerate ones left out */
+} pbMapModelResult_t;
 
 #endif /* PHYS_BATCH_H */

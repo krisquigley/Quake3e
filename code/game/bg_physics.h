@@ -26,8 +26,13 @@ int			BG_PB_Run( pbBuffer_t *buf, void *results, int resultBytes );
 // the n-th result record, or NULL
 const pbHeader_t	*BG_PB_Result( const void *results, int resultBytes, int n );
 
-// a fixed scene, run twice through a rollback; prints a line the
-// tests compare between game and cgame, interpreted and compiled
-void		BG_PhysicsSelfTest( void (*print)( const char *msg ) );
+// a line trace against the world's brushes (the engine's collision map),
+// for comparing with the physics world
+typedef void ( *bgTraceFunc_t )( const vec3_t start, const vec3_t end, float *fraction, qboolean *startSolid );
+
+// with trace, first the map's brushes against the collision map ("physmap:"
+// line); then a fixed scene, run twice through a rollback ("phystest:"
+// line). The tests compare both between game and cgame, interpreted and compiled
+void		BG_PhysicsSelfTest( void (*print)( const char *msg ), bgTraceFunc_t trace );
 
 #endif

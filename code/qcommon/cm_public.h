@@ -30,6 +30,10 @@ clipHandle_t CM_TempBoxModel( const vec3_t mins, const vec3_t maxs, int capsule 
 
 void		CM_ModelBounds( clipHandle_t model, vec3_t mins, vec3_t maxs );
 
+// for physics collision (qcommon/phys_vm.c)
+int			CM_ModelBrushes( clipHandle_t model, int contentsMask, int *brushes, int maxBrushes );
+int			CM_BrushVertices( int brushNum, vec3_t *verts, int maxVerts );
+
 int			CM_NumClusters (void);
 int			CM_NumInlineModels( void );
 char		*CM_EntityString (void);
