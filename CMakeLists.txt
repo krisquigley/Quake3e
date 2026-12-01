@@ -18,6 +18,12 @@ OPTION(BUILD_GAME_QVM "build the game QVMs (qagame, cgame, ui) and the q3lcc/q3a
 
 SET(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules)
 
+# no fused multiply-add contraction, so floating-point results match on every
+# target (collision on client and server, deterministic maths for QVMs)
+IF(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+	add_compile_options(-ffp-contract=off)
+ENDIF()
+
 AUX_SOURCE_DIRECTORY(code/qcommon QCOMMON_SRCS)
 # exclude platform-dependent QVM bytecode compilers
 list(FILTER QCOMMON_SRCS EXCLUDE REGEX ".*vm_[alpx].*.c")

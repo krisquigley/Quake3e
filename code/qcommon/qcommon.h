@@ -407,6 +407,12 @@ void	VM_Init( void );
 vm_t	*VM_Create( vmIndex_t index, syscall_t systemCalls, dllSyscall_t dllSyscalls, vmInterpret_t interpret );
 
 void	VM_Free( vm_t *vm );
+
+// trap_DeterministicMath_Q3E opt-in, per module; cleared when the VM is created or freed
+qboolean	VM_SetDeterministicMath( vmIndex_t index, qboolean enable );	// returns the old setting
+qboolean	VM_DeterministicMath( vmIndex_t index );	// opted in, or com_deterministic set
+void	*VM_SinFunc( vmIndex_t index );		// float (*)( float ) for JITs that call sin/cos directly
+void	*VM_CosFunc( vmIndex_t index );
 void	VM_Clear(void);
 void	VM_Forced_Unload_Start(void);
 void	VM_Forced_Unload_Done(void);
