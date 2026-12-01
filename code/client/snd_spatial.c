@@ -54,6 +54,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_ambisonics.h"
 #include "snd_hrtfdata.h"
 #include "snd_pathing.h"
+#include "snd_pathvoice.h"
 #include "client.h"
 
 #include "snd_thread.h"
@@ -304,6 +305,8 @@ static cvar_t		*s_limiter;
 static cvar_t		*s_reflections;
 static cvar_t		*s_reflectionGain;
 static cvar_t		*s_reflectionDecoder;
+static cvar_t		*s_pathingEngine;
+static qboolean		SP_EnginePathing( void );		// s_pathing on, with s_pathingEngine engine
 static cvar_t		*s_reflectionType;
 static cvar_t		*s_reflectionRays;
 static cvar_t		*s_reflectionDuration;
@@ -960,6 +963,10 @@ typedef struct {
 	float		in[SP_BLOCK];
 	qboolean	pathFed;
 	float		pathIn[SP_BLOCK];	// the blocked part of the slot's sounds, for pathing
+	int			lastPathFed;		// sp_mixtime of the last block with pathing input
+	// the engine's pathing (#87): the paths' voices (searched on the main thread, played by the mixer)
+	pthVoices_t	paths;
+	int			pathSearched;		// Sys_Milliseconds of the last search
 } spReflSlot_t;
 
 static spReflSlot_t	sp_refl[SP_REFL_SLOTS];
@@ -1028,6 +1035,7 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 		}
 		for ( i = 0; i < SP_BLOCK; i++ )
 			slot->pathIn[i] += src[i] * ( p0 + dp * i );
+		slot->lastPathFed = sp_mixtime;
 	}
 	VectorMA( slot->sumPos, sp->reflTarget + 1e-6f, sp->origin, slot->sumPos );
 	slot->sumWeight += sp->reflTarget + 1e-6f;
@@ -1193,7 +1201,7 @@ static void SP_MixReflections( float *out ) {
 		VectorCopy( slot->origin, origins[i] );
 		if ( !slot->used )
 			continue;
-		if ( !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL, slot->pathFed ? slot->pathIn : NULL ) )
+		if ( !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL, slot->pathFed && !SP_EnginePathing() ? slot->pathIn : NULL ) )
 			slot->used = qfalse;		// rung out
 		slot->fed = qfalse;
 		slot->pathFed = qfalse;
@@ -1285,19 +1293,26 @@ static const char *SP_PathGraphName( const char *bspName ) {
 	return va( "spatial/%s.graph", base );
 }
 
+#define SP_PATH_BAKE_MS		2		// main thread's time per frame for baking the graph
+#define SP_PATH_SEARCHES	4		// slots searched per frame, at most
+
+static int		sp_pathSearches, sp_pathsFound;		// since the start, for s_info
+static int64_t	sp_pathSearchUs;
+
+static qboolean SP_EnginePathing( void ) {
+	return s_pathing->integer && !Q_stricmp( s_pathingEngine->string, "engine" );
+}
+
 /*
-The engine's pathing graph for the level map, from the probes of
-SP_PlaceProbes: loaded from its saved bake, else baked now and saved. Main
-thread; the level's collision map must be loaded.
+The engine's graph for the level map, from the probes of SP_PlaceProbes and
+its saved bake if there is one. Main thread; the level's collision map must
+be loaded.
 */
-static void SP_PathGraphForLevel( const char *map ) {
+static void SP_PathSetLevel( const char *map ) {
 	spGeometry_t probes;
 	void *cache = NULL;
-	byte *bake;
 	int size;
 
-	if ( !Q_stricmp( map, sp_pathMap ) && PTH_Ready() )
-		return;
 	Q_strncpyz( sp_pathMap, map, sizeof( sp_pathMap ) );
 	Com_Memset( &probes, 0, sizeof( probes ) );
 	SP_PlaceProbes( &probes );
@@ -1306,14 +1321,120 @@ static void SP_PathGraphForLevel( const char *map ) {
 	if ( cache )
 		FS_FreeFile( cache );
 	free( probes.probes );
-	while ( probes.numProbes && !PTH_Bake( 1000 ) )
-		;
-	bake = PTH_TakeBake( &size );
+}
+
+// saves a finished bake of the graph, once
+static void SP_PathSaveBake( void ) {
+	int size;
+	byte *bake = PTH_TakeBake( &size );
 	if ( bake ) {
-		FS_WriteFile( SP_PathGraphName( map ), bake, size );
+		FS_WriteFile( SP_PathGraphName( sp_pathMap ), bake, size );
 		free( bake );
+		Com_Printf( "pathing graph: %s, %s, saved\n", sp_pathMap, PTH_Describe() );
 	}
+}
+
+/*
+The engine's graph for the level map, baked now if it isn't saved (the test
+commands). Main thread.
+*/
+static void SP_PathGraphForLevel( const char *map ) {
+	if ( Q_stricmp( map, sp_pathMap ) || !PTH_Ready() )
+		SP_PathSetLevel( map );
+	while ( PTH_Baking() )
+		PTH_Bake( 1000 );
+	SP_PathSaveBake();
 	Com_Printf( "pathing graph: %s, %s\n", map, PTH_Describe() );
+}
+
+/*
+Keeps the engine's graph on the level being played and bakes it a slice per
+frame. Main thread, without the mixer's lock (the graph is the main
+thread's).
+*/
+static void SP_PathUpdateLevel( void ) {
+	const char *want = ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
+	if ( !SP_EnginePathing() || !sp_reflActive || !want[0] )
+		return;
+	if ( Q_stricmp( want, sp_pathMap ) )
+		SP_PathSetLevel( want );
+	if ( !PTH_Ready() && PTH_Bake( SP_PATH_BAKE_MS ) )
+		SP_PathSaveBake();
+}
+
+/*
+Searches the paths of the slots with pathing input, each every
+s_reflectionInterval ms and at most SP_PATH_SEARCHES a frame, and fades the
+paths of the others. Main thread, under the mixer's lock.
+*/
+static void SP_PathSearch( void ) {
+	static int next;
+	const int now = Sys_Milliseconds(), hold = dma.speed;		// a second after a slot's last pathing input
+	const qboolean on = SP_EnginePathing() && PTH_Ready() && !Q_stricmp( sp_pathMap,
+		( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "" );
+	pthPath_t paths[PTH_MAX_PATHS];
+	int i, searched = 0;
+
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		spReflSlot_t *slot = &sp_refl[( next + i ) % SP_REFL_SLOTS];
+		const qboolean wanted = on && slot->used && sp_mixtime - slot->lastPathFed < hold;
+		if ( !wanted ) {
+			if ( PTHV_Playing( &slot->paths ) )
+				PTHV_SetPaths( &slot->paths, NULL, 0 );
+			continue;
+		}
+		if ( searched >= SP_PATH_SEARCHES || now - slot->pathSearched < s_reflectionInterval->integer )
+			continue;
+		{
+			const int64_t t0 = Sys_Microseconds();
+			const int found = PTH_FindPaths( sp_listener.origin, slot->origin, paths, PTH_MAX_PATHS );
+			sp_pathSearchUs += Sys_Microseconds() - t0;
+			PTHV_SetPaths( &slot->paths, paths, found );
+			sp_pathSearches++;
+			sp_pathsFound += found;
+		}
+		slot->pathSearched = now;
+		searched++;
+	}
+	next = ( next + 1 ) % SP_REFL_SLOTS;
+}
+
+// the slots' path voices, on this mix's renderer and bus
+static void SP_PathVoicesInit( void ) {
+	int i;
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		PTHV_Init( &sp_refl[i].paths, sp_renderer, sp_bus, (float)dma.speed );
+}
+
+static void SP_PathVoicesFree( void ) {
+	int i;
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		PTHV_Free( &sp_refl[i].paths );
+}
+
+// the slots' paths into out (interleaved stereo); before the bus is mixed
+static void SP_MixPaths( float *out ) {
+	float l[SP_BLOCK], r[SP_BLOCK];
+	qboolean any = qfalse;
+	int i;
+
+	if ( !sp_reflActive )
+		return;
+	Com_Memset( l, 0, sizeof( l ) );
+	Com_Memset( r, 0, sizeof( r ) );
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		spReflSlot_t *slot = &sp_refl[i];
+		if ( !PTHV_Playing( &slot->paths ) )
+			continue;
+		PTHV_Render( &slot->paths, slot->pathFed ? slot->pathIn : NULL, sp_listener.axis, SP_BLOCK, l, r );
+		any = qtrue;
+	}
+	if ( !any )
+		return;
+	for ( i = 0; i < SP_BLOCK; i++ ) {
+		out[i * 2] += l[i];
+		out[i * 2 + 1] += r[i];
+	}
 }
 
 
@@ -1512,10 +1633,12 @@ static void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const 
 	// that 1/r for the straight-line distance and applies the game's own
 	// falloff instead, so an unobstructed path would match the direct sound
 	// and a detour costs straight/path length on top of the bends.
-	if ( sp_pathReady && s_pathing->integer && !headLocked && sp->occlTarget[1] > 0.0f ) {
+	if ( ( SP_EnginePathing() ? PTH_Ready() : sp_pathReady ) && s_pathing->integer && !headLocked && sp->occlTarget[1] > 0.0f ) {
+		// the engine's paths play through the direct sound's renderer, Steam Audio's through its HRTF
+		const float norm = SP_EnginePathing() ? sp_hrtfGain : sp_saGain;
 		const float lost = 1.0f - powf( 10.0f, -sp->occlTarget[1] / 20.0f );
 		const float metres = MAX( straight / SP_UNITS_PER_METRE, 1.0f );
-		sp->pathTarget = masterVol * atten * metres * s_pathingGain->value * sp_saGain * lost / 256.0f;
+		sp->pathTarget = masterVol * atten * metres * s_pathingGain->value * norm * lost / 256.0f;
 	} else {
 		sp->pathTarget = 0.0f;
 	}
@@ -1901,6 +2024,7 @@ static void SP_MixBlock( float *out ) {
 			}
 		}
 
+		SP_MixPaths( tmp );
 		SP_MixBus( sp_bus, tmp );
 		SP_MixReflections( tmp );
 
@@ -2499,6 +2623,9 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 			ent->spatial.pathTarget = 0.0f;
 		}
 	}
+
+	// the engine's paths from the listener's new place
+	SP_PathSearch();
 }
 
 
@@ -2569,6 +2696,7 @@ static void S_Spatial_Update( int msec ) {
 	if ( !sp_threadRunning ) {
 		SP_ReflUpdateLevel( NULL );
 		SP_PathingSaveBakes();
+		SP_PathUpdateLevel();
 	}
 
 	if ( CL_VideoRecording() ) {
@@ -2762,6 +2890,14 @@ static void S_Spatial_SoundInfo( void ) {
 			Com_Printf( "HRTF bus cost: %.2f us per block, %.4f%% of a core (%i blocks)\n",
 				(double)sp_busUs / sp_busBlocks, (double)sp_busUs / sp_busBlocks * dma.speed / SP_BLOCK * 1e-4, sp_busBlocks );
 		Com_Printf( "reflections: %s\n", SPH_ReflectionsDescribe() );
+		if ( sp_reflActive && SP_EnginePathing() ) {
+			int i, playing = 0;
+			for ( i = 0; i < SP_REFL_SLOTS; i++ )
+				playing += PTHV_Playing( &sp_refl[i].paths );
+			Com_Printf( "pathing: the engine's, %s: %s, %i positions with paths; %i searches (%.0f us each on the main thread), %i paths found\n",
+				sp_pathMap[0] ? sp_pathMap : "no level", PTH_Describe(), playing, sp_pathSearches,
+				sp_pathSearches ? (double)sp_pathSearchUs / sp_pathSearches : 0.0, sp_pathsFound );
+		}
 		if ( sp_reflActive )
 			Com_Printf( "reflections decoded by: %s\n", SP_ReflDecodeMagLS( &sp_reflDecode )
 				? va( "MagLS, order %i, %i taps", sp_reflDecoder.order, sp_reflDecoder.taps ) : "Steam Audio" );
@@ -2907,6 +3043,7 @@ static void SPL_Update( int msec ) {
 	if ( sp_threadRunning && sp_started && !sp_muted ) {
 		SP_ReflUpdateLevel( NULL );
 		SP_PathingSaveBakes();
+		SP_PathUpdateLevel();
 	}
 	SP_LOCKED( S_Spatial_Update( msec ) );
 }
@@ -2941,6 +3078,7 @@ static void S_Spatial_Shutdown( void ) {
 		}
 		for ( i = 0; i < MAX_GENTITIES; i++ )
 			SP_FreeVoice( &sp_entities[i].spatial.hrtf );
+		SP_PathVoicesFree();
 		SP_FreeBus( &sp_bus );
 	}
 	if ( sp_renderer )
@@ -3566,6 +3704,10 @@ static void S_Spatial_PathingTest_f( void ) {
 	short *pcm;
 	void *hrtf, *bus;
 	spReflDecode_t refl;
+	pthPath_t paths[PTH_MAX_PATHS];
+	pthVoices_t pathVoices;
+	const qboolean engine = SP_EnginePathing();
+	int numPaths = 0;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -3608,8 +3750,12 @@ static void S_Spatial_PathingTest_f( void ) {
 	SPH_ReflectionsReset( slot );
 	SPH_ReflectionsSimulate();		// picks up the level, baking its paths if needed
 	SP_PathingSaveBakes();
-	if ( !sp_pathReady ) {
-		Com_Printf( "s_pathingTest: pathing not ready (%s)\n", SPH_ReflectionsDescribe() );
+	if ( engine ) {
+		SP_PathGraphForLevel( sp_reflMap );
+		numPaths = PTH_FindPaths( listener.origin, source, paths, PTH_MAX_PATHS );
+	}
+	if ( engine ? !PTH_Ready() : !sp_pathReady ) {
+		Com_Printf( "s_pathingTest: pathing not ready (%s)\n", engine ? PTH_Describe() : SPH_ReflectionsDescribe() );
 		return;
 	}
 
@@ -3633,8 +3779,32 @@ static void S_Spatial_PathingTest_f( void ) {
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();
 		SP_Spatialize( &sp, &listener, source, SP_MASTER_VOL, qfalse );
-		if ( p == 0 )
+		if ( engine ) {
+			// each run from silence, as Steam Audio's slot is reset above
+			PTHV_Init( &pathVoices, sp_renderer, bus, (float)dma.speed );
+			PTHV_SetPaths( &pathVoices, paths, numPaths );
+		}
+		if ( p == 0 && engine && numPaths ) {
+			// the paths' mean arrival in the listener's frame, weighted by the middle band, as Steam Audio reports it
+			vec3_t mean = { 0, 0, 0 };
+			int k;
+			pathGain = 0.0f;
+			for ( k = 0; k < numPaths; k++ ) {
+				VectorMA( mean, paths[k].gain[1], paths[k].arrival, mean );
+				pathGain += paths[k].gain[1];
+				for ( i = 0; i < 3; i++ )
+					pathEq[i] += paths[k].gain[i];
+			}
+			for ( i = 0; i < 3; i++ )
+				pathEq[i] /= pathGain;
+			spread = VectorLength( mean ) / pathGain;
+			VectorNormalize( mean );
+			for ( i = 0; i < 3; i++ )
+				arrival[i] = DotProduct( mean, listener.axis[i] );
+			haveArrival = qtrue;
+		} else if ( p == 0 && !engine ) {
 			haveArrival = SPH_PathingArrival( slot, arrival, &spread, &pathGain, pathEq );
+		}
 		occl = sp.occlAmount;
 		VectorCopy( sp.occlTarget, loss );
 		sendLevel = sp.pathTarget;
@@ -3642,14 +3812,27 @@ static void S_Spatial_PathingTest_f( void ) {
 			sp.monoTarget = sp.monoCurrent = sp.target[0] = sp.target[1] = sp.current[0] = sp.current[1] = 0.0f;
 
 		for ( b = 0; b < segment; b += SP_BLOCK ) {
+			float mono[SP_BLOCK], l[SP_BLOCK], r[SP_BLOCK];
+			int n = 0;
 			out = buf + ( p * segment + b ) * 2;
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
-			SP_MixBus( bus, out );
 			if ( p > 0 ) {
-				float mono[SP_BLOCK], l[SP_BLOCK], r[SP_BLOCK];
-				const int n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
+				n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
 				for ( i = 0; i < SP_BLOCK; i++ )
 					mono[i] *= sendLevel;
+			}
+			if ( p > 0 && engine ) {
+				// the engine's paths go into the bus before it is mixed
+				Com_Memset( l, 0, sizeof( l ) );
+				Com_Memset( r, 0, sizeof( r ) );
+				PTHV_Render( &pathVoices, n > 0 ? mono : NULL, listener.axis, SP_BLOCK, l, r );
+				for ( i = 0; i < SP_BLOCK; i++ ) {
+					out[i * 2] += l[i];
+					out[i * 2 + 1] += r[i];
+				}
+			}
+			SP_MixBus( bus, out );
+			if ( p > 0 && !engine ) {
 				SPH_ReflectionsProcess( slot, NULL, n > 0 ? mono : NULL );
 				SP_ReflectionsOut( &refl, listener.axis, l, r );
 				for ( i = 0; i < SP_BLOCK; i++ ) {
@@ -3658,6 +3841,8 @@ static void S_Spatial_PathingTest_f( void ) {
 				}
 			}
 		}
+		if ( engine )
+			PTHV_Free( &pathVoices );
 	}
 	SP_FreeVoice( &hrtf );
 	SP_FreeBus( &bus );
@@ -3693,7 +3878,7 @@ static void S_Spatial_PathingTest_f( void ) {
 			RAD2DEG( asinf( Com_Clamp( -1.0f, 1.0f, arrival[2] ) ) ), spread, pathGain, pathEq[0], pathEq[1], pathEq[2], tr.fraction * 4096.0f );
 	}
 	Com_Printf( "pathingtest: occlusion=%.3f loss=%.1f/%.1f/%.1f send=%.4f wrote %s (%s)\n", occl, loss[0], loss[1], loss[2],
-		sendLevel, Cmd_Argv( 2 ), SPH_ReflectionsDescribe() );
+		sendLevel, Cmd_Argv( 2 ), engine ? va( "engine pathing: %s, %i paths", PTH_Describe(), numPaths ) : SPH_ReflectionsDescribe() );
 
 	free( pcm );
 	free( buf );
@@ -3805,7 +3990,7 @@ static void S_Spatial_PathingCompare_f( void ) {
 	vec3_t listener, source, axis[3], origins[SP_REFL_SLOTS], arrival;
 	qboolean active[SP_REFL_SLOTS];
 	char line[1024], map[MAX_QPATH];
-	float spread = 0.0f, gain = 0.0f;
+	float spread = 0.0f, gain = 0.0f, eq[3] = { 0.0f, 0.0f, 0.0f };
 	trace_t tr;
 	int n, i;
 
@@ -3835,8 +4020,9 @@ static void S_Spatial_PathingCompare_f( void ) {
 		tr.fraction < 1.0f || tr.startsolid, n );
 	for ( i = 0; i < n; i++ ) {
 		const float *d = paths[i].arrival;
-		Q_strcat( line, sizeof( line ), va( " %.0f %.1f %.1f %i", paths[i].length, RAD2DEG( atan2( d[1], d[0] ) ),
-			RAD2DEG( asin( Com_Clamp( -1.0f, 1.0f, d[2] ) ) ), paths[i].numPoints - 2 ) );
+		Q_strcat( line, sizeof( line ), va( " %.0f %.1f %.1f %i %.1f %.5f %.5f %.5f", paths[i].length, RAD2DEG( atan2( d[1], d[0] ) ),
+			RAD2DEG( asin( Com_Clamp( -1.0f, 1.0f, d[2] ) ) ), paths[i].numPoints - 2, RAD2DEG( paths[i].turn ),
+			paths[i].gain[0], paths[i].gain[1], paths[i].gain[2] ) );
 	}
 
 	// Steam Audio's pathing for the same two points, as s_pathingTest asks it
@@ -3856,9 +4042,9 @@ static void S_Spatial_PathingCompare_f( void ) {
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();
 		SP_PathingSaveBakes();
-		if ( sp_pathReady && SPH_PathingArrival( slot, arrival, &spread, &gain, NULL ) && gain > 0.0f )
-			Q_strcat( line, sizeof( line ), va( "; steamaudio: %.1f %.1f %.2f %.4f", RAD2DEG( atan2( arrival[1], arrival[0] ) ),
-				RAD2DEG( asin( Com_Clamp( -1.0f, 1.0f, arrival[2] ) ) ), spread, gain ) );
+		if ( sp_pathReady && SPH_PathingArrival( slot, arrival, &spread, &gain, eq ) && gain > 0.0f )
+			Q_strcat( line, sizeof( line ), va( "; steamaudio: %.1f %.1f %.2f %.5f %.5f %.5f", RAD2DEG( atan2( arrival[1], arrival[0] ) ),
+				RAD2DEG( asin( Com_Clamp( -1.0f, 1.0f, arrival[2] ) ) ), spread, gain * eq[0], gain * eq[1], gain * eq[2] ) );
 		else
 			Q_strcat( line, sizeof( line ), sp_pathReady ? "; steamaudio: none" : "; steamaudio: not ready" );
 		SPH_ReflectionsReset( slot );
@@ -3934,6 +4120,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_limiter, "Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops)." );
 	s_pathingRender = Cvar_Get( "s_pathingRender", "ambisonic", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_pathingRender, "Spatial backend, with pathing: \"ambisonic\" renders sound that comes round obstacles at order 1 with the reflections; \"source\" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1)." );
+	s_pathingEngine = Cvar_Get( "s_pathingEngine", "steamaudio", CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_pathingEngine, "Spatial backend, with pathing: what finds the way round obstacles and plays it.\n"
+		" steamaudio - Steam Audio's pathing, played with the reflections (s_pathingRender)\n"
+		" engine     - the engine's own graph of the probes (baked a slice per frame, saved in spatial/), its paths played through the HRTF renderer, each from its own direction\n"
+		"Takes effect at once." );
 	s_pathingSpacing = Cvar_Get( "s_pathingSpacing", "96", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathingSpacing, "48", "256", CV_FLOAT );
 	Cvar_SetDescription( s_pathingSpacing, "Spatial backend: distance between pathing probes in game units. Smaller is more precise but bakes for longer. Applies from the next level." );
@@ -4058,6 +4249,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		}
 	}
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
+	SP_PathVoicesInit();
 	sp_reflMap[0] = '\0';
 
 	S_Spatial_StopAllSounds();
