@@ -989,6 +989,8 @@ void		Com_GameRestart( int checksumFeed, qboolean clientRestart );
 
 int			Com_EventLoop( void );
 int			Com_Milliseconds( void );	// will be journaled properly
+int			Com_GameMilliseconds( void );	// the game's and bots' clock; a test clock when com_deterministic is set
+int			Com_RandomSeed( void );		// com_seed when com_deterministic is set, otherwise the clock
 
 // MD4 functions
 unsigned	Com_BlockChecksum( const void *buffer, int length );
@@ -1044,6 +1046,7 @@ extern	cvar_t	*com_developer;
 extern	cvar_t	*com_dedicated;
 extern	cvar_t	*com_speeds;
 extern	cvar_t	*com_timescale;
+extern	cvar_t	*com_deterministic;
 extern	cvar_t	*com_viewlog;			// 0 = hidden, 1 = visible, 2 = minimized
 extern	cvar_t	*com_version;
 extern	cvar_t	*com_journal;

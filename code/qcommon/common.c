@@ -74,6 +74,9 @@ cvar_t	*com_developer;
 cvar_t	*com_dedicated;
 cvar_t	*com_timescale;
 static cvar_t *com_fixedtime;
+cvar_t	*com_deterministic;
+static cvar_t *com_seed;
+static int	com_testTime;		// the game's clock in deterministic mode
 cvar_t	*com_journal;
 cvar_t	*com_protocol;
 qboolean com_protocolCompat;
@@ -3062,6 +3065,39 @@ int Com_Milliseconds( void ) {
 	return ev.evTime;
 }
 
+
+/*
+================
+Com_GameMilliseconds
+
+The clock the game module and the bot library see. In deterministic mode
+(com_deterministic 1) it's a test clock that advances by each frame's
+simulated time, so repeated runs see the same times; otherwise the real clock.
+================
+*/
+int Com_GameMilliseconds( void ) {
+	if ( com_deterministic && com_deterministic->integer ) {
+		return com_testTime;
+	}
+	return Sys_Milliseconds();
+}
+
+
+/*
+================
+Com_RandomSeed
+
+Seed for srand() and the game module: com_seed in deterministic mode,
+otherwise the clock.
+================
+*/
+int Com_RandomSeed( void ) {
+	if ( com_deterministic && com_deterministic->integer ) {
+		return com_seed->integer;
+	}
+	return Com_Milliseconds();
+}
+
 //============================================================================
 
 /*
@@ -4072,6 +4108,14 @@ void Com_Init( char *commandLine ) {
 	com_timescale = Cvar_Get( "timescale", "1", CVAR_CHEAT | CVAR_SYSTEMINFO );
 	Cvar_CheckRange( com_timescale, "0", NULL, CV_FLOAT );
 	Cvar_SetDescription( com_timescale, "System timing factor:\n < 1: Slows the game down\n = 1: Regular speed\n > 1: Speeds the game up" );
+	com_deterministic = Cvar_Get( "com_deterministic", "0", CVAR_INIT | CVAR_PROTECTED );
+	Cvar_CheckRange( com_deterministic, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( com_deterministic, "Deterministic test mode, set on the command line only:\n"
+		" the game and bots see a test clock instead of the real one, the random seed comes from com_seed,\n"
+		" every host frame runs exactly one server frame, and a dedicated server runs frames back to back without waiting." );
+	com_seed = Cvar_Get( "com_seed", "1", CVAR_INIT | CVAR_PROTECTED );
+	Cvar_CheckRange( com_seed, NULL, NULL, CV_INTEGER );
+	Cvar_SetDescription( com_seed, "Random seed in deterministic mode (com_deterministic 1)." );
 	com_fixedtime = Cvar_Get( "fixedtime", "0", CVAR_CHEAT );
 	Cvar_SetDescription( com_fixedtime, "Toggle the rendering of every frame the game will wait until each frame is completely rendered before sending the next frame." );
 	com_showtrace = Cvar_Get( "com_showtrace", "0", CVAR_CHEAT );
@@ -4498,8 +4542,9 @@ void Com_Frame( qboolean noDelay ) {
 #endif
 	}
 
-	// waiting for incoming packets
-	if ( noDelay == qfalse )
+	// waiting for incoming packets; a deterministic dedicated server
+	// runs frames back to back instead
+	if ( noDelay == qfalse && !( com_deterministic->integer && com_dedicated->integer ) )
 	do {
 		if ( com_sv_running->integer ) {
 			timeValSV = SV_SendQueuedPackets();
@@ -4527,6 +4572,15 @@ void Com_Frame( qboolean noDelay ) {
 
 	// mess with msec if needed
 	msec = Com_ModifyMsec( realMsec );
+
+	// deterministic mode: simulated time, exactly one server frame per host frame
+	if ( com_deterministic->integer ) {
+		msec = SV_FrameMsec();
+		if ( msec < 1 ) {
+			msec = 1;
+		}
+		com_testTime += msec;
+	}
 
 	//
 	// server side

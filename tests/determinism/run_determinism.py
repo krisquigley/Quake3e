@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""
+Determinism test: runs the same bot match on a headless dedicated server
+several times in deterministic mode and checks that every game frame hashes
+the same in every run.
+
+    python3 tests/determinism/run_determinism.py
+    python3 tests/determinism/run_determinism.py --map q3dm17 --bots sarge,doom,major --frames 4800
+    python3 tests/determinism/run_determinism.py --game cpma --bots arQon,rat --sv-fps 40
+
+What the engine does (see com_deterministic and sv_snapshotHash):
+  - com_deterministic 1: the game and bots see a test clock, the random seed
+    comes from com_seed, and every host frame runs exactly one server frame,
+    back to back with no waiting.
+  - sv_snapshotHash: one hash per game frame of every linked entity and every
+    client's player state; sv_snapshotHashDetail 1 adds per-entity hashes.
+
+By default a final run with a different seed checks that the hashes do change
+(otherwise the test would pass even if nothing were hashed).
+
+Exit status 0 when all runs match (and the different seed diverges), 1 when
+they don't, 2 on a setup error. A JSON report goes to --json if given.
+Never pass timescale: the dedicated server runs bot AI once per host frame.
+"""
+
+import argparse
+import glob
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HASH_FILE = "determinism.hash"
+
+
+def find_server():
+    names = ["quake3e.ded.exe", "quake3e.ded.x64.exe"] if platform.system() == "Windows" else []
+    for d in sorted(glob.glob(os.path.join(REPO, "build", "release-*"))) + \
+            sorted(glob.glob(os.path.join(REPO, "build", "debug-*"))):
+        for p in sorted(glob.glob(os.path.join(d, "quake3e.ded*"))):
+            if os.path.isfile(p) and os.access(p, os.X_OK) or os.path.basename(p) in names:
+                return p
+    return None
+
+
+def read_frames(path):
+    """{time: frame hash} and {time: {key: hash}} from a hash file."""
+    frames, detail = {}, {}
+    order = []
+    if not os.path.exists(path):
+        return order, frames, detail
+    with open(path, encoding="ascii", errors="replace") as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) == 3 and parts[0] == "F":
+                t = int(parts[1])
+                if t not in frames:
+                    order.append(t)
+                frames[t] = parts[2]
+            elif len(parts) == 4 and parts[0] in ("E", "C"):
+                detail.setdefault(int(parts[1]), {})[f"{'entity' if parts[0] == 'E' else 'client'} {parts[2]}"] = parts[3]
+    return order, frames, detail
+
+
+def run_once(args, seed, workdir, label):
+    home = os.path.join(workdir, label)
+    os.makedirs(home, exist_ok=True)
+    gamedir = args.game
+    hash_path = os.path.join(home, gamedir, HASH_FILE)
+    cmd = [args.engine,
+           "+set", "fs_basepath", os.path.expanduser(args.basepath),
+           "+set", "fs_homepath", home,
+           "+set", "com_deterministic", "0" if args.control else "1",
+           "+set", "com_seed", str(seed),
+           "+set", "dedicated", "1",
+           "+set", "net_enabled", "0",
+           "+set", "sv_pure", "0",
+           "+set", "vm_game", str(args.vm),
+           "+set", "sv_fps", str(args.sv_fps),
+           "+set", "bot_thinktime", str(args.bot_thinktime),
+           "+set", "sv_snapshotHash", HASH_FILE,
+           "+set", "sv_snapshotHashDetail", "1",
+           "+set", "timelimit", "0", "+set", "fraglimit", "0"]
+    if args.game != "baseq3":
+        cmd += ["+set", "fs_game", args.game]
+    cmd += ["+map", args.map]
+    for b in [b for b in args.bots.split(",") if b]:
+        cmd += ["+addbot", b, str(args.skill)]
+    log = open(os.path.join(home, "console.log"), "w")
+    start = time.time()
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    frames = 0
+    try:
+        while time.time() - start < args.timeout:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.25)
+            if os.path.exists(hash_path):
+                with open(hash_path, "rb") as f:
+                    frames = f.read().count(b"\nF ")
+                if frames >= args.frames:
+                    break
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        log.close()
+    elapsed = time.time() - start
+    order, fr, det = read_frames(hash_path)
+    return {"label": label, "seed": seed, "frames": len(order), "seconds": round(elapsed, 1),
+            "exit": proc.returncode, "home": home, "order": order, "hashes": fr, "detail": det}
+
+
+def first_divergence(a, b, limit):
+    """First frame time where two runs differ, and what differs there."""
+    for t in a["order"][:limit]:
+        if t not in b["hashes"]:
+            return t, ["frame missing in " + b["label"]]
+        if a["hashes"][t] != b["hashes"][t]:
+            da, db = a["detail"].get(t, {}), b["detail"].get(t, {})
+            keys = sorted(set(da) | set(db), key=lambda k: (k.split()[0], int(k.split()[1])))
+            diff = [k + (" only in " + (a["label"] if k in da else b["label"]) if (k in da) != (k in db) else "")
+                    for k in keys if da.get(k) != db.get(k)]
+            return t, diff
+    return None, []
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Check that repeated bot matches give identical game frames.")
+    ap.add_argument("--engine", help="dedicated server binary (default: build/release-*/quake3e.ded*)")
+    ap.add_argument("--basepath", default="~/Downloads/q3a", help="game data folder containing baseq3/")
+    ap.add_argument("--game", default="baseq3", help="mod (fs_game)")
+    ap.add_argument("--map", default="q3dm6")
+    ap.add_argument("--bots", default="sarge,doom,major,keel", help="comma-separated bot names")
+    ap.add_argument("--skill", type=int, default=4)
+    ap.add_argument("--frames", type=int, default=2400, help="game frames to compare (2400 = 2 min at sv_fps 20)")
+    ap.add_argument("--runs", type=int, default=2)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--sv-fps", type=int, default=20)
+    ap.add_argument("--bot-thinktime", type=int, default=100)
+    ap.add_argument("--vm", type=int, default=2, help="vm_game: 2 compiled QVM, 1 interpreted QVM, 0 native")
+    ap.add_argument("--timeout", type=float, default=120, help="seconds per run")
+    ap.add_argument("--no-seed-check", action="store_true", help="skip the run with a different seed")
+    ap.add_argument("--control", action="store_true",
+                    help="run without com_deterministic (in real time) to show that the runs then differ")
+    ap.add_argument("--keep", action="store_true", help="keep the run folders (logs and hash files)")
+    ap.add_argument("--json", help="write a JSON report here")
+    args = ap.parse_args()
+
+    args.engine = args.engine or find_server()
+    if not args.engine or not os.path.isfile(args.engine):
+        print("No dedicated server binary; build with 'make release' or pass --engine.", file=sys.stderr)
+        return 2
+    if not os.path.isfile(os.path.join(os.path.expanduser(args.basepath), "baseq3", "pak0.pk3")):
+        print(f"No baseq3/pak0.pk3 in {args.basepath}; pass --basepath.", file=sys.stderr)
+        return 2
+
+    workdir = tempfile.mkdtemp(prefix="q3det-")
+    if "+" in workdir:
+        print(f"The temporary folder {workdir} contains '+', which the engine's command line can't take.",
+              file=sys.stderr)
+        return 2
+    print(f"{os.path.relpath(args.engine, REPO)}: {args.game} {args.map}, bots {args.bots} (skill {args.skill}), "
+          f"sv_fps {args.sv_fps}, {args.frames} frames, seed {args.seed}")
+    runs = []
+    for i in range(args.runs):
+        r = run_once(args, args.seed, workdir, f"run{i + 1}")
+        print(f"  {r['label']}: {r['frames']} frames in {r['seconds']} s")
+        runs.append(r)
+    other = None
+    if not args.no_seed_check:
+        # no '+' in labels: they become paths on the command line, where '+' starts a command
+        other = run_once(args, args.seed + 1, workdir, f"seed{args.seed + 1}")
+        print(f"  {other['label']}: {other['frames']} frames in {other['seconds']} s")
+
+    ok = True
+    report = {"engine": args.engine, "game": args.game, "map": args.map, "bots": args.bots,
+              "sv_fps": args.sv_fps, "frames": args.frames, "seed": args.seed, "runs": [], "result": None}
+    base = runs[0]
+    if base["frames"] < args.frames:
+        print(f"FAIL: {base['label']} only reached {base['frames']} frames (see {base['home']}/console.log)")
+        ok = False
+    for r in runs[1:]:
+        t, diff = first_divergence(base, r, args.frames)
+        entry = {"run": r["label"], "frames": r["frames"], "first_divergence": t, "differs": diff[:20]}
+        report["runs"].append(entry)
+        if t is None and r["frames"] >= min(args.frames, base["frames"]):
+            print(f"PASS: {r['label']} matches {base['label']} for {min(args.frames, base['frames'])} frames")
+        else:
+            ok = False
+            if t is None:
+                print(f"FAIL: {r['label']} stopped at {r['frames']} frames")
+            else:
+                print(f"FAIL: {r['label']} diverges from {base['label']} at time {t} ms "
+                      f"(frame {base['order'].index(t) + 1}): {', '.join(diff[:10]) or 'frame hash only'}")
+    if other:
+        t, diff = first_divergence(base, other, args.frames)
+        report["seed_check"] = {"frames": other["frames"], "first_divergence": t}
+        if other["frames"] < args.frames:
+            print(f"FAIL: the seed {args.seed + 1} run only reached {other['frames']} frames "
+                  f"(see {other['home']}/console.log)")
+            ok = False
+        elif t is None:
+            print("FAIL: a different seed gave identical frames, so the hash isn't seeing the game state")
+            ok = False
+        else:
+            print(f"PASS: seed {args.seed + 1} diverges at time {t} ms, as it should")
+    report["result"] = "pass" if ok else "fail"
+    if args.json:
+        with open(args.json, "w") as f:
+            json.dump(report, f, indent=1)
+    if args.keep or not ok:
+        print(f"Run folders: {workdir}")
+    else:
+        shutil.rmtree(workdir, ignore_errors=True)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
