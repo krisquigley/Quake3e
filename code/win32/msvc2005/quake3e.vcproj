@@ -556,6 +556,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_geometry.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_main.c"
 				>
 			</File>
@@ -565,6 +569,18 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_mix.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_noise.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_spatial.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_steamaudio.c"
 				>
 			</File>
 			<File
@@ -637,6 +653,10 @@
 			</File>
 			<File
 				RelativePath="..\..\qcommon\unzip.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\qcommon\phys_vm.c"
 				>
 			</File>
 			<File
@@ -789,7 +809,15 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_noise.h"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_public.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_thread.h"
 				>
 			</File>
 			<File

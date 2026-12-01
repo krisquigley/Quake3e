@@ -1773,6 +1773,11 @@ vm_t *VM_Restart( vm_t *vm ) {
 
 	Com_Printf( "VM_Restart()\n" );
 
+	// the module starts again, so its extension state must too, as it does
+	// for DLLs through VM_Free above
+	VM_SetDeterministicMath( vm->index, qfalse );
+	PhysVM_Free( vm->index );
+
 	// free the original file
 	FS_FreeFile( header );
 
@@ -1829,6 +1834,49 @@ If image ends in .qvm it will be interpreted, otherwise
 it will attempt to load as a system dll
 ================
 */
+static qboolean vm_detMath[ VM_COUNT ];
+
+qboolean VM_SetDeterministicMath( vmIndex_t index, qboolean enable ) {
+	qboolean old;
+	if ( (unsigned)index >= VM_COUNT )
+		return qfalse;
+	old = vm_detMath[ index ];
+	vm_detMath[ index ] = enable ? qtrue : qfalse;
+	return old;
+}
+
+qboolean VM_DeterministicMath( vmIndex_t index ) {
+	if ( com_deterministic && com_deterministic->integer )
+		return qtrue;
+	return ( (unsigned)index < VM_COUNT && vm_detMath[ index ] ) ? qtrue : qfalse;
+}
+
+// the ARM JITs call these instead of sinf/cosf, so the opt-in, which is made
+// at run time after compilation, is honoured there too
+#define VM_TRIG_FUNCS( idx, suffix ) \
+	static float VM_Sin_##suffix( float f ) { return VM_DeterministicMath( idx ) ? DM_Sin( f ) : sinf( f ); } \
+	static float VM_Cos_##suffix( float f ) { return VM_DeterministicMath( idx ) ? DM_Cos( f ) : cosf( f ); }
+VM_TRIG_FUNCS( VM_GAME, game )
+VM_TRIG_FUNCS( VM_CGAME, cgame )
+VM_TRIG_FUNCS( VM_UI, ui )
+
+void *VM_SinFunc( vmIndex_t index ) {
+	switch ( index ) {
+	case VM_GAME: return (void *)VM_Sin_game;
+	case VM_CGAME: return (void *)VM_Sin_cgame;
+	default: return (void *)VM_Sin_ui;
+	}
+}
+
+void *VM_CosFunc( vmIndex_t index ) {
+	switch ( index ) {
+	case VM_GAME: return (void *)VM_Cos_game;
+	case VM_CGAME: return (void *)VM_Cos_cgame;
+	default: return (void *)VM_Cos_ui;
+	}
+}
+
+
 vm_t *VM_Create( vmIndex_t index, syscall_t systemCalls, dllSyscall_t dllSyscalls, vmInterpret_t interpret ) {
 	int			remaining;
 	const char	*name;
@@ -1844,6 +1892,8 @@ vm_t *VM_Create( vmIndex_t index, syscall_t systemCalls, dllSyscall_t dllSyscall
 	}
 
 	remaining = Hunk_MemoryRemaining();
+
+	vm_detMath[ index ] = qfalse;	// a new module must opt in again
 
 	vm = &vmTable[ index ];
 
@@ -1957,6 +2007,11 @@ void VM_Free( vm_t *vm ) {
 		} else {
 			Com_Printf( "forcefully unloading %s vm\n", vm->name );
 		}
+	}
+
+	if ( (unsigned)vm->index < VM_COUNT ) {
+		vm_detMath[ vm->index ] = qfalse;
+		PhysVM_Free( vm->index );
 	}
 
 	if ( vm->destroy )

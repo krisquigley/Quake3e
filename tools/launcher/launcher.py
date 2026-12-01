@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""
+Quake3e launcher: choose the mod, map, engine build and engine features, then
+start the game. A terminal UI on the standard library's curses, so it runs on
+Linux and macOS as is; on Windows install curses first (pip install
+windows-curses).
+
+    python3 launch.py                    the terminal UI
+    python3 launch.py --features         which features this engine build has
+    python3 launch.py --print            the command the saved settings give
+    python3 launch.py --launch           start with the saved settings, no UI
+    python3 launch.py --set mod=cpma --set map=cpm22 --print
+
+The options come from features.json next to this file. Each one maps to
+command-line arguments, and an option whose cvar or command isn't in the
+engine binary is shown as not available, so the launcher also tells you what
+a build supports. Settings are saved per user (see config_path()).
+"""
+
+import argparse
+import glob
+import json
+import os
+import platform
+import re
+import shlex
+import subprocess
+import sys
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+MANIFEST = os.path.join(HERE, "features.json")
+OS = {"Darwin": "darwin", "Windows": "windows"}.get(platform.system(), "linux")
+LIB_EXT = {"darwin": ".dylib", "windows": ".dll"}.get(OS, ".so")
+
+# "cooked_by" toggles (features.json): the script that cooks a file, and
+# where the cooked copy goes under build/
+COOKERS = {"hrtf_cook": (os.path.join(REPO, "tools", "audio", "hrtf_cook.py"), "hrtf", "_cooked.sofa")}
+
+
+def cooked_path(cooker, path):
+    """Where the cooker writes its copy of path."""
+    _, folder, suffix = COOKERS[cooker]
+    name = os.path.splitext(os.path.basename(path))[0]
+    return os.path.join(REPO, "build", folder, name + suffix)
+
+
+# ---------------------------------------------------------------- settings
+
+def config_path():
+    if OS == "windows":
+        base = os.environ.get("APPDATA", os.path.expanduser("~"))
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+    return os.path.join(base, "quake3e", "launcher.json")
+
+
+def load_manifest():
+    with open(MANIFEST, encoding="utf-8") as f:
+        data = json.load(f)
+    options = []
+    for section in data["sections"]:
+        for opt in section["options"]:
+            opt["section"] = section["title"]
+            options.append(opt)
+    return data["sections"], options
+
+
+def default_value(opt):
+    return opt.get("default_by_os", {}).get(OS, opt.get("default"))
+
+
+def load_settings(options):
+    values = {o["id"]: default_value(o) for o in options}
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            saved = json.load(f)
+        values.update({k: v for k, v in saved.items() if k in values})
+    except (OSError, ValueError):
+        pass
+    return values
+
+
+def save_settings(values):
+    path = config_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(values, f, indent=1, sort_keys=True)
+
+
+# ---------------------------------------------------------------- discovery
+
+def is_client(name):
+    return re.fullmatch(r"quake3e(\.[a-z0-9_]+)?(\.exe)?", name) is not None
+
+
+def is_server(name):
+    return re.fullmatch(r"quake3e\.ded(\.[a-z0-9_]+)?(\.exe)?", name) is not None
+
+
+def find_binary(build, server):
+    """Client or dedicated-server binary in build/<build>/, or None."""
+    d = os.path.join(REPO, "build", build or "")
+    if not build or not os.path.isdir(d):
+        return None
+    for name in sorted(os.listdir(d)):
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and (is_server(name) if server else is_client(name)):
+            return p
+    return None
+
+
+def list_builds():
+    dirs = sorted(glob.glob(os.path.join(REPO, "build", "*")))
+    found = [os.path.basename(d) for d in dirs if find_binary(os.path.basename(d), False)
+             or find_binary(os.path.basename(d), True)]
+    # release builds first
+    return sorted(found, key=lambda b: (not b.startswith("release"), b))
+
+
+def list_renderers(build):
+    d = os.path.join(REPO, "build", build or "")
+    names = set()
+    for p in glob.glob(os.path.join(d, "quake3e_*" + LIB_EXT)):
+        m = re.fullmatch(r"quake3e_([a-z0-9]+)_.*", os.path.basename(p)[:-len(LIB_EXT)])
+        if m:
+            names.add(m.group(1))
+    return sorted(names) or ["opengl"]
+
+
+def list_mods(basepath):
+    base = os.path.expanduser(basepath or "")
+    mods = []
+    if os.path.isdir(base):
+        for name in sorted(os.listdir(base)):
+            d = os.path.join(base, name)
+            if name.startswith(".") or not os.path.isdir(d):
+                continue
+            if glob.glob(os.path.join(d, "*.pk3")) or os.path.isdir(os.path.join(d, "vm")):
+                mods.append(name)
+    if "baseq3" in mods:
+        mods.remove("baseq3")
+    return ["baseq3"] + mods
+
+
+_map_cache = {}
+
+
+def list_maps(basepath, mod):
+    base = os.path.expanduser(basepath or "")
+    maps = set()
+    for game in {"baseq3", mod or "baseq3"}:
+        d = os.path.join(base, game)
+        for pk3 in glob.glob(os.path.join(d, "*.pk3")):
+            key = (pk3, os.path.getmtime(pk3))
+            if key not in _map_cache:
+                try:
+                    with zipfile.ZipFile(pk3) as z:
+                        _map_cache[key] = [n[5:-4] for n in z.namelist()
+                                           if n.lower().startswith("maps/") and n.lower().endswith(".bsp")
+                                           and "/" not in n[5:]]
+                except (OSError, zipfile.BadZipFile):
+                    _map_cache[key] = []
+            maps.update(m.lower() for m in _map_cache[key])
+        for bsp in glob.glob(os.path.join(d, "maps", "*.bsp")):
+            maps.add(os.path.basename(bsp)[:-4].lower())
+    return sorted(maps)
+
+
+_probe_cache = {}
+
+
+def binary_strings(path):
+    """The engine binary's bytes, to look for cvar and command names in."""
+    if not path:
+        return b""
+    key = (path, os.path.getmtime(path))
+    if key not in _probe_cache:
+        with open(path, "rb") as f:
+            _probe_cache[key] = f.read()
+    return _probe_cache[key]
+
+
+class State:
+    """Settings plus everything discovered from the build and the game data."""
+
+    def __init__(self, options, values):
+        self.options = options
+        self.values = values
+        self.refresh()
+
+    def refresh(self):
+        v = self.values
+        self.builds = list_builds()
+        if v.get("build") not in self.builds and self.builds:
+            v["build"] = self.builds[0]
+        self.client = find_binary(v.get("build"), False)
+        self.server = find_binary(v.get("build"), True)
+        self.mods = list_mods(v.get("basepath"))
+        self.maps = list_maps(v.get("basepath"), v.get("mod"))
+        self.renderers = list_renderers(v.get("build"))
+
+    def engine(self):
+        return self.server if self.values.get("mode") == "dedicated" else self.client
+
+    def choices(self, opt):
+        src = opt.get("source")
+        if src:
+            return {"builds": self.builds, "mods": self.mods, "maps": self.maps,
+                    "renderers": self.renderers}[src]
+        return opt.get("values", [])
+
+    def available(self, opt):
+        probe = opt.get("probe")
+        if not probe:
+            return True
+        return probe.encode() + b"\0" in binary_strings(self.engine())
+
+    def visible(self, opt):
+        modes = opt.get("modes")
+        if modes and self.values.get("mode") not in modes:
+            return False
+        for other, allowed in opt.get("when", {}).items():
+            if self.values.get(other) not in allowed:
+                return False
+        return True
+
+    def active(self, opt):
+        return self.visible(opt) and self.available(opt)
+
+    def cooking(self, opt):
+        """True when a "cooked_by" toggle is on for this path option."""
+        cooker = opt.get("cooked_by")
+        return bool(cooker and self.values.get(cooker))
+
+    def cook(self):
+        """Makes the cooked copies the command line names; False if one fails."""
+        for o in self.options:
+            if o["type"] != "path" or not self.active(o) or not self.cooking(o):
+                continue
+            src = os.path.expanduser(self.values.get(o["id"]) or "")
+            if not src:
+                continue
+            dst = cooked_path(o["cooked_by"], src)
+            if os.path.exists(dst):
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            script = COOKERS[o["cooked_by"]][0]
+            print(f"Cooking {src} into {dst}", flush=True)
+            if subprocess.call([sys.executable, script, src, dst]) != 0:
+                print(f"Couldn't cook {src}; {os.path.basename(script)} needs numpy and h5py "
+                      "(tools/audio/README.md), or turn the option off.")
+                return False
+        return True
+
+    def problems(self):
+        """Reasons the game can't start with these settings."""
+        out = []
+        v = self.values
+        if not self.engine():
+            what = "dedicated server" if v.get("mode") == "dedicated" else "engine"
+            out.append(f"No {what} binary in build/{v.get('build') or '...'} (press B to build).")
+        base = os.path.expanduser(v.get("basepath") or "")
+        if not os.path.isfile(os.path.join(base, "baseq3", "pak0.pk3")):
+            out.append(f"No baseq3/pak0.pk3 in the game data folder {base}.")
+        for o in self.options:
+            if o["type"] == "path" and self.active(o) and v.get(o["id"]) \
+                    and not os.path.exists(os.path.expanduser(v[o["id"]])):
+                out.append(f"{o['label']}: file not found.")
+        return out
+
+    def command(self):
+        """The engine command line for the current settings, as a list."""
+        v = self.values
+        mode = v.get("mode")
+        args = [self.engine() or "<engine>"]
+        cmds = []
+        for o in self.options:
+            if not self.active(o):
+                continue
+            val = v.get(o["id"])
+            if o["type"] == "toggle":
+                val = "1" if val else "0"
+            elif o["type"] == "path":
+                val = os.path.expanduser(val or "")
+                if val and self.cooking(o):
+                    val = cooked_path(o["cooked_by"], val)
+            elif val is None:
+                continue
+            val = str(val)
+            if "set" in o:
+                if o["type"] == "path" and not val:
+                    continue
+                args += ["+set", o["set"], val]
+            for cvar, cv in o.get("set_map", {}).get(val, {}).items():
+                args += ["+set", cvar, cv]
+            if "cmd" in o and val:
+                parts = o["cmd"].format(value=val).split()
+                cmds.append(["+" + parts[0]] + parts[1:])
+        if v.get("mod") and v["mod"] != "baseq3":
+            args += ["+set", "fs_game", v["mod"]]
+        if mode == "dedicated":
+            args += ["+set", "dedicated", "1"]
+        for c in cmds:
+            args += c
+        if mode in ("play", "dedicated") and v.get("map"):
+            args += ["+map", v["map"]]
+            for bot in [b.strip() for b in str(v.get("bots") or "").split(",") if b.strip()]:
+                args += ["+addbot", bot, str(v.get("bot_skill", 4))]
+        if v.get("extra"):
+            args += shlex.split(v["extra"])
+        return args
+
+
+def format_value(opt, val):
+    if opt["type"] == "toggle":
+        return "on" if val else "off"
+    if val in (None, ""):
+        return "(none)"
+    return opt.get("labels", {}).get(val, str(val))
+
+
+def features_report(state):
+    lines = [f"Engine:   {state.client or '(not built)'}",
+             f"Server:   {state.server or '(not built)'}",
+             f"Builds:   {', '.join(state.builds) or '(none)'}",
+             f"Renderers: {', '.join(state.renderers)}",
+             f"Mods:     {', '.join(state.mods)}",
+             f"Maps:     {len(state.maps)} found", ""]
+    for o in state.options:
+        if o.get("probe"):
+            mark = "yes" if state.available(o) else "no "
+            lines.append(f"  [{mark}] {o['section']}: {o['label']}  ({o['probe']})")
+    return lines
+
+
+# ---------------------------------------------------------------- running
+
+def run_game(state):
+    if not state.cook():
+        return -1
+    cmd = state.command()
+    print("Starting:", " ".join(shlex.quote(a) for a in cmd), flush=True)
+    try:
+        return subprocess.call(cmd, cwd=os.path.dirname(cmd[0]))
+    except OSError as e:
+        print("Couldn't start the engine:", e)
+        return -1
+
+
+def run_build(state):
+    if OS == "windows":
+        print("Build the engine with the Visual Studio project or MSYS2 make, then come back.")
+        return -1
+    target = "debug" if (state.values.get("build") or "").startswith("debug") else "release"
+    jobs = str(os.cpu_count() or 4)
+    print(f"Building: make -j{jobs} {target}", flush=True)
+    return subprocess.call(["make", f"-j{jobs}", target], cwd=REPO)
+
+
+# ---------------------------------------------------------------- terminal UI
+
+def tui(state, sections):
+    os.environ.setdefault("ESCDELAY", "25")   # Esc closes pickers without a 1 s wait
+    import curses
+
+    rows = []      # option dicts, in screen order (headers are drawn from opt["section"])
+    pos = [0]
+    message = [""]
+
+    def visible_rows():
+        return [o for o in state.options if state.visible(o)]
+
+    def edit_line(scr, y, prompt, text):
+        curses.curs_set(1)
+        buf = list(text)
+        cur = len(buf)
+        h, w = scr.getmaxyx()
+        while True:
+            line = prompt + "".join(buf)
+            start = max(0, len(prompt) + cur - (w - 2))
+            scr.move(y, 0)
+            scr.clrtoeol()
+            scr.addstr(y, 0, line[start:start + w - 1], curses.A_BOLD)
+            scr.move(y, min(len(prompt) + cur - start, w - 2))
+            k = scr.get_wch()
+            if k in ("\n", "\r", curses.KEY_ENTER):
+                curses.curs_set(0)
+                return "".join(buf)
+            if k == "\x1b":
+                curses.curs_set(0)
+                return None
+            if k in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                if cur:
+                    del buf[cur - 1]
+                    cur -= 1
+            elif k == curses.KEY_DC:
+                if cur < len(buf):
+                    del buf[cur]
+            elif k == curses.KEY_LEFT:
+                cur = max(0, cur - 1)
+            elif k == curses.KEY_RIGHT:
+                cur = min(len(buf), cur + 1)
+            elif k == curses.KEY_HOME:
+                cur = 0
+            elif k == curses.KEY_END:
+                cur = len(buf)
+            elif isinstance(k, str) and k.isprintable():
+                buf.insert(cur, k)
+                cur += 1
+
+    def pick(scr, opt, items):
+        """Full-screen list with type-to-filter. Returns the chosen item or None."""
+        filt = ""
+        sel = 0
+        current = state.values.get(opt["id"])
+        if current in items:
+            sel = items.index(current)
+        while True:
+            shown = [i for i in items if filt.lower() in format_value(opt, i).lower()]
+            sel = max(0, min(sel, len(shown) - 1))
+            h, w = scr.getmaxyx()
+            scr.erase()
+            scr.addstr(0, 0, f"{opt['label']}: type to filter, Enter to choose, Esc to cancel"[:w - 1], curses.A_BOLD)
+            scr.addstr(1, 0, f"Filter: {filt}"[:w - 1])
+            space = h - 3
+            top = max(0, sel - space + 1)
+            for i, item in enumerate(shown[top:top + space]):
+                attr = curses.A_REVERSE if top + i == sel else 0
+                scr.addstr(2 + i, 2, format_value(opt, item)[:w - 3], attr)
+            if not shown:
+                scr.addstr(2, 2, "(nothing matches)", curses.A_DIM)
+            k = scr.get_wch()
+            if k in ("\n", "\r", curses.KEY_ENTER):
+                return shown[sel] if shown else None
+            if k == "\x1b":
+                return None
+            if k == curses.KEY_UP:
+                sel -= 1
+            elif k == curses.KEY_DOWN:
+                sel += 1
+            elif k == curses.KEY_PPAGE:
+                sel -= space
+            elif k == curses.KEY_NPAGE:
+                sel += space
+            elif k in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+                filt = filt[:-1]
+            elif isinstance(k, str) and k.isprintable():
+                filt += k
+                sel = 0
+
+    def change(opt, step):
+        v = state.values
+        oid = opt["id"]
+        if opt["type"] == "toggle":
+            v[oid] = not v.get(oid)
+        elif opt["type"] == "number":
+            n = int(v.get(oid) or 0) + step * opt.get("step", 1)
+            v[oid] = max(opt.get("min", n), min(opt.get("max", n), n))
+        elif opt["type"] == "choice":
+            items = state.choices(opt)
+            if items:
+                i = items.index(v[oid]) if v.get(oid) in items else -step
+                v[oid] = items[(i + step) % len(items)]
+        if oid in ("build", "basepath", "mod", "mode"):
+            state.refresh()
+
+    def draw(scr):
+        h, w = scr.getmaxyx()
+        scr.erase()
+        title = "Quake3e launcher"
+        eng = state.engine()
+        sub = os.path.relpath(eng, REPO) if eng else "engine not built"
+        scr.addstr(0, 0, f"{title}  ·  {sub}"[:w - 1], curses.A_BOLD)
+        rows[:] = visible_rows()
+        pos[0] = max(0, min(pos[0], len(rows) - 1))
+
+        # lines: (text, attr, row index or None)
+        lines = []
+        last = None
+        for i, o in enumerate(rows):
+            if o["section"] != last:
+                if last is not None:
+                    lines.append(("", 0, None))
+                lines.append((o["section"].upper(), curses.A_BOLD | curses.A_UNDERLINE, None))
+                last = o["section"]
+            avail = state.available(o)
+            val = format_value(o, state.values.get(o["id"])) if avail else "not in this build"
+            if o.get("source") and avail and state.values.get(o["id"]) not in state.choices(o):
+                val += "  (not found)"
+            label = f"  {o['label']}"
+            text = f"{label:<34}{val}"
+            attr = curses.A_DIM if not avail else 0
+            if i == pos[0]:
+                attr |= curses.A_REVERSE
+            lines.append((text, attr, i))
+
+        foot = 5
+        space = max(1, h - 2 - foot)
+        cur_line = next((n for n, l in enumerate(lines) if l[2] == pos[0]), 0)
+        top = max(0, cur_line - space + 2)
+        for n, (text, attr, _) in enumerate(lines[top:top + space]):
+            scr.addstr(1 + n, 0, text[:w - 1].ljust(min(w - 1, 60)) if attr & curses.A_REVERSE else text[:w - 1], attr)
+
+        y = h - foot
+        sel = rows[pos[0]] if rows else None
+        if sel:
+            scr.addstr(y, 0, (sel.get("help") or "")[:w - 1], curses.A_DIM)
+        probs = state.problems()
+        if message[0]:
+            scr.addstr(y + 1, 0, message[0][:w - 1], curses.A_BOLD)
+        elif probs:
+            scr.addstr(y + 1, 0, ("! " + probs[0])[:w - 1], curses.A_BOLD)
+        cmd = " ".join(shlex.quote(a) for a in state.command()[1:])
+        scr.addstr(y + 2, 0, ("$ " + cmd)[:2 * (w - 1)])
+        keys = "↑↓ move  ←→ change  Enter edit/pick  L launch  B build  F features  S save  Q quit"
+        scr.addstr(h - 1, 0, keys[:w - 1], curses.A_REVERSE)
+
+    def features_screen(scr):
+        lines = features_report(state)
+        top = 0
+        while True:
+            h, w = scr.getmaxyx()
+            scr.erase()
+            scr.addstr(0, 0, "Engine features (Esc to go back)"[:w - 1], curses.A_BOLD)
+            for n, line in enumerate(lines[top:top + h - 2]):
+                scr.addstr(1 + n, 0, line[:w - 1])
+            k = scr.get_wch()
+            if k in ("\x1b", "q", "f", "F", "\n"):
+                return
+            if k == curses.KEY_DOWN:
+                top = min(max(0, len(lines) - h + 2), top + 1)
+            elif k == curses.KEY_UP:
+                top = max(0, top - 1)
+
+    def main(scr):
+        curses.curs_set(0)
+        scr.keypad(True)
+        try:
+            curses.use_default_colors()
+        except curses.error:
+            pass
+        while True:
+            draw(scr)
+            k = scr.get_wch()
+            message[0] = ""
+            if not rows:
+                continue
+            opt = rows[pos[0]]
+            if k == curses.KEY_UP:
+                pos[0] = max(0, pos[0] - 1)
+            elif k == curses.KEY_DOWN:
+                pos[0] = min(len(rows) - 1, pos[0] + 1)
+            elif k in (curses.KEY_LEFT, curses.KEY_RIGHT, " ") and state.available(opt):
+                change(opt, -1 if k == curses.KEY_LEFT else 1)
+            elif k in ("\n", "\r", curses.KEY_ENTER) and state.available(opt):
+                h, _ = scr.getmaxyx()
+                if opt["type"] in ("text", "path"):
+                    new = edit_line(scr, h - 4, f"{opt['label']}: ", str(state.values.get(opt["id"]) or ""))
+                    if new is not None:
+                        state.values[opt["id"]] = new
+                        if opt["id"] == "basepath":
+                            state.refresh()
+                elif opt["type"] == "number":
+                    new = edit_line(scr, h - 4, f"{opt['label']}: ", str(state.values.get(opt["id"])))
+                    if new is not None and new.strip().lstrip("-").isdigit():
+                        n = int(new)
+                        state.values[opt["id"]] = max(opt.get("min", n), min(opt.get("max", n), n))
+                elif opt["type"] == "choice":
+                    new = pick(scr, opt, state.choices(opt))
+                    if new is not None:
+                        state.values[opt["id"]] = new
+                        if opt["id"] in ("build", "mod", "mode"):
+                            state.refresh()
+                else:
+                    change(opt, 1)
+            elif k in ("l", "L"):
+                probs = state.problems()
+                if probs:
+                    message[0] = "Can't launch: " + probs[0]
+                else:
+                    save_settings(state.values)
+                    return "launch"
+            elif k in ("b", "B"):
+                return "build"
+            elif k in ("f", "F"):
+                features_screen(scr)
+            elif k in ("s", "S"):
+                save_settings(state.values)
+                message[0] = f"Saved to {config_path()}"
+            elif k in ("q", "Q"):
+                return "quit"
+            elif k == curses.KEY_RESIZE:
+                pass
+
+    return curses.wrapper(main)
+
+
+# ---------------------------------------------------------------- entry point
+
+def main():
+    ap = argparse.ArgumentParser(description="Choose the mod, map, engine build and features, then start Quake3e.")
+    ap.add_argument("--features", action="store_true", help="list the engine features this build has, then exit")
+    ap.add_argument("--print", action="store_true", help="print the command line for the settings, then exit")
+    ap.add_argument("--launch", action="store_true", help="start the game with the settings, without the UI")
+    ap.add_argument("--set", action="append", default=[], metavar="ID=VALUE",
+                    help="override a setting for this run (option ids are in features.json)")
+    ap.add_argument("--save", action="store_true", help="save the --set values as the new defaults")
+    args = ap.parse_args()
+
+    sections, options = load_manifest()
+    values = load_settings(options)
+    by_id = {o["id"]: o for o in options}
+    for item in args.set:
+        key, _, val = item.partition("=")
+        if key not in by_id:
+            sys.exit(f"Unknown option '{key}'. Options: {', '.join(by_id)}")
+        t = by_id[key]["type"]
+        values[key] = (val.lower() in ("1", "on", "yes", "true")) if t == "toggle" else \
+            int(val) if t == "number" else val
+    state = State(options, values)
+    if args.save:
+        save_settings(values)
+
+    if args.features:
+        print("\n".join(features_report(state)))
+        return 0
+    if args.print:
+        print(" ".join(shlex.quote(a) for a in state.command()))
+        for p in state.problems():
+            print("warning:", p, file=sys.stderr)
+        return 0
+    if args.launch:
+        probs = state.problems()
+        if probs:
+            sys.exit("Can't launch: " + "; ".join(probs))
+        return run_game(state)
+
+    try:
+        import curses  # noqa: F401
+    except ImportError:
+        sys.exit("The terminal UI needs curses. On Windows: pip install windows-curses")
+    while True:
+        action = tui(state, sections)
+        if action == "launch":
+            code = run_game(state)
+            input(f"\nThe game exited (code {code}). Press Enter to return to the launcher...")
+        elif action == "build":
+            code = run_build(state)
+            state.refresh()
+            input(f"\nBuild finished (code {code}). Press Enter to return to the launcher...")
+        else:
+            return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -57,8 +57,12 @@ cvar_t	*sv_lanForceRate; // dedicated 1 (LAN) server forces local client rates t
 cvar_t *sv_levelTimeReset;
 cvar_t *sv_filter;
 
+cvar_t	*sv_snapshotHash;		// file to write a hash of every game frame to
+cvar_t	*sv_snapshotHashDetail;	// also hash each entity and client separately
+
 #ifdef USE_BANS
 cvar_t	*sv_banFile;
+
 serverBan_t serverBans[SERVER_MAXBANS];
 int serverBansCount = 0;
 #endif
@@ -1184,6 +1188,114 @@ static qboolean SV_CheckPaused( void ) {
 
 
 /*
+==================================================================
+
+SNAPSHOT HASHING (determinism tests)
+
+sv_snapshotHash <file> writes one line per game frame to <file> in the
+home folder's game directory: "F <sv.time> <hash>", the hash covering every
+linked entity's entityState_t and entityShared_t and every connected client's
+playerState_t. With sv_snapshotHashDetail 1, each entity and client also gets
+its own line ("E <time> <num> <hash>", "C <time> <num> <hash>"), so a
+comparison can say what diverged first. Used by tests/determinism.
+
+==================================================================
+*/
+
+static fileHandle_t	sv_hashFile = FS_INVALID_HANDLE;
+static char			sv_hashFileName[MAX_QPATH];
+
+#define FNV64_OFFSET	0xcbf29ce484222325ULL
+#define FNV64_PRIME		0x100000001b3ULL
+
+static uint64_t SV_HashBytes( uint64_t h, const void *data, size_t len ) {
+	const byte *p = (const byte *)data;
+	size_t i;
+	for ( i = 0; i < len; i++ ) {
+		h ^= p[i];
+		h *= FNV64_PRIME;
+	}
+	return h;
+}
+
+
+/*
+==================
+SV_CloseSnapshotHash
+==================
+*/
+void SV_CloseSnapshotHash( void ) {
+	if ( sv_hashFile != FS_INVALID_HANDLE ) {
+		FS_FCloseFile( sv_hashFile );
+		sv_hashFile = FS_INVALID_HANDLE;
+	}
+	sv_hashFileName[0] = '\0';
+}
+
+
+/*
+==================
+SV_HashFrame
+
+Called after each game frame.
+==================
+*/
+static void SV_HashFrame( void ) {
+	const qboolean detail = sv_snapshotHashDetail->integer ? qtrue : qfalse;
+	uint64_t frame, h;
+	int i;
+
+	if ( !sv_snapshotHash->string[0] ) {
+		SV_CloseSnapshotHash();
+		return;
+	}
+	if ( sv_hashFile == FS_INVALID_HANDLE || strcmp( sv_hashFileName, sv_snapshotHash->string ) ) {
+		SV_CloseSnapshotHash();
+		sv_hashFile = FS_FOpenFileWrite( sv_snapshotHash->string );
+		if ( sv_hashFile == FS_INVALID_HANDLE ) {
+			Com_Printf( S_COLOR_YELLOW "Couldn't open %s for snapshot hashes\n", sv_snapshotHash->string );
+			Cvar_Set( "sv_snapshotHash", "" );
+			return;
+		}
+		Q_strncpyz( sv_hashFileName, sv_snapshotHash->string, sizeof( sv_hashFileName ) );
+	}
+
+	frame = SV_HashBytes( FNV64_OFFSET, &sv.time, sizeof( sv.time ) );
+
+	for ( i = 0; i < sv.num_entities; i++ ) {
+		const sharedEntity_t *ent = SV_GentityNum( i );
+		if ( !ent->r.linked ) {
+			continue;
+		}
+		h = SV_HashBytes( FNV64_OFFSET, &i, sizeof( i ) );
+		h = SV_HashBytes( h, &ent->s, sizeof( ent->s ) );
+		h = SV_HashBytes( h, &ent->r, sizeof( ent->r ) );
+		frame = SV_HashBytes( frame, &h, sizeof( h ) );
+		if ( detail ) {
+			FS_Printf( sv_hashFile, "E %i %i %016llx\n", sv.time, i, (unsigned long long)h );
+		}
+	}
+
+	for ( i = 0; i < sv.maxclients; i++ ) {
+		const playerState_t *ps;
+		if ( svs.clients[i].state < CS_CONNECTED ) {
+			continue;
+		}
+		ps = SV_GameClientNum( i );
+		h = SV_HashBytes( FNV64_OFFSET, &i, sizeof( i ) );
+		h = SV_HashBytes( h, ps, sizeof( *ps ) );
+		frame = SV_HashBytes( frame, &h, sizeof( h ) );
+		if ( detail ) {
+			FS_Printf( sv_hashFile, "C %i %i %016llx\n", sv.time, i, (unsigned long long)h );
+		}
+	}
+
+	FS_Printf( sv_hashFile, "F %i %016llx\n", sv.time, (unsigned long long)frame );
+	FS_Flush( sv_hashFile );
+}
+
+
+/*
 ==================
 SV_FrameMsec
 Return time in millseconds until processing of the next server frame.
@@ -1386,6 +1498,10 @@ void SV_Frame( int msec ) {
 
 		// let everything in the world think and move
 		VM_Call( gvm, 1, GAME_RUN_FRAME, sv.time );
+
+		if ( sv_snapshotHash->string[0] || sv_hashFile != FS_INVALID_HANDLE ) {
+			SV_HashFrame();
+		}
 	}
 
 	if ( com_speeds->integer ) {

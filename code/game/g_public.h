@@ -135,7 +135,7 @@ typedef enum {
 	G_FS_WRITE,		// ( const void *buffer, int len, fileHandle_t f );
 	G_FS_FCLOSE_FILE,		// ( fileHandle_t f );
 
-	G_SEND_CONSOLE_COMMAND,	// ( const char *text );
+	G_SEND_CONSOLE_COMMAND,	// ( int exec_when, const char *text );
 	// add commands to the console as if they were typed in
 	// for map changing, etc
 
@@ -198,7 +198,7 @@ typedef enum {
 	G_UNLINKENTITY,		// ( gentity_t *ent );
 	// call before removing an interactive entity
 
-	G_ENTITIES_IN_BOX,	// ( const vec3_t mins, const vec3_t maxs, gentity_t **list, int maxcount );
+	G_ENTITIES_IN_BOX,	// ( const vec3_t mins, const vec3_t maxs, int *entityList, int maxcount ); fills entity numbers
 	// EntitiesInBox will return brush models based on their bounding box,
 	// so exact determination must still be done with EntityContact
 
@@ -398,7 +398,12 @@ typedef enum {
 
 	// engine extensions
 	G_CVAR_SETDESCRIPTION,
-	G_TRAP_GETVALUE = COM_TRAP_GETVALUE
+	G_TRAP_GETVALUE = COM_TRAP_GETVALUE,
+
+	// this engine's extensions: explicit numbers from 1000, so upstream
+	// additions can never renumber them (docs/game-api/policy.md)
+	G_DETERMINISTIC_MATH = 1000,	// ( int enable ): see trap_DeterministicMath_KQ
+	G_PHYSICS_BATCH = 1001		// ( cmds, cmdBytes, results, resultBytes ): see trap_PhysicsBatch_KQ
 
 } gameImport_t;
 

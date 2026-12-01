@@ -293,6 +293,10 @@ typedef int		clipHandle_t;
 
 #define	MAX_SAY_TEXT	150
 
+// functional gate syscall number, shared by the game, cgame and ui APIs
+// (g_public.h, cg_public.h, ui_public.h use it, so modules need it too)
+#define COM_TRAP_GETVALUE 700
+
 // parameters for command buffer stuffing
 typedef enum {
 	EXEC_NOW,			// don't return until completed, a VM should NEVER use this,
@@ -667,6 +671,16 @@ void VectorRotate( const vec3_t in, const vec3_t matrix[3], vec3_t out );
 int Q_log2(int val);
 
 float Q_acos(float c);
+
+// deterministic maths: bit-identical on every platform (see q_math.c)
+#ifndef Q3_VM
+float DM_Sin( float f );
+float DM_Cos( float f );
+float DM_Atan2( float y, float x );
+float DM_Sqrt( float f );
+float DM_Acos( float c );
+void DM_AngleVectors( const vec3_t angles, vec3_t forward, vec3_t right, vec3_t up );
+#endif
 
 int		Q_rand( int *seed );
 float	Q_random( int *seed );

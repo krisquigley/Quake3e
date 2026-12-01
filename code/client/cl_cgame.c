@@ -384,6 +384,8 @@ CL_ShutdonwCGame
 
 ====================
 */
+static void CL_RestoreDlightMode( void );
+
 void CL_ShutdownCGame( void ) {
 
 	Key_SetCatcher( Key_GetCatcher( ) & ~KEYCATCH_CGAME );
@@ -398,6 +400,7 @@ void CL_ShutdownCGame( void ) {
 	VM_Call( cgvm, 0, CG_SHUTDOWN );
 	VM_Free( cgvm );
 	cgvm = NULL;
+	CL_RestoreDlightMode();
 	FS_VM_CloseFiles( H_CGAME );
 
 	if ( !com_sv_running->integer ) {
@@ -425,7 +428,27 @@ static void *VM_ArgPtr( intptr_t intValue ) {
 }
 
 
+// trap_PhysicsBatch_KQ( cmds, cmdBytes, results, resultBytes ): opt-in
+// extension, only in engines built with physics. Runs a buffer of physics
+// commands against this module's own Jolt world; see code/physics/phys_batch.h.
+//
+// trap_DeterministicMath_KQ( int enable ): opt-in extension. While enabled
+// (or with com_deterministic 1), sin, cos, atan2, sqrt and acos
+// give bit-identical results on every platform. Returns the
+// previous setting.
+#define CG_DETMATH VM_DeterministicMath( VM_CGAME )
+
 static qboolean CL_GetValue( char* value, int valueSize, const char* key ) {
+
+	if ( !Q_stricmp( key, "trap_DeterministicMath_KQ" ) ) {
+		Com_sprintf( value, valueSize, "%i", CG_DETERMINISTIC_MATH );
+		return qtrue;
+	}
+
+	if ( !Q_stricmp( key, "trap_PhysicsBatch_KQ" ) && PhysVM_Available() ) {
+		Com_sprintf( value, valueSize, "%i", CG_PHYSICS_BATCH );
+		return qtrue;
+	}
 
 	if ( !Q_stricmp( key, "trap_R_AddRefEntityToScene2" ) ) {
 		Com_sprintf( value, valueSize, "%i", CG_R_ADDREFENTITYTOSCENE2 );
@@ -461,13 +484,34 @@ static qboolean CL_GetValue( char* value, int valueSize, const char* key ) {
 }
 
 
+static qboolean cl_dlightsForced;
+static char cl_dlightModeBefore[ 16 ];
+
 static void CL_ForceFixedDlights( void ) {
 	cvar_t *cv;
 
 	cv = Cvar_Get( "r_dlightMode", "1", 0 );
 	if ( cv ) {
+		if ( !cl_dlightsForced ) {
+			Q_strncpyz( cl_dlightModeBefore, cv->string, sizeof( cl_dlightModeBefore ) );
+			cl_dlightsForced = qtrue;
+		}
 		Cvar_CheckRange( cv, "1", "2", CV_INTEGER );
 	}
+}
+
+
+// undoes CL_ForceFixedDlights when the cgame that asked for it goes away
+static void CL_RestoreDlightMode( void ) {
+	cvar_t *cv;
+
+	if ( !cl_dlightsForced )
+		return;
+	cl_dlightsForced = qfalse;
+	cv = Cvar_Get( "r_dlightMode", "1", 0 );
+	Cvar_CheckRange( cv, "0", "2", CV_INTEGER );	// the renderer's own range
+	if ( !strcmp( cl_dlightModeBefore, "0" ) && cv->integer == 1 )
+		Cvar_Set( "r_dlightMode", "0" );	// it was only raised by the clamp
 }
 
 
@@ -708,13 +752,13 @@ static intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		Q_strncpy( VMA(1), VMA(2), args[3] );
 		return args[1];
 	case TRAP_SIN:
-		return FloatAsInt( sin( VMF(1) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Sin( VMF(1) ) : sin( VMF(1) ) );
 	case TRAP_COS:
-		return FloatAsInt( cos( VMF(1) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Cos( VMF(1) ) : cos( VMF(1) ) );
 	case TRAP_ATAN2:
-		return FloatAsInt( atan2( VMF(1), VMF(2) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Atan2( VMF(1), VMF(2) ) : atan2( VMF(1), VMF(2) ) );
 	case TRAP_SQRT:
-		return FloatAsInt( sqrt( VMF(1) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Sqrt( VMF(1) ) : sqrt( VMF(1) ) );
 
 	case CG_FLOOR:
 		return FloatAsInt( floor( VMF(1) ) );
@@ -725,7 +769,7 @@ static intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 	case CG_TESTPRINTFLOAT:
 		return sprintf( VMA(1), "%f", VMF(2) );
 	case CG_ACOS:
-		return FloatAsInt( Q_acos( VMF(1) ) );
+		return FloatAsInt( CG_DETMATH ? DM_Acos( VMF(1) ) : Q_acos( VMF(1) ) );
 
 	case CG_PC_ADD_GLOBAL_DEFINE:
 		return botlib_export->PC_AddGlobalDefine( VMA(1) );
@@ -793,7 +837,8 @@ static intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return 0;
 
 	case CG_R_ADDLINEARLIGHTTOSCENE:
-		re.AddLinearLightToScene( VMA(1), VMA(2), VMF(3), VMF(4), VMF(5), VMF(6) );
+		if ( re.AddLinearLightToScene )	// renderer2 doesn't have it (the key isn't advertised then)
+			re.AddLinearLightToScene( VMA(1), VMA(2), VMF(3), VMF(4), VMF(5), VMF(6) );
 		return 0;
 
 	case CG_R_FORCEFIXEDDLIGHTS:
@@ -802,6 +847,12 @@ static intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 
 	case CG_IS_RECORDING_DEMO:
 		return clc.demorecording;
+
+	case CG_DETERMINISTIC_MATH:
+		return VM_SetDeterministicMath( VM_CGAME, args[1] ? qtrue : qfalse );
+
+	case CG_PHYSICS_BATCH:
+		return PhysVM_Batch( cgvm, args[1], args[2], args[3], args[4] );
 
 	case CG_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );

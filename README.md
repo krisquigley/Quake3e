@@ -23,6 +23,54 @@ Go to [Releases](../../releases) section to download latest binaries for your pl
 * non-intrusive support for SDL2 backend (video, audio, input), selectable at compile time
 * tons of bug fixes and other improvements
 
+## Launcher
+
+A terminal launcher picks the mod, map, engine build and engine features, then starts the game:
+
+```
+python3 launch.py
+```
+
+It needs Python 3 and nothing else on Linux and macOS. On Windows, install curses first: `pip install windows-curses`.
+
+| Key | Action |
+|---|---|
+| ↑ ↓ | Move between options |
+| ← → or Space | Change the value |
+| Enter | Edit a text or path, or open a list you can filter by typing (maps, mods) |
+| L | Launch. You're back in the launcher when the game exits |
+| B | Build the engine (`make release`, or `make debug` for a debug build) |
+| F | Show which engine features this build has |
+| S | Save the settings |
+| Q | Quit |
+
+* **Modes:** play a map on a local server, open the main menu, run a headless dedicated server, or connect to a server.
+* **Found automatically:** engine builds under `build/`, renderer libraries next to the binary, mods in the game data folder, and the maps inside their pk3 files.
+* **Feature detection:** an option shows as "not in this build" when its cvar or command isn't in the engine binary.
+* **Before launching**, the bottom of the screen shows the exact command line and any problem that would stop the game starting, such as no engine build, no `baseq3/pak0.pk3`, or a missing file.
+* **Settings** are saved to `~/.config/quake3e/launcher.json` (`%APPDATA%\quake3e\launcher.json` on Windows).
+
+The game data folder defaults to `~/Downloads/q3a`; it must contain `baseq3/` with the retail pak files.
+
+**Without the UI**, for scripts and tests:
+
+```
+python3 launch.py --features                 # what this build supports
+python3 launch.py --print                    # the command line the saved settings give
+python3 launch.py --launch                   # start with the saved settings
+python3 launch.py --set mod=cpma --set map=cpm22 --set bots=arQon,rat --launch
+python3 launch.py --set sound_profile=hrtf --save   # change a saved default
+```
+
+Option ids for `--set` are in `tools/launcher/features.json`. For a headless client (CI, demo tests), set `SDL_VIDEODRIVER=offscreen`.
+
+**Spatial sound** (sound profiles `hrtf` and above) needs:
+
+* the Steam Audio 4.8.1 library (`libphonon.so`, `libphonon.dylib` or `phonon.dll`); the default path is `~/workspace/steamaudio-4.8.1/steamaudio/lib/<platform>/`;
+* optionally, a full-sphere HRTF in SOFA format. Recommended: SADIE II KU100 `D1_48K_24bit_256tap_FIR_SOFA.sofa` (University of York, Apache 2.0, https://zenodo.org/records/12092466), defaulting to `~/workspace/hrtf-sadie2/D1_HRIR_SOFA/`. Leave the path empty to use Steam Audio's built-in HRTF, which has no data below −45°. The "Smooth the HRTF file" option (on by default) loads a copy cooked once by `tools/audio/hrtf_cook.py` into `build/hrtf/`: minimum phase, smoothed spectra, the file's own ITD and no onset delay (1.70 ms less latency with SADIE II D1). It needs Python with numpy and h5py.
+
+**Adding an engine feature to the launcher:** add an entry to `tools/launcher/features.json` with the cvar it sets (`set`) or the command it runs (`cmd`), and a `probe` string to look for in the engine binary (usually the cvar's name). No launcher code changes are needed; the format is described at the top of the file.
+
 ## Vulkan renderer
 
 Based on [Quake-III-Arena-Kenny-Edition](https://github.com/kennyalive/Quake-III-Arena-Kenny-Edition) with many additions:

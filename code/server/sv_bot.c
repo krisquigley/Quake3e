@@ -29,7 +29,7 @@ typedef struct bot_debugpoly_s
 	int inuse;
 	int color;
 	int numPoints;
-	vec3_t points[128];
+	vec3_t points[MAX_DEBUGPOLYGON_POINTS];
 } bot_debugpoly_t;
 
 static bot_debugpoly_t *debugpolygons;
@@ -331,7 +331,7 @@ int BotImport_DebugPolygonCreate(int color, int numPoints, vec3_t *points) {
 	bot_debugpoly_t *poly;
 	int i;
 
-	if (!debugpolygons)
+	if (!debugpolygons || numPoints < 0 || numPoints > MAX_DEBUGPOLYGON_POINTS)
 		return 0;
 
 	for (i = 1; i < bot_maxdebugpolys; i++) 	{
@@ -659,7 +659,7 @@ void SV_BotInitBotLib(void) {
 	botlib_import.DebugPolygonCreate = BotImport_DebugPolygonCreate;
 	botlib_import.DebugPolygonDelete = BotImport_DebugPolygonDelete;
 
-	botlib_import.Sys_Milliseconds = Sys_Milliseconds;
+	botlib_import.Sys_Milliseconds = Com_GameMilliseconds;
 
 	botlib_export = (botlib_export_t *)GetBotLibAPI( BOTLIB_API_VERSION, &botlib_import );
 	assert(botlib_export); 	// somehow we end up with a zero import.

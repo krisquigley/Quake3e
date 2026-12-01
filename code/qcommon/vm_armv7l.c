@@ -1091,9 +1091,9 @@ static qboolean ConstOptimize( vm_t *vm, instruction_t *ci, instruction_t *ni )
 			rx[0] = alloc_rx( R12 );
 			emit(VLDRai(sx[0], rPROCBASE, 8)); // s0 = [procBase + 8]
 			if ( ci->value == ~TRAP_SIN )
-				mov_rx_imm32(rx[0], (intptr_t)sinf);
+				mov_rx_imm32(rx[0], (intptr_t)VM_SinFunc( vm->index ));
 			else
-				mov_rx_imm32(rx[0], (intptr_t)cosf);
+				mov_rx_imm32(rx[0], (intptr_t)VM_CosFunc( vm->index ));
 			emit(BLX(rx[0]));
 			unmask_rx( rx[0] );
 			store_sx_opstack( sx[0] );         // *opstack = s0
@@ -1103,9 +1103,9 @@ static qboolean ConstOptimize( vm_t *vm, instruction_t *ci, instruction_t *ni )
 			rx[1] = R12; mask_rx( rx[1] );
 			emit(LDRai(rx[0], rPROCBASE, 8));  // r0 = [procBase + 8]
 			if ( ci->value == ~TRAP_SIN )
-				mov_rx_imm32(rx[1], (intptr_t)sinf);
+				mov_rx_imm32(rx[1], (intptr_t)VM_SinFunc( vm->index ));
 			else
-				mov_rx_imm32(rx[1], (intptr_t)cosf);
+				mov_rx_imm32(rx[1], (intptr_t)VM_CosFunc( vm->index ));
 			emit(BLX(rx[1]));
 			unmask_rx( rx[1] );
 			store_rx_opstack( rx[0] );         // *opstack = r0

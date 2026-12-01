@@ -242,6 +242,7 @@ qboolean	SPH_Init( const char *libName, const char *sofaPath, int rate, int fram
 float		SPH_FrontResponse( void );
 void		SPH_Shutdown( void );
 qboolean	SPH_Active( void );
+void		SPH_SetInterpolation( qboolean nearest );	// HRTF interpolation, nearest or bilinear
 const char	*SPH_Describe( void );
 void		*SPH_CreateVoice( void );
 void		SPH_ReleaseVoice( void **voice );
@@ -268,6 +269,12 @@ typedef struct {
 	int		(*tris)[3];			// wound so the right-hand normal faces out of the surface
 	int		*materials;			// spMaterial_t per triangle
 	int		numTris;
+	// pathing (sound finding its way around corners), optional
+	vec3_t	*probes;			// probe positions, a little above walkable floors
+	int		numProbes;
+	float	probeSpacing;		// game units between neighbouring probes
+	byte	*pathCache;			// an earlier bake of these probes, as saved to disk, or NULL
+	int		pathCacheSize;
 } spGeometry_t;
 
 spGeometry_t	*SP_LoadMapGeometry( const char *bspName );
@@ -294,7 +301,12 @@ void		SPH_ReflectionsSetSync( qboolean sync );
 void		SPH_ReflectionsSimulate( void );
 void		SPH_ReflectionsUpdate( const vec3_t listener, vec3_t axis[3], const vec3_t *origins, const qboolean *active );
 void		SPH_ReflectionsReset( int slot );
-qboolean	SPH_ReflectionsProcess( int slot, const float *mono );
+qboolean	SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono );
+qboolean	SPH_PathingReady( void );
+qboolean	SPH_PathingTakeCache( char *name, int nameSize, byte **data, int *size );	// a new bake to save
+void		SPH_PathingSetEnabled( qboolean enabled );
+qboolean	SPH_PathingArrival( int slot, vec3_t dir, float *spread, float *gain, float *eq );
+void		SPH_PathingSetRender( int mode );			// 0 ambisonic, 1 point source
 void		SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural );
 
 // Optional requests from the active backend to the device layer, read by

@@ -407,6 +407,17 @@ void	VM_Init( void );
 vm_t	*VM_Create( vmIndex_t index, syscall_t systemCalls, dllSyscall_t dllSyscalls, vmInterpret_t interpret );
 
 void	VM_Free( vm_t *vm );
+
+// trap_DeterministicMath_KQ opt-in, per module; cleared when the VM is created or freed
+qboolean	VM_SetDeterministicMath( vmIndex_t index, qboolean enable );	// returns the old setting
+qboolean	VM_DeterministicMath( vmIndex_t index );	// opted in, or com_deterministic set
+
+// trap_PhysicsBatch_KQ (phys_vm.c): one physics world per module
+intptr_t	PhysVM_Batch( vm_t *vm, intptr_t cmds, int cmdBytes, intptr_t results, int resultBytes );
+void		PhysVM_Free( vmIndex_t index );
+qboolean	PhysVM_Available( void );	// built with USE_JOLT
+void	*VM_SinFunc( vmIndex_t index );		// float (*)( float ) for JITs that call sin/cos directly
+void	*VM_CosFunc( vmIndex_t index );
 void	VM_Clear(void);
 void	VM_Forced_Unload_Start(void);
 void	VM_Forced_Unload_Done(void);
@@ -989,6 +1000,8 @@ void		Com_GameRestart( int checksumFeed, qboolean clientRestart );
 
 int			Com_EventLoop( void );
 int			Com_Milliseconds( void );	// will be journaled properly
+int			Com_GameMilliseconds( void );	// the game's and bots' clock; a test clock when com_deterministic is set
+int			Com_RandomSeed( void );		// com_seed when com_deterministic is set, otherwise the clock
 
 // MD4 functions
 unsigned	Com_BlockChecksum( const void *buffer, int length );
@@ -1044,6 +1057,7 @@ extern	cvar_t	*com_developer;
 extern	cvar_t	*com_dedicated;
 extern	cvar_t	*com_speeds;
 extern	cvar_t	*com_timescale;
+extern	cvar_t	*com_deterministic;
 extern	cvar_t	*com_viewlog;			// 0 = hidden, 1 = visible, 2 = minimized
 extern	cvar_t	*com_version;
 extern	cvar_t	*com_journal;
@@ -1386,7 +1400,6 @@ int HuffmanGetSymbol( unsigned int* symbol, const byte* buffer, int bitIndex );
 #define	DLF_NO_UDP		4
 #define	DLF_NO_DISCONNECT 8
 
-// functional gate syscall number
-#define COM_TRAP_GETVALUE 700
+// functional gate syscall number: COM_TRAP_GETVALUE is in q_shared.h
 
 #endif // _QCOMMON_H_

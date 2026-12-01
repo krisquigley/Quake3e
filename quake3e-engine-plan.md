@@ -25,7 +25,7 @@ Source folders under `code/`: asm, botlib, cgame, client, game, qcommon, rendere
 
 ### Verified against the code
 
-**The game code is not in this repo.** `code/game`, `code/cgame` and `code/ui` contain only the API headers (`g_public.h`, `bg_public.h`, `cg_public.h`, `ui_public.h`). All gameplay comes from compiled QVMs in the game data (retail `pak8a.pk3` or a mod). Gameplay can't be changed or tested here until we own game code (see phase 0).
+**The game code is not in this repo** (as first surveyed; phase 0 has since imported it). `code/game`, `code/cgame` and `code/ui` contained only the API headers (`g_public.h`, `bg_public.h`, `cg_public.h`, `ui_public.h`). All gameplay came from compiled QVMs in the game data (retail `pak8.pk3` from the 1.32 point release, or a mod).
 
 **Every boundary is already versioned.**
 
@@ -158,13 +158,37 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
 - **Stages 1–3 done** on branch `audio-spatial`. Test runner: `tests/audio/run_audio_tests.py` (see its docstring). New backend: `code/client/snd_spatial.c`; Steam Audio wrapper: `code/client/snd_steamaudio.c` (loaded at runtime via `s_steamAudioLib`).
 - **Full-sphere HRTF.** Steam Audio's built-in HRTF has no data below about −45°, so directly below sounded like 45° down in front. `s_hrtfFile` loads a SOFA file instead. Recommended: SADIE II KU100 (`D1_48K_24bit_256tap_FIR_SOFA.sofa`, University of York, Apache 2.0, https://zenodo.org/records/12092466), 8,802 directions from −90° to +90°. Adds ~0.4 s to sound start-up. The HRTF gain is measured at start-up (pink noise from straight ahead) so loudness matches the classic mixer whatever dataset is loaded.
 - Measured cost of HRTF: about 3.5% of one core during the `four` demo, no underruns.
-- **Stage 4 (occlusion) done.** Five line-of-sight traces per sound against the world collision map (≈30 Hz per sound). Each blocked ray is followed through every wall it crosses (up to 8), measuring each wall's thickness; the loss per wall follows the mass law in three bands (below 500 Hz / 500 Hz–2 kHz / above 2 kHz): a 16-unit (≈0.5 m) stone wall costs 6/18/30 dB, +6 dB per doubling of thickness, metal surfaces (`SURF_METALSTEPS`) count as twice as dense. Rays are combined by energy, so a partly open path dominates. The worst band is capped at `s_occlusionMaxLoss` (30 dB) with the other bands scaled down with it, so sounds behind many walls stay audible and still sound muffled; `s_occlusionStrength` scales everything. Applied per voice as a 3-band split (complementary one-pole pairs, which sum back to the input exactly) with gains gliding in dB. q3dm1: one floor −8.6 dB overall (−7 dB below 300 Hz, −29 dB at 3–11 kHz); across the map −14 dB (−13 / −30 dB). Cost ≤ 30 µs per update (≈3% of a core with 40 occluded sounds). Limits: brush entities (doors, platforms) don't occlude yet; line of sight only, so a sound round a corner next to an open doorway is muffled as if behind a wall (stage 5 reflections carry some of it round); materials other than metal/stone aren't known to the collision map.
-- **Stage 5 (reflections) done**, without pathing. `snd_geometry.c` reads the world's visible BSP surfaces (curves tessellated; sky, nodraw, non-solid and brush entities skipped) as triangles with a material guessed from shader names. Steam Audio traces reflections with Embree on a worker thread and each sound position gets a first-order Ambisonics impulse response, convolved and decoded once per block through the same HRTF. Steam Audio's late field is almost all omnidirectional (a mono tail), so decorrelated copies of W are spread into X/Y/Z to make it diffuse (ear correlation above 1 kHz ≈0.2–0.35). Sounds within ~5 m share a reflection position (`s_reflectionSources` caps how many). Video capture and tests simulate synchronously; Steam Audio's ray tracing is randomised, so reflection tests compare measurements, not hashes.
+- **Stage 4 (occlusion) done.** Five line-of-sight traces per sound against the world collision map (≈30 Hz per sound). Each blocked ray is followed through every wall it crosses (up to 8), measuring each wall's thickness; the loss per wall follows the mass law in three bands (below 500 Hz / 500 Hz–2 kHz / above 2 kHz): a 16-unit (≈0.5 m) stone wall costs 6/18/30 dB, +6 dB per doubling of thickness, metal surfaces (`SURF_METALSTEPS`) count as twice as dense. Rays are combined by energy, so a partly open path dominates. The worst band is capped at `s_occlusionMaxLoss` (30 dB) with the other bands scaled down with it, so sounds behind many walls stay audible and still sound muffled; `s_occlusionStrength` scales everything. Applied per voice as a 3-band split (complementary one-pole pairs, which sum back to the input exactly) with gains gliding in dB. q3dm1: one floor −8.6 dB overall (−7 dB below 300 Hz, −29 dB at 3–11 kHz); across the map −14 dB (−13 / −30 dB). Cost ≤ 30 µs per update (≈3% of a core with 40 occluded sounds). Doors, lifts and platforms (`SOLID_BMODEL` entities, at their current snapshot position) occlude too (`s_occlusionMovers`): a closed q3dm2 door costs 7/19/30 dB where the world alone gives 0. Materials other than metal/stone aren't known to the collision map.
+- **Stage 5 (reflections) done.** `snd_geometry.c` reads the world's visible BSP surfaces (curves tessellated; sky, nodraw, non-solid and brush entities skipped) as triangles with a material guessed from shader names. Steam Audio traces reflections with Embree on a worker thread and each sound position gets a first-order Ambisonics impulse response, convolved and decoded once per block through the same HRTF. Steam Audio's late field is almost all omnidirectional (a mono tail), so decorrelated copies of W are spread into X/Y/Z to make it diffuse (ear correlation above 1 kHz ≈0.2–0.35). Sounds within ~5 m share a reflection position (`s_reflectionSources` caps how many). Video capture and tests simulate synchronously; Steam Audio's ray tracing is randomised, so reflection tests compare measurements, not hashes.
 - **Sound profiles:** `s_profile classic | pan | hrtf | reflections-low | reflections | reflections-high`. Measured on the 63 s `four` demo (q3dm6, quiet machine): classic ≈10% of a core, hrtf ≈13%, reflections-low ≈0.3 cores, reflections ≈0.5 cores, reflections-high ≈1.9 cores, no underruns. Full convolution turned out cheaper than Steam Audio's hybrid reverb once positions are grouped.
 - Measuring performance while the GPU is busy (e.g. running AudioSR) gives misleading numbers on this machine: CPU and GPU share memory bandwidth and power.
 - Steam Audio's GPU features (Radeon Rays, TrueAudio Next) are Windows-only in the prebuilt SDK.
 - **Bandwidth extension (personal use only for id's assets):** `tools/audio/bandwidth_extend.py` uses AudioSR (MIT) to add content above the retail sounds' 11 kHz limit, keeping the original below the crossover. It also adds bass to thin sounds with a subharmonic synthesiser (an octave below the lowest strong band, ≥40 Hz; footsteps most, weapons and impacts some, voices and UI none). Crossover detection uses the quantisation floor (the earlier energy-percentile method cut bass-heavy sounds at ~1 kHz). AudioSR results are cached, so the bass can be retuned in seconds. Output is a pk3 that overrides the originals; all 602 retail sounds take ≈2.5 h. The melee game should author at 48 kHz with real low end instead.
-- Next: sound paths around corners (Steam Audio pathing needs baked probes); doors and platforms in occlusion and reflections; mixing on its own thread.
+- **Sound paths around corners** (`s_pathing`, Steam Audio pathing). Probes are placed on every walkable floor on a grid (`s_pathingSpacing`, 96 units) using collision traces, then baked when the map loads (q3dm6 0.1 s, q3dm12 0.2 s for 1,260 probes) and cached in `spatial/<map>.paths`. The energy a sound loses to occlusion is sent along the baked paths and decoded with the reflections, so a fight round a corner comes from the corner instead of through the wall. Calibrated so an unobstructed path matches the direct sound (−46.4 vs −46.1 dB); `s_pathingGain` tunes it by ear. q3dm1, blocked: direct −69 dB, paths −60.6 dB. Limit: the paths are first-order Ambisonics, so their direction is vague (≈1 dB left/right difference vs 2.6 dB for the direct sound).
+- **Paths as point sources** (`s_pathingRender source`, #20; default `ambisonic` until judged by ear). Each reflection slot's path arrival direction and spread r come from the order-1 part of Steam Audio's `shCoeffs`. The share r of the path goes through an HRTF voice at that direction, with Steam Audio's three path bands; the remaining √(1 − r²) stays at order 1. A path at 90° on q3dm6 / cpm22: ITD 792 / 812 µs and ILD 3.0 / 2.8 dB, against 792 µs and 3.3 dB for a direct sound from the same side (ambisonic: 417 µs, 1.7 dB). Order-1 decoding is about 1.2 dB quieter ahead and behind than at the side; the point source is level in every direction, like the direct sound.
+- **Mixing on its own thread** (`s_spatialThread`, SDL output only). Collision traces stay on the main thread; the mixer thread renders blocks under one lock. At 5 fps: 0 underruns (22 without the thread). Video capture still mixes on the main thread so it stays deterministic.
+- **Master limiter** (`s_limiter`, on). HRTF, reflections and paths add energy, so loud fights went over full scale and were hard-clipped, heard as pops: a 5-minute CPMA demo clipped 42 times with the reflections profile (classic mixer 12, hrtf 5). A peak limiter with no lookahead (instant attack, 80 ms release; #2 allows no lookahead on the direct path) keeps the peak at 0.98 with no clipping.
+- The mixer thread only starts with the SDL sound driver; MSVC builds use WASAPI (`win_snd.c`), so they mix on the main thread.
+- Fixed: the hang on map change (#53, PR #65). Stale mover handles raised an error under the mixer lock, and the error's cleanup deadlocked on that lock. 320 map changes in a stress test now pass.
+- **Motion and latency measurements (#3)**, on macOS arm64 (M4 Max) with Steam Audio 4.8.1 and SADIE II D1. `tests/audio/run_audio_tests.py` runs on Linux and macOS and keeps one golden table per build (`linux-x86_64`, `darwin-aarch64`). Not yet measured on Linux or Windows.
+  - **Interaural time difference** (`run_audio_tests.py --steamaudio <libphonon> --hrtf-file <SADIE II D1 SOFA> --only motion`). With `IPL_HRTFINTERPOLATION_BILINEAR`, Steam Audio keeps about 50 µs of the ITD: a footstep at 90° left/right measures −46/+49 µs, against −794/+789 µs in the SADIE II D1 HRIRs, and −791/+786 µs with nearest (built-in HRTF: −68/+77 µs bilinear, −715/+711 µs nearest). The ILD stays at about 11 dB. (#28 adds `s_hrtfInterpolation`.)
+  - **Direction steps** (`s_spatialSweepTest`, nearest, game-thread schedule). RMS deviation of the ITD track from a smoothed track: 6–7 µs for a 90 °/s turn; at 60/125/250 updates/s, 17.5/12.4/11.0 µs for 360 °/s and 34.0/25.8/22.0 µs for 720 °/s. With bilinear the ITD's 95th percentile is about 140 µs, and the deviation measures noise.
+  - **Mix lead** (`run_audio_tests.py --only lead`: q3dm6, 8 bots at skill 4, 125 fps, 5 minutes per setting after 20 s of play, macOS's audio device through SDL at `s_volume 0`). SDL's device position moves in 512-frame (10.7 ms) steps (`s_info`), so a lead below one step underruns on every step:
+
+    | `s_spatialMixAhead` | main thread: underruns | mixer thread: underruns | mixer thread: longest lock wait / fill | mixer thread: lowest lead before a fill (last second) |
+    |---|---|---|---|---|
+    | 0.01 (480 frames) | 28,100 | 28,147 | 4 / 2 ms | 0 |
+    | 0.015 (720) | 36 | 0 | 6 / 1 ms | 208 frames (4.3 ms) |
+    | 0.02 (960) | 29 | 0 | 3 / 1 ms | 448 frames (9.3 ms) |
+    | 0.04 (1,920) | 0 | 0 | 6 / 3 ms | 1,408 frames (29.3 ms) |
+
+    With the mixer thread, 20 ms ran 5 minutes with no underrun and kept a margin above the longest lock wait: 20 ms less latency than the 40 ms default. 15 ms also ran with no underrun, but its lowest margin (4.3 ms) is below the longest lock wait seen (6 ms). On the main thread at 125 fps, only 40 ms ran clean.
+
+    The table is the stereo-pan backend (no `--steamaudio`). With Steam Audio's HRTF, reflections, occlusion and pathing (`--steamaudio`, `--hrtf-file` SADIE II D1), the same test gives: mixer thread at 0.015, 0.02 and 0.04, no underruns, longest lock wait 3 ms, longest fill 1 ms; main thread at 0.04, 1 underrun in 5 minutes.
+
+    `s_spatialMixAhead` defaults to 0, which picks 0.02 s with the mixer thread and 0.04 s on the main thread (`SP_MixAhead`); a set value still wins.
+  - **macOS against Linux.** The reflection tail's ear correlation above 1 kHz measures 0.81–0.83 on macOS (harness limit 0.75; ≈0.2–0.35 on Linux), where Steam Audio uses its built-in ray tracer because Embree is not loaded. Spawn 0's T60 measured 0.78–0.99 s over three runs. The renders without Steam Audio (`positional/spatial`, `occlusion/spatial`) hash the same on macOS arm64 and Linux x86-64.
+- Next: doors and platforms in reflections (they're only in occlusion so far).
 
 ## Core principles
 
@@ -175,6 +199,26 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
 5. **Performance:** keep indirection off the per-frame hot paths. Prefer data-oriented designs and resolve abstractions at load time, not per call.
 
 ## Phased plan
+
+### Progress (Dec 2026)
+
+| Phase | State | Where |
+|---|---|---|
+| 0. Own the game code | **Done.** ioquake3's GPL game, cgame and ui, built as QVMs (`make qvm`, `make qvm-pk3`) | #31, PR #56 |
+| 1. Test harness | **Done**, run locally on retail data (no CI runner yet, #33) | #32 |
+| — deterministic test mode and snapshot hashing | `com_deterministic`, `com_seed`, `sv_snapshotHash`; `tests/determinism/run_determinism.py` | #34, #35, PR #57 |
+| — screenshot tests and timedemo benchmarks | `tests/renderer/run_screenshot_tests.py`, `tests/benchmark/run_timedemo.py` | #36, #37, PR #60 |
+| — retail baseq3 and CPMA regression | `tests/compat/run_compat.py` | #38, PR #59 |
+| — deterministic maths | `DM_*` in `q_math.c`, opt-in `trap_DeterministicMath_KQ` (syscall 1000), `-ffp-contract=off`; `tests/detmath/run_detmath.py` | #45, PR #58 |
+| 2. Formalise the game API | **Done.** `docs/game-api/`: every syscall, the compatibility policy, explicit extension numbers from 1000, key suffix `_KQ`. Bugs found and fixed: #62, PR #66 | #39, PRs #61, #63 |
+| 3–6 | Not started | #40, #41, #42 |
+| Target game: rollback prototype, Jolt, animation, protocol, netcode | Not started; next on the critical path is the rollback prototype | #43, #44, #46–#49 |
+| Bots: strafe-jump physics from the mod | PR #64, into #19's branch | #52 |
+| Housekeeping: one build system, system libraries | Not started | #50, #51 |
+
+Tools: `launch.py` is a terminal launcher for choosing the mod, map and engine features (PR #55).
+
+Not yet verified: the deterministic maths on ARM, macOS and Windows (run `tests/detmath/run_detmath.py` there and compare the hashes in PR #58).
 
 0. **Own the game code.** Bring in the GPL Quake III game, cgame and ui source (as carried by ioquake3), build it as QVMs, and confirm it plays identically to the retail QVMs. It stays a separate module that talks to the engine only through the API. Phases 1 and 2 depend on this.
 1. **Test harness.**
@@ -213,7 +257,7 @@ Housekeeping, any time: standardise on one build system (probably CMake, so test
 
 ## Suggested next tasks for Claude Code
 
-1. Decide where CI runs (self-hosted with retail data, or OpenArena content).
-2. Prototype the phase 1 runner locally: a `tests/` folder with a Python script that runs timedemos on both renderers (headless, several runs, JSON output, baseline comparison) and screenshot comparison against golden images.
-3. Phase 0 and the deterministic test mode, then server snapshot hashing.
-4. The rollback prototype for the target game.
+1. The rollback prototype for the target game (#44), with Jolt behind an opt-in physics API (#46).
+2. Cross-platform check of the deterministic maths (ARM, macOS, Windows).
+3. Phase 3, sharing the renderer frontend (#40), guarded by the screenshot tests.
+4. Housekeeping: one build system (#50), then system libraries (#51).

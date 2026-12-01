@@ -1,0 +1,131 @@
+{
+  "_comment": [
+    "Options the launcher shows. Each option maps to engine command-line arguments.",
+    "type: choice (values or a dynamic source), toggle, number, text, path.",
+    "set: '+set <cvar> <value>'. cmd: a command template with {value}.",
+    "set_map: {value: {cvar: value, ...}} for a choice that sets several cvars.",
+    "probe: a string that must appear in the engine binary for the option to be available",
+    "(normally the cvar or command name); options without one are always available.",
+    "modes: the launch modes the option applies to (default: all).",
+    "when: {other option id: [values]} - shown only when the other option has one of those values.",
+    "default_by_os: {darwin|windows|linux: value} overrides default on that OS.",
+    "cooked_by: for a path, a toggle's id; while it is on, the launcher passes a cooked copy",
+    "of the file (COOKERS in launcher.py), and makes it before launching if it is missing.",
+    "Add new engine features here; the launcher picks them up without code changes."
+  ],
+  "sections": [
+    {
+      "title": "Launch",
+      "options": [
+        { "id": "mode", "label": "Mode", "type": "choice", "default": "play",
+          "values": ["play", "menu", "dedicated", "connect"],
+          "labels": { "play": "Play a map (local server)", "menu": "Open the main menu",
+                      "dedicated": "Dedicated server (headless)", "connect": "Connect to a server" },
+          "help": "How to start: a local game on a map, the game's menu, a headless dedicated server, or join a server." },
+        { "id": "build", "label": "Engine build", "type": "choice", "source": "builds",
+          "help": "Which build of the engine to run (from build/). B rebuilds it." },
+        { "id": "basepath", "label": "Game data folder", "type": "path", "default": "~/Downloads/q3a",
+          "set": "fs_basepath",
+          "help": "Folder that contains baseq3/ with the retail pak files." },
+        { "id": "mod", "label": "Mod", "type": "choice", "source": "mods", "default": "baseq3",
+          "help": "Game module to load (fs_game). Found by scanning the game data folder." },
+        { "id": "map", "label": "Map", "type": "choice", "source": "maps", "default": "q3dm6",
+          "modes": ["play", "dedicated"],
+          "help": "Map to load. Found by scanning the mod's and baseq3's pk3 files." },
+        { "id": "address", "label": "Server address", "type": "text", "default": "localhost",
+          "modes": ["connect"], "cmd": "connect {value}",
+          "help": "host[:port] to connect to." },
+        { "id": "pure", "label": "Pure server", "type": "toggle", "default": false, "set": "sv_pure",
+          "modes": ["play", "dedicated"],
+          "help": "Off lets local, unpacked or extra files load (needed for test builds of the game code)." },
+        { "id": "extra", "label": "Extra arguments", "type": "text", "default": "",
+          "help": "Appended to the command line as-is, e.g. +set r_mode -1 +set com_maxfps 250." }
+      ]
+    },
+    {
+      "title": "Video",
+      "options": [
+        { "id": "renderer", "label": "Renderer", "type": "choice", "source": "renderers", "default": "opengl",
+          "set": "cl_renderer", "modes": ["play", "menu", "connect"],
+          "help": "Renderer library to load. Found next to the engine binary." },
+        { "id": "fullscreen", "label": "Fullscreen", "type": "toggle", "default": false, "set": "r_fullscreen",
+          "modes": ["play", "menu", "connect"], "help": "Start fullscreen." }
+      ]
+    },
+    {
+      "title": "Sound",
+      "options": [
+        { "id": "sound_profile", "label": "Sound profile", "type": "choice", "default": "classic",
+          "values": ["classic", "pan", "hrtf", "reflections-low", "reflections", "reflections-high"],
+          "labels": { "classic": "classic (original mixer)", "pan": "pan (new mixer, stereo)",
+                      "hrtf": "hrtf (3D, height)", "reflections-low": "reflections-low",
+                      "reflections": "reflections", "reflections-high": "reflections-high (heavy)" },
+          "probe": "reflections-high", "cmd": "s_profile {value}", "modes": ["play", "menu", "connect"],
+          "help": "Spatial sound for headphones. hrtf and above need Steam Audio; reflections cost 0.3-1.9 cores." },
+        { "id": "steamaudio", "label": "Steam Audio library", "type": "path",
+          "default": "~/workspace/steamaudio-4.8.1/steamaudio/lib/linux-x64/libphonon.so",
+          "default_by_os": { "darwin": "~/workspace/steamaudio-4.8.1/steamaudio/lib/osx/libphonon.dylib",
+                             "windows": "~/workspace/steamaudio-4.8.1/steamaudio/lib/windows-x64/phonon.dll" },
+          "set": "s_steamAudioLib", "probe": "s_steamAudioLib", "modes": ["play", "menu", "connect"],
+          "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },
+          "help": "Path to libphonon (Steam Audio 4.8.1)." },
+        { "id": "hrtf_file", "label": "HRTF file (SOFA)", "type": "path",
+          "default": "~/workspace/hrtf-sadie2/D1_HRIR_SOFA/D1_48K_24bit_256tap_FIR_SOFA.sofa",
+          "set": "s_hrtfFile", "probe": "s_hrtfFile", "modes": ["play", "menu", "connect"], "cooked_by": "hrtf_cook",
+          "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },
+          "help": "Full-sphere HRTF; empty uses Steam Audio's built-in one (nothing below -45 degrees)." },
+        { "id": "hrtf_cook", "label": "Smooth the HRTF file", "type": "toggle", "default": true,
+          "modes": ["play", "menu", "connect"],
+          "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },
+          "help": "Load a copy cooked once by tools/audio/hrtf_cook.py into build/hrtf/: minimum phase, 1/3-octave smoothing, the file's own ITD, no onset delay. Needs python3 with numpy and h5py." },
+        { "id": "hrtf_interpolation", "label": "HRTF interpolation", "type": "choice", "default": "nearest",
+          "values": ["nearest", "bilinear"],
+          "set": "s_hrtfInterpolation", "probe": "s_hrtfInterpolation", "modes": ["play", "menu", "connect"],
+          "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },
+          "help": "nearest keeps the time difference between the ears; bilinear blends four measured directions and keeps about 50 us of it (Steam Audio 4.8.1)." },
+        { "id": "occlusion_movers", "label": "Doors block sound", "type": "toggle", "default": true,
+          "set": "s_occlusionMovers", "probe": "s_occlusionMovers", "modes": ["play", "menu", "connect"],
+          "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },
+          "help": "Doors, lifts and platforms occlude sound." },
+        { "id": "pathing", "label": "Sound paths around corners", "type": "toggle", "default": true,
+          "set": "s_pathing", "probe": "s_pathing", "modes": ["play", "menu", "connect"],
+          "when": { "sound_profile": ["reflections-low", "reflections", "reflections-high"] },
+          "help": "Sounds blocked by walls arrive from the corner they come round." },
+        { "id": "limiter", "label": "Master limiter", "type": "toggle", "default": true,
+          "set": "s_limiter", "probe": "s_limiter", "modes": ["play", "menu", "connect"],
+          "when": { "sound_profile": ["pan", "hrtf", "reflections-low", "reflections", "reflections-high"] },
+          "help": "Stops loud fights clipping." }
+      ]
+    },
+    {
+      "title": "Bots",
+      "options": [
+        { "id": "bots", "label": "Bots", "type": "text", "default": "", "modes": ["play", "dedicated"],
+          "help": "Comma-separated bot names to add, e.g. sarge,doom (CPMA: arQon,rat,aph). Empty for none." },
+        { "id": "bot_skill", "label": "Bot skill", "type": "number", "default": 4, "min": 1, "max": 5, "step": 1,
+          "modes": ["play", "dedicated"], "help": "1 (I can win) to 5 (nightmare)." },
+        { "id": "sv_fps", "label": "Server frames per second", "type": "number", "default": 20, "min": 10, "max": 125, "step": 5,
+          "set": "sv_fps", "modes": ["play", "dedicated"], "help": "Game simulation rate. Default 20; strong-bot testing uses 40." },
+        { "id": "bot_thinktime", "label": "Bot think time (ms)", "type": "number", "default": 100, "min": 25, "max": 200, "step": 25,
+          "set": "bot_thinktime", "modes": ["play", "dedicated"], "help": "How often bots decide. 25 makes them much sharper." },
+        { "id": "bot_strafejump", "label": "Bot strafe-jumping", "type": "toggle", "default": false,
+          "set": "bot_strafejump", "probe": "bot_strafejump", "modes": ["play", "dedicated"],
+          "help": "Experimental (PR #19)." },
+        { "id": "bot_speedstats", "label": "Bot speed stats every (s)", "type": "number", "default": 0, "min": 0, "max": 300, "step": 30,
+          "set": "bot_speedstats", "probe": "bot_speedstats", "modes": ["play", "dedicated"],
+          "help": "Prints bots' average speed every N seconds; 0 is off." }
+      ]
+    },
+    {
+      "title": "Game code",
+      "options": [
+        { "id": "vm_mode", "label": "Game code runs as", "type": "choice", "default": "default",
+          "values": ["default", "qvm", "native"],
+          "labels": { "default": "engine default", "qvm": "QVM (compiled, deterministic)", "native": "native library" },
+          "set_map": { "qvm": { "vm_game": "2", "vm_cgame": "2", "vm_ui": "2" },
+                       "native": { "vm_game": "0", "vm_cgame": "0", "vm_ui": "0" } },
+          "help": "QVM is required for determinism and rollback. Native needs a .so/.dll of the game code." }
+      ]
+    }
+  ]
+}

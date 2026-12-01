@@ -989,3 +989,148 @@ void CM_ModelBounds( clipHandle_t model, vec3_t mins, vec3_t maxs ) {
 	VectorCopy( cmod->mins, mins );
 	VectorCopy( cmod->maxs, maxs );
 }
+
+
+/*
+===================
+CM_ModelBrushes
+
+The brushes of an inline model whose contents match contentsMask, for
+building physics collision. Model 0, the world, is every brush that no
+submodel uses. Returns how many brushes there are; at most maxBrushes are
+written to brushes (which may be NULL to count).
+===================
+*/
+int CM_NumBrushes( void ) {
+	return cm.numBrushes;
+}
+
+int CM_ModelBrushes( clipHandle_t model, int contentsMask, int *brushes, int maxBrushes ) {
+	int i, j, count = 0;
+	byte *owned;
+
+	if ( model < 0 || model >= cm.numSubModels || !cm.brushes ) {
+		return 0;
+	}
+
+	if ( model > 0 ) {
+		const cLeaf_t *leaf = &cm.cmodels[model].leaf;
+		for ( i = 0; i < leaf->numLeafBrushes; i++ ) {
+			int b = cm.leafbrushes[ leaf->firstLeafBrush + i ];
+			if ( cm.brushes[b].contents & contentsMask ) {
+				if ( brushes && count < maxBrushes ) {
+					brushes[count] = b;
+				}
+				count++;
+			}
+		}
+		return count;
+	}
+
+	// the world: every brush not owned by a submodel
+	owned = Z_Malloc( cm.numBrushes );
+	for ( i = 1; i < cm.numSubModels; i++ ) {
+		const cLeaf_t *leaf = &cm.cmodels[i].leaf;
+		for ( j = 0; j < leaf->numLeafBrushes; j++ ) {
+			owned[ cm.leafbrushes[ leaf->firstLeafBrush + j ] ] = 1;
+		}
+	}
+	for ( i = 0; i < cm.numBrushes; i++ ) {
+		if ( !owned[i] && ( cm.brushes[i].contents & contentsMask ) ) {
+			if ( brushes && count < maxBrushes ) {
+				brushes[count] = i;
+			}
+			count++;
+		}
+	}
+	Z_Free( owned );
+	return count;
+}
+
+
+/*
+===================
+CM_BrushVertices
+
+The corners of a convex brush: every point where three of its planes meet
+and that lies inside all of them. Computed in double precision with no
+fused multiply-add (the build disables contraction), so every machine gets
+the same vertices. Returns the number written; 0 for a degenerate brush,
+and -1 if the brush has more than maxVerts corners.
+===================
+*/
+#define BRUSH_VERT_EPSILON	0.01
+
+int CM_BrushVertices( int brushNum, vec3_t *verts, int maxVerts ) {
+	const cbrush_t *brush;
+	int i, j, k, s, v, count = 0;
+
+	if ( brushNum < 0 || brushNum >= cm.numBrushes ) {
+		return 0;
+	}
+	brush = &cm.brushes[brushNum];
+
+	for ( i = 0; i < brush->numsides; i++ ) {
+		const cplane_t *p1 = brush->sides[i].plane;
+		for ( j = i + 1; j < brush->numsides; j++ ) {
+			const cplane_t *p2 = brush->sides[j].plane;
+			for ( k = j + 1; k < brush->numsides; k++ ) {
+				const cplane_t *p3 = brush->sides[k].plane;
+				double n1[3], n2[3], n3[3], c23[3], c31[3], c12[3], det, x[3];
+				qboolean inside = qtrue, dup = qfalse;
+
+				for ( v = 0; v < 3; v++ ) {
+					n1[v] = p1->normal[v];
+					n2[v] = p2->normal[v];
+					n3[v] = p3->normal[v];
+				}
+				c23[0] = n2[1] * n3[2] - n2[2] * n3[1];
+				c23[1] = n2[2] * n3[0] - n2[0] * n3[2];
+				c23[2] = n2[0] * n3[1] - n2[1] * n3[0];
+				det = n1[0] * c23[0] + n1[1] * c23[1] + n1[2] * c23[2];
+				if ( det > -1e-6 && det < 1e-6 ) {
+					continue;	// two of the planes are parallel
+				}
+				c31[0] = n3[1] * n1[2] - n3[2] * n1[1];
+				c31[1] = n3[2] * n1[0] - n3[0] * n1[2];
+				c31[2] = n3[0] * n1[1] - n3[1] * n1[0];
+				c12[0] = n1[1] * n2[2] - n1[2] * n2[1];
+				c12[1] = n1[2] * n2[0] - n1[0] * n2[2];
+				c12[2] = n1[0] * n2[1] - n1[1] * n2[0];
+				for ( v = 0; v < 3; v++ ) {
+					x[v] = ( (double)p1->dist * c23[v] + (double)p2->dist * c31[v] + (double)p3->dist * c12[v] ) / det;
+				}
+
+				for ( s = 0; s < brush->numsides && inside; s++ ) {
+					const cplane_t *p = brush->sides[s].plane;
+					double d = x[0] * p->normal[0] + x[1] * p->normal[1] + x[2] * p->normal[2] - p->dist;
+					if ( d > BRUSH_VERT_EPSILON ) {
+						inside = qfalse;
+					}
+				}
+				if ( !inside ) {
+					continue;
+				}
+
+				for ( v = 0; v < count && v < maxVerts; v++ ) {
+					double dx = verts[v][0] - x[0], dy = verts[v][1] - x[1], dz = verts[v][2] - x[2];
+					if ( dx * dx + dy * dy + dz * dz < BRUSH_VERT_EPSILON * BRUSH_VERT_EPSILON ) {
+						dup = qtrue;
+						break;
+					}
+				}
+				if ( dup ) {
+					continue;
+				}
+				if ( count >= maxVerts ) {
+					return -1;	// a smaller hull would be wrong: refuse
+				}
+				verts[count][0] = (float)x[0];
+				verts[count][1] = (float)x[1];
+				verts[count][2] = (float)x[2];
+				count++;
+			}
+		}
+	}
+	return count;
+}

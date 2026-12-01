@@ -667,16 +667,19 @@ CLUI_GetCDKey
 static void CLUI_GetCDKey( char *buf, int buflen ) {
 #ifndef STANDALONE
 	const char *gamedir;
+	char key[17];
 	gamedir = Cvar_VariableString( "fs_game" );
 	if ( UI_usesUniqueCDKey() && gamedir[0] != '\0' ) {
-		Com_Memcpy( buf, &cl_cdkey[16], 16 );
-		buf[16] = '\0';
+		Com_Memcpy( key, &cl_cdkey[16], 16 );
 	} else {
-		Com_Memcpy( buf, cl_cdkey, 16 );
-		buf[16] = '\0';
+		Com_Memcpy( key, cl_cdkey, 16 );
 	}
+	key[16] = '\0';
+	if ( buflen > 0 )
+		Q_strncpyz( buf, key, MIN( buflen, (int)sizeof( key ) ) );	// was always 17 bytes
 #else
-	*buf = '\0';
+	if ( buflen > 0 )
+		*buf = '\0';
 #endif
 }
 
@@ -759,7 +762,18 @@ static void *VM_ArgPtr( intptr_t intValue ) {
 }
 
 
+// trap_DeterministicMath_KQ( int enable ): opt-in extension. While enabled
+// (or with com_deterministic 1), sin, cos, atan2, sqrt
+// give bit-identical results on every platform. Returns the
+// previous setting.
+#define UI_DETMATH VM_DeterministicMath( VM_UI )
+
 static qboolean UI_GetValue( char* value, int valueSize, const char* key ) {
+
+	if ( !Q_stricmp( key, "trap_DeterministicMath_KQ" ) ) {
+		Com_sprintf( value, valueSize, "%i", UI_DETERMINISTIC_MATH );
+		return qtrue;
+	}
 
 	if ( !Q_stricmp( key, "trap_R_AddRefEntityToScene2" ) ) {
 		Com_sprintf( value, valueSize, "%i", UI_R_ADDREFENTITYTOSCENE2 );
@@ -825,6 +839,10 @@ static intptr_t CL_UISystemCalls( intptr_t *args ) {
 		return 0;
 
 	case UI_CVAR_RESET:
+		if ( Cvar_Flags( VMA(1) ) != CVAR_NONEXISTENT && ( Cvar_Flags( VMA(1) ) & ( CVAR_PROTECTED | CVAR_PRIVATE ) ) ) {
+			Com_Printf( S_COLOR_YELLOW "Restricted source tried to reset \"%s\"\n", (const char *)VMA(1) );
+			return 0;	// as UI_CVAR_SET does
+		}
 		Cvar_Reset( VMA(1) );
 		return 0;
 
@@ -1101,16 +1119,16 @@ static intptr_t CL_UISystemCalls( intptr_t *args ) {
 		return args[1];
 
 	case TRAP_SIN:
-		return FloatAsInt( sin( VMF(1) ) );
+		return FloatAsInt( UI_DETMATH ? DM_Sin( VMF(1) ) : sin( VMF(1) ) );
 
 	case TRAP_COS:
-		return FloatAsInt( cos( VMF(1) ) );
+		return FloatAsInt( UI_DETMATH ? DM_Cos( VMF(1) ) : cos( VMF(1) ) );
 
 	case TRAP_ATAN2:
-		return FloatAsInt( atan2( VMF(1), VMF(2) ) );
+		return FloatAsInt( UI_DETMATH ? DM_Atan2( VMF(1), VMF(2) ) : atan2( VMF(1), VMF(2) ) );
 
 	case TRAP_SQRT:
-		return FloatAsInt( sqrt( VMF(1) ) );
+		return FloatAsInt( UI_DETMATH ? DM_Sqrt( VMF(1) ) : sqrt( VMF(1) ) );
 
 	case UI_FLOOR:
 		return FloatAsInt( floor( VMF(1) ) );
@@ -1171,8 +1189,12 @@ static intptr_t CL_UISystemCalls( intptr_t *args ) {
 
 	// engine extensions
 	case UI_R_ADDLINEARLIGHTTOSCENE:
-		re.AddLinearLightToScene( VMA(1), VMA(2), VMF(3), VMF(4), VMF(5), VMF(6) );
+		if ( re.AddLinearLightToScene )	// renderer2 doesn't have it (the key isn't advertised then)
+			re.AddLinearLightToScene( VMA(1), VMA(2), VMF(3), VMF(4), VMF(5), VMF(6) );
 		return 0;
+
+	case UI_DETERMINISTIC_MATH:
+		return VM_SetDeterministicMath( VM_UI, args[1] ? qtrue : qfalse );
 
 	case UI_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );

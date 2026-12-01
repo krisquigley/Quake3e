@@ -53,6 +53,31 @@ Copy the resulting binaries from created `build` directory or use command:
 
 ---
 
+### game QVMs (qagame, cgame, ui)
+
+The game code (`code/game`, `code/cgame`, `code/q3_ui`, see `code/GAME_SOURCE.md`) is built with q3lcc/q3asm, which the build compiles first.
+
+* `make qvm` builds `build/release-<platform>-<arch>/baseq3/vm/{qagame,cgame,ui}.qvm`
+* `make qvm-pk3` also packs them as `baseq3/zz-quake3e-game.pk3`, which sorts after the retail paks and overrides their QVMs; copy it to `baseq3` in your homepath or basepath
+* `make BUILD_GAME_QVM=1` builds the QVMs along with the engine
+* CMake: `-DBUILD_GAME_QVM=ON`, target `qvm-pk3`
+
+`zip` is needed for the pk3. Load the QVMs with `vm_game`, `vm_cgame` and `vm_ui` set to 1 or 2 (interpreted or compiled), and `sv_pure 0` unless clients have the same pk3.
+
+---
+
+### physics (Jolt)
+
+Rigid-body physics (`code/physics`) wraps [Jolt Physics](https://github.com/jrouwe/JoltPhysics), a git submodule in `code/thirdparty/JoltPhysics`. Clone with `git clone --recurse-submodules`, or in an existing clone run:
+
+`git submodule update --init`
+
+It needs CMake 3.20+ and a C++17 compiler. Jolt is built in its cross-platform deterministic mode (no FMA, nothing beyond SSE4.2 on x86), so results match across compilers and CPUs. `tests/physics/run_physics_tests.py` builds it with each installed compiler at -O0 and -O2 and checks that they agree frame by frame.
+
+The engine links it for the `trap_PhysicsBatch_KQ` extension (see `code/physics/phys_batch.h`). The Makefile builds it through CMake into `build/<config>/physics`; it is on by default and off when cross-compiling. `make USE_JOLT=0` (CMake: `-DUSE_JOLT=OFF`) builds without it, and the extension is then not advertised. The MSVC projects don't build it yet.
+
+---
+
 ### Arch Linux
 
 The package `quake3e-git` can either be installed through your favourite AUR helper, or manually using these commands:

@@ -97,3 +97,141 @@ If the desktop still stutters while it runs, leave some of the GPU free with
 `HSA_CU_MASK=0:0-27` (ROCm; uses 28 of 40 compute units, ≈15% slower), or run it
 while you're away from the desktop. `--device cpu` avoids the GPU but is about
 50 times slower (≈14 min per sound on 32 threads).
+
+## hrtf_cook.py
+
+The HRTF cooker (#8). Reads a SimpleFreeFieldHRIR SOFA file; the output's
+extension picks what it writes:
+- `.sofa`: a copy for Steam Audio (`s_hrtfFile`);
+- `.hrtf`: tables for the engine's own renderers (#9 onwards).
+
+Both outputs share the processing in `hrtf_dsp.py`: minimum-phase HRIRs with
+the magnitude smoothed over 1/3 octave (`--smooth`, 0 for none), per-ear
+delays that keep the input's low-frequency ITD (GCC-PHAT below 1.5 kHz),
+and no common onset delay.
+
+```
+python3 tools/audio/hrtf_cook.py D1_48K_24bit_256tap_FIR_SOFA.sofa D1_cooked.sofa --report cook.json
+python3 tools/audio/hrtf_cook.py D1_48K_24bit_256tap_FIR_SOFA.sofa D1.hrtf --report tables.json
+```
+
+Needs Python 3 with numpy and h5py, and scipy for `.hrtf`; tested with
+numpy 2.2.6, h5py 3.16.0 and scipy 1.15.3.
+
+### For Steam Audio (.sofa)
+
+The copy's HRIRs keep the input's length, and each ear starts 2 samples plus
+half the largest ITD in. With `s_hrtfInterpolation nearest` the engine then
+renders the full ITD with smoothed spectra; Steam Audio's bilinear
+interpolation removes most of the ITD whatever the file.
+
+For SADIE II D1 at 48 kHz:
+- the ITD at 90 degrees is -794 us, and cooking keeps every direction's ITD
+  within 5.2 us (RMS 1.4 us);
+- the first arrival moves from sample 83.84 to sample 2.00, so every sound
+  reaches the ear 1.70 ms sooner;
+- `s_spatialSweepTest` (yaw at 90 deg/s, nearest) measures an ITD 95th
+  percentile of 788 us, against 786 us for the original file.
+
+The launcher's "Smooth the HRTF file" option (on by default) cooks the chosen SOFA file this way into `build/hrtf/` before the first launch and loads the copy.
+
+### Tables for the engine's renderers (.hrtf)
+
+The measured directions, their minimum-phase HRIRs with no delay (128 taps,
+`--taps`), the per-ear delays, and a triangulation of the directions
+(`hrtf_grid.py`) with a lookup table. A renderer plays direction d (a unit
+vector in the listener's frame: forward, left, up) as follows:
+
+1. Start from the cell table's triangle for d (cell row `floor(elevation +
+   90)`, 179 at the top; column `floor(azimuth)` with azimuth from 0 to 360
+   degrees counter-clockwise from the front), or from the triangle the voice
+   used last.
+2. Walk: g = TINV[t] d. While the smallest g is below -1e-4, step to the
+   triangle across the edge opposite that vertex (TNBR[t][k]) and recompute.
+   From the cell table this takes at most 4 steps for SADIE II D1 and H4.
+3. Weights w = g / (g0 + g1 + g2). The HRIR pair is the weighted sum of the
+   three directions' HRIRs, and each ear's delay the weighted sum of their
+   delays.
+4. Delay each ear by its delay (fractional, in samples at the file's rate)
+   and filter it by its HRIR. The smallest delay in the file is 0, so the
+   delay line's own latency adds to every delay.
+
+The file is little-endian (`hrtf_tables.py` writes and reads it):
+
+| Field | Type | Meaning |
+|---|---|---|
+| magic | char[4] | `Q3HT` |
+| version | uint32 | 1 |
+| rate | uint32 | sample rate in Hz |
+| chunks | uint32 | number of chunks that follow |
+
+Each chunk:
+
+| Field | Type | Meaning |
+|---|---|---|
+| id | char[4] | below |
+| size | uint32 | bytes that follow in the chunk, a multiple of 4 |
+| type | uint32 | 1 float32, 2 int32, 3 UTF-8 text |
+| ndim | uint32 | number of dimensions |
+| dims | uint32[ndim] | row-major; for text, the byte count |
+| data | | text is padded with zero bytes to a multiple of 4 |
+
+A reader skips chunks it does not know, so chunks are added without a new
+version. Version 1 has (n directions, t triangles):
+
+| Id | Type | Shape | Contents |
+|---|---|---|---|
+| `NOTE` | text | | what the file was cooked from and how, and the measured set's licence |
+| `DIRS` | float32 | n × 3 | measured directions, unit vectors: forward, left, up |
+| `HRIR` | float32 | n × 2 × taps | minimum-phase HRIRs, left then right, with no delay |
+| `DLAY` | float32 | n × 2 | per-ear delay in samples, left then right; the smallest is 0 |
+| `TRIS` | int32 | t × 3 | triangles of directions, counter-clockwise seen from outside |
+| `TNBR` | int32 | t × 3 | the triangle across the edge opposite each vertex |
+| `TINV` | float32 | t × 3 × 3 | inverse of the matrix whose columns are the triangle's directions |
+| `CELL` | int32 | 180 × 360 | a triangle holding the centre of each 1 × 1 degree cell, by elevation then azimuth |
+
+The cooker reads the file back before it ends, and refuses to keep one that
+does not read back identically. It reports (`hrtf_report.py`):
+- the ITD of each measured direction as played (its HRIRs with its delays)
+  against the measured ITD;
+- ITD outliers: directions more than 150 us from the median of their
+  neighbours, which a renderer would play as a jump;
+- leave-one-out (every 10th direction) and leave-one-ring-out (each ring of
+  equal elevation), each interpolated from the rest, against the nearest
+  remaining direction: the ITD error, and the spectral distortion (RMS over
+  ERB bands from 100 Hz to 18 kHz, both ears) against the left-out
+  direction's own cooked HRIRs;
+- the walk over the file's float32 tables from the cell table, and the
+  energy of the minimum-phase HRIRs past `--taps`.
+
+SADIE II at 48 kHz, 1/3-octave smoothing, 128 taps:
+
+| | D1 (KU100) | H4 (human) |
+|---|---|---|
+| Directions, triangles | 8,802, 17,600 | 2,818, 5,632 |
+| ITD at the measured directions: RMS / max | 1.6 / 5.2 us | 1.2 / 5.2 us |
+| ITD outliers | 0 | 40: 29 at -75 degrees elevation, 8 at -65, 3 at -81 |
+| Leave-one-out ITD error, RMS / max: triangle / nearest | 1.8 / 5 us, 6.8 / 68 us | 38.5 / 620 us, 47.4 / 727 us |
+| Leave-one-ring-out ITD error, RMS / max: triangle / nearest | 8.1 / 42 us, 34.5 / 104 us | 53.7 / 573 us, 68.8 / 711 us |
+| Leave-one-ring-out spectral distortion, mean: triangle / nearest | 0.85 dB, 1.12 dB | 1.23 dB, 1.81 dB |
+| Energy past 128 taps, worst direction | -32.9 dB | -25.3 dB |
+
+H4's large errors are all below -45 degrees. At -65 and -75 degrees its
+measured ITD departs from both neighbouring rings and from the mirror
+direction on the other side (az 283.3, el -64.8: +1013 us; az 77.5, el
+-64.8: -271 us), and no band limit of the GCC removes it, so the cooker
+reports those directions. It does not repair them.
+
+### Licence
+
+SADIE II is copyright the University of York under the Apache License 2.0,
+stated in each SOFA file's `License` attribute. A cooked `.sofa` file is a
+byte copy of the original with new HRIR values, so it keeps that attribute;
+the processing is recorded in `<cooked file>.txt` beside it, because Steam
+Audio 4.8.1's SOFA reader refuses a file whose attributes were rewritten
+(h5py) or which was written anew (netCDF4). A `.hrtf` file carries the same
+notice and licence text in its `NOTE` chunk. Cite the dataset when using it:
+Armstrong, C., Thresh, L., Murphy, D. and Kearney, G. (2018). A perceptual
+evaluation of individual and non-individual HRTFs: a case study of the
+SADIE II database. Applied Sciences 8(11), 2029,
+https://doi.org/10.3390/app8112029.

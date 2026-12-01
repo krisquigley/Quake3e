@@ -525,7 +525,7 @@ void SV_SpawnServer( const char *mapname, qboolean killBots ) {
 	sv.pure = sv_pure->integer;
 
 	// get a new checksum feed and restart the file system
-	srand( Com_Milliseconds() );
+	srand( Com_RandomSeed() );
 	Com_RandomBytes( (byte*)&sv.checksumFeed, sizeof( sv.checksumFeed ) );
 	FS_Restart( sv.checksumFeed );
 
@@ -786,6 +786,11 @@ void SV_Init( void )
 	Cvar_SetDescription( sv_rconPassword, "Password for remote server commands." );
 	sv_privatePassword = Cvar_Get ("sv_privatePassword", "", CVAR_TEMP );
 	Cvar_SetDescription( sv_privatePassword, "Set password for private clients to login with." );
+	sv_snapshotHash = Cvar_Get( "sv_snapshotHash", "", CVAR_TEMP );
+	Cvar_SetDescription( sv_snapshotHash, "Writes a hash of every game frame (entities and player states) to this file in the home folder's game directory, for determinism tests. Empty is off." );
+	sv_snapshotHashDetail = Cvar_Get( "sv_snapshotHashDetail", "0", CVAR_TEMP );
+	Cvar_CheckRange( sv_snapshotHashDetail, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( sv_snapshotHashDetail, "With sv_snapshotHash: also write a hash per entity and per client, to find what diverged first." );
 	sv_fps = Cvar_Get ("sv_fps", "20", CVAR_TEMP );
 	Cvar_CheckRange( sv_fps, "10", "125", CV_INTEGER );
 	Cvar_SetDescription( sv_fps, "Set the max frames per second the server sends the client." );
@@ -917,6 +922,7 @@ void SV_Shutdown( const char *finalmsg ) {
 
 	SV_RemoveOperatorCommands();
 	SV_MasterShutdown();
+	SV_CloseSnapshotHash();
 	SV_ShutdownGameProgs();
 	SV_InitChallenger();
 

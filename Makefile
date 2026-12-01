@@ -32,6 +32,9 @@ endif
 
 BUILD_CLIENT     = 1
 BUILD_SERVER     = 1
+# 1 = also build the game QVMs (qagame, cgame, ui) into $(B)/baseq3/vm
+# (or run 'make qvm' / 'make qvm-pk3' on their own)
+BUILD_GAME_QVM   = 0
 
 USE_SDL          = 1
 USE_CURL         = 1
@@ -131,6 +134,22 @@ endif
 
 ifndef MOUNT_DIR
 MOUNT_DIR=code
+endif
+
+# rigid-body physics (code/physics: Jolt Physics, a git submodule) for the
+# trap_PhysicsBatch_KQ extension; needs cmake and a C++17 compiler.
+# Off when cross-compiling (or set USE_JOLT=0); the extension is then absent.
+ifndef USE_JOLT
+  ifeq ($(CROSS_COMPILING),1)
+    USE_JOLT = 0
+  else
+    USE_JOLT = 1
+  endif
+endif
+ifeq ($(USE_JOLT),1)
+  ifeq ($(wildcard $(MOUNT_DIR)/thirdparty/JoltPhysics/Jolt/Jolt.cmake),)
+    $(error Jolt Physics is missing: run 'git submodule update --init', or build with USE_JOLT=0)
+  endif
 endif
 
 ifndef BUILD_DIR
@@ -312,6 +331,10 @@ endif
 
 BASE_CFLAGS =
 
+# no fused multiply-add contraction, so floating-point results match on every
+# target (collision on client and server, deterministic maths for QVMs)
+BASE_CFLAGS += -ffp-contract=off
+
 ifeq ($(USE_SYSTEM_JPEG),1)
   BASE_CFLAGS += -DUSE_SYSTEM_JPEG
 endif
@@ -355,6 +378,10 @@ endif
 
 ifeq ($(GENERATE_DEPENDENCIES),1)
   BASE_CFLAGS += -MMD
+endif
+
+ifeq ($(USE_JOLT),1)
+  BASE_CFLAGS += -DUSE_JOLT
 endif
 
 
@@ -665,6 +692,10 @@ ifneq ($(BUILD_CLIENT),0)
       TARGETS += $(B)/$(TARGET_RENDV)
     endif
   endif
+endif
+
+ifneq ($(BUILD_GAME_QVM),0)
+  TARGETS += $(QVM_TARGETS)
 endif
 
 ifeq ($(USE_CCACHE),1)
@@ -1076,6 +1107,7 @@ Q3OBJ = \
   \
   $(B)/client/cmd.o \
   $(B)/client/common.o \
+  $(B)/client/phys_vm.o \
   $(B)/client/cvar.o \
   $(B)/client/files.o \
   $(B)/client/history.o \
@@ -1098,6 +1130,7 @@ Q3OBJ = \
   $(B)/client/snd_spatial.o \
   $(B)/client/snd_geometry.o \
   $(B)/client/snd_steamaudio.o \
+  $(B)/client/snd_noise.o \
   $(B)/client/snd_codec.o \
   $(B)/client/snd_codec_wav.o \
   \
@@ -1277,11 +1310,41 @@ endif # !USE_SDL
 
 endif # !MINGW
 
+# physics: Jolt and the C wrapper, built by CMake (code/physics/CMakeLists.txt)
+# into $(B)/physics. cmake runs every time and rebuilds only what changed.
+
+PHYS_LIBS =
+PHYS_LDLIBS =
+ifeq ($(USE_JOLT),1)
+  PHYS_BUILD = $(B)/physics
+  PHYS_LIBS = $(PHYS_BUILD)/lib/libqphys.a $(PHYS_BUILD)/lib/libJolt.a
+  ifeq ($(COMPILE_PLATFORM),darwin)
+    PHYS_LDLIBS = -lc++
+  else
+    PHYS_LDLIBS = -lstdc++
+  endif
+  PHYS_JOBS := $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+endif
+
+ifeq ($(USE_JOLT),1)
+$(PHYS_BUILD)/lib/libqphys.a: FORCE
+	$(echo_cmd) "CMAKE physics"
+	$(Q)cmake -S $(MOUNT_DIR)/physics -B $(PHYS_BUILD) -DCMAKE_BUILD_TYPE=Release > $(PHYS_BUILD).log 2>&1 \
+		|| { cat $(PHYS_BUILD).log; exit 1; }
+	$(Q)cmake --build $(PHYS_BUILD) --target qphys --parallel $(PHYS_JOBS) >> $(PHYS_BUILD).log 2>&1 \
+		|| { cat $(PHYS_BUILD).log; exit 1; }
+
+$(PHYS_BUILD)/lib/libJolt.a: $(PHYS_BUILD)/lib/libqphys.a
+	@:
+endif
+
+FORCE:
+
 # client binary
 
-$(B)/$(TARGET_CLIENT): $(Q3OBJ)
+$(B)/$(TARGET_CLIENT): $(Q3OBJ) $(PHYS_LIBS)
 	$(echo_cmd) "LD $@"
-	$(Q)$(CC) -o $@ $(Q3OBJ) $(CLIENT_LDFLAGS) $(LDFLAGS)
+	$(Q)$(CC) -o $@ $(Q3OBJ) $(PHYS_LIBS) $(CLIENT_LDFLAGS) $(LDFLAGS) $(PHYS_LDLIBS)
 
 # modular renderers
 
@@ -1324,6 +1387,7 @@ Q3DOBJ = \
   $(B)/ded/cm_trace.o \
   $(B)/ded/cmd.o \
   $(B)/ded/common.o \
+  $(B)/ded/phys_vm.o \
   $(B)/ded/cvar.o \
   $(B)/ded/files.o \
   $(B)/ded/history.o \
@@ -1408,10 +1472,10 @@ ifeq ($(HAVE_VM_COMPILED),true)
   endif
 endif
 
-$(B)/$(TARGET_SERVER): $(Q3DOBJ)
+$(B)/$(TARGET_SERVER): $(Q3DOBJ) $(PHYS_LIBS)
 	$(echo_cmd) $(Q3DOBJ)
 	$(echo_cmd) "LD $@"
-	$(Q)$(CC) -o $@ $(Q3DOBJ) $(LDFLAGS)
+	$(Q)$(CC) -o $@ $(Q3DOBJ) $(PHYS_LIBS) $(LDFLAGS) $(PHYS_LDLIBS)
 
 #############################################################################
 ## CLIENT/SERVER RULES
@@ -1514,6 +1578,208 @@ $(B)/ded/%.o: $(W32DIR)/%.rc
 	$(DO_WINDRES)
 
 #############################################################################
+# GAME QVMS (qagame, cgame, q3_ui) AND THE Q3LCC/Q3ASM TOOLCHAIN
+#
+#   make qvm                  build the QVMs into $(BR)/baseq3/vm
+#   make qvm-pk3              ... and pack them as $(BR)/baseq3/$(QVM_PK3)
+#   make BUILD_GAME_QVM=1     build the QVMs along with the engine
+#
+# The game code is a separate module: it is compiled only by q3lcc and talks
+# to the engine only through the syscall API (g_public.h, cg_public.h,
+# ui_public.h). Engine code must not include game-internal headers.
+#############################################################################
+
+GDIR=$(MOUNT_DIR)/game
+CGDIR=$(MOUNT_DIR)/cgame
+UIDIR=$(MOUNT_DIR)/ui
+Q3UIDIR=$(MOUNT_DIR)/q3_ui
+TOOLSDIR=$(MOUNT_DIR)/tools
+LCCDIR=$(TOOLSDIR)/lcc
+Q3ASMDIR=$(TOOLSDIR)/asm
+
+QVM_PK3 ?= zz-quake3e-game.pk3
+
+# the tools run on the build host
+ifeq ($(CROSS_COMPILING),1)
+  TOOLS_CC ?= gcc
+else
+  TOOLS_CC ?= $(CC)
+endif
+ifeq ($(COMPILE_PLATFORM),mingw32)
+  TOOLS_BINEXT = .exe
+else
+  TOOLS_BINEXT =
+endif
+TOOLS_CFLAGS = -O2 -fno-strict-aliasing -Wno-unused-result \
+  -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast -Wno-discarded-qualifiers \
+  -DTEMPDIR=\"/tmp\" -DSYSTEM=\"\"
+ifeq ($(GENERATE_DEPENDENCIES),1)
+  TOOLS_CFLAGS += -MMD
+endif
+
+TB=$(B)/tools
+LBURG = $(TB)/lburg$(TOOLS_BINEXT)
+Q3RCC = $(TB)/q3rcc$(TOOLS_BINEXT)
+Q3CPP = $(TB)/q3cpp$(TOOLS_BINEXT)
+Q3LCC = $(TB)/q3lcc$(TOOLS_BINEXT)
+Q3ASM = $(TB)/q3asm$(TOOLS_BINEXT)
+
+LBURGOBJ = $(TB)/obj/lburg/lburg.o $(TB)/obj/lburg/gram.o
+
+# gram.c is shipped pre-generated; don't let make's built-in yacc rule rewrite it
+%.c: %.y
+
+Q3RCCOBJ = $(addprefix $(TB)/obj/rcc/, alloc.o bind.o bytecode.o dag.o dagcheck.o \
+  decl.o enode.o error.o event.o expr.o gen.o init.o inits.o input.o lex.o \
+  list.o main.o null.o output.o prof.o profio.o simp.o stmt.o string.o sym.o \
+  symbolic.o trace.o tree.o types.o)
+
+Q3CPPOBJ = $(addprefix $(TB)/obj/cpp/, cpp.o lex.o nlist.o tokens.o macro.o eval.o \
+  include.o hideset.o getopt.o unix.o)
+
+Q3LCCOBJ = $(TB)/obj/etc/lcc.o $(TB)/obj/etc/bytecode.o
+
+Q3ASMOBJ = $(TB)/obj/asm/q3asm.o $(TB)/obj/asm/cmdlib.o
+
+define DO_TOOLS_CC
+$(echo_cmd) "TOOLS_CC $<"
+$(Q)mkdir -p $(@D)
+$(Q)$(TOOLS_CC) $(TOOLS_CFLAGS) $(1) -o $@ -c $<
+endef
+
+define DO_TOOLS_LD
+$(echo_cmd) "TOOLS_LD $@"
+$(Q)$(TOOLS_CC) -o $@ $^ -lm
+endef
+
+$(TB)/obj/lburg/%.o: $(LCCDIR)/lburg/%.c
+	$(call DO_TOOLS_CC,-I$(LCCDIR)/lburg)
+
+$(TB)/obj/rcc/dagcheck.c: $(LCCDIR)/src/dagcheck.md $(LBURG)
+	$(echo_cmd) "LBURG $<"
+	$(Q)mkdir -p $(@D)
+	$(Q)$(LBURG) $< $@
+
+$(TB)/obj/rcc/dagcheck.o: $(TB)/obj/rcc/dagcheck.c
+	$(call DO_TOOLS_CC,-I$(LCCDIR)/src)
+
+$(TB)/obj/rcc/%.o: $(LCCDIR)/src/%.c
+	$(call DO_TOOLS_CC,-I$(LCCDIR)/src)
+
+$(TB)/obj/cpp/%.o: $(LCCDIR)/cpp/%.c
+	$(call DO_TOOLS_CC,-I$(LCCDIR)/cpp)
+
+$(TB)/obj/etc/%.o: $(LCCDIR)/etc/%.c
+	$(call DO_TOOLS_CC,-I$(LCCDIR)/src)
+
+$(TB)/obj/asm/%.o: $(Q3ASMDIR)/%.c
+	$(call DO_TOOLS_CC,)
+
+$(LBURG): $(LBURGOBJ)
+	$(DO_TOOLS_LD)
+
+$(Q3RCC): $(Q3RCCOBJ)
+	$(DO_TOOLS_LD)
+
+$(Q3CPP): $(Q3CPPOBJ)
+	$(DO_TOOLS_LD)
+
+$(Q3LCC): $(Q3LCCOBJ) $(Q3RCC) $(Q3CPP)
+	$(echo_cmd) "TOOLS_LD $@"
+	$(Q)$(TOOLS_CC) -o $@ $(Q3LCCOBJ) -lm
+
+$(Q3ASM): $(Q3ASMOBJ)
+	$(DO_TOOLS_LD)
+
+# headers the game modules see; any change rebuilds all QVM objects
+QVM_HEADERS = $(wildcard $(GDIR)/*.h $(CGDIR)/*.h $(Q3UIDIR)/*.h $(UIDIR)/*.h \
+  $(BLIBDIR)/botlib.h $(BLIBDIR)/be_*.h $(RCDIR)/tr_types.h \
+  $(CMDIR)/q_shared.h $(CMDIR)/q_platform.h $(CMDIR)/surfaceflags.h)
+
+QVM_SHARED = q_math q_shared
+
+QAGAME_SRC = g_main ai_chat ai_cmd ai_dmnet ai_dmq3 ai_main ai_team ai_vcmd \
+  bg_misc bg_pmove bg_slidemove bg_lib bg_physics g_active g_arenas g_bot g_client g_cmds \
+  g_combat g_items g_mem g_misc g_missile g_mover g_session g_spawn g_svcmds \
+  g_target g_team g_trigger g_utils g_weapon
+
+CGAME_SRC = cg_main bg_misc bg_pmove bg_slidemove bg_lib bg_physics cg_consolecmds cg_draw \
+  cg_drawtools cg_effects cg_ents cg_event cg_info cg_localents cg_marks \
+  cg_particles cg_players cg_playerstate cg_predict cg_scoreboard \
+  cg_servercmds cg_snapshot cg_view cg_weapons
+
+UI_SRC = ui_main bg_misc bg_lib ui_addbots ui_atoms ui_cdkey ui_cinematics \
+  ui_confirm ui_connect ui_controls2 ui_credits ui_demo2 ui_display ui_gameinfo \
+  ui_ingame ui_loadconfig ui_menu ui_mfield ui_mods ui_network ui_options \
+  ui_playermodel ui_players ui_playersettings ui_preferences ui_qmenu \
+  ui_removebots ui_saveconfig ui_serverinfo ui_servers2 ui_setup ui_sound \
+  ui_sparena ui_specifyserver ui_splevel ui_sppostgame ui_spskill \
+  ui_startserver ui_team ui_teamorders ui_video
+
+QB=$(B)/baseq3
+QVM_TARGETS = $(QB)/vm/qagame.qvm $(QB)/vm/cgame.qvm $(QB)/vm/ui.qvm
+
+QAGAME_ASM = $(addprefix $(QB)/game/, $(addsuffix .asm, $(QAGAME_SRC) $(QVM_SHARED)))
+CGAME_ASM = $(addprefix $(QB)/cgame/, $(addsuffix .asm, $(CGAME_SRC) $(QVM_SHARED)))
+UI_ASM = $(addprefix $(QB)/ui/, $(addsuffix .asm, $(UI_SRC) $(QVM_SHARED)))
+
+define DO_Q3LCC
+$(echo_cmd) "Q3LCC $<"
+$(Q)mkdir -p $(@D)
+$(Q)$(Q3LCC) $(1) -o $@ $<
+endef
+
+define DO_Q3ASM
+$(echo_cmd) "Q3ASM $@"
+$(Q)mkdir -p $(@D)
+$(Q)$(Q3ASM) -o $@ $^
+endef
+
+QVM_LCC_DEPS = $(Q3LCC) $(Q3RCC) $(Q3CPP) $(QVM_HEADERS)
+
+$(QB)/game/%.asm: $(GDIR)/%.c $(QVM_LCC_DEPS)
+	$(call DO_Q3LCC,-DQAGAME)
+$(QB)/game/%.asm: $(CMDIR)/%.c $(QVM_LCC_DEPS)
+	$(call DO_Q3LCC,-DQAGAME)
+
+$(QB)/cgame/%.asm: $(CGDIR)/%.c $(QVM_LCC_DEPS)
+	$(call DO_Q3LCC,-DCGAME)
+$(QB)/cgame/%.asm: $(GDIR)/%.c $(QVM_LCC_DEPS)
+	$(call DO_Q3LCC,-DCGAME)
+$(QB)/cgame/%.asm: $(CMDIR)/%.c $(QVM_LCC_DEPS)
+	$(call DO_Q3LCC,-DCGAME)
+
+$(QB)/ui/%.asm: $(Q3UIDIR)/%.c $(QVM_LCC_DEPS)
+	$(call DO_Q3LCC,-DUI)
+$(QB)/ui/%.asm: $(GDIR)/%.c $(QVM_LCC_DEPS)
+	$(call DO_Q3LCC,-DUI)
+$(QB)/ui/%.asm: $(CMDIR)/%.c $(QVM_LCC_DEPS)
+	$(call DO_Q3LCC,-DUI)
+
+# vmMain must come first: g_main/cg_main/ui_main lead each list
+$(QB)/vm/qagame.qvm: $(QAGAME_ASM) $(GDIR)/g_syscalls.asm | $(Q3ASM)
+	$(DO_Q3ASM)
+
+$(QB)/vm/cgame.qvm: $(CGAME_ASM) $(CGDIR)/cg_syscalls.asm | $(Q3ASM)
+	$(DO_Q3ASM)
+
+$(QB)/vm/ui.qvm: $(UI_ASM) $(UIDIR)/ui_syscalls.asm | $(Q3ASM)
+	$(DO_Q3ASM)
+
+$(QB)/$(QVM_PK3): $(QVM_TARGETS)
+	$(echo_cmd) "PK3 $@"
+	$(Q)rm -f $@
+	$(Q)cd $(QB) && zip -q -X -9 $(QVM_PK3) vm/qagame.qvm vm/cgame.qvm vm/ui.qvm
+
+qvm:
+	@$(MAKE) qvm-targets B=$(BR) V=$(V)
+
+qvm-pk3:
+	@$(MAKE) $(BR)/baseq3/$(QVM_PK3) B=$(BR) V=$(V)
+
+qvm-targets: $(QVM_TARGETS)
+
+#############################################################################
 # MISC
 #############################################################################
 
@@ -1553,6 +1819,6 @@ ifneq ($(strip $(D_FILES)),)
  include $(D_FILES)
 endif
 
-.PHONY: all clean clean2 clean-debug clean-release copyfiles \
+.PHONY: FORCE all clean clean2 clean-debug clean-release copyfiles \
 	debug default dist distclean makedirs release \
-	targets tools toolsclean
+	targets tools toolsclean qvm qvm-targets qvm-pk3

@@ -351,8 +351,30 @@ void *GVM_ArgPtr( intptr_t intValue )
 }
 
 
+// trap_PhysicsBatch_KQ( cmds, cmdBytes, results, resultBytes ): opt-in
+// extension, only in engines built with physics. Runs a buffer of physics
+// commands against this module's own Jolt world; see code/physics/phys_batch.h.
+//
+// trap_DeterministicMath_KQ( int enable ): opt-in extension. While enabled
+// (or with com_deterministic 1), sin, cos, atan2, sqrt, acos and
+// AngleVectors give bit-identical results on every platform. Returns the
+// previous setting.
+#define SV_DETMATH VM_DeterministicMath( VM_GAME )
+
 static qboolean SV_GetValue( char* value, int valueSize, const char* key )
 {
+	if ( !Q_stricmp( key, "trap_DeterministicMath_KQ" ) )
+	{
+		Com_sprintf( value, valueSize, "%i", G_DETERMINISTIC_MATH );
+		return qtrue;
+	}
+
+	if ( !Q_stricmp( key, "trap_PhysicsBatch_KQ" ) && PhysVM_Available() )
+	{
+		Com_sprintf( value, valueSize, "%i", G_PHYSICS_BATCH );
+		return qtrue;
+	}
+
 	if ( !Q_stricmp( key, "SVF_SELF_PORTAL2_Q3E" ) )
 	{
 		Com_sprintf( value, valueSize, "%i", SVF_SELF_PORTAL2 );
@@ -395,7 +417,7 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 		Com_Error( ERR_DROP, "%s", (const char*)VMA(1) );
 		return 0;
 	case G_MILLISECONDS:
-		return Sys_Milliseconds();
+		return Com_GameMilliseconds();
 	case G_CVAR_REGISTER:
 		Cvar_Register( VMA(1), VMA(2), VMA(3), args[4], gvm->privateFlag ); 
 		return 0;
@@ -536,6 +558,9 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 		}
 
 	case G_DEBUG_POLYGON_CREATE:
+		if ( args[2] < 0 || args[2] > MAX_DEBUGPOLYGON_POINTS )
+			return 0;	// more points than a debug polygon holds
+		VM_CHECKBOUNDS( gvm, args[3], args[2] * sizeof( vec3_t ) );
 		return BotImport_DebugPolygonCreate( args[1], args[2], VMA(3) );
 	case G_DEBUG_POLYGON_DELETE:
 		BotImport_DebugPolygonDelete( args[1] );
@@ -943,23 +968,26 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 		return args[1];
 
 	case TRAP_SIN:
-		return FloatAsInt( sin( VMF(1) ) );
+		return FloatAsInt( SV_DETMATH ? DM_Sin( VMF(1) ) : sin( VMF(1) ) );
 
 	case TRAP_COS:
-		return FloatAsInt( cos( VMF(1) ) );
+		return FloatAsInt( SV_DETMATH ? DM_Cos( VMF(1) ) : cos( VMF(1) ) );
 
 	case TRAP_ATAN2:
-		return FloatAsInt( atan2( VMF(1), VMF(2) ) );
+		return FloatAsInt( SV_DETMATH ? DM_Atan2( VMF(1), VMF(2) ) : atan2( VMF(1), VMF(2) ) );
 
 	case TRAP_SQRT:
-		return FloatAsInt( sqrt( VMF(1) ) );
+		return FloatAsInt( SV_DETMATH ? DM_Sqrt( VMF(1) ) : sqrt( VMF(1) ) );
 
 	case G_MATRIXMULTIPLY:
 		MatrixMultiply( VMA(1), VMA(2), VMA(3) );
 		return 0;
 
 	case G_ANGLEVECTORS:
-		AngleVectors( VMA(1), VMA(2), VMA(3), VMA(4) );
+		if ( SV_DETMATH )
+			DM_AngleVectors( VMA(1), VMA(2), VMA(3), VMA(4) );
+		else
+			AngleVectors( VMA(1), VMA(2), VMA(3), VMA(4) );
 		return 0;
 
 	case G_PERPENDICULARVECTOR:
@@ -977,6 +1005,12 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 
 	case G_TESTPRINTFLOAT:
 		return sprintf( VMA(1), "%f", VMF(2) );
+
+	case G_DETERMINISTIC_MATH:
+		return VM_SetDeterministicMath( VM_GAME, args[1] ? qtrue : qfalse );
+
+	case G_PHYSICS_BATCH:
+		return PhysVM_Batch( gvm, args[1], args[2], args[3], args[4] );
 
 	case G_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );
@@ -1060,7 +1094,7 @@ static void SV_InitGameVM( qboolean restart ) {
 	
 	// use the current msec count for a random seed
 	// init for this gamestate
-	VM_Call( gvm, 3, GAME_INIT, sv.time, Com_Milliseconds(), restart );
+	VM_Call( gvm, 3, GAME_INIT, sv.time, Com_RandomSeed(), restart );
 }
 
 
