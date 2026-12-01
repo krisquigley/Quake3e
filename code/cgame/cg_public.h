@@ -83,7 +83,7 @@ typedef enum {
 	CG_ARGV,
 	CG_ARGS,
 	CG_FS_FOPENFILE,
-	CG_FS_READ,
+	CG_FS_READ,			// ( void *buffer, int len, fileHandle_t f ); always returns 0
 	CG_FS_WRITE,
 	CG_FS_FCLOSEFILE,
 	CG_SENDCONSOLECOMMAND,
@@ -93,7 +93,7 @@ typedef enum {
 	CG_CM_LOADMAP,
 	CG_CM_NUMINLINEMODELS,
 	CG_CM_INLINEMODEL,
-	CG_CM_LOADMODEL,
+	CG_CM_LOADMODEL,	// not handled by the engine: calling it drops the connection
 	CG_CM_TEMPBOXMODEL,
 	CG_CM_POINTCONTENTS,
 	CG_CM_TRANSFORMEDPOINTCONTENTS,

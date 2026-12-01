@@ -38,7 +38,7 @@ Calls the engine makes into `vmMain`. Arguments are `int`.
 | 4 | `UI_CVAR_VARIABLEVALUE` | `const char *name` | float bits | `Cvar_VariableValue`; 0 if missing. No `PRIVATE` filter. |
 | 5 | `UI_CVAR_VARIABLESTRINGBUFFER` | `const char *name`, `char *buf`, `int size` | 0 | Checked (`buf`, `size`). Empty for missing or `PRIVATE` cvars (native modules included). |
 | 6 | `UI_CVAR_SETVALUE` | `const char *name`, `float value` | 0 | Formats as `%i` if integral, else `%f`, then as `UI_CVAR_SET` |
-| 7 | `UI_CVAR_RESET` | `const char *name` | 0 | `Cvar_Reset`: back to the default, without force, so `ROM` and `INIT` cvars (and `CHEAT`/`DEVELOPER` ones unless those modes are on) aren't reset, and `LATCH` cvars are latched. Quirk: there is no `PROTECTED`/`PRIVATE` check, unlike `UI_CVAR_SET`, so the UI can reset a protected cvar to its default. |
+| 7 | `UI_CVAR_RESET` | `const char *name` | 0 | `Cvar_Reset`: back to the default, without force, so `ROM` and `INIT` cvars (and `CHEAT`/`DEVELOPER` ones unless those modes are on) aren't reset, and `LATCH` cvars are latched. `PROTECTED` and `PRIVATE` cvars are refused with a warning, as in `UI_CVAR_SET`. |
 | 8 | `UI_CVAR_CREATE` | `const char *name`, `const char *defaultValue`, `int flags` | 0 | `Cvar_Register` with no `vmCvar_t`; same flag rules as `G_CVAR_REGISTER` |
 | 9 | `UI_CVAR_INFOSTRINGBUFFER` | `int bit`, `char *buf`, `int size` | 0 | Checked (`buf`, `size`). Info string of all cvars with flag `bit` (for example `CVAR_SERVERINFO`). |
 | 10 | `UI_ARGC` | none | `int` | `Cmd_Argc()` |
@@ -84,7 +84,7 @@ Calls the engine makes into `vmMain`. Arguments are `int`.
 | 50 | `UI_CVAR_REGISTER` | `vmCvar_t *vmCvar`, `const char *name`, `const char *defaultValue`, `int flags` | 0 | `Cvar_Register`, as `G_CVAR_REGISTER` |
 | 51 | `UI_CVAR_UPDATE` | `vmCvar_t *vmCvar` | 0 | `Cvar_Update` |
 | 52 | `UI_MEMORY_REMAINING` | none | `int` | `Hunk_MemoryRemaining` |
-| 53 | `UI_GET_CDKEY` | `char *buf`, `int size` | 0 | Checked (`buf`, `size`). Copies 16 key characters plus a terminator (17 bytes, regardless of `size`). Uses the mod's own key when `UI_HASUNIQUECDKEY` is true and `fs_game` is set. Empty in `STANDALONE` builds. |
+| 53 | `UI_GET_CDKEY` | `char *buf`, `int size` | 0 | Checked (`buf`, `size`). Copies up to 16 key characters plus a terminator, never more than `size` bytes. Uses the mod's own key when `UI_HASUNIQUECDKEY` is true and `fs_game` is set. Empty in `STANDALONE` builds. |
 | 54 | `UI_SET_CDKEY` | `const char *key` | 0 | Stores 16 characters (main or mod key, as above) and marks the config to be saved. No-op in `STANDALONE` builds. |
 | 55 | `UI_R_REGISTERFONT` | `const char *fontName`, `int pointSize`, `fontInfo_t *font` | 0 | `re.RegisterFont`. `font` isn't bounds-checked. |
 | 56 | `UI_R_MODELBOUNDS` | `clipHandle_t model`, `vec3_t mins`, `vec3_t maxs` | 0 | `re.ModelBounds` |
@@ -138,7 +138,7 @@ Numbers 109–111 are implicit: they follow `UI_CEIL` in the enum. They differ f
 | # | Name | GetValue key | Arguments | Returns | Behaviour |
 |---|---|---|---|---|---|
 | 109 | `UI_R_ADDREFENTITYTOSCENE2` | `trap_R_AddRefEntityToScene2` | `const refEntity_t *ent` | 0 | `shaderTime` read as integer milliseconds; see [cgame.md](cgame.md#extensions-112117-700-1000) |
-| 110 | `UI_R_ADDLINEARLIGHTTOSCENE` | `trap_R_AddLinearLightToScene_Q3E` (only advertised if the renderer has it) | `const vec3_t start`, `const vec3_t end`, `float intensity`, `float r`, `float g`, `float b` | 0 | Line-segment dynamic light. Calls through a NULL pointer if the renderer lacks it, so only call after a successful lookup. |
+| 110 | `UI_R_ADDLINEARLIGHTTOSCENE` | `trap_R_AddLinearLightToScene_Q3E` (only advertised if the renderer has it) | `const vec3_t start`, `const vec3_t end`, `float intensity`, `float r`, `float g`, `float b` | 0 | Line-segment dynamic light. Ignored if the renderer lacks it. |
 | 111 | `UI_CVAR_SETDESCRIPTION` | `trap_Cvar_SetDescription_Q3E` | `const char *name`, `const char *description` | 0 | `Cvar_SetDescription2` |
 | 700 | `UI_TRAP_GETVALUE` | — | `char *value`, `int size`, `const char *key` | `qboolean` | Checked (`value`, `size`). `UI_GetValue`; see [README.md](README.md#extension-discovery-trap_getvalue). |
 | 1000 | `UI_DETERMINISTIC_MATH` | `trap_DeterministicMath_KQ` | `int enable` | `qboolean`, the previous setting | Opt-in to bit-identical maths on every platform for `TRAP_SIN`, `TRAP_COS`, `TRAP_ATAN2` and `TRAP_SQRT`. Off by default and whenever the module is loaded or unloaded; also on while `com_deterministic` is set. Sin and cos return NaN beyond ±1.6e6 radians. Explicitly numbered. |

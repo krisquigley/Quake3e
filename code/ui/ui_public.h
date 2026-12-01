@@ -49,7 +49,7 @@ typedef enum {
 	UI_ARGV,
 	UI_CMD_EXECUTETEXT,
 	UI_FS_FOPENFILE,
-	UI_FS_READ,
+	UI_FS_READ,			// ( void *buffer, int len, fileHandle_t f ); always returns 0
 	UI_FS_WRITE,
 	UI_FS_FCLOSEFILE,
 	UI_FS_GETFILELIST,
@@ -64,8 +64,8 @@ typedef enum {
 	UI_R_SETCOLOR,
 	UI_R_DRAWSTRETCHPIC,
 	UI_UPDATESCREEN,
-	UI_CM_LERPTAG,
-	UI_CM_LOADMODEL,
+	UI_CM_LERPTAG,		// result discarded: the return value is always 0
+	UI_CM_LOADMODEL,	// not handled by the engine: calling it drops the connection
 	UI_S_REGISTERSOUND,
 	UI_S_STARTLOCALSOUND,
 	UI_KEY_KEYNUMTOSTRINGBUF,

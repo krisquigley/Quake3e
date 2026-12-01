@@ -667,16 +667,19 @@ CLUI_GetCDKey
 static void CLUI_GetCDKey( char *buf, int buflen ) {
 #ifndef STANDALONE
 	const char *gamedir;
+	char key[17];
 	gamedir = Cvar_VariableString( "fs_game" );
 	if ( UI_usesUniqueCDKey() && gamedir[0] != '\0' ) {
-		Com_Memcpy( buf, &cl_cdkey[16], 16 );
-		buf[16] = '\0';
+		Com_Memcpy( key, &cl_cdkey[16], 16 );
 	} else {
-		Com_Memcpy( buf, cl_cdkey, 16 );
-		buf[16] = '\0';
+		Com_Memcpy( key, cl_cdkey, 16 );
 	}
+	key[16] = '\0';
+	if ( buflen > 0 )
+		Q_strncpyz( buf, key, MIN( buflen, (int)sizeof( key ) ) );	// was always 17 bytes
 #else
-	*buf = '\0';
+	if ( buflen > 0 )
+		*buf = '\0';
 #endif
 }
 
@@ -836,6 +839,10 @@ static intptr_t CL_UISystemCalls( intptr_t *args ) {
 		return 0;
 
 	case UI_CVAR_RESET:
+		if ( Cvar_Flags( VMA(1) ) != CVAR_NONEXISTENT && ( Cvar_Flags( VMA(1) ) & ( CVAR_PROTECTED | CVAR_PRIVATE ) ) ) {
+			Com_Printf( S_COLOR_YELLOW "Restricted source tried to reset \"%s\"\n", (const char *)VMA(1) );
+			return 0;	// as UI_CVAR_SET does
+		}
 		Cvar_Reset( VMA(1) );
 		return 0;
 
@@ -1182,7 +1189,8 @@ static intptr_t CL_UISystemCalls( intptr_t *args ) {
 
 	// engine extensions
 	case UI_R_ADDLINEARLIGHTTOSCENE:
-		re.AddLinearLightToScene( VMA(1), VMA(2), VMF(3), VMF(4), VMF(5), VMF(6) );
+		if ( re.AddLinearLightToScene )	// renderer2 doesn't have it (the key isn't advertised then)
+			re.AddLinearLightToScene( VMA(1), VMA(2), VMF(3), VMF(4), VMF(5), VMF(6) );
 		return 0;
 
 	case UI_DETERMINISTIC_MATH:
