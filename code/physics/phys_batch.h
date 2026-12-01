@@ -65,7 +65,7 @@ typedef enum {
 	PB_GET_STATES,			/* pbGetStates_t + bodies -> pbStatesResult_t + pbBodyState_t[] */
 	PB_GET_CONTACTS,		/* pbGetContacts_t -> pbContactsResult_t + pbContact_t[] */
 	PB_CAST_RAY,			/* pbCastRay_t -> pbRayResult_t */
-	PB_SAVE_STATE,			/* pbSlot_t -> pbResult_t (value = bytes saved, 0 on failure) */
+	PB_SAVE_STATE,			/* pbSlot_t -> pbResult_t (value = bytes saved; 0 on failure, or past 32 MB of saves per module) */
 	PB_RESTORE_STATE,		/* pbSlot_t -> pbResult_t (value 1, 0 if refused or slot empty) */
 	PB_HASH_STATE,			/* pbHeader_t -> pbHashResult_t */
 	PB_NUM_OPS
@@ -80,7 +80,7 @@ typedef struct {
 
 typedef struct {
 	pbHeader_t	hdr;
-	int			maxBodies;			/* 0 = 1024 */
+	int			maxBodies;			/* 0 = 1024, at most 8192 */
 	int			maxContacts;		/* 0 = 256 */
 	float		unitsPerMeter;		/* 0 = 32 */
 	float		gravity[3];			/* all zero = (0, 0, -800) */
