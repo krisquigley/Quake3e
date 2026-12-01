@@ -32,7 +32,9 @@ driver opens a 320x240 window for each run. Checks:
   motion      With Steam Audio, s_spatialSweepTest renders a turning listener
               and a passing source with the timing of live play, at several
               update rates, with the game thread's and the mixer thread's
-              schedules, and with s_hrtfInterpolation bilinear and nearest.
+              schedules, with s_hrtfInterpolation bilinear and nearest, and
+              with s_spatialGlide 0, 1 and 2 (nearest); with the glides, the
+              ITD track's lag behind glide 0's for the same sweep.
               Reports how the interaural time and level
               differences follow the movement: the largest step between
               10 ms windows, the deviation from a smoothed track, and the
@@ -122,6 +124,8 @@ MOTION_RUNS = (("yaw", 90), ("yaw", 360), ("yaw", 720), ("pass", 320))
 MOTION_UPDATE_HZ = (60, 125, 250)
 MOTION_SCHEDULES = ("frame", "device")     # game thread, mixer thread
 MOTION_INTERPOLATIONS = ("bilinear", "nearest")    # s_hrtfInterpolation
+MOTION_GLIDES = (0, 1, 2)                          # s_spatialGlide, rendered with nearest only
+MOTION_LAG_RANGE = 0.05                            # seconds searched for the lag between ITD tracks
 ITD_WINDOW = 0.010                         # seconds
 TRACK_HOP = 0.0025                         # seconds between windows
 ITD_MAX_FREQ = 1500.0                      # GCC-PHAT band
@@ -765,48 +769,71 @@ def track_stats(track, hop):
     return float(np.abs(np.diff(t)).max()), float(np.sqrt((dev ** 2).mean())), dev
 
 
+def track_lag(track, reference, hop):
+    """Seconds by which track lags reference (positive: later), from the peak
+    of their cross-correlation within MOTION_LAG_RANGE, parabolically
+    interpolated."""
+    n = min(len(track), len(reference))
+    a, b = track[:n] - track[:n].mean(), reference[:n] - reference[:n].mean()
+    k = int(round(MOTION_LAG_RANGE / hop))
+    lags = np.arange(-k, k + 1)
+    cc = np.array([np.dot(a[max(0, l):n + min(0, l)], b[max(0, -l):n - max(0, l)]) for l in lags])
+    i = int(np.clip(np.argmax(cc), 1, len(cc) - 2))
+    den = cc[i - 1] - 2 * cc[i] + cc[i + 1]
+    d = 0.5 * (cc[i - 1] - cc[i + 1]) / den if abs(den) > 1e-12 else 0.0
+    return (lags[i] + float(np.clip(d, -0.5, 0.5))) * hop
+
+
 def test_motion(args, work, results, variant):
     print(f"motion test ({variant})")
     home = os.path.join(work, f"motion-{variant}")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    # (interpolation, mode, rate, updates per second, schedule)
-    renders = [(interp, mode, rate, hz, sched) for interp in MOTION_INTERPOLATIONS for mode, rate in MOTION_RUNS
-               for hz in MOTION_UPDATE_HZ for sched in MOTION_SCHEDULES]
-    name = lambda r: "sweep-%s-%s-%g-%g-%s" % r
+    # (interpolation, glide, mode, rate, updates per second, schedule); bilinear keeps
+    # little ITD, so the glides are compared with nearest only
+    renders = [(interp, glide, mode, rate, hz, sched) for interp in MOTION_INTERPOLATIONS
+               for glide in (MOTION_GLIDES if interp == "nearest" else (1,))
+               for mode, rate in MOTION_RUNS for hz in MOTION_UPDATE_HZ for sched in MOTION_SCHEDULES]
+    name = lambda r: "sweep-%s-g%d-%s-%g-%g-%s" % r
     first = renders[0]
     sweeps = [(name(r), r) for r in renders] + [(name(first) + "-repeat", first)]
     cmds = [line for stem, r in sweeps for line in (
-        f"set s_hrtfInterpolation {r[0]}",
-        f"s_spatialSweepTest {stem}.wav {r[1]} {r[2]} {r[3]} {DEVICE_FRAMES} {r[4]}")]
+        f"set s_hrtfInterpolation {r[0]}", f"set s_spatialGlide {r[1]}",
+        f"s_spatialSweepTest {stem}.wav {r[2]} {r[3]} {r[4]} {DEVICE_FRAMES} {r[5]}")]
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"]
                      + exec_script(home, "motion", cmds) + ["+quit"])
-    used = dict(re.findall(r"sweeptest: wrote (\S+)\.wav \(.*, (\w+) interpolation\)", out))
-    if any(used.get(stem) != r[0] for stem, r in sweeps):
+    used = {stem: (interp, int(glide)) for stem, glide, interp in
+            re.findall(r"sweeptest: wrote (\S+)\.wav \(.*, glide (\d), .*, (\w+) interpolation\)", out)}
+    if any(used.get(stem) != (r[0], r[1]) for stem, r in sweeps):
         results.add(f"[{variant}] motion render", "FAIL",
-                    "missing output or wrong interpolation; engine log:\n" + out[-2000:])
+                    "missing output, or the wrong interpolation or glide; engine log:\n" + out[-2000:])
         return
     wav = lambda stem: os.path.join(home, "baseq3", stem + ".wav")
     same = md5(wav(name(first))) == md5(wav(name(first) + "-repeat"))
     results.add(f"[{variant}] motion: the same arguments render the same file", "PASS" if same else "FAIL", "")
 
-    report = []
+    report, tracks = [], {}
     for r in renders:
         audio, rate = read_wav(wav(name(r)))
         itd = itd_track(audio, rate)
+        tracks[r] = itd
         # how far the ITD swings: about 700-800 us for a source at the side of a head
         itd_peak = float(np.percentile(np.abs(itd), 95))
         itd_step, itd_rms, itd_dev = track_stats(itd, TRACK_HOP)
         ild_step, ild_rms, _ = track_stats(ild_track(audio, rate), TRACK_HOP)
         share = float((np.abs(itd_dev) > ITD_DEVIATION_US).mean())
         flux = boundary_flux_db(audio, rate)
-        unit = "deg/s" if r[1] == "yaw" else "u/s"
-        results.add(f"[{variant}] motion {r[0]}: {r[1]} {r[2]} {unit}, {r[3]} updates/s, {r[4]}", "INFO",
+        # the glide's delay: the ITD track's lag against glide 0's for the same sweep
+        base = (r[0], 0) + r[2:]
+        lag = track_lag(itd, tracks[base], TRACK_HOP) * 1e3 if r[1] != 0 and base in tracks else None
+        unit = "deg/s" if r[2] == "yaw" else "u/s"
+        results.add(f"[{variant}] motion {r[0]}, glide {r[1]}: {r[2]} {r[3]} {unit}, {r[4]} updates/s, {r[5]}", "INFO",
                     "ITD 95th percentile %.0f us, max step %.0f us, RMS deviation %.1f us, %.0f%% of windows > %.0f us; "
-                    "ILD max step %.2f dB, RMS deviation %.2f dB; block-boundary flux %+.2f dB"
-                    % (itd_peak, itd_step, itd_rms, 100 * share, ITD_DEVIATION_US, ild_step, ild_rms, flux))
-        report.append(dict(interpolation=r[0], mode=r[1], rate=r[2], update_hz=r[3], schedule=r[4],
-                           itd_p95_us=itd_peak, itd_max_step_us=itd_step,
+                    "ILD max step %.2f dB, RMS deviation %.2f dB; block-boundary flux %+.2f dB%s"
+                    % (itd_peak, itd_step, itd_rms, 100 * share, ITD_DEVIATION_US, ild_step, ild_rms, flux,
+                       "" if lag is None else "; lag behind glide 0 %+.1f ms" % lag))
+        report.append(dict(interpolation=r[0], glide=r[1], mode=r[2], rate=r[3], update_hz=r[4], schedule=r[5],
+                           lag_behind_glide0_ms=lag, itd_p95_us=itd_peak, itd_max_step_us=itd_step,
                            itd_rms_dev_us=itd_rms, itd_share_over=share, ild_max_step_db=ild_step,
                            ild_rms_dev_db=ild_rms, boundary_flux_db=flux))
     with open(os.path.join(work, f"motion-{variant}.json"), "w") as f:
