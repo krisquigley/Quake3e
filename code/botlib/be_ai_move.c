@@ -3024,7 +3024,9 @@ static bot_moveresult_t BotMoveInGoalArea(bot_movestate_t *ms, bot_goal_t *goal)
 #define SJ_LANDMARGIN		48		//straight run needed beyond the landing point
 #define SJ_STARTRUN			1.5f	//jumps of straight run needed to start jumping
 #define SJ_AIRLOOKAHEAD		160		//aim point when the run is not straight
-#define SJ_LINETOLERANCE	40		//how far the route may stray from the straight line
+#define SJ_LINETOLERANCE	96		//how far the route may stray from the straight line
+									//(walking links zig-zag between area edges even
+									//across open floor; the traces below check the line)
 #define SJ_SAMPLESTEP		48		//spacing of the floor checks along the run
 #define SJ_JUMPHEIGHT		48		//headroom needed above the run
 #define SJ_MINJUMPSPEED		260		//horizontal speed before the first jump
@@ -3176,9 +3178,9 @@ static float BotStrafeJumpRun(bot_movestate_t *ms, vec3_t *points, int numpoints
 		d = (points[i][0] - ms->origin[0]) * ly - (points[i][1] - ms->origin[1]) * lx;
 		if (fabs(d) > SJ_LINETOLERANCE) return 0;
 	} //end for
-	//route points lie on the floor, the bot's origin is 24 units above it
+	//route points are at the height of a standing bot's origin, like the bot
+	//(the AAS describes where the player's bounding box can be)
 	VectorCopy(target, end);
-	end[2] += 24;
 	//nothing in the way at step height or at the top of a jump
 	for (i = 0; i < 2; i++)
 	{
