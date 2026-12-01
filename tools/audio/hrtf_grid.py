@@ -19,7 +19,6 @@ between them (Gamper 2013), and the lookup the engine's renderers use.
 """
 
 import numpy as np
-from scipy.spatial import ConvexHull, cKDTree
 
 INSIDE = 1e-4       # tolerance of the inside test; float32 tables need more than float64
 MAX_WALK = 256      # steps before the walk gives up
@@ -58,6 +57,7 @@ class Grid:
     @classmethod
     def build(cls, dirs):
         """Triangulates unit vectors dirs; refuses a set that does not surround the listener."""
+        from scipy.spatial import ConvexHull, cKDTree  # building only: reading a file needs numpy alone
         hull = ConvexHull(dirs)
         tris, nbr = hull.simplices.copy(), hull.neighbors.copy()
         if len(np.unique(tris)) != len(dirs):
