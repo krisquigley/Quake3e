@@ -456,3 +456,8 @@ qboolean trap_GetValue( char *value, int valueSize, const char *key ) {
 int trap_PhysicsBatch_KQ( int num, const void *cmds, int cmdBytes, void *results, int resultBytes ) {
 	return syscall( num, cmds, cmdBytes, results, resultBytes );
 }
+
+// num comes from trap_GetValue( "trap_SkeletonBatch_KQ" ); see bg_skeleton.c
+int trap_SkeletonBatch_KQ( int num, const void *cmds, int cmdBytes, void *results, int resultBytes ) {
+	return syscall( num, cmds, cmdBytes, results, resultBytes );
+}

@@ -1777,6 +1777,7 @@ vm_t *VM_Restart( vm_t *vm ) {
 	// for DLLs through VM_Free above
 	VM_SetDeterministicMath( vm->index, qfalse );
 	PhysVM_Free( vm->index );
+	SkelVM_Free( vm->index );
 
 	// free the original file
 	FS_FreeFile( header );
@@ -2012,6 +2013,7 @@ void VM_Free( vm_t *vm ) {
 	if ( (unsigned)vm->index < VM_COUNT ) {
 		vm_detMath[ vm->index ] = qfalse;
 		PhysVM_Free( vm->index );
+		SkelVM_Free( vm->index );
 	}
 
 	if ( vm->destroy )

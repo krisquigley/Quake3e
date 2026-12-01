@@ -108,6 +108,12 @@
     <ClCompile Include="..\..\qcommon\phys_vm.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\qcommon\skel_vm.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\skeleton\skel.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\qcommon\vm.c">
       <Filter>Source Files</Filter>
     </ClCompile>

@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "g_local.h"
 #include "bg_physics.h"
+#include "bg_skeleton.h"
 
 
 /*
@@ -483,6 +484,11 @@ qboolean	ConsoleCommand( void ) {
 
 	if ( Q_stricmp( cmd, "phystest" ) == 0 ) {
 		BG_PhysicsSelfTest( G_PhysTestPrint, G_PhysTestTrace );
+		return qtrue;
+	}
+
+	if ( Q_stricmp( cmd, "skeltest" ) == 0 ) {
+		BG_SkeletonSelfTest( G_PhysTestPrint, NULL );
 		return qtrue;
 	}
 

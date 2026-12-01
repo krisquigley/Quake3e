@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "cg_local.h"
 #include "../game/bg_physics.h"
+#include "../game/bg_skeleton.h"
 #ifdef MISSIONPACK
 #include "../ui/ui_shared.h"
 extern menuDef_t *menuScoreboard;
@@ -473,8 +474,26 @@ static void CG_PhysTest_f( void ) {
 	BG_PhysicsSelfTest( CG_PhysTestPrint, CG_PhysTestTrace );
 }
 
+static qboolean CG_SkelTestLerpTag( orientation_t *tag, const char *model, int startFrame, int endFrame,
+	float frac, const char *tagName ) {
+	return trap_R_LerpTag( tag, trap_R_RegisterModel( model ), startFrame, endFrame, frac, tagName ) ? qtrue : qfalse;
+}
+
+/*
+==================
+CG_SkelTest_f
+
+Runs the trap_SkeletonBatch_KQ self test, checking the poses against the
+renderer's tags for the same model.
+==================
+*/
+static void CG_SkelTest_f( void ) {
+	BG_SkeletonSelfTest( CG_PhysTestPrint, CG_SkelTestLerpTag );
+}
+
 static consoleCommand_t	commands[] = {
 	{ "cg_phystest", CG_PhysTest_f },
+	{ "cg_skeltest", CG_SkelTest_f },
 	{ "testgun", CG_TestGun_f },
 	{ "testmodel", CG_TestModel_f },
 	{ "nextframe", CG_TestModelNextFrame_f },

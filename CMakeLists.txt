@@ -72,6 +72,9 @@ ADD_LIBRARY(botlib OBJECT ${BOTLIB_SRCS})
 TARGET_COMPILE_DEFINITIONS(botlib PRIVATE BOTLIB)
 
 AUX_SOURCE_DIRECTORY(code/server SERVER_SRCS)
+# skeletons and poses (#47), used by qcommon/skel_vm.c
+AUX_SOURCE_DIRECTORY(code/skeleton SKELETON_SRCS)
+list(APPEND SERVER_SRCS ${SKELETON_SRCS})
 list(REMOVE_ITEM SERVER_SRCS code/server/sv_rankings.c)
 
 # universal binary

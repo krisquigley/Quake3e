@@ -416,6 +416,8 @@ qboolean	VM_DeterministicMath( vmIndex_t index );	// opted in, or com_determinis
 intptr_t	PhysVM_Batch( vm_t *vm, intptr_t cmds, int cmdBytes, intptr_t results, int resultBytes );
 void		PhysVM_Free( vmIndex_t index );
 qboolean	PhysVM_Available( void );	// built with USE_JOLT
+intptr_t	SkelVM_Batch( vm_t *vm, intptr_t cmds, int cmdBytes, intptr_t results, int resultBytes );
+void		SkelVM_Free( vmIndex_t index );
 void	*VM_SinFunc( vmIndex_t index );		// float (*)( float ) for JITs that call sin/cos directly
 void	*VM_CosFunc( vmIndex_t index );
 void	VM_Clear(void);
