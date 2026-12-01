@@ -595,7 +595,7 @@ typedef struct {
 } saPathInfo_t;
 
 typedef struct {
-	float		lp1, lp2;	// band filter state: 800 Hz and 8 kHz one-pole low-passes
+	pthSplit_t	split;		// the three bands (PTH_Split, as the engine's paths)
 	float		gain[3];	// band gains reached at the end of the last block
 	float		ambShare;	// share of the path rendered at order 1, at the end of the last block
 	int			silentBlocks;
@@ -603,8 +603,8 @@ typedef struct {
 
 #define SA_PATHRENDER_AMBISONIC	0
 #define SA_PATHRENDER_SOURCE	1
-#define SA_PATH_XOVER_LOW		800.0f		// Steam Audio's band edges (core/src/core/bands.cpp)
-#define SA_PATH_XOVER_HIGH		8000.0f
+#define SA_PATH_XOVER_LOW		PTH_XOVER_LOW	// Steam Audio's band edges (core/src/core/bands.cpp)
+#define SA_PATH_XOVER_HIGH		PTH_XOVER_HIGH
 #define SA_PATH_SOURCE_GAIN		1.0f		// matches the level of one path rendered as Ambisonics
 
 #define SA_SH_Y00			0.282095f
@@ -1247,6 +1247,7 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 				sar.pathingAvailable = sar.pathingEnabled = qfalse;
 			}
 			sar.pathVoices[i] = (IPLBinauralEffect)SA_CreateVoice( NULL );	// NULL without an HRTF: ambisonic only
+			PTH_InitSplit( &sar.pathVoice[i].split, sa.audio.samplingRate );
 		}
 		sa.SourceAdd( sar.sources[i], sar.simulator );
 		sar.slotDoneGen[i] = -1;
@@ -1556,6 +1557,7 @@ void SPH_ReflectionsReset( int slot ) {
 	if ( sar.pathVoices[slot] )
 		sa.BinauralReset( sar.pathVoices[slot] );
 	Com_Memset( &sar.pathVoice[slot], 0, sizeof( sar.pathVoice[slot] ) );
+	PTH_InitSplit( &sar.pathVoice[slot].split, sa.audio.samplingRate );
 	Snd_Lock( &sar.dataLock );
 	sar.slotGen[slot]++;
 	Snd_Unlock( &sar.dataLock );
@@ -1577,8 +1579,6 @@ block. Adds to sar.pathL/R.
 static void SA_PathSource( int slot, const saPathInfo_t *info, const float *mono, const float *silence, float share ) {
 	saPathVoice_t *pv = &sar.pathVoice[slot];
 	const int n = sa.audio.frameSize;
-	const float a1 = 1.0f - expf( -2.0f * M_PI * SA_PATH_XOVER_LOW / sa.audio.samplingRate );
-	const float a2 = 1.0f - expf( -2.0f * M_PI * SA_PATH_XOVER_HIGH / sa.audio.samplingRate );
 	const IPLCoordinateSpace3 *ls = &sar.listenerSpace;
 	IPLBinauralEffectParams params;
 	IPLAudioBuffer in, out;
@@ -1594,15 +1594,11 @@ static void SA_PathSource( int slot, const saPathInfo_t *info, const float *mono
 		step[b] = ( target[b] - g[b] ) / n;
 	}
 	for ( i = 0; i < n; i++ ) {
-		const float x = mono[i];
-		float rest, mid;
-		pv->lp1 += a1 * ( x - pv->lp1 );
-		rest = x - pv->lp1;
-		pv->lp2 += a2 * ( rest - pv->lp2 );
-		mid = pv->lp2;
+		float bands[PTH_BANDS];
+		PTH_Split( &pv->split, mono[i], bands );
 		for ( b = 0; b < 3; b++ )
 			g[b] += step[b];
-		sar.pathTmp[0][i] = g[0] * pv->lp1 + g[1] * mid + g[2] * ( rest - mid );
+		sar.pathTmp[0][i] = g[0] * bands[0] + g[1] * bands[1] + g[2] * bands[2];
 	}
 	for ( b = 0; b < 3; b++ )
 		pv->gain[b] = target[b];
