@@ -310,6 +310,8 @@ static cvar_t		*s_reflectionSources;
 static float		sp_hrtfGain = SP_HRTF_FRONT_LEVEL;	// direct sound, through sp_renderer
 static float		sp_saGain = SP_HRTF_FRONT_LEVEL;	// reflections and paths, through Steam Audio's HRTF
 static const sndRenderer_t	*sp_renderer;		// HRTF of the direct sound; NULL: stereo pan
+static int64_t		sp_hrtfUs;				// time in sp_renderer->Process, for s_info
+static int			sp_hrtfBlocks;
 extern cvar_t		*s_khz;
 extern cvar_t		*s_show;
 
@@ -1526,7 +1528,12 @@ static int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean
 		SP_Occlude( sp, a, NULL );
 		for ( i = 0; i < SP_BLOCK; i++ )
 			a[i] *= g0 + dg * i;
-		sp_renderer->Process( sp->hrtf, a, startDir, sp->endDir, l, r );
+		{
+			const int64_t t0 = Sys_Microseconds();
+			sp_renderer->Process( sp->hrtf, a, startDir, sp->endDir, l, r );
+			sp_hrtfUs += Sys_Microseconds() - t0;
+			sp_hrtfBlocks++;
+		}
 		for ( i = 0; i < SP_BLOCK; i++ ) {
 			out[i * 2] += l[i];
 			out[i * 2 + 1] += r[i];
@@ -2546,6 +2553,9 @@ static void S_Spatial_SoundInfo( void ) {
 			( sp_renderer && !s_spatialHRTF->integer ) ? " (disabled by s_spatialHRTF 0)" : "" );
 		if ( SPH_Active() && sp_renderer != &sr_steamAudio )
 			Com_Printf( "Steam Audio (reflections): %s\n", SPH_Describe() );
+		if ( sp_hrtfBlocks )
+			Com_Printf( "HRTF cost: %.2f us per voice per block, %.4f%% of a core per voice (%i blocks)\n",
+				(double)sp_hrtfUs / sp_hrtfBlocks, (double)sp_hrtfUs / sp_hrtfBlocks * dma.speed / SP_BLOCK * 1e-4, sp_hrtfBlocks );
 		Com_Printf( "reflections: %s\n", SPH_ReflectionsDescribe() );
 		Com_Printf( "%5d channels\n", dma.channels );
 		Com_Printf( "%5d samples\n", dma.samples );

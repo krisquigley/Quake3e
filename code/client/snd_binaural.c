@@ -89,9 +89,6 @@ static struct {
 	void		*mem;
 	float		kernel[SB_DELAY_PHASES * SB_DELAY_HALF * 2];
 	char		desc[256];
-	// cost of Process, summed on the mixer thread for s_info (approximate)
-	int64_t		costUs;
-	int			costBlocks;
 } sb;
 
 static const float sb_zero[SB_MAX_BLOCK];
@@ -461,7 +458,6 @@ static void SB_FIR( const float *__restrict h, int taps, const float *x, float *
 
 static void SB_Process( void *voice, const float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR ) {
 	sbVoice_t *v = voice;
-	const int64_t t0 = Sys_Microseconds();
 	const int n = sb.block, taps = sb.taps;
 	float *in = v->mono + sb.hist;
 	float *out[2];
@@ -512,9 +508,6 @@ static void SB_Process( void *voice, const float *mono, const vec3_t dirStart, c
 	VectorCopy( dirEnd, v->dir );
 	v->primed = qtrue;
 	v->tailLeft = taps - 1 + sb.hist;
-
-	sb.costUs += Sys_Microseconds() - t0;
-	sb.costBlocks++;
 }
 
 
@@ -615,14 +608,7 @@ static qboolean SB_Init( int rate, int frameSize ) {
 
 
 static const char *SB_Describe( void ) {
-	static char text[384];
-	if ( !sb.mem )
-		return "off";
-	if ( !sb.costBlocks )
-		return sb.desc;
-	Com_sprintf( text, sizeof( text ), "%s; %.1f us per voice per block (%.3f%% of a core per voice)", sb.desc,
-		(double)sb.costUs / sb.costBlocks, (double)sb.costUs / sb.costBlocks * sb.rate / sb.block * 1e-4 );
-	return text;
+	return sb.mem ? sb.desc : "off";
 }
 
 
