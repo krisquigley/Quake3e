@@ -1122,6 +1122,9 @@ def main():
 
     golden_file, golden = load_golden(build)
     results = Results()
+    if args.hrtf_data:
+        # the spatial-voice goldens hold only for these tables: when they differ, so do those
+        check_golden(results, golden, "hrtf-data", md5(args.hrtf_data), args.update_golden)
     # reflections don't change the direct path these test
     direct_variants = [v for v in VARIANTS if v not in ("base", REFL_VARIANT)]
     if args.only in (None, "positional"):
