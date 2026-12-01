@@ -45,7 +45,9 @@ driver opens a 320x240 window for each run. Checks:
               Plays q3dm6 with 8 bots (addbot) at 125 fps for --lead-seconds per
               setting, at s_spatialMixAhead 0.01, 0.015, 0.02 and 0.04 with
               s_spatialThread 0 and 1, through the system's audio device at
-              s_volume 0 (SDL's dummy driver keeps different time). After a
+              s_volume 0 (SDL's dummy driver keeps different time); with
+              --steamaudio the load includes HRTF, reflections, occlusion and
+              pathing, without it the stereo-pan backend only. After a
               20 s warm-up it reports the underruns, the lowest mix lead
               before a fill, and the longest wait for the mixer lock. The
               waits count frames, so a setting fails if its wall-clock time
@@ -817,7 +819,13 @@ LEAD_WARMUP = 20                        # seconds of play before the measured sp
 
 
 def test_lead(args, work, results):
-    print(f"lead test ({LEAD_MAP}, {len(LEAD_BOTS)} bots, {LEAD_FPS} fps, {args.lead_seconds} s per setting)")
+    # the load of play: with Steam Audio, HRTF, reflections, occlusion and pathing
+    if REFL_VARIANT in VARIANTS:
+        load, load_args = "HRTF, reflections, occlusion, pathing", VARIANTS[REFL_VARIANT] + [
+            "+set", "s_occlusion", "1", "+set", "s_pathing", "1"]
+    else:
+        load, load_args = "stereo pan, no Steam Audio", ["+set", "s_backend", "spatial"]
+    print(f"lead test ({LEAD_MAP}, {len(LEAD_BOTS)} bots, {LEAD_FPS} fps, {args.lead_seconds} s per setting; {load})")
     report = []
     for thread in LEAD_THREADS:
         for ahead in LEAD_MIX_AHEAD:
@@ -832,7 +840,7 @@ def test_lead(args, work, results):
                 f"wait {args.lead_seconds * LEAD_FPS}", "s_info", "quit"])
             start = time.time()
             out = run_engine(args, home, [
-                "+set", "s_backend", "spatial", "+set", "s_volume", "0",
+                *load_args, "+set", "s_volume", "0",
                 "+set", "s_spatialThread", str(thread), "+set", "s_spatialMixAhead", "%g" % ahead,
                 "+set", "com_maxfps", str(LEAD_FPS), "+set", "com_maxfpsUnfocused", str(LEAD_FPS),
                 "+set", "sv_maxclients", "12"] + script + ["+quit"],
@@ -853,7 +861,7 @@ def test_lead(args, work, results):
             lead = re.search(r"lowest before a fill (\d+) frames \(([0-9.]+) ms\), mean before (\d+), mean after (\d+), "
                              r"highest after a fill (\d+) frames \(([0-9.]+) ms\); (\d+) fills", after)
             wait = re.search(r"longest wait for the lock (\d+) ms, longest fill (\d+) ms", after)
-            row = dict(thread=thread, mix_ahead=ahead, seconds=args.lead_seconds, wall_seconds=round(wall),
+            row = dict(load=load, thread=thread, mix_ahead=ahead, seconds=args.lead_seconds, wall_seconds=round(wall),
                        underruns=underruns,
                        lead_min_frames=int(lead.group(1)) if lead else None,
                        lead_max_frames=int(lead.group(5)) if lead else None,

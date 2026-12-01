@@ -183,6 +183,8 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     | 0.04 (1,920) | 0 | 0 | 6 / 3 ms | 1,408 frames (29.3 ms) |
 
     With the mixer thread, 20 ms ran 5 minutes with no underrun and kept a margin above the longest lock wait: 20 ms less latency than the 40 ms default. 15 ms also ran with no underrun, but its lowest margin (4.3 ms) is below the longest lock wait seen (6 ms). On the main thread at 125 fps, only 40 ms ran clean.
+
+    The table is the stereo-pan backend (no `--steamaudio`). With Steam Audio's HRTF, reflections, occlusion and pathing (`--steamaudio`, `--hrtf-file` SADIE II D1), the same test gives: mixer thread at 0.015, 0.02 and 0.04, no underruns, longest lock wait 3 ms, longest fill 1 ms; main thread at 0.04, 1 underrun in 5 minutes.
   - **macOS against Linux.** The reflection tail's ear correlation above 1 kHz measures 0.81–0.83 on macOS (harness limit 0.75; ≈0.2–0.35 on Linux), where Steam Audio uses its built-in ray tracer because Embree is not loaded. Spawn 0's T60 measured 0.78–0.99 s over three runs. The renders without Steam Audio (`positional/spatial`, `occlusion/spatial`) hash the same on macOS arm64 and Linux x86-64.
 - Next: doors and platforms in reflections (they're only in occlusion so far).
 
