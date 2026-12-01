@@ -85,6 +85,7 @@ typedef struct bot_movestate_s
 	int numavoidspots;
 	//
 	int strafejumping;							//in the air from a strafe jump
+	int strafejumpchain;						//landed from one: no extra run needed
 } bot_movestate_t;
 
 //used to avoid reachability links for some time after being used
@@ -1234,6 +1235,8 @@ int BotMoveInDirection(int movestate, vec3_t dir, float speed, int type)
 
 	ms = BotMoveStateFromHandle(movestate);
 	if (!ms) return qfalse;
+	//the game AI moves the bot itself (fighting): any jump now is not a strafe jump
+	ms->strafejumping = ms->strafejumpchain = qfalse;
 	//if swimming
 	if (AAS_Swimming(ms->origin))
 	{
@@ -3032,10 +3035,12 @@ static bot_moveresult_t BotMoveInGoalArea(bot_movestate_t *ms, bot_goal_t *goal)
 #define SJ_MINJUMPSPEED		260		//horizontal speed before the first jump
 #define SJ_WISHSPEED		sj_maxspeed->value	//pm_maxspeed
 //The game turns the bot's move direction into forward/side input relative to
-//where the bot looks, and a diagonal input moves at only 0.71 x pm_maxspeed.
-//The view belongs to the game AI and swings around, so the strafe angle is
-//chosen to gain speed even in that worst case.
-#define SJ_MINWISHSPEED		(SJ_WISHSPEED * 0.7071f)
+//where the bot looks, scaled so the larger of the two is full: the full
+//pm_maxspeed in any direction. With jump held (upmove 127) PM_CmdScale cuts
+//it to between 0.71 (straight ahead or sideways) and 0.82 (diagonal) of
+//pm_maxspeed. The view belongs to the game AI and swings around, so with jump
+//held the strafe angle is chosen to gain speed even in the 0.71 case.
+#define SJ_JUMPWISHSPEED	(SJ_WISHSPEED * 0.7071f)
 #define SJ_AIRACCEL			sj_airaccel->value	//pm_airaccelerate (VQ3, and CPM forward + strafe)
 #define SJ_FRAMETIME		SJ_FrameTime()	//bot physics frame, 1 / sv_fps
 #define SJ_MAXALIGN			45		//degrees between velocity and run to jump again
@@ -3209,22 +3214,23 @@ static float BotStrafeJumpRun(bot_movestate_t *ms, vec3_t *points, int numpoints
 
 // Air steering: the direction to move in for the most speed gain, on the
 // side of the velocity that turns the bot towards the target.
-static void BotStrafeJumpDir(bot_movestate_t *ms, vec3_t target, vec3_t dir)
+static void BotStrafeJumpDir(bot_movestate_t *ms, vec3_t target, int jumpheld, vec3_t dir)
 {
-	float speed, velangle, diff, accel, c, strafe, angle;
+	float speed, velangle, diff, accel, c, strafe, angle, wishspeed;
 
 	speed = sqrt(ms->velocity[0] * ms->velocity[0] + ms->velocity[1] * ms->velocity[1]);
 	dir[0] = target[0] - ms->origin[0];
 	dir[1] = target[1] - ms->origin[1];
 	dir[2] = 0;
 	VectorNormalize(dir);
-	accel = SJ_AIRACCEL * SJ_MINWISHSPEED * SJ_FRAMETIME;
-	if (speed <= SJ_MINWISHSPEED - accel) return;
+	wishspeed = jumpheld ? SJ_JUMPWISHSPEED : SJ_WISHSPEED;
+	accel = SJ_AIRACCEL * wishspeed * SJ_FRAMETIME;
+	if (speed <= wishspeed - accel) return;
 	velangle = atan2(ms->velocity[1], ms->velocity[0]);
 	diff = atan2(dir[1], dir[0]) - velangle;
 	if (diff > M_PI) diff -= 2 * M_PI;
 	else if (diff < -M_PI) diff += 2 * M_PI;
-	c = (SJ_MINWISHSPEED - accel) / speed;
+	c = (wishspeed - accel) / speed;
 	if (c > 1) c = 1;
 	strafe = acos(c);
 	//far off course: turn as hard as the air allows
@@ -3246,7 +3252,7 @@ static void BotStrafeJump(bot_movestate_t *ms, bot_goal_t *goal, int travelflags
 {
 	vec3_t points[SJ_MAXROUTEPOINTS], target, dir, hordir;
 	float run, speed, align, need;
-	int numpoints, onground;
+	int numpoints, onground, jumpheld;
 
 	if (!bot_strafejump->value || result->blocked || result->failure ||
 		ms->presencetype != PRESENCE_NORMAL ||
@@ -3256,13 +3262,14 @@ static void BotStrafeJump(bot_movestate_t *ms, bot_goal_t *goal, int travelflags
 		return;
 	} //end if
 	onground = (ms->moveflags & MFL_ONGROUND) != 0;
+	jumpheld = qfalse;
 	//only steer jumps the bot started itself
 	if (!onground && !ms->strafejumping) return;
 	//
 	numpoints = BotStrafeJumpRoute(ms, goal, travelflags, reachnum, points);
 	//the longest straight run, trying shorter ones when the route bends
 	run = BotStrafeJumpRun(ms, points, numpoints, SJ_LOOKAHEAD, qtrue, target);
-	if (run < SJ_MINRUN) run = BotStrafeJumpRun(ms, points, numpoints, SJ_LOOKAHEAD / 2, qtrue, target);
+	if (run < SJ_MINRUN) run = BotStrafeJumpRun(ms, points, numpoints, SJ_LOOKAHEAD * 0.5f, qtrue, target);
 	if (run < SJ_MINRUN) run = BotStrafeJumpRun(ms, points, numpoints, SJ_MINRUN + 32, qtrue, target);
 	speed = sqrt(ms->velocity[0] * ms->velocity[0] + ms->velocity[1] * ms->velocity[1]);
 	//a jump has to land on the straight run
@@ -3279,7 +3286,7 @@ static void BotStrafeJump(bot_movestate_t *ms, bot_goal_t *goal, int travelflags
 	{
 		//not worth a jump: keep walking normally
 		//start a chain only with room for more than one jump
-		if (!ms->strafejumping) need *= SJ_STARTRUN;
+		if (!ms->strafejumpchain) need *= SJ_STARTRUN;
 		if (run < need || speed < SJ_MINJUMPSPEED || align < cos(DEG2RAD(SJ_MAXALIGN)))
 		{
 			ms->strafejumping = qfalse;
@@ -3287,6 +3294,7 @@ static void BotStrafeJump(bot_movestate_t *ms, bot_goal_t *goal, int travelflags
 		} //end if
 		ms->strafejumping = qtrue;
 		EA_JumpHold(ms->client);
+		jumpheld = qtrue;
 	} //end if
 	else if (run < SJ_MINRUN)
 	{
@@ -3305,8 +3313,9 @@ static void BotStrafeJump(bot_movestate_t *ms, bot_goal_t *goal, int travelflags
 	{
 		//falling towards more straight route: jump again on landing
 		EA_JumpHold(ms->client);
+		jumpheld = qtrue;
 	} //end else if
-	BotStrafeJumpDir(ms, target, dir);
+	BotStrafeJumpDir(ms, target, jumpheld, dir);
 	EA_Move(ms->client, dir, 400);
 	hordir[0] = target[0] - ms->origin[0];
 	hordir[1] = target[1] - ms->origin[1];
@@ -3345,7 +3354,7 @@ static int BotJumpPadReachability(bot_movestate_t *ms, bot_goal_t *goal, int are
 //===========================================================================
 void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, int travelflags)
 {
-	int reachnum, lastreachnum, foundjumppad, ent, resultflags;
+	int reachnum, lastreachnum, foundjumppad, padbelow, ent, resultflags;
 	aas_reachability_t reach, lastreach;
 	bot_movestate_t *ms;
 	//vec3_t mins, maxs, up = {0, 0, 1};
@@ -3480,6 +3489,9 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 	if (ms->moveflags & (MFL_ONGROUND|MFL_SWIMMING|MFL_AGAINSTLADDER))
 	{
 		//botimport.Print(PRT_MESSAGE, "%s: onground, swimming or against ladder\n", ClientName(ms->entitynum-1));
+		//a strafe jump ends here; BotStrafeJump starts the next one
+		ms->strafejumpchain = ms->strafejumping;
+		ms->strafejumping = qfalse;
 		//
 		AAS_ReachabilityFromNum(ms->lastreachnum, &lastreach);
 		//reachability area the bot is in
@@ -3697,7 +3709,7 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 		vec3_t end;
 
 		//special handling of jump pads when the bot uses a jump pad without knowing it
-		foundjumppad = qfalse;
+		foundjumppad = padbelow = qfalse;
 		VectorMA(ms->origin, -2 * ms->thinktime, ms->velocity, end);
 		numareas = AAS_TraceAreas(ms->origin, end, areas, NULL, 16);
 		for (i = numareas-1; i >= 0; i--)
@@ -3737,24 +3749,34 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 		} //end for
 		//the trace above looks back over two think frames only, so with a short
 		//bot_thinktime it misses the pad under a bot that a pad launched straight
-		//up; the bot then bounces on the pad for good with nothing to steer by
-		if (!ms->lastreachnum)
+		//up; the bot then bounces on the pad for good with nothing to steer by.
+		//Only for a bot going (nearly) straight up or down: look for a pad on
+		//the floor right below it
+		if (!ms->lastreachnum && !foundjumppad &&
+			ms->velocity[0] * ms->velocity[0] + ms->velocity[1] * ms->velocity[1] < 50 * 50)
 		{
+			aas_trace_t trace;
+
 			VectorCopy(ms->origin, end);
 			end[2] -= 4096;
-			numareas = AAS_TraceAreas(ms->origin, end, areas, NULL, 16);
-			for (i = 0; i < numareas; i++)
+			trace = AAS_TraceClientBBox(ms->origin, end, PRESENCE_NORMAL, ms->entitynum);
+			if (!trace.startsolid && trace.fraction < 1)
 			{
-				if (!AAS_AreaJumpPad(areas[i])) continue;
-				foundjumppad = qtrue;
-				lastreachnum = BotJumpPadReachability(ms, goal, areas[i]);
-				if (lastreachnum)
+				//the floor, and the area just above it
+				VectorCopy(trace.endpos, end);
+				end[2] += 1;
+				i = AAS_PointAreaNum(end);
+				if (i && AAS_AreaJumpPad(i))
 				{
-					ms->lastreachnum = lastreachnum;
-					ms->lastareanum = areas[i];
+					foundjumppad = padbelow = qtrue;
+					lastreachnum = BotJumpPadReachability(ms, goal, i);
+					if (lastreachnum)
+					{
+						ms->lastreachnum = lastreachnum;
+						ms->lastareanum = i;
+					} //end if
 				} //end if
-				break;
-			} //end for
+			} //end if
 		} //end if
 		if (botDeveloper)
 		{
@@ -3766,7 +3788,7 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 		} //end if
 		//a pad with no reachability (one that pushes straight up, say) would
 		//keep the bot bouncing: steer towards the goal to drift off it
-		if (foundjumppad && !ms->lastreachnum)
+		if (padbelow && !ms->lastreachnum)
 		{
 			result->movedir[0] = goal->origin[0] - ms->origin[0];
 			result->movedir[1] = goal->origin[1] - ms->origin[1];

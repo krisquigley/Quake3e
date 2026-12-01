@@ -4,30 +4,33 @@ Bot movement speed (#75): plays the same bot matches with bot_strafejump 0
 and 1 and compares the bots' average horizontal speed from bot_speedstats.
 
     make release
-    tests/bots/run_bot_speed.py                    # 4 maps, 6 seeds, 5 game minutes per match
-    tests/bots/run_bot_speed.py --ffa              # free for all: the bots fight as well
-    tests/bots/run_bot_speed.py --mod cpma --bots arQon,rat,aph,arQon --maps cpm22
+    tests/bots/run_bot_speed.py                    # 4 maps x 2 modes x 30 seeds, 5 game minutes per match
+    tests/bots/run_bot_speed.py --modes ffa --seeds 10
+    tests/bots/run_bot_speed.py --mod cpma --bots arQon,rat,aph,arQon --modes ffa
 
-By default every bot is on the red team of a team deathmatch, so they travel
-the map collecting items without fighting: strafe-jumping changes how bots
-follow a route, and in a free for all most of the time goes on fights.
+Two modes:
+  - ffa: a free for all, the bots fight and travel;
+  - team: every bot on the red team of a team deathmatch, so they only travel
+    the map collecting items (and stand around once they have them). Not for
+    CPMA, which ignores g_gametype.
 
 Each match runs in deterministic mode (com_deterministic 1, see
 tests/determinism): the game sees a test clock and every host frame runs one
-server frame back to back, so a game minute takes a few seconds, and a seed
-plays the same match every time. The bot AI still runs once per server frame;
-timescale is never used, as it would make bots think less often.
+server frame back to back, so a game minute takes a fraction of a second, and
+a seed plays the same match every time. The bot AI still runs once per server
+frame; timescale is never used, as it would make bots think less often.
 
 Speeds are compared seed by seed, on and off playing from the same seed, with
-the strong-bot settings (sv_fps 40, bot_thinktime 25, skill 5). Real-time
-matches vary by 10% or more between identical runs, too much to see the
-difference.
+the strong-bot settings (sv_fps 40, bot_thinktime 25, skill 5). The two
+matches of a seed part ways at the first jump, so each seed is one noisy
+sample: per-seed differences of 50 ups are common.
 
-Pass when, on every map, strafe-jumping bots are faster on average over the
-seeds, and don't spend more time stopped (below 50 ups: standing, or stuck)
-than without, allowing 2 points. With --ffa the numbers are reported but
-don't decide the result (see tests/bots/README.md). Exit status 0 pass,
-1 fail, 2 setup missing.
+Pass when:
+  - for every map and mode, strafe-jumping bots are not significantly slower
+    (paired t over the seeds above -2), and don't spend more time stopped
+    (below 50 ups: standing, or stuck) than without, allowing 2 points;
+  - over all maps and modes, the relative gain is significant (t above 2).
+Exit status 0 pass, 1 fail, 2 setup missing.
 """
 
 import argparse
@@ -40,10 +43,19 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 STATS = re.compile(r"bot speed: average (\d+) ups, above 400 ups (\d+)% of the time, below 50 ups (\d+)% \((\d+) samples, strafejump (\S+)\)")
+
+
+def paired_t(diffs):
+    """t statistic of the mean of paired differences (0 when they don't vary)."""
+    if len(diffs) < 2:
+        return 0.0
+    sd = statistics.stdev(diffs)
+    return statistics.mean(diffs) / (sd / len(diffs) ** 0.5) if sd > 0 else 0.0
 
 
 def find_ded():
@@ -51,10 +63,11 @@ def find_ded():
     return found[-1] if found else None
 
 
-def run_match(args, ded, basepath, work, mapname, seed, sj):
+def run_match(args, ded, basepath, work, mode, mapname, seed, sj):
     """One match until it has printed args.intervals reports; returns (speed, fast %, stopped %) or None."""
-    home = os.path.join(work, f"{mapname}-{seed}-{sj}")
+    home = os.path.join(work, f"{mode}-{mapname}-{seed}-{sj}")
     os.makedirs(home)
+    team = mode == "team"
     cmd = [ded, "+set", "fs_basepath", basepath, "+set", "fs_homepath", home,
            "+set", "com_deterministic", "1", "+set", "com_seed", str(seed),
            "+set", "dedicated", "1", "+set", "net_enabled", "0", "+set", "sv_pure", "0",
@@ -63,15 +76,16 @@ def run_match(args, ded, basepath, work, mapname, seed, sj):
            "+set", "bot_strafejump", sj, "+set", "bot_speedstats", str(args.interval)]
     if args.mod != "baseq3":
         cmd += ["+set", "fs_game", args.mod]
-    if not args.ffa:
+    if team:
         cmd += ["+set", "g_gametype", "3"]
     cmd += ["+map", mapname]
     for bot in [b.strip() for b in args.bots.split(",") if b.strip()]:
-        cmd += ["+addbot", bot, "5"] + ([] if args.ffa else ["red"])
+        cmd += ["+addbot", bot, "5"] + (["red"] if team else [])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             text=True, errors="replace")
     stats = []
-    start = time.time()
+    timer = threading.Timer(args.timeout, proc.kill)  # also when the server goes silent
+    timer.start()
     try:
         for line in proc.stdout:
             m = STATS.search(line)
@@ -79,9 +93,8 @@ def run_match(args, ded, basepath, work, mapname, seed, sj):
                 stats.append(tuple(int(x) for x in m.groups()[:4]))
                 if len(stats) >= args.intervals:
                     break
-            if time.time() - start > args.timeout:
-                break
     finally:
+        timer.cancel()
         proc.kill()
         proc.wait()
     if len(stats) < args.intervals:
@@ -96,13 +109,14 @@ def main():
     ap.add_argument("--engine", help="dedicated server binary (default: the newest in build/release-*)")
     ap.add_argument("--mod", default="baseq3")
     ap.add_argument("--maps", default="q3dm6,q3dm7,q3dm12,q3dm17", help="comma-separated maps")
+    ap.add_argument("--modes", default="ffa,team", help="comma-separated: ffa, team")
     ap.add_argument("--bots", default="sarge,doom,xaero,hunter", help="comma-separated bot names")
-    ap.add_argument("--ffa", action="store_true", help="free for all instead of every bot on one team")
-    ap.add_argument("--seeds", type=int, default=6)
+    ap.add_argument("--seeds", type=int, default=30)
     ap.add_argument("--interval", type=int, default=60, help="game seconds per bot_speedstats report")
     ap.add_argument("--intervals", type=int, default=5, help="reports per match")
     ap.add_argument("--timeout", type=int, default=600, help="real seconds allowed per match")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("--verbose", action="store_true", help="print every seed's speeds")
     args = ap.parse_args()
     basepath = os.path.expanduser(args.basepath)
 
@@ -115,43 +129,59 @@ def main():
         return 2
 
     maps = [m.strip() for m in args.maps.split(",") if m.strip()]
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    if any(m not in ("ffa", "team") for m in modes):
+        print("--modes takes ffa and team", file=sys.stderr)
+        return 2
     seeds = list(range(1, args.seeds + 1))
     work = tempfile.mkdtemp(prefix="q3bots-")
     start = time.time()
-    print(f"{args.mod}, {'free for all' if args.ffa else 'one team'}, {args.bots}: {len(seeds)} seeds, "
-          f"{args.intervals} x {args.interval} game seconds per match")
+    print(f"{args.mod}, {args.bots}: {len(seeds)} seeds, {args.intervals} x {args.interval} game seconds per match")
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        jobs = {(m, s, sj): pool.submit(run_match, args, ded, basepath, work, m, s, sj)
-                for m in maps for s in seeds for sj in ("0", "1")}
+        jobs = {(mode, m, s, sj): pool.submit(run_match, args, ded, basepath, work, mode, m, s, sj)
+                for mode in modes for m in maps for s in seeds for sj in ("0", "1")}
         results = {k: f.result() for k, f in jobs.items()}
 
     failed = False
-    for m in maps:
-        diffs, offs, ons, fast_off, fast_on, stop_off, stop_on = [], [], [], [], [], [], []
-        for s in seeds:
-            off, on = results[(m, s, "0")], results[(m, s, "1")]
-            if not off or not on:
-                print(f"FAIL {m} seed {s}: a match gave fewer than {args.intervals} reports")
-                failed = True
+    pooled = []
+    for mode in modes:
+        for m in maps:
+            diffs, offs, ons, fast_off, fast_on, stop_off, stop_on = [], [], [], [], [], [], []
+            for s in seeds:
+                off, on = results[(mode, m, s, "0")], results[(mode, m, s, "1")]
+                if not off or not on:
+                    print(f"FAIL {mode} {m} seed {s}: a match gave fewer than {args.intervals} reports")
+                    failed = True
+                    continue
+                offs.append(off[0])
+                ons.append(on[0])
+                fast_off.append(off[1])
+                fast_on.append(on[1])
+                stop_off.append(off[2])
+                stop_on.append(on[2])
+                diffs.append(on[0] - off[0])
+            if not diffs:
                 continue
-            offs.append(off[0])
-            ons.append(on[0])
-            fast_off.append(off[1])
-            fast_on.append(on[1])
-            stop_off.append(off[2])
-            stop_on.append(on[2])
-            diffs.append(on[0] - off[0])
-        if not diffs:
-            continue
-        faster = sum(d > 0 for d in diffs)
-        mean_off, mean_on = statistics.mean(offs), statistics.mean(ons)
-        ok = mean_on > mean_off and statistics.mean(stop_on) <= statistics.mean(stop_off) + 2
-        print(f"{'info' if args.ffa else 'pass' if ok else 'FAIL'} {m}: off {mean_off:.0f} ups, on {mean_on:.0f} ups "
-              f"({100 * (mean_on / mean_off - 1):+.1f}%), faster on {faster} of {len(diffs)} seeds; "
-              f"above 400 ups {statistics.mean(fast_off):.1f}% -> {statistics.mean(fast_on):.1f}%, "
-              f"below 50 ups {statistics.mean(stop_off):.1f}% -> {statistics.mean(stop_on):.1f}%")
-        print(f"     per seed, off / on: {', '.join(f'{a:.0f}/{b:.0f}' for a, b in zip(offs, ons))}")
-        if not ok and not args.ffa:
+            mean_off, mean_on = statistics.mean(offs), statistics.mean(ons)
+            pooled += [d / mean_off for d in diffs]  # relative, so every map weighs the same
+            t = paired_t(diffs)
+            ok = t > -2 and statistics.mean(stop_on) <= statistics.mean(stop_off) + 2
+            print(f"{'pass' if ok else 'FAIL'} {mode} {m}: off {mean_off:.0f} ups, on {mean_on:.0f} ups "
+                  f"({100 * (mean_on / mean_off - 1):+.1f}%, t {t:+.1f}), "
+                  f"faster on {sum(d > 0 for d in diffs)} of {len(diffs)} seeds; "
+                  f"above 400 ups {statistics.mean(fast_off):.1f}% -> {statistics.mean(fast_on):.1f}%, "
+                  f"below 50 ups {statistics.mean(stop_off):.1f}% -> {statistics.mean(stop_on):.1f}%")
+            if args.verbose:
+                print(f"     per seed, off / on: {', '.join(f'{a:.0f}/{b:.0f}' for a, b in zip(offs, ons))}")
+            if not ok:
+                failed = True
+
+    if pooled:
+        t = paired_t(pooled)
+        ok = t > 2
+        print(f"{'pass' if ok else 'FAIL'} overall: strafe-jumping bots are {100 * statistics.mean(pooled):+.1f}% "
+              f"faster on average, t {t:+.1f}")
+        if not ok:
             failed = True
 
     shutil.rmtree(work, ignore_errors=True)

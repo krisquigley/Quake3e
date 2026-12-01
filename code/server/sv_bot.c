@@ -449,11 +449,7 @@ static void BotClientCommand( int client, const char *command ) {
 	}
 }
 
-/*
-==================
-SV_BotFrame
-==================
-*/
+// bot settings the server passes on to the botlib, and the speed stats
 static cvar_t *bot_strafejump;
 static cvar_t *bot_speedstats;
 static int bot_strafejumpCount = -1;	// cvar modification count last sent to the botlib

@@ -6,12 +6,12 @@ bots' horizontal speed from `bot_speedstats`.
 
 ```
 make release
-tests/bots/run_bot_speed.py            # q3dm6, q3dm7, q3dm12, q3dm17; 6 seeds; 5 game minutes per match
-tests/bots/run_bot_speed.py --ffa      # free for all: reported, not pass/fail
+tests/bots/run_bot_speed.py                 # q3dm6, q3dm7, q3dm12, q3dm17 x ffa, team x 30 seeds: about 20 s
+tests/bots/run_bot_speed.py --verbose       # also every seed's speeds
+tests/bots/run_bot_speed.py --mod cpma --bots arQon,rat,aph,arQon --modes ffa
 ```
 
-Needs retail `baseq3` (`--basepath`, default `~/Downloads/q3a`). All 48 matches
-take a few seconds.
+Needs retail `baseq3` (`--basepath`, default `~/Downloads/q3a`).
 
 ## How it measures
 
@@ -20,62 +20,66 @@ take a few seconds.
   back and a seed plays the same match every time. The bot AI still runs once
   per server frame. `timescale` is never used: a dedicated server runs the bot
   AI once per real frame, so speeding up time makes the bots think less often.
-- **Paired seeds.** Off and on play from the same seeds 1–6. Real-time matches
-  vary by 10% or more between identical runs, more than the difference being
-  measured.
-- **One team by default.** Every bot is on red in a team deathmatch, so the
-  bots travel the map collecting items and never fight. Strafe-jumping changes
-  how bots follow a route; in a free for all most of the time goes on fights.
+- **Paired seeds.** Off and on play from the same seeds 1–30. The two matches
+  of a seed part ways at the first jump, so each seed is one noisy sample:
+  per-seed differences of 50 ups are common. Real-time matches are worse:
+  identical runs differ by 10% or more.
+- **Two modes.** `ffa` is a free for all: the bots fight and travel. `team`
+  puts every bot on red in a team deathmatch, so they only travel the map
+  collecting items, and stand around once they have them. CPMA sets its game
+  mode through its own settings and ignores `g_gametype`, so use `--modes ffa`
+  with it.
 - **Strong-bot settings:** `sv_fps 40`, `bot_thinktime 25`, skill 5, four bots
   (sarge, doom, xaero, hunter).
 - **`bot_speedstats N`** prints, every N game seconds, the bots' average
   horizontal speed and the share of time above 400 ups and below 50 ups
-  (standing, or stuck). Dead and spectating bots are left out.
+  (standing, or stuck). Dead and spectating bots are left out. It samples
+  once per `SV_BotFrame`: once per server frame on a dedicated server, once
+  per client frame on a listen server.
 
-A run passes when, on every map, the average over the seeds is higher with
-strafe-jumping on, and the time below 50 ups is no more than 2 points higher.
-The second check catches bots that get stuck.
+A run passes when:
+- for every map and mode, strafe-jumping bots are not significantly slower
+  (the paired t statistic over the seeds is above −2), and their time below
+  50 ups is no more than 2 points higher (this catches bots that get stuck);
+- over all maps and modes, the relative gain is significant (t above 2).
+
+A single map is not required to be faster: on most of these maps the effect
+is smaller than the seed-to-seed noise.
 
 ## Results
 
-Linux x86-64, 6 seeds × 5 game minutes per map.
+Linux x86-64, 30 seeds × 5 game minutes per map and mode.
 
-| Map | Off | On | Faster on | Above 400 ups | Below 50 ups |
-|---|---|---|---|---|---|
-| q3dm6 | 153 ups | 155 ups (+1.2%) | 4 of 6 seeds | 0.0% → 2.5% | 43.8% → 43.7% |
-| q3dm7 | 172 ups | 182 ups (+5.4%) | 5 of 6 | 0.0% → 2.3% | 40.4% → 39.0% |
-| q3dm12 | 228 ups | 244 ups (+6.8%) | 4 of 6 | 0.8% → 6.2% | 16.1% → 14.0% |
-| q3dm17 | 315 ups | 319 ups (+1.1%) | 4 of 6 | 13.7% → 16.8% | 8.9% → 8.7% |
+| Mode | Map | Off | On | t | Above 400 ups | Below 50 ups |
+|---|---|---|---|---|---|---|
+| ffa | q3dm6 | 260 ups | 261 ups (+0.4%) | +0.3 | 0.4% → 5.4% | 8.9% → 10.5% |
+| ffa | q3dm7 | 271 ups | 281 ups (+3.8%) | +6.4 | 0.6% → 5.5% | 7.2% → 6.9% |
+| ffa | q3dm12 | 231 ups | 231 ups (0.0%) | 0.0 | 1.3% → 4.6% | 12.0% → 12.6% |
+| ffa | q3dm17 | 265 ups | 270 ups (+1.9%) | +3.3 | 3.8% → 8.4% | 6.5% → 6.7% |
+| team | q3dm6 | 147 ups | 149 ups (+1.9%) | +0.4 | 0.0% → 2.7% | 45.4% → 46.0% |
+| team | q3dm7 | 168 ups | 183 ups (+8.8%) | +2.2 | 0.0% → 2.5% | 41.9% → 38.1% |
+| team | q3dm12 | 234 ups | 236 ups (+1.1%) | +0.6 | 1.1% → 6.8% | 14.5% → 16.1% |
+| team | q3dm17 | 304 ups | 314 ups (+3.3%) | +1.5 | 13.3% → 16.3% | 12.3% → 8.7% |
 
-With one team, bots stand around a lot on q3dm6 and q3dm7 once they hold the
-items they want, in both settings.
+Overall, strafe-jumping bots are 2.6% faster (t +2.9). The gain is clear on
+q3dm7 and in free for all on q3dm17; on q3dm6 and q3dm12 it is lost in the
+noise.
 
-Free for all (`--ffa`), the same maps and seeds:
-
-| Map | Off | On | Faster on |
-|---|---|---|---|
-| q3dm6 | 264 ups | 255 ups (−3.2%) | 2 of 6 seeds |
-| q3dm7 | 265 ups | 280 ups (+5.5%) | 6 of 6 |
-| q3dm12 | 238 ups | 232 ups (−2.2%) | 2 of 6 |
-| q3dm17 | 265 ups | 272 ups (+2.9%) | 5 of 6 |
-
-CPMA (`--mod cpma --bots arQon,rat,aph,arQon`): q3dm6 155 → 162 ups (+4.6%,
-6 of 6 seeds), q3dm17 277 → 282 ups (+2.0%, 4 of 6). CPMA sets its game mode
-through its own settings and ignores `g_gametype`, so these are free-for-all
-matches whichever mode the script asks for.
+CPMA, `--modes ffa`, the CPMA bots arQon, rat, aph and arQon: +3.0% on q3dm6
+(t +5.5), and no significant change on q3dm7, q3dm12 or q3dm17; +1.1% overall
+(t +0.9). CPMA's bots use the botlib's movement only part of the time.
 
 ## What the numbers say
 
-- Strafe-jumping makes bots faster while they travel, by 1–7% on average.
-  The gain is small because the bots jump only on straight, gap-free
-  stretches of walking route at least 200 units long. On these maps the
-  route to the next item rarely has one: it bends, or reaches a jump pad, a
-  ledge or the goal first. On q3dm17 with one team, a count over 75 seconds
-  of four bots found 33 jumps started in 3,354 checks on the ground; most
-  checks found less than 200 units of route.
-- In a free for all, q3dm6 and q3dm12 come out 2–3% slower with strafe-jumping
-  on, with 2 points more time below 50 ups. Why isn't known yet. Smoother,
-  more frequent jumping is #24's work, and it should start by finding this.
+- Strafe-jumping makes bots a little faster, a few percent at most, and bots
+  spend much more time above 400 ups.
+- The gain is small because bots jump only on straight, gap-free stretches of
+  walking route at least 200 units long, and on these maps the route to the
+  next item rarely has one: it bends, or reaches a jump pad, a ledge or the
+  goal first. On q3dm17 with one team, a count over 75 seconds of four bots
+  found 33 jumps started in 3,354 checks on the ground; most checks found
+  less than 200 units of route.
+- Jumping on more of the route (curved paths, shorter runs) is #24's work.
 
 ## Fixed along the way
 
@@ -86,11 +90,20 @@ matches whichever mode the script asks for.
 - **The line tolerance was 40 units.** Walking links zig-zag between area
   edges even across open floor, so most straight runs were refused. It is 96
   now; the traces along the line still check for floor and obstacles.
+- **The air-strafe angle assumed 0.71 × pm_maxspeed all the time.** id's game
+  code scales bot input so the larger of forward and side is full, which
+  gives the full 320 ups of wish speed in any direction. Only with jump held
+  (upmove 127) does `PM_CmdScale` cut it, to between 0.71 and 0.82 of it. The
+  angle now uses 320 while rising and 0.71 × 320 while jump is held.
+- **The strafe-jump flag outlived the jump.** It now ends on every ground
+  frame of `BotMoveToGoal` and whenever the game AI moves the bot itself
+  (`BotMoveInDirection`, in fights), so a knockback or combat jump is never
+  steered as a strafe jump.
 - **Bots stuck on a jump pad that pushes straight up** (q3dm17, near
-  (240, 53)), in both settings. The AAS has no reachability for that pad, and
-  the botlib's check for a pad used without a plan looks back only two think
-  frames, which at `bot_thinktime 25` is about 50 units. The bot bounced on
-  the pad for the rest of the match. A bot in the air with no reachability
-  now also looks straight down for a pad, follows its reachability if it has
-  one, and otherwise steers towards its goal to drift off. On q3dm17 with one
-  team this took bots without strafe-jumping from 301 to 315 ups.
+  (240, 53)), with strafe-jumping on or off. The AAS has no reachability for
+  that pad, and the botlib's check for a pad used without a plan looks back
+  only two think frames, about 50 units at `bot_thinktime 25`, so the bot
+  bounced on the pad for the rest of the match. A bot in the air with no
+  reachability and almost no horizontal speed now looks for a pad on the
+  floor right below it, follows the pad's reachability if it has one, and
+  otherwise steers towards its goal to drift off.
