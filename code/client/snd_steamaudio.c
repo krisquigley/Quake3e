@@ -33,6 +33,28 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * direction), then a parametric tail matched to it. All slots are summed,
  * spread into a diffuse field and decoded once per block to headphones
  * with the same HRTF.
+ *
+ * Threads (#5). Three roles call in here:
+ *  - The game side (the main thread): SPH_Init, SPH_Shutdown,
+ *    SPH_SetInterpolation, SPH_Describe, creating and releasing voices,
+ *    SPH_ReflectionsInit/Shutdown, SPH_ReflectionsDescribe,
+ *    SPH_ReflectionsSetGeometry, SPH_PathingSetEnabled, SPH_PathingReady,
+ *    SPH_PathingTakeCache, SPH_ReflectionsOrder and SPH_ReflectionsSetSync. Init and shutdown
+ *    run only while the render side is stopped (no mixer thread yet, or
+ *    joined).
+ *  - The render side (the spatial mixer's thread, or the main thread in
+ *    push mode, video capture and the test commands): processing voices,
+ *    SPH_ReflectionsProcess/Output/Bus/Update/Reset, SPH_ReflectionsSetLive,
+ *    SPH_PathingSetRender, SPH_PathingArrival, and SPH_ReflectionsSimulate
+ *    when the simulation is synchronous (capture, tests). Process and
+ *    Output own the mixing buffers (amb, ambTmp, path*, silence) and the
+ *    mixing stats, which they publish with atomics for s_info.
+ *  - The reflection worker (SA_Thread): one simulation step at a time
+ *    under simLock, and the scene, mesh and probes it alone builds.
+ * What the worker and the other two share goes under dataLock. A voice is
+ * one Steam Audio effect, used by one side at a time: made on the game side
+ * before the render side first sees it, and released only after the render
+ * side has stopped using it.
  */
 
 #include "snd_local.h"
@@ -361,11 +383,12 @@ directions. Read on every SA_Process, so it can change while sound plays.
 ================
 */
 // a setting, not library state: kept out of sa, which SPH_Shutdown clears
-// (and SPH_Init calls SPH_Shutdown first)
-static qboolean sa_nearest;
+// (and SPH_Init calls SPH_Shutdown first). Set on the game side, read on
+// the render side.
+static sndAtomic_t sa_nearest;
 
 void SPH_SetInterpolation( qboolean nearest ) {
-	sa_nearest = nearest;
+	Snd_AtomicSet( &sa_nearest, nearest ? 1 : 0 );
 }
 
 
@@ -428,7 +451,7 @@ static void SA_Process( void *voice, const float *mono, const vec3_t dirStart, c
 	params.direction.x = -dirEnd[1];
 	params.direction.y = dirEnd[2];
 	params.direction.z = -dirEnd[0];
-	params.interpolation = sa_nearest ? IPL_HRTFINTERPOLATION_NEAREST : IPL_HRTFINTERPOLATION_BILINEAR;
+	params.interpolation = Snd_AtomicGet( &sa_nearest ) ? IPL_HRTFINTERPOLATION_NEAREST : IPL_HRTFINTERPOLATION_BILINEAR;
 	params.spatialBlend = 1.0f;
 	params.hrtf = sa.hrtf;
 	params.peakDelays = NULL;
@@ -629,6 +652,7 @@ static struct {
 	IPLAmbisonicsDecodeEffect decode;
 	float				*amb[SA_CHANNELS];		// summed Ambisonics for the current block
 	float				*ambTmp[SA_CHANNELS];
+	float				*silence;				// frameSize zeros: the input of a slot with none
 	IPLCoordinateSpace3	listenerSpace;			// main thread's copy, for decoding
 
 	// diffuse field: decorrelated copies of W for the directional channels
@@ -1280,6 +1304,7 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	sar.pathR = calloc( sa.audio.frameSize, sizeof( float ) );
 	for ( i = 0; i < 3; i++ )
 		sar.pathTmp[i] = calloc( sa.audio.frameSize, sizeof( float ) );
+	sar.silence = calloc( sa.audio.frameSize, sizeof( float ) );
 	SA_InitDiffuse();
 	sar.listener.right.x = sar.listenerSpace.right.x = 1.0f;
 	sar.listener.up.y = sar.listenerSpace.up.y = 1.0f;
@@ -1352,6 +1377,7 @@ void SPH_ReflectionsShutdown( void ) {
 	free( sar.pathR );
 	for ( i = 0; i < 3; i++ )
 		free( sar.pathTmp[i] );
+	free( sar.silence );
 	free( sar.wHistory );
 	Com_Memset( &sar, 0, sizeof( sar ) );
 }
@@ -1705,7 +1731,7 @@ paths). Returns qfalse once a silent slot has rung out.
 ================
 */
 qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono ) {
-	static float *silence;
+	const float *silence = sar.silence;
 	IPLSimulationOutputs out;
 	IPLReflectionEffectParams params;
 	IPLAudioBuffer in, amb;
@@ -1748,8 +1774,6 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 	start = SA_TimeSec();
 	sar.mixSlots++;
 
-	if ( !silence )
-		silence = calloc( sa.audio.frameSize, sizeof( float ) );
 	if ( !mono )
 		mono = silence;
 
