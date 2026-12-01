@@ -191,6 +191,19 @@ def md5(path):
     return h.hexdigest()
 
 
+def tables_digest(path):
+    """MD5 of an HRTF tables file's chunks but NOTE, whose text names the file
+    and the day it was cooked, so the same tables give the same digest on any
+    machine and day."""
+    import hrtf_tables
+    _, chunks = hrtf_tables.read(path)
+    h = hashlib.md5()
+    for cid, value in chunks.items():
+        if cid != "NOTE":
+            h.update(cid.encode("ascii") + str(value.shape).encode("ascii") + value.tobytes())
+    return h.hexdigest()
+
+
 def host_build():
     """(name, client binary) of the Makefile's release build for this host.
 
@@ -1124,7 +1137,7 @@ def main():
     results = Results()
     if args.hrtf_data:
         # the spatial-voice goldens hold only for these tables: when they differ, so do those
-        check_golden(results, golden, "hrtf-data", md5(args.hrtf_data), args.update_golden)
+        check_golden(results, golden, "hrtf-data", tables_digest(args.hrtf_data), args.update_golden)
     # reflections don't change the direct path these test
     direct_variants = [v for v in VARIANTS if v not in ("base", REFL_VARIANT)]
     if args.only in (None, "positional"):
