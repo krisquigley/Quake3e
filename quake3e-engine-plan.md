@@ -183,6 +183,17 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     | pass 320 u/s, 60 updates/s | 6.0 µs | 3.9 µs | 4.1 µs | +6.1 / −8.4 ms |
 
     At 250 updates/s the glides change nothing, as updates come faster than the 256-frame blocks; what remains there (10.8 µs at 360 °/s) is the step between neighbouring measured directions of nearest interpolation. The default is 2: as smooth as 1, and ahead of 0 instead of behind. A constant-rate sweep does not show its cost, an overshoot of one update's turn when a turn stops.
+  - **Voice renderer (#9, `s_hrtfRenderer voice`).** The engine's own binaural renderer reads the `.hrtf` tables of #70 (`s_hrtfData`): per block, a barycentric blend of the three measured directions around the end direction, and per ear a fractional delay that moves per sample. Against Steam Audio with nearest, both from the cooked SADIE II D1 (`--only motion`, game-thread schedule, glide 2), RMS deviation of the ITD track:
+
+    | Sweep | steamaudio, nearest | voice |
+    |---|---|---|
+    | yaw 360 °/s, 60 updates/s | 10.4 µs | 9.0 µs |
+    | yaw 720 °/s, 60 updates/s | 20.6 µs | 18.2 µs |
+    | yaw 360 °/s, 250 updates/s | 10.6 µs | 8.5 µs |
+    | yaw 720 °/s, 250 updates/s | 21.4 µs | 17.0 µs |
+    | pass 320 u/s, 60 updates/s | 4.1 µs | 3.6 µs |
+
+    The measure has a floor that grows with speed: a sample-exact rendering of D1's own ITD curve along the horizontal ring, through the same ITD track, gives 6.2 µs at 360 °/s and 13.9 µs at 720 °/s. With the direction exact at every block (an update per sample, glide 0), the voice renderer gives 8.0 and 16.2 µs and Steam Audio with nearest 10.3 and 20.3 µs. At the updates the game makes, the rest comes from the updates themselves: at 250 updates/s they fall between the 256-frame blocks, so the direction a block ends on is one or two updates old. Cost over the `four` demo (`s_info`, "HRTF cost", M4 Max): 6.3 µs per voice per block against 4.9 µs for Steam Audio with the same set (0.12% and 0.09% of a core per voice). `s_hrtfRenderer` stays `steamaudio` until the two are compared by ear.
   - **Mix lead** (`run_audio_tests.py --only lead`: q3dm6, 8 bots at skill 4, 125 fps, 5 minutes per setting after 20 s of play, macOS's audio device through SDL at `s_volume 0`). SDL's device position moves in 512-frame (10.7 ms) steps (`s_info`), so a lead below one step underruns on every step:
 
     | `s_spatialMixAhead` | main thread: underruns | mixer thread: underruns | mixer thread: longest lock wait / fill | mixer thread: lowest lead before a fill (last second) |
