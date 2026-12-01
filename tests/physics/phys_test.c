@@ -1,0 +1,374 @@
+/*
+Determinism and rollback checks for code/physics (Jolt behind phys_public.h).
+
+Written in C, so it also proves the engine (C) can link the wrapper.
+
+  phys_test hashes <frames>   print the state hash of every frame
+  phys_test check             run every check, exit 1 on a failure
+
+The scene is a small arena: a floor and walls, a stack of boxes, two
+capsules standing in for players, two kinematic "swords" swinging through
+the stack, and a few spheres and hulls thrown in at different times.
+Comparing the "hashes" output of builds with different compilers and
+optimisation levels checks cross-build determinism (tests/physics/run_physics_tests.py).
+*/
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "phys_public.h"
+
+#define FRAME_TIME	( 1.0f / 60.0f )
+
+typedef struct {
+	physWorld_t	*world;
+	physBody_t	swords[2];
+	physBody_t	players[2];
+	int			frame;
+} scene_t;
+
+static int failures;
+
+static void Print( const char *msg )
+{
+	fputs( msg, stderr );
+}
+
+static void Check( int ok, const char *what )
+{
+	printf( "%s: %s\n", ok ? "ok  " : "FAIL", what );
+	if ( !ok )
+		failures++;
+}
+
+static physBody_t AddBox( physWorld_t *w, physMotionType_t motion, float x, float y, float z, float hx, float hy, float hz )
+{
+	physBodyDesc_t d;
+
+	memset( &d, 0, sizeof( d ) );
+	d.shape = PHYS_SHAPE_BOX;
+	d.motion = motion;
+	d.origin[0] = x; d.origin[1] = y; d.origin[2] = z;
+	d.halfExtents[0] = hx; d.halfExtents[1] = hy; d.halfExtents[2] = hz;
+	d.friction = 0.6f;
+	return Phys_AddBody( w, &d );
+}
+
+static void SceneInit( scene_t *s )
+{
+	physWorldDesc_t wd;
+	physBodyDesc_t d;
+	int i, j;
+
+	memset( s, 0, sizeof( *s ) );
+	memset( &wd, 0, sizeof( wd ) );
+	s->world = Phys_CreateWorld( &wd );
+
+	/* floor and four walls, 1024 x 1024 */
+	AddBox( s->world, PHYS_MOTION_STATIC, 0, 0, -16, 512, 512, 16 );
+	AddBox( s->world, PHYS_MOTION_STATIC, 528, 0, 128, 16, 512, 128 );
+	AddBox( s->world, PHYS_MOTION_STATIC, -528, 0, 128, 16, 512, 128 );
+	AddBox( s->world, PHYS_MOTION_STATIC, 0, 528, 128, 512, 16, 128 );
+	AddBox( s->world, PHYS_MOTION_STATIC, 0, -528, 128, 512, 16, 128 );
+
+	/* a 4 x 4 stack of 16-unit crates */
+	for ( i = 0; i < 4; i++ )
+		for ( j = 0; j < 4; j++ )
+			AddBox( s->world, PHYS_MOTION_DYNAMIC, -48.0f + j * 33.0f, 0, 16.0f + i * 33.0f, 16, 16, 16 );
+
+	/* two players: 15-unit radius, 56 units tall, 80 kg */
+	for ( i = 0; i < 2; i++ ) {
+		memset( &d, 0, sizeof( d ) );
+		d.shape = PHYS_SHAPE_CAPSULE;
+		d.motion = PHYS_MOTION_DYNAMIC;
+		d.radius = 15;
+		d.halfHeight = 13;
+		d.origin[0] = i ? 160.0f : -160.0f;
+		d.origin[2] = 28;
+		d.mass = 80;
+		d.group = 0x0004u << i;
+		d.userData = 100 + i;
+		s->players[i] = Phys_AddBody( s->world, &d );
+	}
+
+	/* their swords: kinematic, never hit their own player */
+	for ( i = 0; i < 2; i++ ) {
+		memset( &d, 0, sizeof( d ) );
+		d.shape = PHYS_SHAPE_BOX;
+		d.motion = PHYS_MOTION_KINEMATIC;
+		d.halfExtents[0] = 20; d.halfExtents[1] = 1; d.halfExtents[2] = 3;
+		d.origin[0] = i ? 120.0f : -120.0f;
+		d.origin[2] = 40;
+		d.group = 0x0010u << i;
+		d.mask = PHYS_MASK_ALL & ~( 0x0004u << i );
+		d.userData = 200 + i;
+		s->swords[i] = Phys_AddBody( s->world, &d );
+	}
+}
+
+static void SceneFrame( scene_t *s )
+{
+	physBodyDesc_t d;
+	physBodyState_t ps;
+	float t = s->frame * FRAME_TIME;
+	int i;
+
+	/* swing each sword around its player */
+	for ( i = 0; i < 2; i++ ) {
+		float angle = t * ( i ? -3.0f : 2.5f );
+		float origin[3], quat[4];
+
+		if ( !Phys_GetBodyState( s->world, s->players[i], &ps ) )
+			continue;
+		origin[0] = ps.origin[0] + 40.0f * cosf( angle );
+		origin[1] = ps.origin[1] + 40.0f * sinf( angle );
+		origin[2] = 40.0f;
+		quat[0] = 0; quat[1] = 0;
+		quat[2] = sinf( angle * 0.5f );
+		quat[3] = cosf( angle * 0.5f );
+		Phys_MoveKinematic( s->world, s->swords[i], origin, quat, FRAME_TIME );
+	}
+
+	/* walk the players towards each other */
+	if ( s->frame % 10 == 0 ) {
+		for ( i = 0; i < 2; i++ ) {
+			float impulse[3] = { i ? -800.0f : 800.0f, 0, 0 };
+			Phys_AddImpulse( s->world, s->players[i], impulse, NULL );
+		}
+	}
+
+	/* throw something in now and then */
+	if ( s->frame % 45 == 20 && s->frame < 400 ) {
+		static const float hull[] = {
+			-8, -8, -8,  8, -8, -8,  -8, 8, -8,  8, 8, -8,
+			 0,  0, 12,  -4, 6, 4
+		};
+		memset( &d, 0, sizeof( d ) );
+		d.motion = PHYS_MOTION_DYNAMIC;
+		if ( ( s->frame / 45 ) & 1 ) {
+			d.shape = PHYS_SHAPE_SPHERE;
+			d.radius = 6;
+			d.restitution = 0.5f;
+		} else {
+			d.shape = PHYS_SHAPE_CONVEX_HULL;
+			d.points = hull;
+			d.numPoints = 6;
+		}
+		d.origin[0] = -300.0f + s->frame;
+		d.origin[1] = 200;
+		d.origin[2] = 200;
+		d.linearVelocity[0] = 150;
+		d.linearVelocity[1] = -300;
+		d.angularVelocity[2] = 4;
+		Phys_AddBody( s->world, &d );
+	}
+
+	Phys_Step( s->world, FRAME_TIME, 1 );
+	s->frame++;
+}
+
+static void SceneFree( scene_t *s )
+{
+	Phys_DestroyWorld( s->world );
+	s->world = NULL;
+}
+
+static int Hashes( int frames )
+{
+	scene_t s;
+	int i;
+
+	SceneInit( &s );
+	for ( i = 0; i < frames; i++ ) {
+		SceneFrame( &s );
+		printf( "%d %016llx\n", s.frame, Phys_HashState( s.world ) );
+	}
+	SceneFree( &s );
+	return 0;
+}
+
+/* the same run twice in one process */
+static void CheckRepeatable( void )
+{
+	scene_t a, b;
+	int i, same = 1;
+
+	SceneInit( &a );
+	SceneInit( &b );
+	for ( i = 0; i < 600; i++ ) {
+		SceneFrame( &a );
+		SceneFrame( &b );
+		if ( Phys_HashState( a.world ) != Phys_HashState( b.world ) ) {
+			same = 0;
+			printf( "  differ at frame %d\n", a.frame );
+			break;
+		}
+	}
+	SceneFree( &a );
+	SceneFree( &b );
+	Check( same, "two identical runs give the same hash every frame (600 frames)" );
+}
+
+/* save, simulate, restore, re-simulate. Restoring needs the same bodies,
+   so the window must not cross a frame that adds one. */
+#define ROLLBACK_FRAMES	30
+
+static void CheckRollback( void )
+{
+	scene_t s;
+	unsigned long long expected[ROLLBACK_FRAMES];
+	int size, i, ok = 1, contactsOk = 1;
+	void *buf;
+	physContact_t c1[64], c2[64];
+	int n1 = 0, n2;
+
+	SceneInit( &s );
+	for ( i = 0; i < 300; i++ )
+		SceneFrame( &s );
+
+	size = -Phys_SaveState( s.world, NULL, 0 );
+	buf = malloc( (size_t)size );
+	Check( Phys_SaveState( s.world, buf, size ) == size, "save state" );
+	printf( "  state is %d bytes for %d bodies\n", size, Phys_NumBodies( s.world ) );
+
+	/* frames 300..329: the scene next adds a body at frame 335 */
+	for ( i = 0; i < ROLLBACK_FRAMES; i++ ) {
+		SceneFrame( &s );
+		expected[i] = Phys_HashState( s.world );
+		if ( i == ROLLBACK_FRAMES / 2 )
+			n1 = Phys_GetContacts( s.world, c1, 64 );
+	}
+
+	for ( int round = 0; round < 3; round++ ) {
+		s.frame = 300;
+		ok &= Phys_RestoreState( s.world, buf, size );
+		for ( i = 0; i < ROLLBACK_FRAMES; i++ ) {
+			SceneFrame( &s );
+			if ( Phys_HashState( s.world ) != expected[i] ) {
+				printf( "  round %d differs at frame %d\n", round, s.frame );
+				ok = 0;
+				break;
+			}
+			if ( i == ROLLBACK_FRAMES / 2 ) {
+				n2 = Phys_GetContacts( s.world, c2, 64 );
+				if ( n1 != n2 || memcmp( c1, c2, sizeof( c1[0] ) * (size_t)n1 ) )
+					contactsOk = 0;
+			}
+		}
+	}
+	Check( ok, "restore and re-simulate gives the same hashes (3 rounds)" );
+	Check( contactsOk && n1 > 0, "re-simulated contacts match" );
+
+	/* a restore into a freshly built world with the same bodies */
+	{
+		scene_t t;
+		int j;
+		unsigned long long h1, h2;
+
+		SceneInit( &t );
+		for ( j = 0; j < 300; j++ )
+			SceneFrame( &t );
+		h1 = Phys_HashState( t.world );
+		Phys_RestoreState( s.world, buf, size );
+		h2 = Phys_HashState( s.world );
+		Check( h1 == h2, "a restored world equals a fresh run to the same frame" );
+		SceneFree( &t );
+	}
+
+	/* bad buffers are refused without changing the world */
+	{
+		unsigned long long before = Phys_HashState( s.world );
+		unsigned char *bad = malloc( (size_t)size );
+
+		Check( !Phys_RestoreState( s.world, buf, size / 2 ), "a truncated state is refused" );
+		memcpy( bad, buf, (size_t)size );
+		bad[size - 7] ^= 0x40;
+		Check( !Phys_RestoreState( s.world, bad, size ), "a corrupt state is refused" );
+		Check( Phys_HashState( s.world ) == before, "a refused state leaves the world alone" );
+
+		/* one more body: the saved state no longer fits this world */
+		AddBox( s.world, PHYS_MOTION_DYNAMIC, 0, 0, 300, 8, 8, 8 );
+		before = Phys_HashState( s.world );
+		Check( !Phys_RestoreState( s.world, buf, size ), "a state for other bodies is refused" );
+		Check( Phys_HashState( s.world ) == before, "  ...and the world is unchanged" );
+		free( bad );
+	}
+
+	free( buf );
+	SceneFree( &s );
+}
+
+static void CheckBasics( void )
+{
+	physWorldDesc_t wd;
+	physBodyDesc_t d;
+	physBodyState_t st;
+	physRayResult_t ray;
+	physWorld_t *w;
+	physBody_t floor, ball;
+	float start[3] = { 0, 0, 100 }, end[3] = { 0, 0, -100 };
+	int i;
+
+	memset( &wd, 0, sizeof( wd ) );
+	w = Phys_CreateWorld( &wd );
+	floor = AddBox( w, PHYS_MOTION_STATIC, 0, 0, -16, 256, 256, 16 );
+
+	Check( Phys_CastRay( w, start, end, 0, &ray ) && ray.body == floor
+		&& fabsf( ray.endpos[2] ) < 0.01f && ray.normal[2] > 0.99f, "ray hits the floor top at z=0" );
+
+	memset( &d, 0, sizeof( d ) );
+	d.shape = PHYS_SHAPE_SPHERE;
+	d.motion = PHYS_MOTION_DYNAMIC;
+	d.radius = 8;
+	d.origin[2] = 200;
+	ball = Phys_AddBody( w, &d );
+	Check( ball != PHYS_INVALID_BODY, "add a sphere" );
+
+	/* free fall for 0.25 s at 800 u/s^2: about 25 units */
+	for ( i = 0; i < 15; i++ )
+		Phys_Step( w, FRAME_TIME, 1 );
+	Phys_GetBodyState( w, ball, &st );
+	Check( st.origin[2] < 180.0f && st.origin[2] > 170.0f, "gravity in game units" );
+
+	for ( i = 0; i < 240; i++ )
+		Phys_Step( w, FRAME_TIME, 1 );
+	Phys_GetBodyState( w, ball, &st );
+	Check( fabsf( st.origin[2] - 8.0f ) < 1.0f, "the sphere comes to rest on the floor" );
+
+	d.shape = PHYS_SHAPE_CAPSULE;
+	d.radius = 0;
+	Check( Phys_AddBody( w, &d ) == PHYS_INVALID_BODY, "a degenerate shape is refused" );
+
+	Phys_RemoveBody( w, ball );
+	Check( !Phys_GetBodyState( w, ball, &st ), "a removed body is gone" );
+	Phys_RemoveBody( w, ball ); /* twice is harmless */
+	Check( Phys_NumBodies( w ) == 1, "body count" );
+
+	Phys_DestroyWorld( w );
+}
+
+int main( int argc, char **argv )
+{
+	Phys_Init( Print );
+
+	if ( argc >= 3 && !strcmp( argv[1], "hashes" ) ) {
+		Hashes( atoi( argv[2] ) );
+		Phys_Shutdown();
+		return 0;
+	}
+
+	if ( argc >= 2 && !strcmp( argv[1], "check" ) ) {
+		printf( "%s\n", Phys_Version() );
+		CheckBasics();
+		CheckRepeatable();
+		CheckRollback();
+		Phys_Shutdown();
+		printf( "%s\n", failures ? "FAILED" : "all passed" );
+		return failures ? 1 : 0;
+	}
+
+	fprintf( stderr, "usage: %s check | hashes <frames>\n", argv[0] );
+	return 2;
+}

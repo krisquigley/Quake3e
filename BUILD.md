@@ -66,6 +66,16 @@ The game code (`code/game`, `code/cgame`, `code/q3_ui`, see `code/GAME_SOURCE.md
 
 ---
 
+### physics (Jolt)
+
+Rigid-body physics (`code/physics`) wraps [Jolt Physics](https://github.com/jrouwe/JoltPhysics), a git submodule in `code/thirdparty/JoltPhysics`. Clone with `git clone --recurse-submodules`, or in an existing clone run:
+
+`git submodule update --init`
+
+It needs CMake 3.20+ and a C++17 compiler. Jolt is built in its cross-platform deterministic mode (no FMA, nothing beyond SSE4.2 on x86), so results match across compilers and CPUs. `tests/physics/run_physics_tests.py` builds it with each installed compiler at -O0 and -O2 and checks that they agree frame by frame.
+
+---
+
 ### Arch Linux
 
 The package `quake3e-git` can either be installed through your favourite AUR helper, or manually using these commands:
