@@ -1410,10 +1410,11 @@ the measured value for the mixer in use.
 */
 /*
 Steam Audio's reflections heavier than the reflections profile (s_profile:
-2048 rays, 8 bounces, 1.0 s, every 100 ms, 12 sources). Their fills run
-past a device period (#90: reflections-high took up to 172% of a 256-frame
-period on the four demo), which the device callback can't absorb and the
-mix-ahead can.
+2048 rays, 8 bounces, 1.0 s, every 100 ms, 12 sources), convolved in the
+mix block (s_reflectionBlock 0). Their fills run past a device period (#90:
+reflections-high took up to 172% of a 256-frame period on the four demo),
+which the device callback can't absorb and the mix-ahead can. In the lane
+(#14) the convolution is off the callback, which then keeps up (#114).
 */
 static qboolean SP_SteamReflections( void );
 
@@ -1435,7 +1436,7 @@ static int SP_LaneBlock( void ) {
 }
 
 static qboolean SP_ReflectionsHeavy( void ) {
-	if ( !SP_SteamReflections() )
+	if ( !SP_SteamReflections() || s_reflectionBlock->integer > 0 )
 		return qfalse;
 	return s_reflectionRays->integer > 2048 || s_reflectionBounces->integer > 8 || s_reflectionDuration->value > 1.0f
 		|| s_reflectionInterval->integer < 100 || s_reflectionSources->integer > 12;

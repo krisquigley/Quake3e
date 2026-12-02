@@ -183,6 +183,12 @@ REFL_COHERENCE_RANGE = (100.0, 8000.0)  # Hz: the tail's coherence against the t
 REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0.28 at SA_DIFFUSE_GAIN 1, 0.37-0.76 at 0.5 or less
 REFL_REPEAT_DB = 1.5                 # run-to-run tolerance (ray tracing is randomised)
 REFL_REPEAT_T60 = 0.2                # relative
+# the reflection lane (#14): s_reflectionTest with s_reflectionBlock 0 (no
+# lane) against each lane block; the reflections must come the lane's delay
+# later, at the same level and decay (separate simulations: randomised rays)
+LANE_BLOCKS = (256, 512)
+LANE_LAG_MS = 1.5                    # the envelope's lag against no lane's, within this of the lane's delay
+LANE_LAG_RANGE = 0.05                # seconds searched
 # s_imageSourceTest box (#16): room size, source, listener
 IS_BOXES = (((320, 256, 192), (100, 80, 60), (230, 170, 120)),
             ((500, 300, 200), (37, 250, 21), (400, 41, 177)),
@@ -842,6 +848,69 @@ def test_reflections(args, work, results, variant):
                "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
         ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+
+
+def refl_envelope(path, seconds=0.4):
+    """The reflections-only segment's energy envelope (1 ms smoothed) over its first seconds."""
+    audio, rate = read_wav(path)
+    seg = len(audio) // 3
+    m = (audio[2 * seg:2 * seg + int(seconds * rate)].astype(np.float64) ** 2).sum(axis=1)
+    k = max(int(rate / 1000), 1)
+    return np.convolve(m, np.ones(k) / k, "same"), rate
+
+
+def test_reflection_lane(args, work, results):
+    """The reflection lane (#14): s_reflectionTest with no lane and with each
+    lane block, at the reflection test's places. The reflections must come
+    the lane's delay later (the lag of the energy envelope's log against no
+    lane's), at the same level and decay; the onsets are reported."""
+    variant = REFL_VARIANT
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    renders = {}
+    for block in (0,) + LANE_BLOCKS:
+        print(f"reflection lane test (s_reflectionBlock {block})")
+        home = os.path.join(work, f"reflection-lane-{block}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        cmds = []
+        for i in REFL_SPAWNS:
+            x, y, z = spawns[i]
+            pos = (x, y, z + EYE_HEIGHT, x + 128, y, z + EYE_HEIGHT)
+            cmds.append(f"+s_reflectionTest {POSITIONAL_SOUND} lane-{i}.wav " + " ".join("%g" % v for v in pos))
+        out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_reflectionBlock", str(block), "+map", OCCLUSION_MAP]
+                         + cmds + ["+quit"])
+        wrote = re.findall(r"^reflectiontest: wrote \S+ \((.*)\)$", out, re.M)
+        lane = [re.search(r"in a lane of (\d+)-frame blocks (\d+) frames late", w) for w in wrote]
+        if len(wrote) != len(cmds) or any(bool(m) != (block > 0) for m in lane) or (block and any(int(m.group(1)) != block for m in lane)):
+            results.add(f"[lane] s_reflectionBlock {block}: render", "FAIL", "missing output or lane; engine log:\n" + out[-2000:])
+            return
+        renders[block] = (home, int(lane[0].group(2)) if block else 0)
+    for i in REFL_SPAWNS:
+        where = f"[lane] spawn {i}"
+        path = lambda block: os.path.join(renders[block][0], "baseq3", f"lane-{i}.wav")
+        base = reflection_metrics(path(0))
+        env0, rate = refl_envelope(path(0))
+        onsets = ["no lane %.1f ms" % onset_ms(env0, rate)]
+        for block in LANE_BLOCKS:
+            delay_ms = renders[block][1] / rate * 1000
+            m = reflection_metrics(path(block))
+            env, _ = refl_envelope(path(block))
+            # the lag of the log envelope against no lane's
+            a, b = np.log10(env + 1e-12), np.log10(env0 + 1e-12)
+            a, b = a - a.mean(), b - b.mean()
+            k = int(LANE_LAG_RANGE * rate)
+            lags = np.arange(-k, k + 1)
+            n = len(a)
+            cc = np.array([np.dot(a[max(0, l):n + min(0, l)], b[max(0, -l):n - max(0, l)]) for l in lags])
+            lag_ms = lags[int(np.argmax(cc))] / rate * 1000
+            onsets.append("lane %d: %.1f ms" % (block, onset_ms(env, rate)))
+            results.add(f"{where}: s_reflectionBlock {block}, the reflections come the lane's delay later",
+                        "PASS" if abs(lag_ms - delay_ms) <= LANE_LAG_MS else "FAIL",
+                        "envelope %+.1f ms against no lane's, the lane's delay %.1f ms (within %.1f)" % (lag_ms, delay_ms, LANE_LAG_MS))
+            results.add(f"{where}: s_reflectionBlock {block}, the same level and decay",
+                        "PASS" if abs(m[0] - base[0]) <= REFL_REPEAT_DB and abs(m[1] - base[1]) <= REFL_REPEAT_T60 * base[1] else "FAIL",
+                        "%+.1f dB, T60 %.2f s; no lane %+.1f dB, T60 %.2f s" % (m[0], m[1], base[0], base[1]))
+        results.add(f"{where}: the reflections' onset (within %.0f dB of their peak)" % IS_AB_ONSET_DB, "INFO", ", ".join(onsets))
 
 
 def test_reflection_order(args, work, results):
@@ -1741,20 +1810,34 @@ def test_pull(args, work, results, golden):
             ok = switched == 0 and "mixer: the device callback" in info
         results.add(label, "PASS" if ok else "FAIL", f"{switched} switch message(s); {detail}" + ("" if ok else "\n" + out[-1500:]))
     if REFL_VARIANT in VARIANTS:
-        # reflections heavier than the reflections profile mix ahead from the start
-        home = os.path.join(work, "pull-heavy")
-        shutil.rmtree(home, ignore_errors=True)
-        os.makedirs(home)
-        script = exec_script(home, "heavy", [f"map {OCCLUSION_MAP}", f"wait {2 * PULL_FPS}", "s_info",
-                                             f"wait {2 * PULL_FPS}", "s_info", "quit"])
-        out = run_engine(args, home, VARIANTS[REFL_VARIANT] + [
-            "+set", "s_spatialDriver", "auto", "+set", "s_reflectionSources", "24",
-            "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
-        info = out.split("----- Sound Info -----")[-1]
-        ahead, detail = mixing_ahead(out)
-        ok = "auto mixes ahead: reflections heavier" in info and "mixer: the device callback" not in info and ahead
-        results.add("[pull] auto with reflections heavier than the reflections profile mixes ahead", "PASS" if ok else "FAIL",
-                    detail + ("" if ok else "\n" + out[-1500:]))
+        # reflections heavier than the reflections profile: with no lane they
+        # mix ahead from the start; in the lane (#14) the callback renders,
+        # with the lane on a thread of its own
+        for block in (0, 512):
+            home = os.path.join(work, f"pull-heavy-{block}")
+            shutil.rmtree(home, ignore_errors=True)
+            os.makedirs(home)
+            script = exec_script(home, "heavy", [f"map {OCCLUSION_MAP}", f"wait {2 * PULL_FPS}", "s_info",
+                                                 f"wait {2 * PULL_FPS}", "s_info", "quit"])
+            out = run_engine(args, home, VARIANTS[REFL_VARIANT] + [
+                "+set", "s_spatialDriver", "auto", "+set", "s_reflectionSources", "24", "+set", "s_reflectionBlock", str(block),
+                "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+            info = out.split("----- Sound Info -----")[-1]
+            if block == 0:
+                ahead, detail = mixing_ahead(out)
+                ok = "auto mixes ahead: reflections heavier" in info and "mixer: the device callback" not in info and ahead
+                results.add("[pull] auto with reflections heavier than the reflections profile and no lane mixes ahead",
+                            "PASS" if ok else "FAIL", detail + ("" if ok else "\n" + out[-1500:]))
+                continue
+            lane = re.search(r"reflection lane: blocks of (\d+) frames, ([0-9.]+) ms after their sends \(\d+ frames\), (.*)", info)
+            stats = re.search(r"reflection lane: since the last s_info, (\d+) blocks, mean (\d+) us \(([0-9.]+)% of a block\), "
+                              r"longest (\d+) us \(([0-9.]+)%\); (\d+) underruns, (\d+) blocks dropped", info)
+            ok = "mixer: the device callback" in info and "auto mixes ahead" not in info and lane and stats \
+                and lane.group(3) == "on a thread of its own" and int(stats.group(1)) > 0
+            detail = ("lane of %s frames, %s ms, %s; %s blocks in the last 2 s, mean %s%% of a block, longest %s%%; %s lane underruns, %s dropped"
+                      % (lane.group(1), lane.group(2), lane.group(3), *stats.group(1, 3, 5, 6, 7))) if lane and stats else "no lane report"
+            results.add("[pull] auto with reflections heavier than the reflections profile renders in the callback, with the lane",
+                        "PASS" if ok else "FAIL", detail + ("" if ok else "\n" + out[-1500:]))
     print(f"pull test: demo capture ({variant})")
     try:
         # the period caps the block, and the golden is for MIX_BLOCK-frame blocks
@@ -1991,6 +2074,7 @@ def main():
             test_reflections(args, work, results, variant)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
+            test_reflection_lane(args, work, results)
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
         test_imagesource_ab(args, work, results)
