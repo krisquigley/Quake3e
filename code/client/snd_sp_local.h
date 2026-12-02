@@ -219,6 +219,7 @@ typedef struct {
 	spSfx_t		*playing;			// NULL: silent
 	double		phase;
 	spSpatial_t	spatial;
+	qboolean	fadeIn;				// faded out for want of snapshots (pull): comes back from silence
 } spEntity_t;
 
 // the game side's occlusion schedule for one voice: traced when the voice

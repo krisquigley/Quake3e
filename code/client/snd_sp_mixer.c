@@ -904,6 +904,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 	for ( i = 0, ent = sp_entities; i < MAX_GENTITIES; i++, ent++ ) {
 		const spLoopInput_t *in = ( i < snap->numLoops ) ? &snap->loops[i] : NULL;
 		if ( in && in->sfx ) {
+			qboolean fresh;
 			if ( ent->playing != in->sfx ) {
 				// new or changed loop: start on the shared cycle, like the classic mixer
 				ent->playing = in->sfx;
@@ -915,13 +916,28 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 				SP_ClearVoice( ent->spatial.hrtf );
 				Snd_AtomicSet( &sp_loopPlaying[i], 1 + (int)( in->sfx - sp_sfx ) );
 			}
+			fresh = !ent->spatial.primed;
 			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->kill ? SP_MASTER_VOL : SP_SPHERE_VOL, qfalse, &in->occl );
+			if ( ent->fadeIn ) {
+				// back after the stale fade (pull rendering): a loop that faded
+				// all the way out glides up from silence instead of starting at
+				// full gain; one that hadn't glides back from where it got to
+				if ( fresh ) {
+					static const float silent[SP_GAINS];
+					SP_SetCurrents( &ent->spatial, silent );
+					Com_Memcpy( ent->spatial.from, silent, sizeof( silent ) );
+				}
+				ent->fadeIn = qfalse;
+			}
 		} else if ( ent->playing ) {
 			// fade out over the next block instead of cutting off
 			ent->spatial.target[0] = ent->spatial.target[1] = 0.0f;
 			ent->spatial.monoTarget = 0.0f;
 			ent->spatial.reflTarget = 0.0f;
 			ent->spatial.pathTarget = 0.0f;
+			ent->fadeIn = qfalse;
+		} else {
+			ent->fadeIn = qfalse;	// the game dropped the loop meanwhile
 		}
 	}
 }
@@ -995,6 +1011,7 @@ static void SP_StopAllVoices( void ) {
 	}
 	for ( i = 0; i < MAX_GENTITIES; i++ ) {
 		sp_entities[i].active = qfalse;
+		sp_entities[i].fadeIn = qfalse;
 		SP_LoopStopped( i );
 	}
 }
@@ -1095,8 +1112,11 @@ static void SP_MixBlock( float *out ) {
 	// a level loading); hold the last pose and fade the loops out, as they
 	// would otherwise play on unchanged. The next snapshot brings them back.
 	if ( sp_pullActive && sp_mixtime - sp_snapTime > SP_STALE_MS * dma.speed / 1000 ) {
-		for ( i = 0; i < MAX_GENTITIES; i++ )
+		for ( i = 0; i < MAX_GENTITIES; i++ ) {
+			if ( sp_entities[i].playing )
+				sp_entities[i].fadeIn = qtrue;
 			sp_entities[i].active = qfalse;
+		}
 	}
 	Com_Memset( out, 0, sp_block * 2 * sizeof( float ) );
 
