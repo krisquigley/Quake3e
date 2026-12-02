@@ -672,6 +672,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_sp_speakers.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_steamaudio.c"
 				>
 			</File>
@@ -918,6 +922,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sp_mixer.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_speakers.h"
 				>
 			</File>
 			<File
