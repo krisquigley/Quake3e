@@ -18,7 +18,8 @@ You should have received a copy of the GNU General Public License
 along with Quake III Arena source code; if not, write to the Free Software
 Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
-*/#include "tr_local.h"
+*/
+#include "tr_local.h"
 #include "../renderercommon/tr_shader_parse.h"
 
 // tr_shader_parse.c -- the shader script parser and the loading of the .shader / .shaderx files,
@@ -525,7 +526,7 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 #ifdef USE_VULKAN
 	textureBundle_t *cgen = &stage->bundle[0];	// Vulkan generates colours per texture bundle
 #else
-	shaderStage_t *cgen = stage;
+	shaderStage_t *cgen = stage;			// OpenGL generates colours per stage
 #endif
 
 	stage->active = qfalse;
@@ -612,17 +613,16 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 
 			if ( !Q_stricmp( token, "screenMap" ) ) {
 				flags = IMGFLAG_NONE;
-#if defined (USE_VULKAN) || defined (USE_FBO)
 #ifdef USE_VULKAN
 				if ( vk.fboActive ) {
-#else
-				if ( fboEnabled ) {
-#endif
 					stage->bundle[0].isScreenMap = 1;
 					shader.hasScreenMap = 1;
-#ifndef USE_VULKAN
+				}
+#elif defined (USE_FBO)
+				if ( fboEnabled ) {
+					stage->bundle[0].isScreenMap = 1;
+					shader.hasScreenMap = 1;
 					tr.needScreenMap = qtrue;
-#endif
 				}
 #endif
 			} else {

@@ -18,7 +18,8 @@ You should have received a copy of the GNU General Public License
 along with Quake III Arena source code; if not, write to the Free Software
 Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
-*/#ifndef TR_SHADER_PARSE_H
+*/
+#ifndef TR_SHADER_PARSE_H
 #define TR_SHADER_PARSE_H
 
 // tr_shader_parse.h -- shared between renderercommon/tr_shader_parse.c (the shader script
