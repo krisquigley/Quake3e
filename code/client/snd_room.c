@@ -42,7 +42,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_room.h"
 
-#define RM_RAYS				64
 #define RM_BOUNCES			4			// diffuse reflections followed from each first hit
 #define RM_RANGE			4096.0f		// units a ray is traced (128 m)
 #define RM_OFFSET			0.5f		// units off a surface where a reflected ray starts
@@ -115,6 +114,11 @@ void RM_Estimate( const vec3_t origin, rmTrace_t trace, void *ctx, rmRoom_t *roo
 		}
 		closed++;
 		cubes += pow( hit.fraction * RM_RANGE / SND_UNITS_PER_METRE, 3.0 );
+		VectorCopy( hit.normal, normal );
+		if ( DotProduct( normal, dir ) > 0.0f )
+			VectorScale( normal, -1.0f, normal );
+		VectorMA( at, RM_WALL_OFFSET, normal, room->wall[room->walls] );	// a macro: its output is evaluated per component
+		room->walls++;
 
 		// diffuse reflections from here
 		for ( k = 0; k <= RM_BOUNCES; k++ ) {

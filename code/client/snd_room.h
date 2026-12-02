@@ -35,6 +35,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "snd_acoustics.h"
 
+#define RM_RAYS		64				// rays from the point
+#define RM_WALL_OFFSET	4.0f		// game units in front of a surface for its point in rmRoom_t.wall
+
 // where a ray stopped
 typedef struct {
 	float		fraction;					// of the way to the end; 0: started in a solid
@@ -55,6 +58,8 @@ typedef struct {
 	float	absorption[SND_BANDS];	// the mean over the reflections; an opening absorbs everything
 	float	decay[SND_BANDS];		// s to fall by 60 dB; 0: no late tail
 	float	level[SND_BANDS];		// the reverberant field's energy over the direct sound's at 1 m, 16 pi / R
+	int		walls;
+	vec3_t	wall[RM_RAYS];			// where the rays from the point hit, RM_WALL_OFFSET in front: what can be seen of the room
 } rmRoom_t;
 
 // the room round origin, from rays traced by trace; the same origin and

@@ -59,6 +59,7 @@ float		sp_saGain = SP_HRTF_FRONT_LEVEL;	// reflections and paths, through Steam 
 const sndRenderer_t	*sp_renderer;		// HRTF of the direct sound; NULL: stereo pan
 void			*sp_bus;				// the main mix's bus, for a renderer with buses
 qboolean		sp_reflActive;
+static qboolean	sp_tailActive;		// the engine's late tail plays the reflections (s_reflectionEngine engine, #17)
 spSfx_t		sp_sfx[SP_MAX_SFX];		// appended by the game side; entries never move
 
 // ---- game side ----
@@ -131,14 +132,20 @@ static cvar_t		*s_limiter;
 static cvar_t		*s_reflections;
 static cvar_t		*s_reflectionGain;
 static cvar_t		*s_reflectionDecoder;
+static cvar_t		*s_reflectionEngine;
+static cvar_t		*s_reflectionDecayScale;
 static cvar_t		*s_pathingEngine;
 static cvar_t		*s_reflectionType;
 static cvar_t		*s_reflectionRays;
 static cvar_t		*s_reflectionDuration;
+static cvar_t		*s_reflectionOrder;
+static cvar_t		*s_reflectionEarlyTime;
 static cvar_t		*s_reflectionBounces;
 static cvar_t		*s_reflectionInterval;
 static cvar_t		*s_reflectionEmbree;
 static cvar_t		*s_reflectionSources;
+static cvar_t		*s_airAbsorption;
+static cvar_t		*s_dopplerOneShot;
 extern cvar_t		*s_khz;
 extern cvar_t		*s_show;
 
@@ -446,8 +453,18 @@ static qboolean SP_EnginePathing( void ) {
 	return s_pathing->integer && !Q_stricmp( s_pathingEngine->string, "engine" );
 }
 
+// reflections asked of the engine's own late tail (#17), which needs no Steam Audio
+static qboolean SP_TailReflections( void ) {
+	return s_reflections->integer && !Q_stricmp( s_reflectionEngine->string, "engine" );
+}
+
+// reflections asked of Steam Audio, with its library given
+static qboolean SP_SteamReflections( void ) {
+	return s_reflections->integer && s_steamAudioLib->string[0] && !SP_TailReflections();
+}
+
 static qboolean SP_SlotsActive( void ) {
-	return sp_reflActive || SP_EnginePathing();
+	return sp_reflActive || sp_tailActive || SP_EnginePathing();
 }
 
 // the level loaded, as a path in the game's file system, into map; "" if none
@@ -889,14 +906,18 @@ static void SP_SyncSettings( void ) {
 	s.reflInterval = s_reflectionInterval->integer;
 	s.reflGain = s_reflectionGain->value;
 	s.reflMagLS = !Q_stricmp( s_reflectionDecoder->string, "magls" );
+	s.reflTail = sp_tailActive;
+	s.tailDecay = s_reflectionDecayScale->value;
 	s.enginePathing = SP_EnginePathing();
-	s.slotsActive = sp_reflActive || s.enginePathing;
+	s.slotsActive = sp_reflActive || sp_tailActive || s.enginePathing;
 	s.pathing = ( s.enginePathing ? PTH_Ready() : sp_pathReady ) && s_pathing->integer;
 	s.pathingGain = s_pathingGain->value;
 	// "source" renders each slot's path as a point source through an HRTF
 	// voice (with s_spatialHRTF), "ambisonic" at order 1 with the reflections
 	s.pathSource = s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" );
 	s.glide = s_spatialGlide->integer;
+	s.airAbsorption = s_airAbsorption->integer != 0;
+	s.dopplerOneShot = s_dopplerOneShot->integer != 0;
 
 	if ( sp_settingsValid && !memcmp( &s, &sp_settingsSent, sizeof( s ) ) )
 		return;
@@ -1209,6 +1230,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		const int ms = cls.realtime - sp_respatializeTime;
 		sp_respatializeTime = cls.realtime;
 		sp_glideSpanNext = ( s_spatialGlide->integer && ms > 0 && ms <= SP_GLIDE_SNAP_MS ) ? ms * dma.speed / 1000 : 0;
+		b->updateSpan = ( ms > 0 && ms <= 1000 ) ? ms * dma.speed / 1000 : 0;
 	}
 
 	sp_gameListener.entnum = entityNum;
@@ -1260,6 +1282,9 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 
 	// the engine's paths from the listener's new place
 	SP_PathSearch();
+	// and the rooms of the slots that are new or moved, for the engine's tail
+	if ( sp_tailActive )
+		SP_RoomUpdate( ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "", sp_gameListener.origin );
 	SP_Flush();
 }
 
@@ -1279,8 +1304,10 @@ past a device period (#90: reflections-high took up to 172% of a 256-frame
 period on the four demo), which the device callback can't absorb and the
 mix-ahead can.
 */
+static qboolean SP_SteamReflections( void );
+
 static qboolean SP_ReflectionsHeavy( void ) {
-	if ( !s_reflections->integer || !s_steamAudioLib->string[0] )
+	if ( !SP_SteamReflections() )
 		return qfalse;
 	return s_reflectionRays->integer > 2048 || s_reflectionBounces->integer > 8 || s_reflectionDuration->value > 1.0f
 		|| s_reflectionInterval->integer < 100 || s_reflectionSources->integer > 12;
@@ -1565,6 +1592,11 @@ static void S_Spatial_SoundInfo( void ) {
 				sp_pathMap[0] ? sp_pathMap : "no level", PTH_Describe(), playing, sp_pathSearches,
 				sp_pathSearches ? (double)sp_pathSearchUs / sp_pathSearches : 0.0, sp_pathsFound );
 		}
+		if ( sp_tailActive ) {
+			Com_Printf( "reflections: the engine's late tail (#17), decoded by %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer )
+				? va( "MagLS, order %i, %i taps", sp_reflDecoder.order, sp_reflDecoder.taps ) : "stereo from W and Y" );
+			SP_RoomInfo();
+		}
 		if ( sp_reflActive )
 			Com_Printf( "reflections decoded by: %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer && !Q_stricmp( s_reflectionDecoder->string, "magls" ) )
 				? va( "MagLS, order %i, %i taps", sp_reflDecoder.order, sp_reflDecoder.taps ) : "Steam Audio" );
@@ -1589,6 +1621,8 @@ static void S_Spatial_SoundInfo( void ) {
 		} else {
 			Com_Printf( "limiter: off\n" );
 		}
+		Com_Printf( "distance cues: air absorption %s, one-shot Doppler %s\n",
+			s_airAbsorption->integer ? "on (ISO 9613-1, 20 C, 50% humidity)" : "off", s_dopplerOneShot->integer ? "on" : "off" );
 		if ( sp_pullRunning ) {
 			// the frames of the last callback; before the first, what the device took
 			const int frames = st->pullFrames ? st->pullFrames : ( dma.period > 0 ? dma.period : sp_pullPeriod );
@@ -1655,6 +1689,7 @@ static void S_Spatial_Shutdown( void ) {
 		SP_PathVoicesFree();
 		SP_FreeBus( &sp_bus );
 	}
+	SP_TailsFree();
 	if ( sp_renderer )
 		sp_renderer->Shutdown();
 	sp_renderer = NULL;
@@ -1663,6 +1698,7 @@ static void S_Spatial_Shutdown( void ) {
 	sp_pathMap[0] = '\0';
 	SPH_Shutdown();
 	sp_reflActive = qfalse;
+	sp_tailActive = qfalse;
 	SP_FreeAllSfx();
 	free( sp_rsPoly );
 	sp_rsPoly = NULL;
@@ -1675,6 +1711,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
+	Cmd_RemoveCommand( "s_reflectionOrderTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
 	Cmd_RemoveCommand( "s_latencyTest" );
 	Cmd_RemoveCommand( "s_latencyClick" );
@@ -1930,7 +1967,8 @@ movement:
   pass  the listener faces +X; the source passes 32 units (1 m) to its left
         at <rate> units per second, from x = -640 to x = +640
 The voice's parameters are set <updateHz> times per second from the pose at
-that time. The device position advances <chunk> frames at a time (default
+that time. The noise plays as a one-shot that starts with the render, so
+with s_dopplerOneShot 1 it has its Doppler (#15). The device position advances <chunk> frames at a time (default
 SP_DEVICE_FRAMES), and blocks are mixed up to SP_MixAhead() past it:
 after each update with "frame" (mixing on the game thread, the default), or
 at each device step with "device" (the mixer thread). The WAV starts at mix
@@ -1950,7 +1988,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	qboolean yaw, deviceMix;
 	float rate, updateHz, seconds, tmp[SP_MAX_BLOCK], *buf;
 	double updateStep, phase = 0.0;
-	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, i, j;
+	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, savedUpdateSpan, i, j;
 	short *pcm;
 
 	if ( Cmd_Argc() < 5 ) {
@@ -2006,13 +2044,16 @@ static void S_Spatial_SweepTest_f( void ) {
 	Com_Memset( &os, 0, sizeof( os ) );
 	bus = SP_NewBus();
 	sp.hrtf = SP_NewVoice( bus );
+	sp.doppler = sp_rs.dopplerOneShot;		// as a one-shot starting now (#15)
 
 	cursor = 0;
 	soundtime = 0;
 	update = 0;
 	// the updates are updateStep frames apart, as S_Spatial_Respatialize would measure
 	savedGlideSpan = sp_glideSpan;
+	savedUpdateSpan = sp_updateSpan;
 	sp_glideSpan = ( sp_rs.glide && updateStep <= SP_GLIDE_SNAP_MS * dma.speed / 1000 ) ? (int)updateStep : 0;
+	sp_updateSpan = (int)updateStep;
 	while ( cursor < total ) {
 		if ( deviceMix ) {
 			// the mixer thread mixes when the device position moves; every
@@ -2041,6 +2082,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	}
 
 	sp_glideSpan = savedGlideSpan;
+	sp_updateSpan = savedUpdateSpan;
 	SP_FreeVoice( &sp.hrtf );
 	SP_FreeBus( &bus );
 
@@ -2218,20 +2260,28 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	short *pcm;
 	void *hrtf, *bus;
 	spReflDecode_t refl;
+	rvbTail_t *tail = NULL;
+	rvbParams_t room, tuned;
+	float coupling = 1.0f;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
 		Com_Printf( "usage: s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>\n" );
 		return;
 	}
-	if ( !sp_started || !sp_reflActive ) {
-		Com_Printf( "s_reflectionTest: reflections not active (needs s_backend spatial, Steam Audio, s_reflections 1)\n" );
+	if ( !sp_started || ( !sp_reflActive && !sp_tailActive ) ) {
+		Com_Printf( "s_reflectionTest: reflections not active (needs s_backend spatial, s_reflections 1, and Steam Audio or s_reflectionEngine engine)\n" );
 		return;
 	}
-	// the client may not have the map yet when run straight after +map
-	SP_ReflUpdateLevel( cl.mapname[0] ? cl.mapname
-		: Cvar_VariableString( "mapname" )[0] ? va( "maps/%s.bsp", Cvar_VariableString( "mapname" ) ) : NULL );
-	if ( !sp_reflMap[0] ) {
+	if ( sp_reflActive ) {
+		// the client may not have the map yet when run straight after +map
+		SP_ReflUpdateLevel( cl.mapname[0] ? cl.mapname
+			: Cvar_VariableString( "mapname" )[0] ? va( "maps/%s.bsp", Cvar_VariableString( "mapname" ) ) : NULL );
+		if ( !sp_reflMap[0] ) {
+			Com_Printf( "s_reflectionTest: no map loaded\n" );
+			return;
+		}
+	} else if ( !Cvar_VariableString( "mapname" )[0] && !cl.mapname[0] ) {
 		Com_Printf( "s_reflectionTest: no map loaded\n" );
 		return;
 	}
@@ -2250,13 +2300,24 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	}
 
 	SP_TestBegin();
-	// simulate just this position, in step with the test
-	Com_Memset( active, 0, sizeof( active ) );
-	Com_Memset( origins, 0, sizeof( origins ) );
-	active[slot] = qtrue;
-	VectorCopy( source, origins[slot] );
-	SPH_ReflectionsSetSync( qtrue );
-	SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
+	if ( sp_tailActive ) {
+		// the engine's tail (#17): the room estimated at the source
+		tail = sp_refl[slot].tail;
+		coupling = SP_TailHeard( SP_RoomEstimateHeard( source, listener.origin, &room ) );
+		SP_TailRoom( &room, &tuned );
+		Com_Printf( "reflectiontest: room at the source: decay %.2f %.2f %.2f s, level %.3f %.3f %.3f; heard %.2f; "
+			"the tail's decay %.2f %.2f %.2f s, level %.3f %.3f %.3f\n",
+			room.decay[0], room.decay[1], room.decay[2], room.level[0], room.level[1], room.level[2], coupling,
+			tuned.decay[0], tuned.decay[1], tuned.decay[2], tuned.level[0], tuned.level[1], tuned.level[2] );
+	} else {
+		// simulate just this position, in step with the test
+		Com_Memset( active, 0, sizeof( active ) );
+		Com_Memset( origins, 0, sizeof( origins ) );
+		active[slot] = qtrue;
+		VectorCopy( source, origins[slot] );
+		SPH_ReflectionsSetSync( qtrue );
+		SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
+	}
 
 	segment = ( ( sfx->frames + (int)( 2.0f * dma.speed ) + sp_block - 1 ) / sp_block ) * sp_block;
 	total = segment * 3;
@@ -2277,8 +2338,13 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		Com_Memset( &os, 0, sizeof( os ) );
 		sp.hrtf = hrtf;
 		SP_ClearVoice( hrtf );
-		SPH_ReflectionsReset( slot );
-		SPH_ReflectionsSimulate();		// also picks up the level if it is new
+		if ( tail ) {
+			RVB_Reset( tail );
+			RVB_Set( tail, &tuned );
+		} else {
+			SPH_ReflectionsReset( slot );
+			SPH_ReflectionsSimulate();		// also picks up the level if it is new
+		}
 		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL );
 		if ( p == 2 )
 			sp.monoTarget = sp.monoCurrent = sp.target[0] = sp.target[1] = sp.current[0] = sp.current[1] = 0.0f;
@@ -2292,8 +2358,23 @@ static void S_Spatial_ReflectionTest_f( void ) {
 				const int n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
 				for ( i = 0; i < sp_block; i++ )
 					mono[i] *= sp.reflTarget;
-				SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
-				SP_ReflectionsOut( &refl, listener.axis, l, r );
+				if ( tail ) {
+					float field[RVB_OUTPUTS][SP_MAX_BLOCK], *fieldp[RVB_OUTPUTS];
+					for ( i = 0; i < RVB_OUTPUTS; i++ ) {
+						Com_Memset( field[i], 0, sp_block * sizeof( float ) );
+						fieldp[i] = field[i];
+					}
+					RVB_Process( tail, n > 0 ? mono : NULL, sp_block, fieldp );
+					for ( i = 0; i < RVB_OUTPUTS; i++ ) {
+						int k;
+						for ( k = 0; k < sp_block; k++ )
+							field[i][k] *= coupling;
+					}
+					SP_TailsOut( &refl, fieldp, l, r );
+				} else {
+					SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
+					SP_ReflectionsOut( &refl, listener.axis, l, r );
+				}
 				for ( i = 0; i < sp_block; i++ ) {
 					out[i * 2] += l[i];
 					out[i * 2 + 1] += r[i];
@@ -2304,7 +2385,10 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	SP_FreeVoice( &hrtf );
 	SP_FreeBus( &bus );
 	SP_FreeReflDecode( &refl );
-	SPH_ReflectionsReset( slot );
+	if ( tail )
+		RVB_Reset( tail );
+	else
+		SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
 
 	for ( i = 0; i < total * 2; i++ ) {
@@ -2322,10 +2406,97 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		FS_FCloseFile( f );
 	}
 	Com_Printf( "reflectiontest: wrote %s (%s, %s)\n", Cmd_Argv( 2 ),
-		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", SPH_ReflectionsDescribe() );
+		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", tail ? "the engine's late tail" : SPH_ReflectionsDescribe() );
 
 	free( pcm );
 	free( buf );
+}
+
+/*
+================
+S_Spatial_ReflectionOrderTest_f
+
+s_reflectionOrderTest <lx> <ly> <lz> <sx> <sy> <sz>
+
+Needs a loaded map and reflections at s_reflectionOrder 3 (#12). Simulates
+the response from source s to listener l, then checks the order-3 split
+(order 3 for s_reflectionEarlyTime, order 1 after) against single effects,
+and prints how much of the response's energy is in orders 2 and 3, per
+10 ms and after early times of 0.05, 0.1 and 0.2 s.
+================
+*/
+static void S_Spatial_ReflectionOrderTest_f( void ) {
+	static const float earlyTimes[] = { 0.05f, 0.1f, 0.2f };
+	static sphOrderTest_t t;
+	const int slot = SP_REFL_SLOTS - 1;
+	vec3_t listenerOrigin, source, origins[SP_REFL_SLOTS], axis[3];
+	qboolean active[SP_REFL_SLOTS];
+	float highSum = 0.0f, totalMax = 0.0f;
+	char line[1024];
+	int i, b;
+
+	if ( Cmd_Argc() < 7 ) {
+		Com_Printf( "usage: s_reflectionOrderTest <lx> <ly> <lz> <sx> <sy> <sz>\n" );
+		return;
+	}
+	if ( !sp_started || !sp_reflActive || SPH_ReflectionsEarlyOrder() != 3 ) {
+		Com_Printf( "s_reflectionOrderTest: needs reflections at s_reflectionOrder 3, with s_reflectionEarlyTime between 0 and s_reflectionDuration\n" );
+		return;
+	}
+	SP_ReflUpdateLevel( cl.mapname[0] ? cl.mapname
+		: Cvar_VariableString( "mapname" )[0] ? va( "maps/%s.bsp", Cvar_VariableString( "mapname" ) ) : NULL );
+	if ( !sp_reflMap[0] ) {
+		Com_Printf( "s_reflectionOrderTest: no map loaded\n" );
+		return;
+	}
+	for ( i = 0; i < 3; i++ ) {
+		listenerOrigin[i] = atof( Cmd_Argv( 1 + i ) );
+		source[i] = atof( Cmd_Argv( 4 + i ) );
+	}
+	AxisClear( axis );
+
+	SP_TestBegin();
+	Com_Memset( active, 0, sizeof( active ) );
+	Com_Memset( origins, 0, sizeof( origins ) );
+	// the place goes through the live slot's conversion; the test simulates
+	// on simulators of its own (SPH_ReflectionsOrderTest)
+	active[slot] = qtrue;
+	VectorCopy( source, origins[slot] );
+	SPH_ReflectionsSetSync( qtrue );
+	SPH_ReflectionsUpdate( listenerOrigin, axis, (const vec3_t *)origins, active );
+	SPH_ReflectionsSimulate();		// a normal step: builds the level's scene if it's new
+	b = SPH_ReflectionsOrderTest( slot, &t );
+	if ( !b ) {
+		Com_Printf( "s_reflectionOrderTest: no response for that position\n" );
+		return;
+	}
+
+	Com_Printf( "reflectionordertest: early %.3f s; largest differences relative to the order-3 peak %g: "
+		"split at the early time, orders 0-1, against order 1 %.3g, orders 2-3 against order 3 for the early time %.3g; "
+		"no early part against order 1 %.3g; early part the whole response against order 3 %.3g\n",
+		t.earlySeconds, t.peak, t.diffLow / t.peak, t.diffHigh / t.peak, t.diffZero / t.peak, t.diffFull / t.peak );
+	Com_Printf( "reflectionordertest: the early simulation's orders 0-1 against the main one's over the early time: "
+		"largest difference %.3g of their peak %g\n", t.peakEarly > 0.0f ? t.diffSims / t.peakEarly : 0.0f, t.peakEarly );
+	for ( b = 0; b < t.bins; b++ ) {
+		highSum += t.high[b];
+		totalMax = MAX( totalMax, t.total[b] );
+	}
+	for ( i = 0; i < ARRAY_LEN( earlyTimes ); i++ ) {
+		const int first = (int)( earlyTimes[i] / t.binSeconds + 0.5f );
+		float high = 0.0f, total = 0.0f;
+		for ( b = first; b < t.bins; b++ ) {
+			high += t.high[b];
+			total += t.total[b];
+		}
+		Com_Printf( "reflectionordertest: after %.2f s: %.1f%% of the orders 2-3 energy, which is %.1f%% of the energy there\n",
+			earlyTimes[i], highSum > 0.0f ? 100.0f * high / highSum : 0.0f, total > 0.0f ? 100.0f * high / total : 0.0f );
+	}
+	// per bin: the level in dB against the loudest bin, and the share in orders 2 and 3
+	line[0] = '\0';
+	for ( b = 0; b < t.bins && b < 50; b++ )
+		Q_strcat( line, sizeof( line ), va( " %.0f/%.0f", t.total[b] > 0.0f && totalMax > 0.0f ? 10.0f * log10f( t.total[b] / totalMax ) : -999.0f,
+			t.total[b] > 0.0f ? 100.0f * t.high[b] / t.total[b] : 0.0f ) );
+	Com_Printf( "reflectionordertest: per %.0f ms, dB/%%orders 2-3:%s\n", t.binSeconds * 1000.0f, line );
 }
 
 /*
@@ -2716,9 +2887,10 @@ static void S_Spatial_PathingCompare_f( void ) {
 
 // the drivers whose buffer calls never restart the device or shut sound
 // down (other drivers' must stay on the main thread), and whose callback
-// rendering is measured (#6, #7): the mixer thread and s_spatialDriver auto
+// rendering is measured (#6, #7; dma.threadSafe): the mixer thread and
+// s_spatialDriver auto
 static qboolean SP_DriverMeasured( void ) {
-	return dma.driver && ( !strcmp( dma.driver, "SDL" ) || !strcmp( dma.driver, "PipeWire" ) );
+	return dma.threadSafe != 0;
 }
 
 
@@ -2791,7 +2963,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_occlusionMaxLoss, "Spatial backend: most a sound can lose through walls, in dB (highest band; lower bands are scaled down with it), so sounds behind thick walls stay audible." );
 	s_reflections = Cvar_Get( "s_reflections", "1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflections, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( s_reflections, "Spatial backend: sound reflections and reverb from the level's geometry (needs Steam Audio). Requires snd_restart." );
+	Cvar_SetDescription( s_reflections, "Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine). Requires snd_restart." );
 	s_pathing = Cvar_Get( "s_pathing", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathing, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_pathing, "Spatial backend, with reflections: sound blocked by walls finds its way round them and is heard from the doorway or corner it comes through. Each level is baked once (saved in spatial/)." );
@@ -2801,6 +2973,16 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_limiter = Cvar_Get( "s_limiter", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_limiter, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_limiter, "Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops)." );
+	// the distance cues of #15: off by default, as they change how the game sounds
+	s_airAbsorption = Cvar_Get( "s_airAbsorption", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_airAbsorption, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_airAbsorption, "Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: "
+		"at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. Takes effect at once." );
+	s_dopplerOneShot = Cvar_Get( "s_dopplerOneShot", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_dopplerOneShot, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_dopplerOneShot, "Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls "
+		"and lower while it grows, by the speed at which the distance changes over the speed of sound (a player running past at 320 units/s: 3%, half a semitone). "
+		"Adds no delay. Looping sounds keep the game's own Doppler (s_doppler)." );
 	s_pathingRender = Cvar_Get( "s_pathingRender", "ambisonic", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_pathingRender, "Spatial backend, with pathing: \"ambisonic\" renders sound that comes round obstacles at order 1 with the reflections; \"source\" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1)." );
 	// engine by default, chosen by ear over Steam Audio's pathing (#87); it needs no Steam Audio
@@ -2821,6 +3003,15 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" steamaudio - Steam Audio's decoder, with the HRTF of s_hrtfFile\n"
 		" magls      - the engine's MagLS decoder from s_hrtfData (tools/audio/hrtf_cook.py), rotated to the listener every block; Steam Audio's if the tables have none (default)\n"
 		"Takes effect at once." );
+	s_reflectionEngine = Cvar_Get( "s_reflectionEngine", "steamaudio", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_SetDescription( s_reflectionEngine, "Spatial backend, with s_reflections: what makes the reflections and reverb.\n"
+		" steamaudio - Steam Audio's ray tracing and convolution (needs s_steamAudioLib) (default)\n"
+		" engine     - the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, estimated from the level's collision model; needs no Steam Audio, and has no early reflections yet\n"
+		"Requires snd_restart." );
+	// 0.2: about Steam Audio's reverb in q3dm1's halls (#17)
+	s_reflectionDecayScale = Cvar_Get( "s_reflectionDecayScale", "0.2", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionDecayScale, "0.05", "2", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionDecayScale, "Spatial backend, with s_reflectionEngine engine: the reverb's decay times over those the room's surfaces would give; 1 is the room's own. The reverb keeps its energy, so a shorter one starts louder. 0.2 (the default) is about as long as Steam Audio's. Takes effect at once." );
 	s_reflectionType = Cvar_Get( "s_reflectionType", "convolution", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionType, "Spatial backend: \"convolution\" convolves each whole reflection response; \"hybrid\" convolves the first 0.2 s and models the rest (usually slower with few positions). Requires snd_restart." );
 	s_reflectionRays = Cvar_Get( "s_reflectionRays", "2048", CVAR_ARCHIVE_ND | CVAR_LATCH );
@@ -2829,6 +3020,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionDuration = Cvar_Get( "s_reflectionDuration", "1.0", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionDuration, "0.2", "3", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionDuration, "Spatial backend: seconds of each reflection response simulated. Requires snd_restart." );
+	s_reflectionOrder = Cvar_Get( "s_reflectionOrder", "1", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_CheckRange( s_reflectionOrder, "1", "3", CV_INTEGER );
+	Cvar_SetDescription( s_reflectionOrder, "Spatial backend: Ambisonics order of the early reflections, 1 or 3 (2 counts as 1). At 3, the first s_reflectionEarlyTime seconds of each response are rendered at order 3 (sharper directions) and the rest at order 1, from a second, short simulation at order 3. On the bots demo with the reflections profile it took the reflections' mixing from 16% to 28% of a core and each simulation step from 12 to 20 ms; memory after loading q3dm6 with the reflections profile was 509 MB at order 1 and 612 MB at order 3 (1224 MB with s_reflectionEarlyTime covering the whole response). Needs s_reflectionType convolution. Requires snd_restart." );
+	s_reflectionEarlyTime = Cvar_Get( "s_reflectionEarlyTime", "0.1", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_CheckRange( s_reflectionEarlyTime, "0", "3", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the mix block; 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart." );
 	s_reflectionBounces = Cvar_Get( "s_reflectionBounces", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionBounces, "1", "64", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionBounces, "Spatial backend: bounces per ray (more = longer, more accurate reverb tails, slower)." );
@@ -2868,7 +3065,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128
 	sp_pullPeriod = s_spatialPeriod->integer;
 	if ( !sp_pullPeriod )
-		sp_pullPeriod = ( s_reflections->integer && s_steamAudioLib->string[0] ) ? SP_PULL_PERIOD_REFL : SP_PULL_PERIOD;
+		sp_pullPeriod = SP_SteamReflections() ? SP_PULL_PERIOD_REFL : SP_PULL_PERIOD;
 	if ( sp_pullPeriod < 64 || sp_pullPeriod > 1024 || ( sp_pullPeriod & ( sp_pullPeriod - 1 ) ) ) {
 		Com_Printf( S_COLOR_YELLOW "s_spatialPeriod: %i is not a power of two from 64 to 1024, using %i\n", sp_pullPeriod, SP_PULL_PERIOD_REFL );
 		sp_pullPeriod = SP_PULL_PERIOD_REFL;
@@ -2892,7 +3089,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 			Com_Printf( "spatial: the %s sound driver can't render in its callback, mixing ahead\n", dma.driver ? dma.driver : "current" );
 			sp_pullWanted = qfalse;
 		} else if ( !sdl && Q_stricmp( s_spatialDriver->string, "pull" ) ) {
-			Com_Printf( "spatial: s_spatialDriver auto renders in the callback with SDL and PipeWire only (s_spatialDriver pull for %s), mixing ahead\n", dma.driver );
+			Com_Printf( "spatial: s_spatialDriver auto renders in the callback with SDL, PipeWire and Core Audio only (s_spatialDriver pull for %s), mixing ahead\n", dma.driver );
 			sp_pullWanted = qfalse;
 		} else if ( Q_stricmp( s_spatialDriver->string, "pull" ) && SP_ReflectionsHeavy() ) {
 			// reflections heavier than the reflections profile mix ahead (#90);
@@ -2968,7 +3165,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Com_Memset( &sp_rs, 0, sizeof( sp_rs ) );
 	sp_snapFront = NULL;
 	sp_respatApplied = 0;
-	sp_glideSpan = 0;
+	sp_glideSpan = sp_updateSpan = 0;
+	sp_fdKernel = SND_FracDelayKernel();
 	sp_mixtime = sp_loopEpoch = 0;
 	sp_clickLeft = 0;
 	sp_stageStart = sp_stageEnd = 0;
@@ -3010,28 +3208,38 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 			sp_chanHRTF[i] = SP_NewVoice( sp_bus );
 	}
 	if ( SPH_Active() ) {
-		if ( s_reflections->integer ) {
+		if ( SP_SteamReflections() ) {
 			sphReflSettings_t rs;
 			rs.numSlots = SP_REFL_SLOTS;
 			rs.duration = s_reflectionDuration->value;
 			rs.convolution = !Q_stricmp( s_reflectionType->string, "convolution" );
 			rs.rays = s_reflectionRays->integer;
 			rs.embree = s_reflectionEmbree->integer != 0;
+			rs.order = s_reflectionOrder->integer;
+			rs.earlyTime = s_reflectionEarlyTime->value;
 			sp_reflActive = SPH_ReflectionsInit( &rs );
 			if ( sp_reflActive )
-				SP_ReflDecodeInit();
+				SP_ReflDecodeInit( qfalse );
 		}
 	}
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
 	SP_PathVoicesInit();
+	// the engine's late tail (#17): its tails now, with the mixer thread stopped
+	sp_tailActive = SP_TailReflections();
+	if ( sp_tailActive ) {
+		SP_TailsInit();
+		SP_RoomClear();
+		SP_ReflDecodeInit( qtrue );
+		Com_Printf( "reflections: the engine's late tail, %i slots\n", SP_REFL_SLOTS );
+	}
 	sp_reflMap[0] = '\0';
 
 	// other drivers may restart the device or shut sound down from inside
 	// their buffer calls, which must stay on the main thread
 	sp_threadWanted = s_spatialThread->integer != 0;
 	if ( sp_threadWanted && !SP_DriverMeasured() ) {
-		Com_Printf( "spatial: mixer thread needs the SDL or PipeWire sound driver, mixing on the main thread\n" );
+		Com_Printf( "spatial: mixer thread needs a sound driver it can call from its thread (SDL, PipeWire, Core Audio), mixing on the main thread\n" );
 		sp_threadWanted = qfalse;
 	}
 	Snd_AtomicSet( &sp_mixAheadFrames, SP_MixAhead() );
@@ -3044,6 +3252,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
+	Cmd_AddCommand( "s_reflectionOrderTest", S_Spatial_ReflectionOrderTest_f );
 	Cmd_AddCommand( "s_pathingTest", S_Spatial_PathingTest_f );
 	Cmd_AddCommand( "s_latencyTest", S_Spatial_LatencyTest_f );
 	Cmd_AddCommand( "s_latencyClick", S_Spatial_LatencyClick_f );
