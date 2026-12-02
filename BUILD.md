@@ -55,7 +55,7 @@ Copy the resulting binaries from created `build` directory or use command:
 
 ### renderer sources
 
-The OpenGL (`code/renderer`) and Vulkan (`code/renderervk`) renderers share their frontend (#40): the files in `code/renderercommon` that include `"tr_local.h"` (`tr_marks.c`, `tr_curve.c`, ...) are compiled once into each of the two renderers, with that renderer's folder on the include path so they pick up its `tr_local.h`. Where the two differ, the shared file uses `#ifdef USE_VULKAN`, which `renderervk/tr_common.h` defines. Any build of these renderers (Makefile, CMake, a Visual Studio project) has to add `code/renderer` or `code/renderervk` to the include path for the `renderercommon` files; the ones in this repository do. `code/renderer2` (OpenGL2) keeps its own copies.
+The OpenGL (`code/renderer`) and Vulkan (`code/renderervk`) renderers share their frontend (#40): the files in `code/renderercommon` that include `"tr_local.h"` (`tr_marks.c`, `tr_curve.c`, ...) are compiled once into each of the two renderers, with that renderer's folder on the include path so they pick up its `tr_local.h`. Where the two differ, the shared file uses `#ifdef USE_VULKAN`, which `renderervk/tr_common.h` defines. Any build of these renderers (Makefile, CMake, a Visual Studio project) has to add `code/renderer` or `code/renderervk` to the include path for the `renderercommon` files; the ones in this repository do. `code/renderer2` (OpenGL2, no longer built) keeps its own copies.
 
 A build folder made before a file moved into `code/renderercommon` still lists the old path in its `.d` dependency files, so its next `make` stops with "No rule to make target ...". Run `make clean` (or delete the `.d` files of the moved sources) once after updating past such a move. (`-MP` keeps moved headers from doing this, but not moved `.c` files.) A CMake build folder lists `code/renderercommon` when it is configured, so re-run `cmake` on it after such a move.
 
@@ -168,11 +168,9 @@ Several Makefile options are available for linux/mingw/macos builds:
 
 `USE_OPENGL=1` - build opengl modular renderer, enabled by default
 
-`USE_OPENGL2=0` - build opengl2 modular renderer, disabled by default
-
 `USE_RENDERER_DLOPEN=1` - do not link single renderer into client binary, compile all enabled renderers as dynamic libraries and allow to switch them on the fly via `\cl_renderer` cvar, enabled by default
 
-`RENDERER_DEFAULT=opengl` - set default value for `\cl_renderer` cvar or use selected renderer for static build for `USE_RENDERER_DLOPEN=0`, valid options are `opengl`, `opengl2`, `vulkan`
+`RENDERER_DEFAULT=opengl` - set default value for `\cl_renderer` cvar or use selected renderer for static build for `USE_RENDERER_DLOPEN=0`, valid options are `opengl`, `vulkan`
 
 `USE_SYSTEM_JPEG=0` - use current system JPEG library, disabled by default
 
