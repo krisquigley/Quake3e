@@ -1209,6 +1209,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	b->respatSeq = ++sp_respatSeq;
 	b->listener = sp_gameListener;
 	b->glideSpan = sp_glideSpanNext;
+	b->pubFrame = SP_MixTimeNow();
 
 	for ( i = 0; i < MAX_CHANNELS; i++ ) {
 		spGameChannel_t *ch = &sp_gameChannels[i];
