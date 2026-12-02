@@ -150,6 +150,8 @@ static cvar_t		*s_reflectionEmbree;
 static cvar_t		*s_reflectionSources;
 static cvar_t		*s_airAbsorption;
 static cvar_t		*s_dopplerOneShot;
+static cvar_t		*s_nearField;
+static cvar_t		*s_nearFieldMaxBoost;
 extern cvar_t		*s_khz;
 extern cvar_t		*s_show;
 
@@ -924,6 +926,8 @@ static void SP_SyncSettings( void ) {
 	s.widthDiffuse = s_widthDiffuse->integer != 0;
 	s.airAbsorption = s_airAbsorption->integer != 0;
 	s.dopplerOneShot = s_dopplerOneShot->integer != 0;
+	s.nearField = s_nearField->integer != 0;
+	s.nearFieldMaxBoost = s_nearFieldMaxBoost->value;
 
 	if ( sp_settingsValid && !memcmp( &s, &sp_settingsSent, sizeof( s ) ) )
 		return;
@@ -1664,8 +1668,9 @@ static void S_Spatial_SoundInfo( void ) {
 		} else {
 			Com_Printf( "limiter: off\n" );
 		}
-		Com_Printf( "distance cues: air absorption %s, one-shot Doppler %s\n",
-			s_airAbsorption->integer ? "on (ISO 9613-1, 20 C, 50% humidity)" : "off", s_dopplerOneShot->integer ? "on" : "off" );
+		Com_Printf( "distance cues: air absorption %s, one-shot Doppler %s, near field %s\n",
+			s_airAbsorption->integer ? "on (ISO 9613-1, 20 C, 50% humidity)" : "off", s_dopplerOneShot->integer ? "on" : "off",
+			s_nearField->integer ? va( "on (at most +%g dB)", s_nearFieldMaxBoost->value ) : "off" );
 		if ( sp_pullRunning ) {
 			// the frames of the last callback; before the first, what the device took
 			const int frames = st->pullFrames ? st->pullFrames : ( dma.period > 0 ? dma.period : sp_pullPeriod );
@@ -2945,6 +2950,7 @@ static void S_Spatial_CostTest_f( void ) {
 		SND_PinkNoiseInit( &pink[v], 1000 + v );
 		VectorSet( poses[v].dir, 1.0f, 0.0f, 0.0f );
 		poses[v].width = width;
+		poses[v].distance = 0.0f;
 	}
 
 	for ( b = 0; b < blocks && numVoices; b++ ) {
@@ -2958,6 +2964,7 @@ static void S_Spatial_CostTest_f( void ) {
 			SND_PinkNoiseFill( &pink[v], in[v], sp_block );
 			VectorSet( ends[v].dir, (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
 			ends[v].width = width;
+			ends[v].distance = 0.0f;
 		}
 		t0 = Sys_Microseconds();
 		for ( v = 0; v < numVoices; v++ ) {
@@ -3166,6 +3173,15 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_dopplerOneShot, "Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls "
 		"and lower while it grows, by the speed at which the distance changes over the speed of sound (a player running past at 320 units/s: 3%, half a semitone). "
 		"Adds no delay. Looping sounds keep the game's own Doppler (s_doppler)." );
+	s_nearField = Cvar_Get( "s_nearField", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_nearField, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_nearField, "Spatial backend: a sound nearer than the HRTF set's measurement distance (1.2 m, 38 units, for SADIE II) "
+		"changes each ear as it does near a head: the near ear louder, most at low frequencies, and the far ear quieter, most at high ones. "
+		"With the engine's renderers (s_hrtfRenderer voice and hoa5) and tables cooked since #13. Takes effect at once." );
+	s_nearFieldMaxBoost = Cvar_Get( "s_nearFieldMaxBoost", "9", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_nearFieldMaxBoost, "0", "24", CV_FLOAT );
+	Cvar_SetDescription( s_nearFieldMaxBoost, "Spatial backend, with s_nearField 1: the most the near field may raise an ear, in dB. "
+		"With SADIE II the near ear gains at most 6.3 dB, for a sound 0.2 m away or nearer. Takes effect at once." );
 	s_pathingRender = Cvar_Get( "s_pathingRender", "ambisonic", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_pathingRender, "Spatial backend, with pathing: \"ambisonic\" renders sound that comes round obstacles at order 1 with the reflections; \"source\" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1)." );
 	// engine by default, chosen by ear over Steam Audio's pathing (#87); it needs no Steam Audio

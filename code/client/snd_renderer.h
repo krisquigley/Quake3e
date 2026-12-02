@@ -52,6 +52,8 @@ typedef struct {
 	vec3_t	dir;		// unit vector to the source's centre (forward, left, up)
 	float	width;		// half-angle of the cone the source fills, radians: 0 for
 						// a point source, M_PI for one all round the listener (#88)
+	float	distance;	// metres from the head's centre, for the near field (#13);
+						// 0 for a source far enough not to need it, or unknown
 } srPose_t;
 
 typedef struct {

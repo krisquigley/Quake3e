@@ -33,6 +33,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * decoded by snd_ambisonics.c). The decoder comes out DLAT samples late
  * (8 by default), as late as the voice renderer's delay kernel makes it.
  *
+ * A voice nearer than the set's measurement distance (#13) needs each ear
+ * shelved on its own (snd_nearfield.c), which one bus can't do: each ear's
+ * shelved copy goes into a bus of that ear's own, decoded for that ear
+ * only. At the set's distance the shelves are flat, and every bus decodes
+ * with the same filters, so a voice moves between the buses without a step.
+ *
  * Per voice and sample the cost is 36 multiply-adds; the decode costs the
  * same for any number of voices. Needs no other library.
  */
@@ -40,6 +46,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_renderer.h"
 #include "snd_hrtfdata.h"
 #include "snd_ambisonics.h"
+#include "snd_nearfield.h"
 #include "snd_fir.h"
 #include "../qcommon/qcommon.h"
 
@@ -47,16 +54,24 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define HOA_CHANNELS	SND_SH_CHANNELS( HOA_ORDER )
 #define HOA_MAX_BLOCK	1024
 
+// a mix's buses: every voice's, and each ear's for near voices
 typedef struct {
-	ambBus_t	*bus;
+	ambBus_t	*all;
+	ambBus_t	*ear[2];
+} hoaBus_t;
+
+typedef struct {
+	hoaBus_t	*bus;
 	qboolean	primed;				// pose and g hold the last block's end
 	srPose_t	pose;
 	float		g[HOA_CHANNELS];	// weights at pose
+	nfVoice_t	near;				// its ears' shelves (#13)
 } hoaVoice_t;
 
 static struct {
 	int				rate, block;
 	ambDecoder_t	dec;
+	nfTable_t		nf;			// the near-field shelves; none if the tables have none
 	float			degreePower[HOA_ORDER + 1];	// AMB_DegreePower of dec
 	char			desc[256];
 } hoa;
@@ -87,12 +102,31 @@ static void HOA_Encode( const srPose_t *pose, float *g ) {
 }
 
 
+// adds the block x into the bus, its weights moving from g0 to g1
+static void HOA_Add( ambBus_t *bus, const float *g0, const float *g1, const float *x ) {
+	const int n = hoa.block;
+	const float step = 1.0f / n;
+	int c, i;
+
+	for ( c = 0; c < HOA_CHANNELS; c++ ) {
+		float *__restrict y = AMB_BusInput( bus, c );
+		const float a = g0[c], d = ( g1[c] - g0[c] ) * step;
+		if ( d == 0.0f ) {
+			for ( i = 0; i < n; i++ )
+				y[i] += a * x[i];
+		} else {
+			for ( i = 0; i < n; i++ )
+				y[i] += x[i] * ( a + d * ( i + 1 ) );
+		}
+	}
+}
+
+
 static void HOA_Process( void *voice, const float *mono, const srPose_t *start, const srPose_t *end, float *outL, float *outR ) {
 	hoaVoice_t *v = voice;
 	const int n = hoa.block;
-	const float step = 1.0f / n;
-	float g0[HOA_CHANNELS], g1[HOA_CHANNELS];
-	int c, i;
+	float g0[HOA_CHANNELS], g1[HOA_CHANNELS], coef[2][3];
+	int e;
 
 	if ( v->primed && HOA_SamePose( start, &v->pose ) )
 		Com_Memcpy( g0, v->g, sizeof( g0 ) );
@@ -103,16 +137,16 @@ static void HOA_Process( void *voice, const float *mono, const srPose_t *start, 
 	else
 		HOA_Encode( end, g1 );
 
-	for ( c = 0; c < HOA_CHANNELS; c++ ) {
-		float *__restrict x = AMB_BusInput( v->bus, c );
-		const float a = g0[c], d = ( g1[c] - g0[c] ) * step;
-		if ( d == 0.0f ) {
-			for ( i = 0; i < n; i++ )
-				x[i] += a * mono[i];
-		} else {
-			for ( i = 0; i < n; i++ )
-				x[i] += mono[i] * ( a + d * ( i + 1 ) );
+	if ( NF_Begin( &hoa.nf, &v->near, end->dir, end->distance, coef ) ) {
+		// near: each ear's shelved copy into that ear's bus
+		float x[HOA_MAX_BLOCK];
+		for ( e = 0; e < 2; e++ ) {
+			Com_Memcpy( x, mono, n * sizeof( float ) );
+			NF_Process( &v->near.ear[e], coef[e], x, n );
+			HOA_Add( v->bus->ear[e], g0, g1, x );
 		}
+	} else {
+		HOA_Add( v->bus->all, g0, g1, mono );
 	}
 	// the voice's sound comes out of the bus
 	Com_Memset( outL, 0, n * sizeof( float ) );
@@ -133,7 +167,9 @@ static qboolean HOA_Tail( void *voice, float *outL, float *outR ) {
 
 
 static void HOA_ResetVoice( void *voice ) {
-	( (hoaVoice_t *)voice )->primed = qfalse;
+	hoaVoice_t *v = voice;
+	v->primed = qfalse;
+	Com_Memset( &v->near, 0, sizeof( v->near ) );
 }
 
 
@@ -160,18 +196,47 @@ static void HOA_ReleaseVoice( void **voice ) {
 // Buses: decoding
 // =======================================================================
 
-static void *HOA_CreateBus( void ) {
-	return AMB_CreateBus( &hoa.dec, hoa.block );
-}
-
-
 static void HOA_ReleaseBus( void **bus ) {
-	AMB_FreeBus( (ambBus_t **)bus );
+	hoaBus_t *b = *bus;
+	if ( b ) {
+		AMB_FreeBus( &b->all );
+		AMB_FreeBus( &b->ear[0] );
+		AMB_FreeBus( &b->ear[1] );
+		free( b );
+	}
+	*bus = NULL;
 }
 
 
+static void *HOA_CreateBus( void ) {
+	hoaBus_t *b = calloc( 1, sizeof( *b ) );
+	void *p = b;
+	if ( !b )
+		return NULL;
+	b->all = AMB_CreateBus( &hoa.dec, hoa.block );
+	b->ear[0] = AMB_CreateBus( &hoa.dec, hoa.block );
+	b->ear[1] = AMB_CreateBus( &hoa.dec, hoa.block );
+	if ( !b->all || !b->ear[0] || !b->ear[1] ) {
+		HOA_ReleaseBus( &p );
+		return NULL;
+	}
+	return b;
+}
+
+
+// the ears' buses cost nothing while no near voice has fed them (AMB_Decode)
 static void HOA_MixBus( void *bus, float *outL, float *outR ) {
-	AMB_Decode( bus, outL, outR );
+	hoaBus_t *b = bus;
+	float ear[HOA_MAX_BLOCK];
+	int i;
+
+	AMB_Decode( b->all, outL, outR );
+	AMB_Decode( b->ear[0], ear, NULL );
+	for ( i = 0; i < hoa.block; i++ )
+		outL[i] += ear[i];
+	AMB_Decode( b->ear[1], NULL, ear );
+	for ( i = 0; i < hoa.block; i++ )
+		outR[i] += ear[i];
 }
 
 
@@ -181,6 +246,7 @@ static void HOA_MixBus( void *bus, float *outL, float *outR ) {
 
 static void HOA_Shutdown( void ) {
 	AMB_FreeDecoder( &hoa.dec );
+	NF_Free( &hoa.nf );
 	Com_Memset( &hoa, 0, sizeof( hoa ) );
 }
 
@@ -205,6 +271,9 @@ static qboolean HOA_Init( int rate, int frameSize ) {
 		return qfalse;
 	}
 
+	error = NF_Load( &hoa.nf, path, rate );
+	if ( error )
+		Com_Printf( "HRTF renderer hoa5: no near field (s_nearField): %s\n", error );
 	AMB_DegreePower( &hoa.dec, hoa.degreePower );
 	hoa.rate = rate;
 	hoa.block = frameSize;

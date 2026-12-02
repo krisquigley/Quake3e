@@ -252,16 +252,20 @@ void AMB_Decode( ambBus_t *bus, float *outL, float *outR ) {
 	float *out[2];
 	int c, e, i;
 
-	Com_Memset( outL, 0, n * sizeof( float ) );
-	Com_Memset( outR, 0, n * sizeof( float ) );
+	out[0] = outL;
+	out[1] = outR;
+	for ( e = 0; e < 2; e++ ) {
+		if ( out[e] )
+			Com_Memset( out[e], 0, n * sizeof( float ) );
+	}
 	if ( !bus->fed && bus->ringing <= 0 )
 		return;		// every channel's history and block are silent
 
-	out[0] = outL;
-	out[1] = outR;
 	for ( c = 0; c < d->channels; c++ ) {
 		const float *x = bus->sig[c] + hist;
 		for ( e = 0; e < 2; e++ ) {
+			if ( !out[e] )
+				continue;
 			SND_FIR( d->h + ( c * 2 + e ) * d->taps, d->taps, x, bus->tmp, n );
 			for ( i = 0; i < n; i++ )
 				out[e][i] += bus->tmp[i];

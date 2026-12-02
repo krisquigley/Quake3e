@@ -67,7 +67,8 @@ void		AMB_FreeBus( ambBus_t **bus );
 float		*AMB_BusInput( ambBus_t *bus, int c );
 // writes one block of the decoder's output, then empties the bus for the
 // next block; with nothing added since its filters stopped ringing, writes
-// silence without filtering
+// silence without filtering. An ear given NULL isn't decoded (a bus for one
+// ear: hoa5's near voices, #13)
 void		AMB_Decode( ambBus_t *bus, float *outL, float *outR );
 
 // rotations of the spherical harmonics up to one order: R with
