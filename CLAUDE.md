@@ -24,6 +24,8 @@ Read the open messages for your side when a session starts and before opening or
 
     gh issue list -R mjabarnard/q3e-coord --label "for: <kris|matt>" --state open
 
+Each side keeps a coordinator: a session that watches these messages and the record between sessions, so a request doesn't wait for someone to open a session. `COORDINATOR.md` in `mjabarnard/q3e-coord` says what it does and how to run it.
+
 ## Merging
 
 - Each person merges their own PRs. Do not push to, rebase or merge the other person's branches or PRs.
