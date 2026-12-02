@@ -320,8 +320,10 @@ uncompressed audio.
 3. In the console, bind a key with a clear mechanical click (a mechanical
    keyboard is best): `\s_latencyTest k`. The console prints which mixer
    path the click uses and the device period.
-4. Turn the game volume to a comfortable level. The click is a 2 ms burst at
-   -6 dBFS in both ears, so it sits well above the game's own sounds.
+4. Set the level with the click itself, before recording: press the key and
+   adjust the system or headphone volume. The click is a 2 ms burst fixed at
+   -6 dBFS in both ears, whatever `s_volume` is, so turning the game's volume
+   down doesn't make it quieter; start with the system volume low.
 5. Put the microphone a few centimetres from the key, and hold one
    headphone cup against it as well, so both sounds reach the microphone
    at the same distance (sound takes about 0.03 ms per centimetre, so a few
@@ -333,6 +335,7 @@ uncompressed audio.
    interval from the first to the second, onset to onset, for each press.
    The key's onset is when it bottoms out; most keyboards send the press a
    little before that, so the result is a slight underestimate.
+   Afterwards, `\unbind k` (the binding is saved with your config).
 8. Note the median and the range over the presses. The range is mostly the
    frame the press lands in, plus the device period.
 9. Repeat with `\com_maxfps 125` and `\com_maxfps 250`, and on each

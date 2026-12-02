@@ -1682,7 +1682,7 @@ static void S_Spatial_LatencyClick_f( void ) {
 	if ( sp_capturing )
 		Com_Printf( "s_latencyClick: capture frame %i\n", frame - sp_captureFrame );
 	else if ( com_developer->integer )
-		Com_Printf( "s_latencyClick: frame %i\n", frame );
+		Com_Printf( "s_latencyClick: frame %i or a block later (the mixer may be inside a block)\n", frame );
 }
 
 static void S_Spatial_LatencyTest_f( void ) {
@@ -1692,10 +1692,10 @@ static void S_Spatial_LatencyTest_f( void ) {
 			"Record the key and the headphones with one microphone; see tools/audio/README.md.\n" );
 		return;
 	}
-	Cbuf_AddText( va( "bind %s s_latencyClick\n", Cmd_Argv( 1 ) ) );
-	Com_Printf( "%s plays the latency click; mixer: %s, period %i frames at %i Hz\n", Cmd_Argv( 1 ),
+	Cbuf_AddText( va( "bind \"%s\" s_latencyClick\n", Cmd_Argv( 1 ) ) );
+	Com_Printf( "%s plays the latency click; mixer: %s, period %s at %i Hz\n", Cmd_Argv( 1 ),
 		sp_pullActive ? "the device callback" : sp_threadRunning ? "own thread, mixing ahead" : "main thread, mixing ahead",
-		dma.period, dma.speed );
+		dma.period > 0 ? va( "%i frames", dma.period ) : "unknown", dma.speed );
 }
 
 

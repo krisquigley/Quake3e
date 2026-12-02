@@ -999,15 +999,6 @@ static qboolean SNDDMA_InitDS( void )
 }
 
 
-/*
-==============
-SNDDMA_GetDMAPos
-
-return the current sample WRITE position (in mono samples)
-inside the recirculating dma buffer, so the mixing code will know
-how many sample are required to fill it up.
-===============
-*/
 int SNDDMA_GetOutputLatency( void ) {
 #if USE_WASAPI
 	if ( wasapi_init )
@@ -1017,6 +1008,15 @@ int SNDDMA_GetOutputLatency( void ) {
 }
 
 
+/*
+==============
+SNDDMA_GetDMAPos
+
+return the current sample WRITE position (in mono samples)
+inside the recirculating dma buffer, so the mixing code will know
+how many sample are required to fill it up.
+===============
+*/
 int SNDDMA_GetDMAPos( void ) {
 #if USE_WASAPI
 	if ( wasapi_init ) {

@@ -1177,7 +1177,6 @@ int SNDDMA_GetOutputLatency( void )
 
 qboolean SNDDMA_Init( void )
 {
-	S_CheckDriver( "oss" );
 	cvar_t *sndbits;
 	cvar_t *sndspeed;
 	cvar_t *sndchannels;
@@ -1188,6 +1187,8 @@ qboolean SNDDMA_Init( void )
 	int tmp;
 	int i;
 	int caps;
+
+	S_CheckDriver( "oss" );
 
 	if (snd_inited)
 		return qtrue;
