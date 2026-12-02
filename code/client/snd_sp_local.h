@@ -174,8 +174,10 @@ typedef struct {
 	float		pathingGain;		// s_pathingGain
 	qboolean	pathSource;			// s_pathingRender "source" (with s_spatialHRTF)
 	float		ambientRadius;		// s_ambientRadius: the size of the loops that maps place (#88)
-	qboolean	widthDiffuse;		// s_widthDiffuse: a wide source's diffuse share through the spread bus (#88)
 	int			glide;				// s_spatialGlide
+	int			imageDest;			// s_reflectionEarly imagesource: where the taps go (SP_IMAGE_*), 0 = off
+	float		imageFade;			// s_imageSourceFade, ms
+	int			imageHandOver;		// s_imageSourceHandOver: SPH_IMAGES_CUT or SPH_IMAGES_KEEP
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
 	qboolean	airAbsorption;		// s_airAbsorption (#15)
@@ -219,6 +221,11 @@ typedef struct {
 	// pathing: what occlusion takes off the direct sound goes round the obstacles
 	float		pathTarget;			// send level into the path simulation
 	float		pathCurrent;
+	// image sources (#16): the image voice it sends to (snd_sp_image.c), 1-based, and that voice's id then;
+	// -1 when it found none free
+	int			image;
+	int			imageId;
+	float		imageTarget;		// the send's level, before the paths' distance law
 	// glide (s_spatialGlide): each update's targets are reached over glideLen
 	// frames of output, from the values the voice had when the update came
 	float		from[SP_GAINS];		// gains when the update came (SP_GainCurrents order)

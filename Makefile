@@ -1089,6 +1089,9 @@ Q3OBJ = \
   $(B)/client/snd_sp_speakers.o \
   $(B)/client/snd_sp_drive.o \
   $(B)/client/snd_geometry.o \
+  $(B)/client/snd_imagesource.o \
+  $(B)/client/snd_sp_bvh.o \
+  $(B)/client/snd_sp_image.o \
   $(B)/client/snd_steamaudio.o \
   $(B)/client/snd_noise.o \
   $(B)/client/snd_sinc.o \
@@ -1789,7 +1792,7 @@ distclean: clean
 # DEPENDENCIES
 #############################################################################
 
-D_FILES=$(shell find . -name '*.d')
+D_FILES=$(shell find $(BUILD_DIR) -name '*.d' 2>/dev/null)
 
 ifneq ($(strip $(D_FILES)),)
  include $(D_FILES)

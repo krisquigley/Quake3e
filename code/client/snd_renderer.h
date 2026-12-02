@@ -68,8 +68,8 @@ typedef struct {
 	void		(*ResetVoice)( void *voice );		// silence: a new sound starts
 
 	// one block, the pose moving from start to end over it; writes (does
-	// not add) outL and outR. A provider that has no width renders the
-	// point source at dir.
+	// not add) outL and outR. Providers render the point source at dir: a
+	// wide source reaches them as its direct share, a point (snd_spread.c).
 	void		(*Process)( void *voice, const float *mono, const srPose_t *start, const srPose_t *end, float *outL, float *outR );
 	// the next block of output after the input stopped; qtrue while more remains
 	qboolean	(*Tail)( void *voice, float *outL, float *outR );

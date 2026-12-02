@@ -29,9 +29,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * of the cap's mean direction (SND_CapGains), goes through the renderer, and
  * the share sqrt(1 - r^2) goes into a spread bus. The renderer plays the
  * direct share as a point source at the source's direction, whichever
- * renderer it is: hoa5's cap weights would take treble out of it (with
- * degree 0 alone, at 180 degrees, DEC5 of SADIE II D1 plays the 2 kHz
- * octave 10 dB below a point source of the same pink-noise power).
+ * renderer it is. Weighting an order-5 encoding's degrees by the cap
+ * instead takes treble out (with degree 0 alone, at 180 degrees, DEC5 of
+ * SADIE II D1 plays the 2 kHz octave 10 dB below a point source of the same
+ * pink-noise power), and gives the two ears the same signal.
  *
  * The crossover is a third-order Butterworth lowpass and highpass (bilinear
  * transform). Their powers sum to 1 at every frequency and they are in
@@ -51,7 +52,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * its direction at order 3, and the sum is decoded by the order-3 decoder of
  * the HRTF tables file (DEC3). The decorrelated directions add as powers:
  * the share fills the cap, and the two ears get less correlated signals as
- * the width grows, where the cap weights alone give them the same signal.
+ * the width grows.
  *
  * Each mix that renders on its own (the main mix, each test) has its own
  * bus, as with the renderers' buses.
@@ -100,11 +101,10 @@ void		SPR_Split( sprBus_t *bus, sprVoice_t *v, const float *mono, const srPose_t
 // (does not add) outL and outR, and empties the bus for the next block
 void		SPR_Mix( sprBus_t *bus, float *outL, float *outR );
 
-// how r, with the spread bus when diffuse is qtrue, plays pink noise from
-// sources of half-angle width: level, output RMS over input RMS for
-// uncorrelated sources all over the sphere played together, and iacc, the
-// interaural cross-correlation of one source straight ahead. qfalse if
-// the voices or the bus can't be made.
-qboolean	SPR_WidthResponse( const sndRenderer_t *r, int rate, int frameSize, float width, qboolean diffuse, float *level, float *iacc );
+// how r and the spread bus play pink noise from sources of half-angle
+// width: level, output RMS over input RMS for uncorrelated sources all over
+// the sphere played together, and iacc, the interaural cross-correlation of
+// one source straight ahead. qfalse if the voices or the bus can't be made.
+qboolean	SPR_WidthResponse( const sndRenderer_t *r, int rate, int frameSize, float width, float *level, float *iacc );
 
 #endif

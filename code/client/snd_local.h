@@ -302,13 +302,53 @@ extern const spAcoustics_t	spg_acoustics[SP_NUM_MATERIALS];
 // a material from a surface's shader name ("" when unknown) and flags
 spMaterial_t	SPG_Material( const char *shader, int surfaceFlags );
 
+// the pressure a face mirrors in band b: sqrt( ( 1 - absorption ) ( 1 - scattering ) )
+float			SP_MaterialReflection( int material, int band );
+
+// a planar face (#16): coplanar, edge-connected triangles of one material,
+// from planar surfaces and triangle soups (patches form none)
+typedef struct {
+	vec3_t	normal;				// unit, out of the surface: the side sound reflects from
+	float	dist;				// DotProduct( normal, p ) on the face
+	int		material;			// spMaterial_t
+	float	area;				// square units
+	vec3_t	mins, maxs;
+	int		firstTri, numTris;			// into faceTris
+	int		firstEdge, numEdges;		// its outline: into faceEdges
+	int		firstCluster, numClusters;	// the visibility clusters it is in: into faceClusters
+} spFace_t;
+
+// the BSP's tree and visibility, to find the potentially visible set of a point
+typedef struct {
+	int		numPlanes;
+	float	(*planes)[4];		// normal, dist
+	int		numNodes;
+	int		(*nodes)[3];		// plane, front child, back child; a child below 0 is leaf -( child + 1 )
+	int		numLeafs;
+	int		*leafCluster;		// -1: opaque
+	int		numClusters;
+	int		clusterBytes;
+	byte	*vis;				// [numClusters][clusterBytes]; NULL: every cluster sees every other
+} spVis_t;
+
 typedef struct {
 	char	name[MAX_QPATH];
 	vec3_t	*verts;
 	int		numVerts;
 	int		(*tris)[3];			// wound so the right-hand normal faces out of the surface
 	int		*materials;			// spMaterial_t per triangle
+	int		*triSurface;		// the BSP draw surface of each triangle
+	byte	*triPatch;			// 1 for a triangle of a tessellated patch
 	int		numTris;
+	// faces (#16), and what they are made of
+	spFace_t	*faces;
+	int		numFaces;
+	int		*faceTris;			// triangles, by face
+	vec3_t	(*faceEdges)[2];	// outline edges, by face
+	int		numFaceEdges;
+	int		*faceClusters;		// clusters, by face
+	int		numFaceClusters;
+	spVis_t	vis;
 	// pathing (sound finding its way around corners), optional
 	vec3_t	*probes;			// probe positions, a little above walkable floors
 	int		numProbes;
@@ -319,6 +359,14 @@ typedef struct {
 
 spGeometry_t	*SP_LoadMapGeometry( const char *bspName );
 void			SP_FreeGeometry( spGeometry_t *geom );
+void			SP_FreeVis( spVis_t *vis );
+// the visibility cluster of a point; -1 in a solid or outside the level
+int				SP_PointCluster( const spVis_t *vis, const vec3_t p );
+// whether cluster from may see cluster to; qtrue when either is -1 or there is no visibility data
+qboolean		SP_ClusterSees( const spVis_t *vis, int from, int to );
+// the faces of geom's triangles (geom->faces and the arrays they index), with
+// no clusters; for geometry made in code (SP_LoadMapGeometry makes a map's)
+void			SP_BuildFaces( spGeometry_t *geom );
 
 // reflections through Steam Audio (snd_steamaudio.c). Each slot is one
 // sound position; the mixer feeds each slot's mono input per block and
@@ -361,6 +409,12 @@ void		SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural );
 int			SPH_ReflectionsBus( float *const *bus, float *const *earlyBus, float *pathL, float *pathR );
 int			SPH_ReflectionsOrder( void );		// of SPH_ReflectionsBus's bus; -1 when reflections are off
 int			SPH_ReflectionsEarlyOrder( void );	// of its earlyBus; 0 when it has none
+// the image sources (#16) and Steam Audio's response: none, the response
+// after s_reflectionEarlyTime only, or the order-1 response whole
+#define SPH_IMAGES_OFF		0
+#define SPH_IMAGES_CUT		1
+#define SPH_IMAGES_KEEP		2
+void		SPH_ReflectionsSetImageSources( int mode );
 // s_reflectionOrderTest (#12): the order-3 split against single effects, and
 // the response's energy in orders 2 and 3 per bin
 #define SPH_ORDERTEST_BINS	300
