@@ -24,8 +24,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define TR_LOCAL_COMMON_H
 
 // tr_local_common.h -- the part of tr_local.h shared by the OpenGL and Vulkan renderers.
-// Included at the end of each renderer's own tr_local.h, after its feature switches
-// (USE_VBO, USE_PMLIGHT, ...), its includes and, for Vulkan, the GL compatibility types.
+// Each renderer's own tr_local.h sets its feature switches (USE_VBO, USE_PMLIGHT, ...),
+// includes its headers, defines GL_INDEX_TYPE and the GL types used here (GLint, GLuint,
+// GLboolean: qgl.h for OpenGL, #defines in renderervk/tr_local.h for Vulkan), then includes
+// this file, then declares what only its own backend needs.
+//
+// Where only one renderer had a feature switch around declarations both share, the guard
+// says so directly: "#if !defined (USE_VULKAN) || defined (USE_VBO)" means OpenGL always
+// has the declarations and Vulkan only with USE_VBO.
 
 typedef uint32_t glIndex_t;
 
@@ -279,6 +285,7 @@ typedef struct {
 #define LIGHTMAP_INDEX_SHADER		1
 #define LIGHTMAP_INDEX_OFFSET		2
 
+#ifdef USE_VULKAN
 typedef struct {
 	image_t			*image[MAX_IMAGE_ANIMATIONS];
 	int				numImageAnimations;
@@ -290,7 +297,64 @@ typedef struct {
 	int				numTexMods;
 	texModInfo_t	*texMods;
 
-#ifndef USE_VULKAN
+	waveForm_t		rgbWave;
+	colorGen_t		rgbGen;
+
+	waveForm_t		alphaWave;
+	alphaGen_t		alphaGen;
+
+	color4ub_t		constantColor;			// for CGEN_CONST and AGEN_CONST
+
+	acff_t			adjustColorsForFog;
+
+	int				videoMapHandle;
+	int				lightmap;				// LIGHTMAP_INDEX_NONE, LIGHTMAP_INDEX_SHADER, LIGHTMAP_INDEX_OFFSET
+	qboolean		isVideoMap;
+	unsigned int 	isScreenMap : 1;
+	unsigned int 	dlight : 1;
+} textureBundle_t;
+
+#define NUM_TEXTURE_BUNDLES 3
+
+typedef struct {
+	qboolean		active;
+	
+	textureBundle_t	bundle[NUM_TEXTURE_BUNDLES];
+
+	unsigned		stateBits;					// GLS_xxxx mask
+	GLint			mtEnv;						// 0, GL_MODULATE, GL_ADD, GL_DECAL
+	GLint			mtEnv3;						// 0, GL_MODULATE, GL_ADD, GL_DECAL
+
+	qboolean		isDetail;
+	qboolean		depthFragment;
+
+	uint32_t		tessFlags;
+	uint32_t		numTexBundles;
+
+	uint32_t		vk_pipeline[2]; // normal,fogged
+	uint32_t		vk_mirror_pipeline[2];
+
+	uint32_t		vk_pipeline_df; // depthFragment
+	uint32_t		vk_mirror_pipeline_df;
+
+#ifdef USE_VBO
+	uint32_t		rgb_offset[NUM_TEXTURE_BUNDLES]; // within current shader
+	uint32_t		tex_offset[NUM_TEXTURE_BUNDLES]; // within current shader
+#endif
+
+} shaderStage_t;
+#else
+typedef struct {
+	image_t			*image[MAX_IMAGE_ANIMATIONS];
+	int				numImageAnimations;
+	double			imageAnimationSpeed;	// -EC- set to double
+
+	texCoordGen_t	tcGen;
+	vec3_t			tcGenVectors[2];
+
+	int				numTexMods;
+	texModInfo_t	*texMods;
+
 	int				videoMapHandle;
 	int				lightmap;				// LIGHTMAP_INDEX_NONE, LIGHTMAP_INDEX_SHADER, LIGHTMAP_INDEX_OFFSET
 	qboolean		isVideoMap;
@@ -310,74 +374,32 @@ typedef struct {
 	
 	textureBundle_t	bundle[NUM_TEXTURE_BUNDLES];
 
-#endif
 	waveForm_t		rgbWave;
 	colorGen_t		rgbGen;
 
 	waveForm_t		alphaWave;
 	alphaGen_t		alphaGen;
 
-	color4ub_t		constantColor;			// for CGEN_CONST and AGEN_CONST
+	color4ub_t		constantColor;				// for CGEN_CONST and AGEN_CONST
 
-#ifdef USE_VULKAN
-	acff_t			adjustColorsForFog;
-
-	int				videoMapHandle;
-	int				lightmap;				// LIGHTMAP_INDEX_NONE, LIGHTMAP_INDEX_SHADER, LIGHTMAP_INDEX_OFFSET
-	qboolean		isVideoMap;
-	unsigned int 	isScreenMap : 1;
-	unsigned int 	dlight : 1;
-} textureBundle_t;
-
-#define NUM_TEXTURE_BUNDLES 3
-
-typedef struct {
-	qboolean		active;
-	
-	textureBundle_t	bundle[NUM_TEXTURE_BUNDLES];
-
-#endif
 	unsigned		stateBits;					// GLS_xxxx mask
 	GLint			mtEnv;						// 0, GL_MODULATE, GL_ADD, GL_DECAL
-#ifdef USE_VULKAN
-	GLint			mtEnv3;						// 0, GL_MODULATE, GL_ADD, GL_DECAL
-#else
 
 	acff_t			adjustColorsForFog;
-#endif
 
 	qboolean		isDetail;
 	qboolean		depthFragment;
 
-#ifdef USE_VULKAN
-	uint32_t		tessFlags;
-	uint32_t		numTexBundles;
-#else
 	short			vboVPindex[3];		// normal, eye-in, eye-out
 	short			vboFPindex[2];		// normal, fog-blend
-#endif
-
-#ifdef USE_VULKAN
-	uint32_t		vk_pipeline[2]; // normal,fogged
-	uint32_t		vk_mirror_pipeline[2];
-#else
+	
 	uint32_t		color_offset;		// within current shader
 	uint32_t		tex_offset[2];		// within current shader
-#endif
 
-#ifdef USE_VULKAN
-	uint32_t		vk_pipeline_df; // depthFragment
-	uint32_t		vk_mirror_pipeline_df;
-
-#ifdef USE_VBO
-	uint32_t		rgb_offset[NUM_TEXTURE_BUNDLES]; // within current shader
-	uint32_t		tex_offset[NUM_TEXTURE_BUNDLES]; // within current shader
-#endif
-#else
 	uint32_t		tessFlags;
-#endif
 
 } shaderStage_t;
+#endif
 
 struct shaderCommands_s;
 
@@ -458,7 +480,6 @@ typedef struct shader_s {
 #ifdef USE_VULKAN
 	qboolean	fogCollapse;
 	int			tessFlags;
-
 #endif
 #if !defined (USE_VULKAN) || defined (USE_VBO)
 	// VBO structures
@@ -540,7 +561,6 @@ typedef struct image_s {
 	imgFlags_t	flags;
 #ifndef USE_VULKAN
 	GLuint		texnum;				// gl texture binding
-
 #endif
 	int			frameUsed;			// for texture usage in frame statistics
 
@@ -1132,11 +1152,9 @@ typedef struct {
 #ifdef USE_VULKAN
 	qboolean screenMapDone;
 	qboolean doneBloom;
-
 #endif
 } backEndState_t;
 #ifdef USE_VULKAN
-
 typedef struct drawSurfsCommand_s drawSurfsCommand_t;
 #endif
 
@@ -1251,7 +1269,6 @@ typedef struct {
 
 	qboolean				mapLoading;
 #ifdef USE_VULKAN
-
 	int						needScreenMap;
 	drawSurfsCommand_t		*drawSurfCmd;
 	int						numDrawSurfCmds;
@@ -1262,13 +1279,7 @@ typedef struct {
 #endif
 
 	qboolean				vertexLightingAllowed;
-#ifdef USE_VULKAN
 } trGlobals_t;
-#endif
-
-#ifndef USE_VULKAN
-} trGlobals_t;
-#endif
 
 extern backEndState_t	backEnd;
 extern trGlobals_t	tr;
@@ -1279,17 +1290,6 @@ extern glstate_t	glState;		// outside of TR since it shouldn't be cleared during
 
 extern glstatic_t gls;
 
-#ifdef USE_VULKAN
-extern void myGlMultMatrix(const float *a, const float *b, float *out);
-
-extern Vk_Instance	vk;				// shouldn't be cleared during ref re-init
-extern Vk_World		vk_world;		// this data is cleared during ref re-init
-#else
-#ifdef USE_FBO
-extern	qboolean			windowAdjusted;
-extern	qboolean			superSampled;
-#endif
-#endif
 
 //
 // cvars
@@ -1329,10 +1329,9 @@ extern cvar_t	*r_dlightScale;			// 0.1 - 1.0
 extern cvar_t	*r_dlightIntensity;		// 0.1 - 1.0
 #endif
 #ifdef USE_VULKAN
-
-// The dynamic light method, for the frontend shared with the OpenGL renderer
-// (renderercommon). OpenGL falls back to 0 without ARB programs; Vulkan
-// always has per-pixel lighting, so the cvar decides.
+// The dynamic light method used by the shared frontend. Vulkan always has
+// per-pixel lighting, so the cvar decides; OpenGL's R_GetDlightMode() is a
+// function in renderer/tr_common.h that falls back to 0 without ARB programs.
 #ifdef USE_PMLIGHT
 #define R_GetDlightMode() ( r_dlightMode->integer )
 #else
@@ -1366,12 +1365,11 @@ extern cvar_t	*r_bloom_blend_base;
 extern cvar_t	*r_bloom_intensity;
 extern cvar_t	*r_bloom_filter_size;
 extern cvar_t	*r_bloom_reflection;
-
 #endif
 extern cvar_t	*r_renderWidth;
 extern cvar_t	*r_renderHeight;
 extern cvar_t	*r_renderScale;
-#endif
+#endif // USE_VULKAN || USE_FBO
 
 extern cvar_t	*r_dlightBacks;			// dlight non-facing surfaces for continuity
 
@@ -1423,7 +1421,6 @@ extern	cvar_t	*r_skipBackEnd;
 
 #ifndef USE_VULKAN
 extern	cvar_t	*r_anaglyphMode;
-
 #endif
 extern	cvar_t	*r_greyscale;
 #ifdef USE_VULKAN
@@ -1669,7 +1666,6 @@ typedef struct shaderCommands_s
 #endif
 #endif
 #ifdef USE_VULKAN
-
 	Vk_Depth_Range depthRange;
 #endif
 
@@ -1762,32 +1758,6 @@ void R_ComputeColors( const int bundle, color4ub_t *dest, const shaderStage_t *p
 void R_ComputeColors( const shaderStage_t *pStage );
 #endif
 void R_ComputeTexCoords( const int b, const textureBundle_t *bundle );
-#ifndef USE_VULKAN
-
-void QGL_InitARB( void );
-void QGL_DoneARB( void );
-#ifdef USE_FBO
-void QGL_InitFBO( void );
-#endif
-qboolean ARB_UpdatePrograms( void );
-
-qboolean GL_ProgramAvailable( void );
-void GL_ProgramDisable( void );
-void GL_ProgramEnable( void );
-
-#ifdef USE_FBO
-extern qboolean		fboEnabled;
-extern qboolean		blitMSfbo;
-
-void FBO_BindMain( void );
-void FBO_PostProcess( void );
-void FBO_BlitMS( qboolean depthOnly );
-void FBO_BlitSS( void );
-qboolean FBO_Bloom( const float gamma, const float obScale, qboolean finalPass );
-void FBO_CopyScreen( void );
-GLuint FBO_ScreenTexture( void );
-#endif //  USE_FBO
-#endif
 
 /*
 ============================================================
@@ -2075,7 +2045,6 @@ void R_ScreenShot_f( void );
 
 #ifndef USE_VULKAN
 void R_IssuePendingRenderCommands( void );
-
 #endif
 void R_AddDrawSurfCmd( drawSurf_t *drawSurfs, int numDrawSurfs );
 
@@ -2093,25 +2062,6 @@ qboolean RE_CanMinimize( void );
 const glconfig_t *RE_GetConfig( void );
 void RE_VertexLighting( qboolean allowed );
 
-
-#ifndef USE_VULKAN
-//Bloom Stuff
-
-#define MAX_FILTER_SIZE 20
-#define MIN_FILTER_SIZE 1
-#define MAX_BLUR_PASSES MAX_TEXTURE_UNITS
-
-void R_BloomScreen( void );
-
-#define GLE( ret, name, ... ) extern ret ( APIENTRY * q##name )( __VA_ARGS__ );
-	QGL_Core_PROCS;
-	QGL_Ext_PROCS;
-	QGL_ARB_PROGRAM_PROCS;
-	QGL_VBO_PROCS;
-	QGL_FBO_PROCS;
-	QGL_FBO_OPT_PROCS;
-#undef GLE
-#endif
 
 // VBO functions
 #ifdef USE_VBO
@@ -2132,64 +2082,6 @@ extern void VBO_ClearQueue( void );
 extern void VBO_Flush( void );
 #endif
 
-#ifndef USE_VULKAN
-// ARB shaders definitions
-
-typedef enum {
-	Vertex,
-	Fragment
-} programType;
-
-typedef enum {
-	DEFAULT_VERTEX,
-	DEFAULT_FRAGMENT,
-
-	PROGRAM_BASE,
-
-	DUMMY_VERTEX = PROGRAM_BASE,
-
-	// locate all fog programs in predefined order (sequentially after non-fogged ones)
-	// so we can easy switch/adjust them without many if() statements
-#ifdef USE_PMLIGHT
-	DLIGHT_VERTEX,
-	DLIGHT_VERTEX_FOG_IN,
-	DLIGHT_VERTEX_FOG_OUT,
-
-	DLIGHT_FRAGMENT,
-	DLIGHT_FRAGMENT_FOG,
-
-	DLIGHT_ABS_FRAGMENT,
-	DLIGHT_ABS_FRAGMENT_FOG,
-
-	DLIGHT_LINEAR_FRAGMENT,
-	DLIGHT_LINEAR_FRAGMENT_FOG,
-
-	DLIGHT_LINEAR_ABS_FRAGMENT,
-	DLIGHT_LINEAR_ABS_FRAGMENT_FOG,
-#endif
-	SPRITE_FRAGMENT,
-#ifdef USE_FBO
-	GAMMA_FRAGMENT,
-	BLOOM_EXTRACT_FRAGMENT,
-	BLUR_FRAGMENT,
-	BLUR2_FRAGMENT,
-	BLENDX_FRAGMENT,
-	BLEND2_FRAGMENT,
-	BLEND2_GAMMA_FRAGMENT,
-#endif
-	PROGRAM_COUNT
-
-} programNum;
-
-extern const char *fogOutVPCode;
-extern const char *fogInVPCode;
-
-qboolean ARB_CompileProgram( programType ptype, const char *text, GLuint program );
-void ARB_ProgramEnableExt( GLuint vertexProgram, GLuint fragmentProgram );
-
-void QGL_SetRenderScale( qboolean verbose );
-
-#endif
 int R_GetLightmapCoords( const int lightmapIndex, float *x, float *y );
 
 #endif // TR_LOCAL_COMMON_H

@@ -92,4 +92,11 @@ typedef enum {
 
 #include "../renderercommon/tr_local_common.h"
 
+// Vulkan backend
+
+extern void myGlMultMatrix(const float *a, const float *b, float *out);
+
+extern Vk_Instance	vk;				// shouldn't be cleared during ref re-init
+extern Vk_World		vk_world;		// this data is cleared during ref re-init
+
 #endif //TR_LOCAL_H
