@@ -26,7 +26,7 @@
     <ClCompile Include="..\..\renderer\tr_cmds.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderer\tr_curve.c">
+    <ClCompile Include="..\..\renderercommon\tr_curve.c">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\renderer\tr_flares.c">
@@ -62,7 +62,7 @@
     <ClCompile Include="..\..\renderer\tr_main.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderer\tr_marks.c">
+    <ClCompile Include="..\..\renderercommon\tr_marks.c">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\renderer\tr_mesh.c">

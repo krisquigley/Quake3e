@@ -42,6 +42,7 @@
 			/>
 			<Tool
 				Name="VCCLCompilerTool"
+				AdditionalIncludeDirectories="..\..\renderer"
 				PreprocessorDefinitions="NDEBUG;_CRT_SECURE_NO_DEPRECATE"
 				AssemblerListingLocation="$(IntDir)\"
 				WarningLevel="4"
@@ -100,6 +101,7 @@
 			/>
 			<Tool
 				Name="VCCLCompilerTool"
+				AdditionalIncludeDirectories="..\..\renderer"
 				PreprocessorDefinitions="NDEBUG;_CRT_SECURE_NO_DEPRECATE"
 				AssemblerListingLocation="$(IntDir)\"
 				WarningLevel="4"
@@ -158,6 +160,7 @@
 			/>
 			<Tool
 				Name="VCCLCompilerTool"
+				AdditionalIncludeDirectories="..\..\renderer"
 				Optimization="0"
 				PreprocessorDefinitions="_DEBUG;_CRT_SECURE_NO_DEPRECATE"
 				BasicRuntimeChecks="3"
@@ -221,6 +224,7 @@
 			/>
 			<Tool
 				Name="VCCLCompilerTool"
+				AdditionalIncludeDirectories="..\..\renderer"
 				Optimization="0"
 				PreprocessorDefinitions="_DEBUG;_CRT_SECURE_NO_DEPRECATE"
 				BasicRuntimeChecks="3"
@@ -287,7 +291,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_curve.c"
+				RelativePath="..\..\renderercommon\tr_curve.c"
 				>
 			</File>
 			<File
@@ -335,7 +339,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_marks.c"
+				RelativePath="..\..\renderercommon\tr_marks.c"
 				>
 			</File>
 			<File

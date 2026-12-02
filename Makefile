@@ -400,7 +400,8 @@ ifeq ($(USE_OPENGL_API),1)
 endif
 
 ifeq ($(GENERATE_DEPENDENCIES),1)
-  BASE_CFLAGS += -MMD
+  # -MP: a header that moves or goes away doesn't break incremental builds
+  BASE_CFLAGS += -MMD -MP
 endif
 
 ifeq ($(USE_JOLT),1)
@@ -744,6 +745,13 @@ endef
 define DO_REND_CC
 $(echo_cmd) "REND_CC $<"
 $(Q)$(CC) $(CFLAGS) $(RENDCFLAGS) -o $@ -c $<
+endef
+
+# a renderercommon file built into one renderer: $(1) is that renderer's folder,
+# where the shared frontend finds its tr_local.h
+define DO_REND_CC_INC
+$(echo_cmd) "REND_CC $<"
+$(Q)$(CC) $(CFLAGS) $(RENDCFLAGS) -I$(1) -o $@ -c $<
 endef
 
 define DO_REF_STR
@@ -1570,8 +1578,10 @@ $(B)/client/%.o: $(SDLDIR)/%.c
 $(B)/rend1/%.o: $(R1DIR)/%.c
 	$(DO_REND_CC)
 
+# The frontend shared by renderer and renderervk lives in renderercommon and
+# includes "tr_local.h": the backend's include path picks which one.
 $(B)/rend1/%.o: $(RCDIR)/%.c
-	$(DO_REND_CC)
+	$(call DO_REND_CC_INC,$(R1DIR))
 
 $(B)/rend1/%.o: $(CMDIR)/%.c
 	$(DO_REND_CC)
@@ -1595,7 +1605,7 @@ $(B)/rendv/%.o: $(RVDIR)/%.c
 	$(DO_REND_CC)
 
 $(B)/rendv/%.o: $(RCDIR)/%.c
-	$(DO_REND_CC)
+	$(call DO_REND_CC_INC,$(RVDIR))
 
 $(B)/rendv/%.o: $(CMDIR)/%.c
 	$(DO_REND_CC)
