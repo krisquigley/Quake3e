@@ -581,6 +581,15 @@ ifeq ($(COMPILE_PLATFORM),darwin)
     CLIENT_LDFLAGS += $(OGG_LIBS) $(VORBIS_LIBS)
   endif
 
+  # Core Audio output (#7, code/unix/coreaudio_snd.c) in SDL builds;
+  # USE_COREAUDIO=0 leaves it out
+  ifneq ($(USE_SDL),0)
+    ifneq ($(USE_COREAUDIO),0)
+      USE_COREAUDIO = 1
+      CLIENT_LDFLAGS += -framework AudioToolbox -framework CoreAudio -framework CoreFoundation
+    endif
+  endif
+
   DEBUG_CFLAGS = $(BASE_CFLAGS) -DDEBUG -D_DEBUG -g -O0
   RELEASE_CFLAGS = $(BASE_CFLAGS) -DNDEBUG $(OPTIMIZE)
 
@@ -1088,10 +1097,13 @@ Q3OBJ = \
   $(B)/client/snd_sh.o \
   $(B)/client/snd_ambisonics.o \
   $(B)/client/snd_binaural.o \
+  $(B)/client/snd_nearfield.o \
+  $(B)/client/snd_air.o \
   $(B)/client/snd_hoa.o \
   $(B)/client/snd_pathing.o \
   $(B)/client/snd_pathvoice.o \
   $(B)/client/snd_room.o \
+  $(B)/client/snd_sp_room.o \
   $(B)/client/snd_reverb.o \
   $(B)/client/snd_codec.o \
   $(B)/client/snd_codec_wav.o \
@@ -1253,6 +1265,13 @@ ifeq ($(PLATFORM),linux)
     Q3OBJ += $(B)/client/pipewire_snd.o
     $(B)/client/sdl_snd.o: override CFLAGS += -DUSE_PIPEWIRE
     $(B)/client/pipewire_snd.o: override CFLAGS += -DUSE_PIPEWIRE $(PIPEWIRE_CFLAGS)
+endif
+endif
+ifeq ($(USE_COREAUDIO),1)
+ifeq ($(PLATFORM),darwin)
+    Q3OBJ += $(B)/client/coreaudio_snd.o
+    $(B)/client/sdl_snd.o: override CFLAGS += -DUSE_COREAUDIO
+    $(B)/client/coreaudio_snd.o: override CFLAGS += -DUSE_COREAUDIO
 endif
 endif
 else # !USE_SDL

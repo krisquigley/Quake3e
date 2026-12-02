@@ -225,6 +225,47 @@ version. Version 1 has (n directions, t triangles, b bands):
 | `DEC5` | float32 | 36 × 2 × dtaps | order-5 decoder, as `DEC1` |
 | `DLAT` | int32 | 1 | samples the decoders add: a plane wave from a measured direction comes out `DLAY` + `DLAT` late |
 | `COHR` | float32 | b × 3 | diffuse-field interaural coherence per ERB band from 50 Hz to 20 kHz: low edge (Hz), high edge (Hz), coherence |
+| `NFRD` | float32 | nr | near field (#13): source distances in m from the head's centre, from 0.2 m to the set's own measurement distance (the last) |
+| `NFTH` | float32 | nt | near field: angles in degrees between the source and the ear's axis, 0 to 180 |
+| `NFLD` | float32 | nr × nt × 3 | near field: each ear's first-order shelf against the set's distance: gain at low frequencies (dB), at high frequencies (dB), corner (Hz) where the dB gain is half way |
+
+### Near field (`nearfield.py`)
+
+A source closer than the set's measurement distance (1.2 m for SADIE II)
+changes each ear differently: the near ear gains level, most at low
+frequencies, and the far ear loses it, most at high ones. `nearfield.py`
+models this as a rigid sphere (Duda and Martens 1998), whose ratio near over
+far for each ear (the distance variation function of Kan, Jin and van
+Schaik 2009) is applied to the set's far-field HRIR. Each ratio is fitted with
+a first-order shelf, within 1.1 dB from 0.2 m at every angle, and the cooker
+writes the shelves for the set's own distance (`NFRD`, `NFTH`, `NFLD`). The
+engine designs each ear's filter from them every block
+(`code/client/snd_nearfield.c`).
+
+Checked against a measured set: the TH Köln near-field compilation of the
+KU100, the head SADIE II's D1 is (Arend, Neidhardt and Pörschmann 2016;
+Pörschmann, Arend and Neidhardt 2017; [Zenodo 4297951](https://zenodo.org/records/4297951),
+CC BY 4.0, used here for the check only). Its horizontal circle, made from its
+1.5 m set, every 5 degrees, interaural level difference RMS over third
+octaves from 200 Hz to 16 kHz:
+
+| Distance | far-field HRIR | with the shelves |
+|---|---|---|
+| 0.25 m | 7.2 dB (5.9 below 1.5 kHz) | 2.9 dB (1.0) |
+| 0.5 m | 2.8 dB | 1.2 dB |
+| 0.75 m | 1.4 dB | 0.7 dB |
+| 1 m | 0.7 dB | 0.4 dB |
+
+Over the full sphere (300 directions) at 0.5 m: 2.8 dB to 1.8 dB. Each ear's
+spectrum comes closer too (2.2 dB RMS at 0.25 m, from 4.1 dB). Choosing each
+ear's HRIR from its own direction to the source (parallax) did worse than the
+shelves, and worse still with them; the interaural time difference changed by
+none of the corrections tried, so the engine leaves it alone. To run the
+check (`HRIR_CIRC360_SOFA.zip` from the record, unpacked):
+
+```sh
+python3 tools/audio/nearfield.py --check NFHRIR_CIRC360_SOFA
+```
 
 The cooker reads the file back before it ends, and refuses to keep one that
 does not read back identically. It reports (`hrtf_report.py`):
@@ -285,6 +326,88 @@ The decoders' settings come from the report, for D1:
   and level in a diffuse field, which the reflections' tail depends on, are
   within 0.11 and 0.6 dB.
 
+### Sparse and dense sets (`--upsample`, `--decimate`)
+
+`hrtf_sparse.py` gives the cooker two options for `.hrtf` tables, one at a
+time:
+
+```sh
+python3 tools/audio/hrtf_cook.py sparse.sofa sparse.hrtf --upsample 2000   # add the directions of a 2,000-point grid
+python3 tools/audio/hrtf_cook.py D1_48K_24bit_256tap_FIR_SOFA.sofa D1-thin.hrtf --decimate 1,10   # dB, us
+```
+
+`--upsample N` is for sets measured at few directions. The tables keep the
+measured directions and add those of an N-point near-uniform grid
+(spherical Fibonacci) further than half its spacing from any of them. A new
+direction's HRIRs blend the measured ones round it, as the voice renderer
+would. Every direction's ITD comes from a spherical-harmonic (SH) fit of the
+measured ITDs, at the highest order the set supports (1.5 directions per
+term, order 15 at most). Onset-based time alignment interpolates the arrival
+times in SH in the same way (Arend, Brinkmann and Pörschmann 2021, JAES
+69(1/2), section 2.1).
+
+That paper's method SH-interpolates the time-aligned spectra too. Here the
+HRIRs are minimum phase, so already time-aligned, and SH interpolation of
+their spectra did worse than the blend. This was measured with a one-off
+script on SADIE II D1, thinned to the directions nearest a Fibonacci grid
+and scored at 1,000 held-out measured directions. Each was compared with
+the cooked HRIRs (spectral distortion, SD, as in the report) and the
+measured ITD:
+
+| Directions (SH order) | Blend: SD mean / 95% | SH, complex | SH, log magnitude | SH, magnitude-corrected (MCA) | Blend: ITD RMS | SH ITD: RMS |
+|---|---|---|---|---|---|---|
+| 26 (3) | 1.53 / 2.87 dB | 2.00 / 3.56 | 1.74 / 2.91 | 1.73 / 2.90 | 34.7 µs | 14.6 µs |
+| 54 (5) | 1.31 / 3.23 dB | 1.58 / 3.44 | 1.42 / 2.85 | 1.40 / 2.85 | 17.5 µs | 10.4 µs |
+| 96 (7) | 0.97 / 2.24 dB | 1.16 / 2.37 | 1.05 / 2.07 | 1.03 / 2.04 | 10.5 µs | 6.7 µs |
+| 150 (9) | 0.76 / 1.86 dB | 0.94 / 2.06 | 0.93 / 1.97 | 0.89 / 1.90 | 7.3 µs | 4.9 µs |
+| 216 (11) | 0.66 / 1.84 dB | 0.79 / 1.94 | 0.79 / 1.86 | 0.76 / 1.78 | 5.5 µs | 4.4 µs |
+| 383 (15) | 0.50 / 1.68 dB | 0.58 / 1.54 | 0.61 / 1.61 | 0.58 / 1.58 | 3.8 µs | 3.7 µs |
+
+- **MCA** is the magnitude correction of Arend, Pörschmann, Weinzierl and
+  Brinkmann 2023 (IEEE/ACM TASLP 31): ERB band levels interpolated, applied
+  above the aliasing frequency N c / (2π r), with r = 9.19 cm.
+- **SH below that frequency with the blend above** came within 0.05 dB of
+  the blend alone.
+
+So the option gains on the ITD, not the spectra. The decoders gain too. They
+are designed from the set's directions, and an order-5 decoder has 36
+channels to fit. Order 5, at the same 1,000 held-out directions:
+
+| Directions | Decoder from the set as it is | From the set upsampled to 2,000 |
+|---|---|---|
+| 21 | 4.70 dB SD mean, 183 µs ITD RMS | 2.14 dB, 25.2 µs |
+| 49 | 2.11 dB, 12.1 µs | 1.60 dB, 11.3 µs |
+| 83 | 1.72 dB, 10.5 µs | 1.50 dB, 11.6 µs |
+| 134 | 1.42 dB, 8.7 µs | 1.25 dB, 8.8 µs |
+| 8,802 (all of D1) | 1.23 dB, 8.3 µs | |
+
+The report (`sparse`) holds out every 10th measured direction and renders it
+from the rest, as they are and upsampled. It also gives the decoders' errors
+at the measured directions.
+
+`--decimate DB,US` is for dense sets. It drops directions while every one
+dropped, rendered from those kept as the voice renderer does, stays within
+DB dB of its own spectrum (SD) and US µs of its own ITD:
+- Rounds remove directions no two of which share a triangle, and keep those
+  over a limit.
+- When no round removes any more, every dropped direction is checked
+  against the final set, and the worst over a limit come back until none
+  is.
+- The decoders and the coherence they keep are designed from the whole
+  set; those designed from the thinned set measured 0.2 dB worse.
+- The thinned set's delays are the whole set's, so its smallest may be a
+  little above 0.
+
+SADIE II D1 (8,802 directions):
+
+| Limits | Kept | Every dropped direction: SD mean / 95% | ITD error RMS / max | Tables |
+|---|---|---|---|---|
+| 1 dB, 10 µs | 426 | 0.47 / 0.84 dB | 3.1 / 7.8 µs | 0.8 MB (10.6 MB whole) |
+| 1.5 dB, 20 µs | 212 | 0.74 / 1.22 dB | 5.9 / 18.2 µs | |
+
+The harness's placement checks pass with both kinds of table, in both
+renderers.
+
 ### Licence
 
 SADIE II is copyright the University of York under the Apache License 2.0,
@@ -298,6 +421,33 @@ Armstrong, C., Thresh, L., Murphy, D. and Kearney, G. (2018). A perceptual
 evaluation of individual and non-individual HRTFs: a case study of the
 SADIE II database. Applied Sciences 8(11), 2029,
 https://doi.org/10.3390/app8112029.
+
+## Air absorption (`air.py`, #15)
+
+With `s_airAbsorption 1`, every positioned sound goes through two equal
+one-pole low-passes whose pole is set from its distance, so that together
+they lose ISO 9613-1's loss at 10 kHz (20 °C, 50% humidity;
+`code/client/snd_air.c`). ISO's loss in dB grows about as the square of the
+frequency above 2 kHz, as a one-pole's does well below its corner, so the
+pair follows it. `air.py` holds ISO 9613-1 (the harness's `distance` test
+reads it there) and compares the pair with ISO's loss at 48 kHz, and with a
+fourth band in occlusion's filter (splits at 500 Hz, 2 kHz and 6 kHz, each
+band's gain fitted), as #15 first planned:
+
+| Distance | two one-poles, to 11 kHz | four bands, to 11 kHz | two one-poles, to 16 kHz | four bands, to 16 kHz |
+|---|---|---|---|---|
+| 8 m (256 units) | 0.02 / 0.04 dB | 0.13 / 0.60 dB | 0.08 / 0.51 dB | 0.33 / 1.44 dB |
+| 16 m | 0.05 / 0.12 dB | 0.25 / 1.14 dB | 0.21 / 1.29 dB | 0.62 / 2.67 dB |
+| 32 m | 0.17 / 0.42 dB | 0.45 / 1.94 dB | 0.57 / 3.33 dB | 1.01 / 4.01 dB |
+| 42 m (1,330 units) | 0.29 / 0.69 dB | 0.52 / 2.20 dB | 0.84 / 4.84 dB | 1.06 / 3.51 dB |
+
+RMS / largest error from 200 Hz. The retail sounds are sampled at 22 kHz,
+so the range to 11 kHz is theirs. At the game's ranges the effect is small:
+at 1,000 units (31 m), 3.3 dB at 8 kHz and 0.9 dB at 4 kHz.
+
+```sh
+python3 tools/audio/air.py
+```
 
 ## Measuring key-to-sound latency (`s_latencyTest`, #7)
 
@@ -318,6 +468,20 @@ engine asks for its period with `node.latency`, and a smaller one asked by
 another client wins. When the PipeWire server restarts, the stream
 reconnects within a second or so; VoIP's microphone still goes through
 SDL. `s_pipewireLib` is read once, when the library first loads.
+
+On macOS the SDL builds play through Core Audio (`s_driver auto`, the
+default, or `coreaudio`; `sdl` for SDL's own audio), on the default output
+device, with its IO buffer set to the engine's period. The latency it
+reports is that buffer plus what the device reports below it: its safety
+offset, its latency and its stream's. On a MacBook Pro's speakers that last
+part is 798 frames (16.6 ms at 48 kHz), most of it the speakers' own
+processing; headphones report their own. The engine's rate is kept, and Core
+Audio converts only when the device runs at another (a startup line says
+so); Audio MIDI Setup sets the device's rate. When the default output
+device changes (headphones plugged in, say) or the device goes away, the
+engine restarts its output on the new default device. As on Linux, `s_driver auto` uses SDL when `SDL_AUDIODRIVER`
+names another driver than `coreaudio`, and VoIP's microphone goes through
+SDL.
 
 You need a microphone and anything that records it to a WAV file at 44.1 or
 48 kHz, such as Audacity. A phone's voice recorder will do if it saves
