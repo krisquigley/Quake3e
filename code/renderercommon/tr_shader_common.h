@@ -49,7 +49,9 @@ void ScanAndLoadShaderFiles( void );
 
 // tr_shader_registry.c
 void ComputeStageIteratorFunc( void );
+#ifdef USE_PMLIGHT
 void FindLightingStage( const int stage );
+#endif
 shader_t *GeneratePermanentShader( void );
 
 // each renderer's tr_shader.c

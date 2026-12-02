@@ -232,10 +232,16 @@ to out (interleaved stereo), then tells the simulation where everything is.
 // for D1), and would lift every reflection by the difference. The sends
 // carry Steam Audio's normalisation (sp_saGain), so the decoded sound is
 // scaled by the ratio of the two.
+//
+// At s_reflectionOrder 3 with s_reflectionEarlyTime (#12), the early part
+// comes on a bus of its own at order 3 and is decoded by the tables'
+// order-3 decoder, and the rest at order 1 by the order-1 decoder.
 // =======================================================================
 
 ambDecoder_t		sp_reflDecoder;		// loaded when there are reflections and tables
+ambDecoder_t		sp_reflEarlyDecoder;	// and when there's an early part
 static ambRotator_t		sp_reflRotator;
+static ambRotator_t		sp_reflEarlyRotator;
 static float			sp_reflDecodeGain;
 spReflDecode_t	sp_reflDecode;		// the main mix's
 
@@ -244,14 +250,18 @@ void SP_NewReflDecode( spReflDecode_t *d ) {
 	Com_Memset( d, 0, sizeof( *d ) );
 	if ( sp_reflDecoder.h )
 		d->bus = AMB_CreateBus( &sp_reflDecoder, sp_block );
+	if ( sp_reflEarlyDecoder.h )
+		d->earlyBus = AMB_CreateBus( &sp_reflEarlyDecoder, sp_block );
 }
 
 void SP_FreeReflDecode( spReflDecode_t *d ) {
 	AMB_FreeBus( &d->bus );
+	AMB_FreeBus( &d->earlyBus );
 }
 
 void SP_ReflDecodeInit( void ) {
 	const int order = SPH_ReflectionsOrder();
+	const int earlyOrder = SPH_ReflectionsEarlyOrder();
 	const char *path = HD_Path();
 	const char *error;
 	ambDecoder_t reference;
@@ -264,6 +274,16 @@ void SP_ReflDecodeInit( void ) {
 		Com_Printf( S_COLOR_YELLOW "reflections: no MagLS decoder (%s: %s); s_reflectionDecoder magls plays Steam Audio's\n", path, error );
 		return;
 	}
+	if ( earlyOrder > 0 ) {
+		error = AMB_LoadDecoder( &sp_reflEarlyDecoder, path, dma.speed, earlyOrder );
+		if ( error ) {
+			Com_Printf( S_COLOR_YELLOW "reflections: no order-%i MagLS decoder (%s: %s); s_reflectionDecoder magls plays Steam Audio's\n",
+				earlyOrder, path, error );
+			AMB_FreeDecoder( &sp_reflDecoder );
+			return;
+		}
+		AMB_InitRotator( &sp_reflEarlyRotator, earlyOrder );
+	}
 	AMB_InitRotator( &sp_reflRotator, order );
 	// the level reference: the tables' highest-order decoder, else this one
 	if ( !AMB_LoadDecoder( &reference, path, dma.speed, SND_SH_MAX_ORDER ) ) {
@@ -274,18 +294,20 @@ void SP_ReflDecodeInit( void ) {
 	}
 	sp_reflDecodeGain = ( response > 1e-6f && sp_saGain > 0.0f ) ? SP_HRTF_FRONT_LEVEL / response / sp_saGain : 0.0f;
 	SP_NewReflDecode( &sp_reflDecode );
-	Com_Printf( "reflections: MagLS decoder of %s, order %i, %i taps, level from a front response of %.3f\n",
-		COM_SkipPath( (char *)path ), order, sp_reflDecoder.taps, response );
+	Com_Printf( "reflections: MagLS decoder of %s, order %i%s, %i taps, level from a front response of %.3f\n",
+		COM_SkipPath( (char *)path ), order, earlyOrder > 0 ? va( " (the early part at order %i)", earlyOrder ) : "",
+		sp_reflDecoder.taps, response );
 }
 
 void SP_ReflDecodeShutdown( void ) {
 	SP_FreeReflDecode( &sp_reflDecode );
 	AMB_FreeDecoder( &sp_reflDecoder );
+	AMB_FreeDecoder( &sp_reflEarlyDecoder );
 }
 
 // render side, from the settings
 static qboolean SP_ReflDecodeMagLS( const spReflDecode_t *d ) {
-	return d->bus && sp_rs.hrtf && sp_rs.reflMagLS;
+	return d->bus && ( d->earlyBus || !sp_reflEarlyDecoder.h ) && sp_rs.hrtf && sp_rs.reflMagLS;
 }
 
 /*
@@ -297,10 +319,12 @@ s_reflectionDecoder picks; axis is the listener's (forward, left, up).
 ================
 */
 void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
-	float world[AMB_MAX_CHANNELS][SP_MAX_BLOCK], pl[SP_MAX_BLOCK], pr[SP_MAX_BLOCK];
-	float *w[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
-	float R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
+	float world[AMB_MAX_CHANNELS][SP_MAX_BLOCK], early[AMB_MAX_CHANNELS][SP_MAX_BLOCK];
+	float pl[SP_MAX_BLOCK], pr[SP_MAX_BLOCK], el[SP_MAX_BLOCK], er[SP_MAX_BLOCK];
+	float *w[AMB_MAX_CHANNELS], *we[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
+	float R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], Re[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
 	const int channels = sp_reflDecoder.channels;
+	const int earlyChannels = d->earlyBus ? sp_reflEarlyDecoder.channels : 0;
 	int c, i;
 
 	if ( !SP_ReflDecodeMagLS( d ) ) {
@@ -309,7 +333,9 @@ void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) 
 	}
 	for ( c = 0; c < channels; c++ )
 		w[c] = world[c];
-	if ( SPH_ReflectionsBus( w, pl, pr ) < 0 ) {
+	for ( c = 0; c < earlyChannels; c++ )
+		we[c] = early[c];
+	if ( SPH_ReflectionsBus( w, we, pl, pr ) < 0 ) {
 		Com_Memset( l, 0, sp_block * sizeof( float ) );
 		Com_Memset( r, 0, sp_block * sizeof( float ) );
 		return;
@@ -317,8 +343,12 @@ void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) 
 	for ( i = 0; i < 3; i++ )
 		VectorCopy( axis[i], m[i] );
 	AMB_Rotation( &sp_reflRotator, (const float (*)[3])m, R );
+	if ( earlyChannels )
+		AMB_Rotation( &sp_reflEarlyRotator, (const float (*)[3])m, Re );
 	if ( !d->primed ) {
 		Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
+		if ( earlyChannels )
+			Com_Memcpy( d->earlyR, Re, sizeof( float ) * earlyChannels * earlyChannels );
 		d->primed = qtrue;
 	}
 	for ( c = 0; c < channels; c++ )
@@ -326,6 +356,17 @@ void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) 
 	AMB_Rotate( channels, d->R, R, (const float *const *)w, in, sp_block );
 	Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
 	AMB_Decode( d->bus, l, r );
+	if ( earlyChannels ) {
+		for ( c = 0; c < earlyChannels; c++ )
+			in[c] = AMB_BusInput( d->earlyBus, c );
+		AMB_Rotate( earlyChannels, d->earlyR, Re, (const float *const *)we, in, sp_block );
+		Com_Memcpy( d->earlyR, Re, sizeof( float ) * earlyChannels * earlyChannels );
+		AMB_Decode( d->earlyBus, el, er );
+		for ( i = 0; i < sp_block; i++ ) {
+			l[i] += el[i];
+			r[i] += er[i];
+		}
+	}
 	for ( i = 0; i < sp_block; i++ ) {
 		l[i] = l[i] * sp_reflDecodeGain + pl[i];
 		r[i] = r[i] * sp_reflDecodeGain + pr[i];
