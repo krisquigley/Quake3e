@@ -69,6 +69,15 @@ static void SNDDMA_AudioCallback(void *userdata, Uint8 *stream, int len)
 		memset(stream, '\0', len);
 		return;
 	}
+	else if (dma.pull && dma.render)
+	{
+		/* pull rendering (#6): the backend renders the period itself. The
+		   ring position moves on as if it had been read, so the device clock
+		   (SNDDMA_GetDMAPos) runs on for push rendering afterwards. */
+		dma.render(stream, len / (dma.channels * (dma.samplebits/8)));
+		dmapos += len / (dma.samplebits/8);
+		dmapos %= dmasize / (dma.samplebits/8);
+	}
 	else
 	{
 		int tobufend = dmasize - pos;  /* bytes to buffer's end. */
@@ -269,7 +278,10 @@ qboolean SNDDMA_Init( void )
 	desired.channels = s_sdlChannels->integer;
 	desired.callback = SNDDMA_AudioCallback;
 
-	sdlPlaybackDevice = SDL_OpenAudioDevice( NULL, SDL_FALSE, &desired, &obtained, SDL_AUDIO_ALLOW_ANY_CHANGE );
+	// pull rendering renders whole periods: SDL converts to the device's own
+	// period rather than changing the size of each callback
+	sdlPlaybackDevice = SDL_OpenAudioDevice( NULL, SDL_FALSE, &desired, &obtained,
+		dmaHints.render ? ( SDL_AUDIO_ALLOW_ANY_CHANGE & ~SDL_AUDIO_ALLOW_SAMPLES_CHANGE ) : SDL_AUDIO_ALLOW_ANY_CHANGE );
 	if ( sdlPlaybackDevice == 0 )
 	{
 		Com_Printf( "SDL_OpenAudioDevice() failed: %s\n", SDL_GetError() );
@@ -304,6 +316,10 @@ qboolean SNDDMA_Init( void )
 	dma.fullsamples = dma.samples / dma.channels;
 	dma.submission_chunk = 1;
 	dma.speed = obtained.freq;
+	// pull rendering: off until the backend has its mixer set up
+	dma.render = dmaHints.render;
+	dma.pull = 0;
+	dma.period = obtained.samples;
 	dmasize = (dma.samples * (dma.samplebits/8));
 	dma.buffer = calloc(1, dmasize);
 
@@ -392,6 +408,8 @@ void SNDDMA_Shutdown( void )
 	SDL_QuitSubSystem(SDL_INIT_AUDIO);
 	free(dma.buffer);
 	dma.buffer = NULL;
+	dma.render = NULL;
+	dma.pull = 0;
 	dmapos = dmasize = 0;
 	snd_inited = qfalse;
 	Com_Printf("SDL audio shut down.\n");

@@ -125,6 +125,13 @@ typedef struct {
 	int				hrtfBlocks;
 	int64_t			busUs;			// time in sp_renderer->MixBus
 	int				busBlocks;
+	// pull rendering (#6): the device callbacks
+	int				pullCalls;
+	int				pullFrames;		// frames the last one asked for
+	int64_t			pullUs;			// time in them
+	int				pullUsMax;		// longest, since the last s_info
+	int				pullLate;		// that took longer than the audio they rendered (an underrun only if the next starts late)
+	int				pullGaps;		// that started a period or more late: underruns
 } spStats_t;
 
 // the reflection slots as the render side last left them, for the game

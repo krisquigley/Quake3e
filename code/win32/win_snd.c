@@ -73,7 +73,6 @@ UINT32				bufferFrameCount;
 UINT32				bufferPosition; // in fullsamples
 UINT32				bufferSampleSize;
 
-static int			inPlay;
 static HANDLE		hEvent;
 static HANDLE		hThread;
 
@@ -94,6 +93,16 @@ const GUID FloatSubformatGuid = { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00
 
 static LPWSTR DeviceID = NULL;
 static qboolean doSndRestart = qfalse;
+static int inPlay;
+
+// dma.stopped (pull rendering, #6): the mixer thread has ended (the device
+// went away) or the device asks to be restarted. The thread never restarts
+// the device while it renders: the backend stops pull rendering, and the
+// restart happens in SNDDMA_GetDMAPos on the main thread.
+static qboolean WASAPI_Stopped( void )
+{
+	return doSndRestart || !inPlay;
+}
 
 static IAudioRenderClient	*iAudioRenderClient = NULL;
 static IAudioClient			*iAudioClient = NULL; 
@@ -226,8 +235,18 @@ static DWORD WINAPI ThreadProc( HANDLE hInited )
 
 			EnterCriticalSection( &cs );
 
+			if ( dma.pull && dma.render )
+			{
+				// pull rendering (#6): the backend renders the frames the
+				// device wants; the ring position moves on as if they had
+				// been read, so push rendering can take over
+				dma.render( pData, (int)numFramesAvailable );
+				bufferPosition = ( bufferPosition + numFramesAvailable ) & ( dma.fullsamples - 1 );
+				samples = 0;
+			}
+
 			// fill pData with numFramesAvailable
-			do
+			if ( samples ) do
 			{
 				if ( bufferPosition + samples > dma.fullsamples )
 					n = dma.fullsamples - bufferPosition;
@@ -555,6 +574,11 @@ static qboolean SNDDMA_InitWASAPI( void )
 	dma.channels = desiredFormat.Format.nChannels;
 	dma.speed = desiredFormat.Format.nSamplesPerSec;
 	dma.samplebits = desiredFormat.Format.wBitsPerSample;
+	// pull rendering: off until the backend has its mixer set up
+	dma.render = dmaHints.render;
+	dma.pull = 0;
+	dma.stopped = WASAPI_Stopped;
+	dma.period = 0;		// what the device takes varies from one event to the next
 
 	dma.fullsamples = log2pad( bufferFrameCount * 8, 1 );
 	while ( dma.fullsamples * desiredFormat.Format.nBlockAlign > sizeof( buffer ) )
@@ -975,8 +999,10 @@ how many sample are required to fill it up.
 int SNDDMA_GetDMAPos( void ) {
 #if USE_WASAPI
 	if ( wasapi_init ) {
-		// restart sound system if needed
-		if ( doSndRestart ) {
+		// restart sound system if needed; never while the mixer thread
+		// renders (pull), as that is where this is called from: the backend
+		// stops pull rendering first (dma.stopped)
+		if ( doSndRestart && !dma.pull ) {
 			Done_WASAPI();
 			Com_DPrintf( "WASAPI: restart due to device configuration changes\n" );
 			wasapi_init = SNDDMA_InitWASAPI();

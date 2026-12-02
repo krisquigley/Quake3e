@@ -644,7 +644,7 @@ static struct {
 	int					bounces;				// live, under dataLock
 	int					intervalMs;				// live, under dataLock
 	int					irSize;
-	char				desc[MAX_QPATH + 128];
+	char				desc[MAX_QPATH + 320];
 
 	IPLSimulator		simulator;
 	IPLSource			sources[SA_MAX_SLOTS];
@@ -672,7 +672,15 @@ static struct {
 	IPLCoordinateSpace3	listener;
 	IPLVector3			origins[SA_MAX_SLOTS];
 	qboolean			slotActive[SA_MAX_SLOTS];
-	int					slotGen[SA_MAX_SLOTS];		// bumped when a slot gets a new sound position
+	int					slotGen[SA_MAX_SLOTS];		// bumped when a slot gets a new sound position: slotGenRender as of the last SPH_ReflectionsUpdate
+	int					slotGenRender[SA_MAX_SLOTS];	// render side: bumped by SPH_ReflectionsReset without the lock
+	// render side: the device callback renders (SPH_SetRealtime), and what
+	// SPH_ReflectionsProcess last chose per slot, reused when the lock is held
+	qboolean			realtime;
+	int					lastUse[SA_MAX_SLOTS];		// -1: none yet
+	qboolean			lastPathed[SA_MAX_SLOTS];
+	saPathInfo_t		lastInfo[SA_MAX_SLOTS];
+	sndAtomic_t			lockMisses;					// times the render side found the lock held
 	int					slotDoneGen[SA_MAX_SLOTS];	// generation the last finished simulation used
 	char				sceneName[MAX_QPATH];
 	int					sceneTris;
@@ -1215,6 +1223,8 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	}
 
 	sar.numSlots = MIN( settings->numSlots, SA_MAX_SLOTS );
+	for ( i = 0; i < SA_MAX_SLOTS; i++ )
+		sar.lastUse[i] = -1;
 	sar.duration = settings->duration;
 	sar.irSize = (int)( sar.duration * sa.audio.samplingRate );
 	sar.convolution = settings->convolution;
@@ -1425,6 +1435,8 @@ const char *SPH_ReflectionsDescribe( void ) {
 			sar.convolution ? "convolution" : "hybrid", sar.embree ? " (Embree)" : "", sar.rays, sar.bounces, sar.intervalMs,
 			sar.sceneName, sar.sceneTris, sar.lastSimMs, audio > 0.0 ? 100.0 * ( mixUs - sar.seenMixUs ) * 1e-6 / audio : 0.0,
 			blocks ? (double)( mixSlots - sar.seenMixSlots ) / blocks : 0.0, pathing );
+		if ( Snd_AtomicGet( &sar.lockMisses ) )
+			Q_strcat( sar.desc, sizeof( sar.desc ), va( "; the callback found the simulation's lock held %i times", Snd_AtomicGet( &sar.lockMisses ) ) );
 		sar.seenMixUs = mixUs;
 		sar.seenMixBlocks = mixBlocks;
 		sar.seenMixSlots = mixSlots;
@@ -1436,10 +1448,29 @@ const char *SPH_ReflectionsDescribe( void ) {
 }
 
 
+// the data lock from the render side: with pull rendering only if it is free
+static qboolean SA_RenderLock( void ) {
+	if ( !sar.realtime ) {
+		Snd_Lock( &sar.dataLock );
+		return qtrue;
+	}
+	if ( Snd_TryLock( &sar.dataLock ) )
+		return qtrue;
+	Snd_AtomicSet( &sar.lockMisses, Snd_AtomicGet( &sar.lockMisses ) + 1 );
+	return qfalse;
+}
+
+
+void SPH_SetRealtime( qboolean realtime ) {
+	sar.realtime = realtime;
+}
+
+
 void SPH_ReflectionsSetLive( int bounces, int intervalMs ) {
 	if ( !sar.active )
 		return;
-	Snd_Lock( &sar.dataLock );
+	if ( !SA_RenderLock() )
+		return;		// set again with the next block
 	sar.bounces = bounces;
 	sar.intervalMs = intervalMs;
 	Snd_Unlock( &sar.dataLock );
@@ -1561,8 +1592,15 @@ void SPH_ReflectionsSetSync( qboolean sync ) {
 
 
 void SPH_ReflectionsSimulate( void ) {
+	int i;
 	if ( !sar.active || !sar.sync )
 		return;
+	// the render side is idle on this thread (capture, the test commands):
+	// the slots it reset since its last update are simulated afresh
+	Snd_Lock( &sar.dataLock );
+	for ( i = 0; i < sar.numSlots; i++ )
+		sar.slotGen[i] = sar.slotGenRender[i];
+	Snd_Unlock( &sar.dataLock );
 	Snd_Lock( &sar.simLock );
 	SA_SimulateStep();
 	Snd_Unlock( &sar.simLock );
@@ -1584,10 +1622,12 @@ void SPH_ReflectionsUpdate( const vec3_t listener, vec3_t axis[3], const vec3_t 
 	space.ahead = SA_Direction( axis[0] );
 	sar.listenerSpace = space;
 
-	Snd_Lock( &sar.dataLock );
+	if ( !SA_RenderLock() )
+		return;		// handed over with the next block
 	sar.listener = space;
 	for ( i = 0; i < sar.numSlots; i++ ) {
 		sar.slotActive[i] = active[i];
+		sar.slotGen[i] = sar.slotGenRender[i];
 		if ( active[i] )
 			sar.origins[i] = SA_Position( origins[i] );
 	}
@@ -1605,9 +1645,9 @@ void SPH_ReflectionsReset( int slot ) {
 		sa.BinauralReset( sar.pathVoices[slot] );
 	Com_Memset( &sar.pathVoice[slot], 0, sizeof( sar.pathVoice[slot] ) );
 	PTH_InitSplit( &sar.pathVoice[slot].split, sa.audio.samplingRate );
-	Snd_Lock( &sar.dataLock );
-	sar.slotGen[slot]++;
-	Snd_Unlock( &sar.dataLock );
+	// the simulation hears of it with the next SPH_ReflectionsUpdate
+	sar.slotGenRender[slot]++;
+	sar.lastUse[slot] = -1;
 }
 
 
@@ -1743,28 +1783,37 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 		return qfalse;
 
 	Com_Memset( &info, 0, sizeof( info ) );
-	Snd_Lock( &sar.dataLock );
-	if ( sar.slotDoneGen[slot] == sar.slotGen[slot] ) {
-		use = slot;
-		pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
-		info = sar.pathInfo[slot];
+	if ( !SA_RenderLock() ) {
+		// the simulation is handing over results: this slot's last choice
+		use = sar.lastUse[slot];
+		pathed = sar.lastPathed[slot];
+		info = sar.lastInfo[slot];
 	} else {
-		float best = 1e30f;
-		for ( i = 0; i < sar.numSlots; i++ ) {
-			float dx, dy, dz, d;
-			if ( i == slot || !sar.slotActive[i] || sar.slotDoneGen[i] != sar.slotGen[i] )
-				continue;
-			dx = sar.origins[i].x - sar.origins[slot].x;
-			dy = sar.origins[i].y - sar.origins[slot].y;
-			dz = sar.origins[i].z - sar.origins[slot].z;
-			d = dx * dx + dy * dy + dz * dz;
-			if ( d < best ) {
-				best = d;
-				use = i;
+		if ( sar.slotDoneGen[slot] == sar.slotGenRender[slot] ) {
+			use = slot;
+			pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
+			info = sar.pathInfo[slot];
+		} else {
+			float best = 1e30f;
+			for ( i = 0; i < sar.numSlots; i++ ) {
+				float dx, dy, dz, d;
+				if ( i == slot || !sar.slotActive[i] || sar.slotDoneGen[i] != sar.slotGenRender[i] )
+					continue;
+				dx = sar.origins[i].x - sar.origins[slot].x;
+				dy = sar.origins[i].y - sar.origins[slot].y;
+				dz = sar.origins[i].z - sar.origins[slot].z;
+				d = dx * dx + dy * dy + dz * dz;
+				if ( d < best ) {
+					best = d;
+					use = i;
+				}
 			}
 		}
+		Snd_Unlock( &sar.dataLock );
+		sar.lastUse[slot] = use;
+		sar.lastPathed[slot] = pathed;
+		sar.lastInfo[slot] = info;
 	}
-	Snd_Unlock( &sar.dataLock );
 	if ( use < 0 )
 		return !silent;		// not simulated yet: keep the slot
 	start = SA_TimeSec();

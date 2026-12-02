@@ -860,6 +860,7 @@ static void SP_Limit( float *buf, int frames ) {
 // =======================================================================
 
 const spSnapshot_t	*sp_snapFront;	// the last snapshot taken
+int					sp_snapTime;	// sp_mixtime when it was taken
 
 static void SP_ApplyStart( const spStartCmd_t *c ) {
 	spChannel_t *ch = &sp_channels[c->slot];
@@ -903,6 +904,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 	for ( i = 0, ent = sp_entities; i < MAX_GENTITIES; i++, ent++ ) {
 		const spLoopInput_t *in = ( i < snap->numLoops ) ? &snap->loops[i] : NULL;
 		if ( in && in->sfx ) {
+			qboolean fresh;
 			if ( ent->playing != in->sfx ) {
 				// new or changed loop: start on the shared cycle, like the classic mixer
 				ent->playing = in->sfx;
@@ -914,13 +916,28 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 				SP_ClearVoice( ent->spatial.hrtf );
 				Snd_AtomicSet( &sp_loopPlaying[i], 1 + (int)( in->sfx - sp_sfx ) );
 			}
+			fresh = !ent->spatial.primed;
 			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->kill ? SP_MASTER_VOL : SP_SPHERE_VOL, qfalse, &in->occl );
+			if ( ent->fadeIn ) {
+				// back after the stale fade (pull rendering): a loop that faded
+				// all the way out glides up from silence instead of starting at
+				// full gain; one that hadn't glides back from where it got to
+				if ( fresh ) {
+					static const float silent[SP_GAINS];
+					SP_SetCurrents( &ent->spatial, silent );
+					Com_Memcpy( ent->spatial.from, silent, sizeof( silent ) );
+				}
+				ent->fadeIn = qfalse;
+			}
 		} else if ( ent->playing ) {
 			// fade out over the next block instead of cutting off
 			ent->spatial.target[0] = ent->spatial.target[1] = 0.0f;
 			ent->spatial.monoTarget = 0.0f;
 			ent->spatial.reflTarget = 0.0f;
 			ent->spatial.pathTarget = 0.0f;
+			ent->fadeIn = qfalse;
+		} else {
+			ent->fadeIn = qfalse;	// the game dropped the loop meanwhile
 		}
 	}
 }
@@ -946,6 +963,7 @@ static void SP_TakeSnapshot( qboolean respatialize ) {
 	const spSnapshot_t *snap = SP_TripleTake( &sp_snapLink );
 	if ( snap ) {
 		sp_snapFront = snap;
+		sp_snapTime = sp_mixtime;
 		SP_ApplyLive( snap );
 	}
 	if ( respatialize && sp_snapFront && sp_snapFront->respatSeq - sp_respatApplied > 0 )
@@ -993,6 +1011,7 @@ static void SP_StopAllVoices( void ) {
 	}
 	for ( i = 0; i < MAX_GENTITIES; i++ ) {
 		sp_entities[i].active = qfalse;
+		sp_entities[i].fadeIn = qfalse;
 		SP_LoopStopped( i );
 	}
 }
@@ -1065,6 +1084,7 @@ void SP_PublishStats( void ) {
 		sp_statsResetsSeen = asked;
 		sp_stats.limMin = 1.0f;
 		sp_stats.fillMax = 0;
+		sp_stats.pullUsMax = 0;
 	}
 	*(spStats_t *)SP_TripleBack( &sp_statsLink ) = sp_stats;
 	SP_TriplePublish( &sp_statsLink );
@@ -1087,6 +1107,17 @@ static void SP_MixBlock( float *out ) {
 
 	SP_Drain();
 	master = sp_rs.volume * 255.0f / 256.0f;
+
+	// pull rendering: the game has published nothing for a while (a hitch,
+	// a level loading); hold the last pose and fade the loops out, as they
+	// would otherwise play on unchanged. The next snapshot brings them back.
+	if ( sp_pullActive && sp_mixtime - sp_snapTime > SP_STALE_MS * dma.speed / 1000 ) {
+		for ( i = 0; i < MAX_GENTITIES; i++ ) {
+			if ( sp_entities[i].playing )
+				sp_entities[i].fadeIn = qtrue;
+			sp_entities[i].active = qfalse;
+		}
+	}
 	Com_Memset( out, 0, sp_block * 2 * sizeof( float ) );
 
 	// streamed audio is not scaled by s_volume (matches the classic mixer);
