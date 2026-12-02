@@ -29,12 +29,19 @@ interaural coherence per ERB band (hrtf_magls.py). The smallest delay is 0;
 the change notice goes in the file's NOTE chunk. The report
 (hrtf_report.py) gives the interpolation error between measured directions
 and the decoders' errors, and the file is read back and checked before the
-cooker ends.
+cooker ends. For sparse and dense sets (hrtf_sparse.py):
+- --upsample N: a sparse set resampled to its measured directions plus
+  those of an N-point near-uniform grid between them, the new HRIRs blended
+  from the measured ones and every ITD from a spherical-harmonic fit;
+- --decimate DB,US: a dense set thinned while every direction removed,
+  rendered from those kept, stays within DB dB of its spectrum and US us of
+  its ITD.
 
 The processing is in hrtf_dsp.py.
 
 usage: hrtf_cook.py <in.sofa> <out.sofa|out.hrtf> [--smooth N] [--taps N]
                    [--transition HZ] [--decoder-taps N] [--report out.json]
+                   [--upsample N | --decimate DB,US]
 Needs numpy and h5py, and scipy for .hrtf (versions in tools/audio/README.md).
 """
 
@@ -75,6 +82,14 @@ class Source:
         self.path = path
         self.itd = dsp.lowfreq_itd(self.ir, self.rate)
 
+    def derived(self, pos, itd, ir=None):
+        """A set made from this one: its own directions and ITDs (samples), and
+        its HRIRs where they are measured ones (None for a resampled set)."""
+        out = object.__new__(Source)
+        out.path, out.rate, out.licence = self.path, self.rate, self.licence
+        out.pos, out.itd, out.ir = pos, itd, ir
+        return out
+
     def side(self):
         """Index of the measured direction nearest 90 degrees to the left."""
         return int(np.argmin(np.hypot(((self.pos[:, 0] - 90 + 180) % 360) - 180, self.pos[:, 1])))
@@ -90,7 +105,11 @@ def notice(src, out, steps):
 def steps_done(args):
     return ("minimum phase, "
             + (f"magnitude smoothed over 1/{args.smooth} octave, " if args.smooth else "")
-            + "low-frequency ITD kept as per-ear delays, common onset removed")
+            + "low-frequency ITD kept as per-ear delays, common onset removed"
+            + (f", resampled to the measured directions plus those of a {args.upsample}-point grid between them "
+               "(HRIRs blended from the measured ones, ITDs from a spherical-harmonic fit)" if args.upsample else "")
+            + (", thinned to the directions from which every other renders within %g dB and %g us" % tuple(args.decimate)
+               if args.decimate else ""))
 
 
 def write_sofa(src, args):
@@ -125,21 +144,37 @@ def write_tables(src, args):
     """The .hrtf output; returns its report."""
     import hrtf_grid as grid      # scipy: needed for .hrtf only
     import hrtf_report as report
+    import hrtf_sparse as sparse
     import hrtf_tables as tables
     import nearfield
 
     spec = dsp.smoothed_minphase(src.ir, src.rate, args.smooth)
     bare = dsp.fade(dsp.delayed(spec, 0.0, src.rate, args.taps))
-    delay = dsp.ear_delays(src.itd, bare, src.rate, 0.0)
     dirs = grid.unit_vectors(src.pos)
-    built = grid.Grid.build(dirs)
     full = np.fft.irfft(spec, dsp.NFFT, axis=-1) ** 2
     toa = dsp.arrival_times(src.ir)
+    measured = (src, dirs, bare)        # what a resampled or thinned set is checked against
+    resampled = None
+    if args.upsample:
+        check = sparse.upsample_check(dirs, bare, src.itd, src.rate, args.upsample)
+        dirs, bare, itd, resampled = sparse.upsample(dirs, bare, src.itd, src.rate, args.upsample)
+        resampled["held_out"] = check
+        src = src.derived(grid.positions(dirs, np.median(src.pos[:, 2])), itd)
+    delay = dsp.ear_delays(src.itd, bare, src.rate, 0.0)
+    # the decoders and the coherence they keep come from the densest set there
+    # is, the measured one or its upsampling: they don't depend on which
+    # directions the tables hold, and those from a thinned set measured worse
     w = magls.quadrature(dirs)
     periods = {n: magls.decoders(dirs, w, bare, delay, src.rate, n, args.transition, args.decoder_taps)
                for n in magls.ORDERS}
     edges = magls.coherence_edges(src.rate)
     coherence = magls.band_coherence(magls.cooked_covariance(bare, delay, w, src.rate, dsp.NFFT), src.rate, edges)
+    decoder_report = report.decoders(src, dirs, w, bare, delay, periods, args.transition, args.decoder_taps, magls.LATENCY)
+    if args.decimate:
+        keep, resampled = sparse.decimate(dirs, bare, delay, src.itd, src.rate, *args.decimate)
+        dirs, bare, delay = dirs[keep], bare[keep], delay[keep]
+        src = src.derived(src.pos[keep], src.itd[keep], src.ir[keep])
+    built = grid.Grid.build(dirs)
     # the near-field shelves for the set's own distance (#13)
     measured_at = float(np.median(src.pos[:, 2]))
     nf_dist, nf_ang, nf_shelves = nearfield.table(measured_at)
@@ -162,15 +197,21 @@ def write_tables(src, args):
         "onset_removed_samples": float(toa.min()),
         "measured": report.measured(src, bare, delay),
         "itd_outliers": report.itd_outliers(src, built),
-        "leave_one_out": report.leave_one_out(src, dirs, bare, delay),
-        "leave_ring_out": report.leave_ring_out(src, dirs, bare, delay),
-        "decoders": report.decoders(src, dirs, w, bare, delay, periods, args.transition, args.decoder_taps, magls.LATENCY),
-        "coherence": report.coherence(src, w, edges, coherence),
+        # between a resampled set's own directions it measures its blends against each other: its check is held_out
+        "leave_one_out": None if args.upsample else report.leave_one_out(src, dirs, bare, delay),
+        "leave_ring_out": None if args.upsample else report.leave_ring_out(src, dirs, bare, delay),
+        "decoders": decoder_report,
+        "coherence": report.coherence(measured[0], magls.quadrature(measured[1]), edges, coherence),
         "near_field": {"measured_at_m": measured_at, "nearest_m": float(nf_dist[0]),
                        "shelves_from_ratio_db": nearfield.fit_error(nf_dist, nf_ang, nf_shelves, measured_at)},
         "file": report.file_checks(chunks, back, dirs, built),
     }
     rep["file"]["reads_back_identically"] &= rate == round(src.rate)
+    if args.upsample:
+        m_src, m_dirs, m_bare = measured
+        resampled["decoders_at_measured"] = report.decoders_at(m_src, m_dirs, m_bare, periods, args.decoder_taps)
+    if resampled:
+        rep["sparse"] = resampled
     print("%d-tap minimum-phase HRIRs: at most %.1f dB of the energy is past the cut; %.2f samples of onset removed"
           % (args.taps, rep["energy_past_taps_db"], rep["onset_removed_samples"]))
     report.print_summary(rep)
@@ -195,10 +236,21 @@ def main():
                     help=".hrtf: decoders' frequency in Hz from which MagLS replaces least squares (default %g)" % magls.TRANSITION)
     ap.add_argument("--decoder-taps", type=int, default=magls.TAPS, help=".hrtf: decoder length (default %d)" % magls.TAPS)
     ap.add_argument("--report", help="write the figures below as JSON")
+    sparse_opts = ap.add_mutually_exclusive_group()
+    sparse_opts.add_argument("--upsample", type=int, metavar="N",
+                             help=".hrtf: add the directions of an N-point near-uniform grid between the measured ones "
+                                  "(for sparse sets; hrtf_sparse.py)")
+    sparse_opts.add_argument("--decimate", metavar="DB,US", type=lambda v: [float(x) for x in v.split(",")],
+                             help=".hrtf: drop directions while every one dropped renders from the rest within DB dB "
+                                  "of its spectrum and US us of its ITD (for dense sets; hrtf_sparse.py)")
     args = ap.parse_args()
     writer = WRITERS.get(os.path.splitext(args.output)[1].lower())
     if not writer:
         sys.exit(f"{args.output}: unknown output type; expected {', '.join(WRITERS)}")
+    if (args.upsample or args.decimate) and writer is not write_tables:
+        sys.exit("--upsample and --decimate make .hrtf tables; a .sofa output keeps the input's directions")
+    if args.decimate and len(args.decimate) != 2:
+        sys.exit("--decimate takes two limits: DB,US")
 
     src = Source(args.input)
     report = {
