@@ -357,7 +357,7 @@ void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent ) {
 				VectorMA( shadowLightDir, d, dir, shadowLightDir );
 			}
 		} // if ( r_shadows->integer == 2 )
-	}  // if ( dlightMode == 2 )
+	}  // if ( R_GetDlightMode() == 2 )
 	else
 #endif
 	for ( i = 0 ; i < refdef->num_dlights ; i++ ) {
