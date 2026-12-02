@@ -80,7 +80,7 @@ typedef struct {
 // an entity's loop, as of S_Respatialize
 typedef struct {
 	spSfx_t		*sfx;				// NULL: not in the loop set
-	qboolean	kill;				// full volume (AddLoopingSound) or sphere volume (AddRealLoopingSound)
+	qboolean	mapSpeaker;			// one of the map's looping speakers (#92): sphere volume and s_ambientRadius
 	vec3_t		origin;
 	void		*voice;
 	spOccl_t	occl;

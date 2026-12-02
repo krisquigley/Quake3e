@@ -979,8 +979,8 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 				Snd_AtomicSet( &sp_loopPlaying[i], 1 + (int)( in->sfx - sp_sfx ) );
 			}
 			fresh = !ent->spatial.primed;
-			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->kill ? SP_MASTER_VOL : SP_SPHERE_VOL,
-				in->kill ? 0.0f : sp_rs.ambientRadius, qfalse, &in->occl );
+			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->mapSpeaker ? SP_SPHERE_VOL : SP_MASTER_VOL,
+				in->mapSpeaker ? sp_rs.ambientRadius : 0.0f, qfalse, &in->occl );
 			if ( ent->fadeIn ) {
 				// back after the stale fade (pull rendering): a loop that faded
 				// all the way out glides up from silence instead of starting at

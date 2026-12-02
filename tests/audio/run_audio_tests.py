@@ -53,6 +53,10 @@ driver opens a 320x240 window for each run. Checks:
               their own, hoa5); with the diffuse share, the interaural
               cross-correlation of a source ahead must fall by WIDTH_IACC_DROP
               from width 0 to 180 degrees.
+  speakers    s_mapSpeakers on q3tourney1 and q3dm7 (#92): the engine's list of
+              the map's looping target_speakers must match the map's
+              entities, every loop that baseq3's cgame adds with
+              S_AddRealLoopingSound must match a speaker, and no other loop.
   cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
@@ -571,8 +575,8 @@ def check_placements(args, results, variant, audio, rate, names):
                     % (got_itd / rate * 1e6, want_itd / rate * 1e6, got_ild, want_ild))
 
 
-def spawn_points(basepath, mapname):
-    """info_player_deathmatch origins from a map inside baseq3 pk3s."""
+def map_entities(basepath, mapname):
+    """The entities (key/value dicts) of a map inside baseq3 pk3s."""
     for pk3 in sorted(os.listdir(os.path.join(basepath, "baseq3")), reverse=True):
         if not pk3.endswith(".pk3"):
             continue
@@ -583,13 +587,14 @@ def spawn_points(basepath, mapname):
             d = z.read(name)
             ofs, ln = struct.unpack("<ii", d[8:16])
             ents = d[ofs:ofs + ln].decode("latin1")
-            pts = []
-            for block in re.findall(r"\{([^}]*)\}", ents):
-                kv = dict(re.findall(r'"([^"]+)" "([^"]*)"', block))
-                if kv.get("classname") == "info_player_deathmatch" and "origin" in kv:
-                    pts.append(tuple(float(v) for v in kv["origin"].split()))
-            return pts
+            return [dict(re.findall(r'"([^"]+)" "([^"]*)"', block)) for block in re.findall(r"\{([^}]*)\}", ents)]
     return []
+
+
+def spawn_points(basepath, mapname):
+    """info_player_deathmatch origins from a map inside baseq3 pk3s."""
+    return [tuple(float(v) for v in kv["origin"].split()) for kv in map_entities(basepath, mapname)
+            if kv.get("classname") == "info_player_deathmatch" and "origin" in kv]
 
 
 def band_energy(x, rate, lo, hi):
@@ -1179,6 +1184,54 @@ def test_width(args, work, results):
         json.dump(report, f, indent=1)
 
 
+SPEAKER_MAPS = ("q3tourney1", "q3dm7")    # maps with looping target_speakers (#92)
+
+
+def looping_speakers(basepath, mapname):
+    """The looping target_speakers of a map as the game registers them:
+    looped on or off, not a player sound, ".wav" added to a noise without it."""
+    out = []
+    for kv in map_entities(basepath, mapname):
+        noise = kv.get("noise", "")
+        if kv.get("classname") != "target_speaker" or not int(kv.get("spawnflags", "0")) & 3:
+            continue
+        if not noise or noise.startswith("*"):
+            continue
+        out.append(noise if ".wav" in noise else noise + ".wav")
+    return out
+
+
+def test_speakers(args, work, results):
+    """#92: the engine's list of a map's looping speakers matches the map's
+    entities, and under baseq3, whose cgame adds them with
+    S_AddRealLoopingSound, every such loop is matched and no other loop is."""
+    variant = "spatial"
+    for mapname in SPEAKER_MAPS:
+        print(f"speaker test ({mapname})")
+        home = os.path.join(work, f"speakers-{mapname}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        out = run_engine(args, home, VARIANTS[variant] + [
+            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+devmap", mapname, "+wait 250", "+s_mapSpeakers", "+quit"])
+        head = re.search(r"mapspeakers: maps/(\S+)\.bsp: (\d+) looping speakers", out)
+        now = re.search(r"mapspeakers: loops now: (\d+) from S_AddRealLoopingSound, (\d+) of them matched; "
+                        r"(\d+) from S_AddLoopingSound, (\d+) of them matched", out)
+        if not head or not now:
+            results.add(f"[{mapname}] map speakers", "FAIL", "missing s_mapSpeakers output; engine log:\n" + out[-2000:])
+            continue
+        want = sorted(s.lower() for s in looping_speakers(args.basepath, mapname))
+        got = sorted(s.lower() for s in re.findall(r"^speaker \d+: \S+ \S+ \S+ looped-o(?:n|ff) (\S+)$", out, re.M))
+        real, real_matched, other, other_matched = (int(v) for v in now.groups())
+        results.add(f"[{mapname}] map speakers: the list matches the map's entities",
+                    "PASS" if got == want and len(want) > 0 else "FAIL",
+                    f"{len(got)} listed, {len(want)} in the map")
+        results.add(f"[{mapname}] map speakers: every loop of S_AddRealLoopingSound is matched",
+                    "PASS" if real > 0 and real_matched == real else "FAIL", f"{real_matched} of {real}")
+        results.add(f"[{mapname}] map speakers: no other loop is matched",
+                    "PASS" if other_matched == 0 else "FAIL", f"{other_matched} of {other}")
+
+
 COST_VOICES = (8, 32, 96)   # s_spatialCostTest: voices at once (#10)
 
 
@@ -1532,7 +1585,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "width", "cost", "demo", "pull", "latency", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "width", "speakers", "cost", "demo", "pull", "latency", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -1624,6 +1677,8 @@ def main():
             test_path_compare(args, work, results)
     if args.only in (None, "width"):
         test_width(args, work, results)
+    if args.only in (None, "speakers"):
+        test_speakers(args, work, results)
     if args.only in (None, "cost"):
         test_cost(args, work, results)
     if args.only in (None, "demo"):

@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * snd_sp_link.c     the link between the game side and the render side
  * snd_sp_mixer.c    the render side: voices, spatialization, reflections, limiter
  * snd_sp_occlusion.c  occlusion traces (game side)
+ * snd_sp_speakers.c  the map's looping speakers, from its entities (game side)
  * snd_sp_drive.c    render output to the device; the mixer thread
  */
 #ifndef SND_SP_LOCAL_H
@@ -254,6 +255,12 @@ typedef struct {
 	spSfx_t		*sfx;
 	qboolean	active;
 	qboolean	kill;				// AddLoopingSound (cleared each frame) vs AddRealLoopingSound
+	// whether the loop is one of the map's speakers (snd_sp_speakers.c), for
+	// the sound, origin and speaker list it was last checked with
+	qboolean	matched;
+	const spSfx_t	*matchSfx;
+	vec3_t		matchOrigin;
+	int			matchGeneration;
 	qboolean	doppler;
 	float		dopplerScale;
 	void		*voice;				// its loop's renderer voice, made at its first loop

@@ -47,6 +47,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_sp_mixer.h"
+#include "snd_sp_speakers.h"
 #include "snd_noise.h"
 #include "snd_sinc.h"
 
@@ -1166,6 +1167,28 @@ static void SP_AddLoop( int entityNum, const vec3_t origin, const vec3_t velocit
 }
 
 
+/*
+================
+SP_MatchSpeaker
+
+Whether an entity's loop is one of the map's looping speakers (#92), by its
+origin and sound, so that a mod whose cgame plays them through
+S_AddLoopingSound (CPMA) gets the speakers' level and width too. Checked
+again when the loop's sound or origin changes, or the map's list does.
+================
+*/
+static qboolean SP_MatchSpeaker( spGameEntity_t *ent ) {
+	const int generation = SPK_SetMap( cl.mapname );
+	if ( ent->matchGeneration != generation || ent->matchSfx != ent->sfx || !VectorCompare( ent->matchOrigin, ent->origin ) ) {
+		ent->matched = SPK_Match( ent->origin, ent->sfx->name );
+		ent->matchGeneration = generation;
+		ent->matchSfx = ent->sfx;
+		VectorCopy( ent->origin, ent->matchOrigin );
+	}
+	return ent->matched;
+}
+
+
 static void S_Spatial_AddLoopingSound( int entityNum, const vec3_t origin, const vec3_t velocity, sfxHandle_t sfxHandle ) {
 	SP_AddLoop( entityNum, origin, velocity, sfxHandle, qtrue, "S_AddLoopingSound" );
 }
@@ -1248,7 +1271,8 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 			continue;
 		}
 		in->sfx = ent->sfx;
-		in->kill = ent->kill;
+		// a map speaker by the call baseq3's cgame plays them with, or by the map's entities
+		in->mapSpeaker = !ent->kill || SP_MatchSpeaker( ent );
 		in->voice = ent->voice;
 		VectorCopy( ent->origin, in->origin );
 		// the render side starts a loop afresh unless it plays this sound already
@@ -1394,14 +1418,17 @@ static void S_Spatial_Update( int msec ) {
 				total++;
 			}
 		}
-		// loops: "entity" from S_AddLoopingSound, "map" from S_AddRealLoopingSound
-		// (target_speaker in baseq3's cgame), with the width that s_ambientRadius gives
+		// loops: "map (call)" from S_AddRealLoopingSound (target_speaker in
+		// baseq3's cgame), "map (entities)" from S_AddLoopingSound at one of the
+		// map's speakers (#92), "entity" otherwise; with the width that
+		// s_ambientRadius gives
 		for ( i = 0; i < sp_gameLoopsHigh; i++ ) {
 			const spLoopInput_t *in = &sp_snapBuild.loops[i];
 			if ( sp_gameEntities[i].active && in->sfx ) {
 				const float dist = Distance( in->origin, sp_gameListener.origin );
-				Com_Printf( "loop %i %s: dist %.0f width %.0f %s\n", i, in->kill ? "entity" : "map", dist,
-					RAD2DEG( SP_Width( in->kill ? 0.0f : s_ambientRadius->value, dist ) ), in->sfx->name );
+				Com_Printf( "loop %i %s: dist %.0f width %.0f %s\n", i,
+					!in->mapSpeaker ? "entity" : sp_gameEntities[i].kill ? "map (entities)" : "map (call)", dist,
+					RAD2DEG( SP_Width( in->mapSpeaker ? s_ambientRadius->value : 0.0f, dist ) ), in->sfx->name );
 				total++;
 			}
 		}
@@ -1691,6 +1718,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_pathingCompare" );
 	Cmd_RemoveCommand( "s_spatialCostTest" );
 	Cmd_RemoveCommand( "s_spatialWidthTest" );
+	Cmd_RemoveCommand( "s_mapSpeakers" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
@@ -2570,6 +2598,45 @@ static void S_Spatial_PathingTest_f( void ) {
 
 /*
 ================
+S_Spatial_MapSpeakers_f
+
+s_mapSpeakers: the looping speakers of the map's entities (#92), then how
+many of the loops playing now are map speakers: those that
+S_AddRealLoopingSound added and, of them, how many the entities match (all,
+when the cgame is baseq3's), and how many that S_AddLoopingSound added the
+entities match (CPMA's speakers).
+================
+*/
+static void S_Spatial_MapSpeakers_f( void ) {
+	int i, n, real = 0, realMatched = 0, other = 0, otherMatched = 0;
+
+	SPK_SetMap( cl.mapname );
+	n = SPK_NumSpeakers();
+	Com_Printf( "mapspeakers: %s: %i looping speakers\n", SPK_MapName()[0] ? SPK_MapName() : "no map", n );
+	for ( i = 0; i < n; i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( i );
+		Com_Printf( "speaker %i: %.0f %.0f %.0f %s %s\n", i, s->origin[0], s->origin[1], s->origin[2],
+			( s->spawnflags & 1 ) ? "looped-on" : "looped-off", s->sound );
+	}
+	for ( i = 0; i < sp_gameLoopsHigh; i++ ) {
+		spGameEntity_t *ent = &sp_gameEntities[i];
+		if ( !ent->active || !ent->sfx )
+			continue;
+		if ( ent->kill ) {
+			other++;
+			otherMatched += SP_MatchSpeaker( ent ) ? 1 : 0;
+		} else {
+			real++;
+			realMatched += SP_MatchSpeaker( ent ) ? 1 : 0;
+		}
+	}
+	Com_Printf( "mapspeakers: loops now: %i from S_AddRealLoopingSound, %i of them matched; %i from S_AddLoopingSound, %i of them matched\n",
+		real, realMatched, other, otherMatched );
+}
+
+
+/*
+================
 S_Spatial_WidthTest_f
 
 s_spatialWidthTest [step]: for widths (half-angles) from 0 to 180 degrees in
@@ -3145,6 +3212,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_pathingCompare", S_Spatial_PathingCompare_f );
 	Cmd_AddCommand( "s_spatialCostTest", S_Spatial_CostTest_f );
 	Cmd_AddCommand( "s_spatialWidthTest", S_Spatial_WidthTest_f );
+	Cmd_AddCommand( "s_mapSpeakers", S_Spatial_MapSpeakers_f );
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
