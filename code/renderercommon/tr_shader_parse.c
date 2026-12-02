@@ -20,7 +20,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
 #include "tr_local.h"
-#include "../renderercommon/tr_shader_parse.h"
+#include "../renderercommon/tr_shader_common.h"
 
 // tr_shader_parse.c -- the shader script parser and the loading of the .shader / .shaderx files,
 // shared by the OpenGL and Vulkan renderers. Optimizing parsed shaders for a backend and
@@ -523,11 +523,6 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 	const char *token;
 	int i, depthMaskBits = GLS_DEPTHMASK_TRUE, blendSrcBits = 0, blendDstBits = 0, atestBits = 0, depthFuncBits = 0;
 	qboolean depthMaskExplicit = qfalse;
-#ifdef USE_VULKAN
-	textureBundle_t *cgen = &stage->bundle[0];	// Vulkan generates colours per texture bundle
-#else
-	shaderStage_t *cgen = stage;			// OpenGL generates colours per stage
-#endif
 
 	stage->active = qfalse;
 
@@ -831,8 +826,8 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 
 			if ( !Q_stricmp( token, "wave" ) )
 			{
-				ParseWaveForm( text, &cgen->rgbWave );
-				cgen->rgbGen = CGEN_WAVEFORM;
+				ParseWaveForm( text, &STAGE_CGEN( stage ).rgbWave );
+				STAGE_CGEN( stage ).rgbGen = CGEN_WAVEFORM;
 			}
 			else if ( !Q_stricmp( token, "const" ) )
 			{
@@ -841,46 +836,46 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 				VectorClear( color );
 
 				ParseVector( text, 3, color );
-				cgen->constantColor.rgba[0] = 255 * color[0];
-				cgen->constantColor.rgba[1] = 255 * color[1];
-				cgen->constantColor.rgba[2] = 255 * color[2];
+				STAGE_CGEN( stage ).constantColor.rgba[0] = 255 * color[0];
+				STAGE_CGEN( stage ).constantColor.rgba[1] = 255 * color[1];
+				STAGE_CGEN( stage ).constantColor.rgba[2] = 255 * color[2];
 
-				cgen->rgbGen = CGEN_CONST;
+				STAGE_CGEN( stage ).rgbGen = CGEN_CONST;
 			}
 			else if ( !Q_stricmp( token, "identity" ) )
 			{
-				cgen->rgbGen = CGEN_IDENTITY;
+				STAGE_CGEN( stage ).rgbGen = CGEN_IDENTITY;
 			}
 			else if ( !Q_stricmp( token, "identityLighting" ) )
 			{
-				cgen->rgbGen = CGEN_IDENTITY_LIGHTING;
+				STAGE_CGEN( stage ).rgbGen = CGEN_IDENTITY_LIGHTING;
 			}
 			else if ( !Q_stricmp( token, "entity" ) )
 			{
-				cgen->rgbGen = CGEN_ENTITY;
+				STAGE_CGEN( stage ).rgbGen = CGEN_ENTITY;
 			}
 			else if ( !Q_stricmp( token, "oneMinusEntity" ) )
 			{
-				cgen->rgbGen = CGEN_ONE_MINUS_ENTITY;
+				STAGE_CGEN( stage ).rgbGen = CGEN_ONE_MINUS_ENTITY;
 			}
 			else if ( !Q_stricmp( token, "vertex" ) )
 			{
-				cgen->rgbGen = CGEN_VERTEX;
-				if ( cgen->alphaGen == AGEN_IDENTITY ) {
-					cgen->alphaGen = AGEN_VERTEX;
+				STAGE_CGEN( stage ).rgbGen = CGEN_VERTEX;
+				if ( STAGE_CGEN( stage ).alphaGen == AGEN_IDENTITY ) {
+					STAGE_CGEN( stage ).alphaGen = AGEN_VERTEX;
 				}
 			}
 			else if ( !Q_stricmp( token, "exactVertex" ) )
 			{
-				cgen->rgbGen = CGEN_EXACT_VERTEX;
+				STAGE_CGEN( stage ).rgbGen = CGEN_EXACT_VERTEX;
 			}
 			else if ( !Q_stricmp( token, "lightingDiffuse" ) )
 			{
-				cgen->rgbGen = CGEN_LIGHTING_DIFFUSE;
+				STAGE_CGEN( stage ).rgbGen = CGEN_LIGHTING_DIFFUSE;
 			}
 			else if ( !Q_stricmp( token, "oneMinusVertex" ) )
 			{
-				cgen->rgbGen = CGEN_ONE_MINUS_VERTEX;
+				STAGE_CGEN( stage ).rgbGen = CGEN_ONE_MINUS_VERTEX;
 			}
 			else
 			{
@@ -902,42 +897,42 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 
 			if ( !Q_stricmp( token, "wave" ) )
 			{
-				ParseWaveForm( text, &cgen->alphaWave );
-				cgen->alphaGen = AGEN_WAVEFORM;
+				ParseWaveForm( text, &STAGE_CGEN( stage ).alphaWave );
+				STAGE_CGEN( stage ).alphaGen = AGEN_WAVEFORM;
 			}
 			else if ( !Q_stricmp( token, "const" ) )
 			{
 				token = COM_ParseExt( text, qfalse );
-				cgen->constantColor.rgba[3] = 255 * Q_atof( token );
-				cgen->alphaGen = AGEN_CONST;
+				STAGE_CGEN( stage ).constantColor.rgba[3] = 255 * Q_atof( token );
+				STAGE_CGEN( stage ).alphaGen = AGEN_CONST;
 			}
 			else if ( !Q_stricmp( token, "identity" ) )
 			{
-				cgen->alphaGen = AGEN_IDENTITY;
+				STAGE_CGEN( stage ).alphaGen = AGEN_IDENTITY;
 			}
 			else if ( !Q_stricmp( token, "entity" ) )
 			{
-				cgen->alphaGen = AGEN_ENTITY;
+				STAGE_CGEN( stage ).alphaGen = AGEN_ENTITY;
 			}
 			else if ( !Q_stricmp( token, "oneMinusEntity" ) )
 			{
-				cgen->alphaGen = AGEN_ONE_MINUS_ENTITY;
+				STAGE_CGEN( stage ).alphaGen = AGEN_ONE_MINUS_ENTITY;
 			}
 			else if ( !Q_stricmp( token, "vertex" ) )
 			{
-				cgen->alphaGen = AGEN_VERTEX;
+				STAGE_CGEN( stage ).alphaGen = AGEN_VERTEX;
 			}
 			else if ( !Q_stricmp( token, "lightingSpecular" ) )
 			{
-				cgen->alphaGen = AGEN_LIGHTING_SPECULAR;
+				STAGE_CGEN( stage ).alphaGen = AGEN_LIGHTING_SPECULAR;
 			}
 			else if ( !Q_stricmp( token, "oneMinusVertex" ) )
 			{
-				cgen->alphaGen = AGEN_ONE_MINUS_VERTEX;
+				STAGE_CGEN( stage ).alphaGen = AGEN_ONE_MINUS_VERTEX;
 			}
 			else if ( !Q_stricmp( token, "portal" ) )
 			{
-				cgen->alphaGen = AGEN_PORTAL;
+				STAGE_CGEN( stage ).alphaGen = AGEN_PORTAL;
 				token = COM_ParseExt( text, qfalse );
 				if ( token[0] == 0 )
 				{
@@ -1055,13 +1050,13 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 	//
 	// if cgen isn't explicitly specified, use either identity or identitylighting
 	//
-	if ( cgen->rgbGen == CGEN_BAD ) {
+	if ( STAGE_CGEN( stage ).rgbGen == CGEN_BAD ) {
 		if ( blendSrcBits == 0 ||
 			blendSrcBits == GLS_SRCBLEND_ONE ||
 			blendSrcBits == GLS_SRCBLEND_SRC_ALPHA ) {
-			cgen->rgbGen = CGEN_IDENTITY_LIGHTING;
+			STAGE_CGEN( stage ).rgbGen = CGEN_IDENTITY_LIGHTING;
 		} else {
-			cgen->rgbGen = CGEN_IDENTITY;
+			STAGE_CGEN( stage ).rgbGen = CGEN_IDENTITY;
 		}
 	}
 
@@ -1075,16 +1070,16 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 	}
 
 	// decide which agens we can skip
-	if ( cgen->alphaGen == AGEN_IDENTITY ) {
-		if ( cgen->rgbGen == CGEN_IDENTITY || cgen->rgbGen == CGEN_LIGHTING_DIFFUSE ) {
-			cgen->alphaGen = AGEN_SKIP;
+	if ( STAGE_CGEN( stage ).alphaGen == AGEN_IDENTITY ) {
+		if ( STAGE_CGEN( stage ).rgbGen == CGEN_IDENTITY || STAGE_CGEN( stage ).rgbGen == CGEN_LIGHTING_DIFFUSE ) {
+			STAGE_CGEN( stage ).alphaGen = AGEN_SKIP;
 		}
 	}
 
 	if ( depthMaskExplicit && shader.sort == SS_BAD ) {
 		// fix decals on q3wcp18 and other maps
 		if ( blendSrcBits == GLS_SRCBLEND_SRC_ALPHA && blendDstBits == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA /*&& stage->rgbGen == CGEN_VERTEX*/ ) {
-			if ( cgen->alphaGen != AGEN_SKIP ) {
+			if ( STAGE_CGEN( stage ).alphaGen != AGEN_SKIP ) {
 				// q3wcp18 @ "textures/ctf_unified/floor_decal_blue" : AGEN_VERTEX, CGEN_VERTEX
 				// check for grates on tscabdm3
 				if ( atestBits == 0 ) {
@@ -1095,7 +1090,7 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 				// q3wcp14 @ "textures/ctf_unified/bounce_blue" : AGEN_SKIP, CGEN_IDENTITY
 			}
 			shader.sort = shader.polygonOffset ? SS_DECAL : SS_OPAQUE + 0.01f;
-		} else if ( blendSrcBits == GLS_SRCBLEND_ZERO && blendDstBits == GLS_DSTBLEND_ONE_MINUS_SRC_COLOR && cgen->rgbGen == CGEN_EXACT_VERTEX ) {
+		} else if ( blendSrcBits == GLS_SRCBLEND_ZERO && blendDstBits == GLS_DSTBLEND_ONE_MINUS_SRC_COLOR && STAGE_CGEN( stage ).rgbGen == CGEN_EXACT_VERTEX ) {
 			depthMaskBits &= ~GLS_DEPTHMASK_TRUE;
 			shader.sort = SS_SEE_THROUGH;
 		}

@@ -33,6 +33,14 @@ def unit_vectors(pos):
     return np.stack([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)], axis=1)
 
 
+def positions(d, distance):
+    """Unit vectors d back to SOFA spherical positions (azimuth and elevation
+    in degrees, distance)."""
+    return np.stack([np.degrees(np.arctan2(d[:, 1], d[:, 0])) % 360.0,
+                     np.degrees(np.arcsin(np.clip(d[:, 2], -1.0, 1.0))),
+                     np.full(len(d), float(distance))], axis=1)
+
+
 def cell_of(d):
     """Row and column in the cell table of each direction d (unit vectors)."""
     az = np.degrees(np.arctan2(d[:, 1], d[:, 0])) % 360.0

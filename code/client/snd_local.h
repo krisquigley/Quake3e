@@ -87,6 +87,13 @@ typedef struct {
 	qboolean	(*stopped)( void );
 	// frames per device callback, when the driver knows it; 0 otherwise
 	int			period;
+	// set by a driver whose buffer calls (SNDDMA_GetDMAPos, SNDDMA_BeginPainting,
+	// SNDDMA_Submit) can come from the spatial backend's mixer thread, as it
+	// never restarts the device or shuts sound down from another thread than
+	// the one that opened it, and whose callback rendering has been measured
+	// (#6, #7): SDL, PipeWire and Core Audio. The backend's mixer thread and
+	// s_spatialDriver auto use only these.
+	int			threadSafe;
 } dma_t;
 
 extern byte *dma_buffer2;
@@ -283,15 +290,17 @@ typedef enum {
 	SP_NUM_MATERIALS
 } spMaterial_t;
 
-// what a material does to sound, in the bands of snd_acoustics.h: Steam
-// Audio's presets, read by its scene and by the engine's image sources (#16)
+// a material's acoustic values, per band (SND_BANDS): Steam Audio's presets,
+// for its scene and for the engine's own room estimate (#17)
 typedef struct {
-	float	absorption[SND_BANDS];		// share of the energy absorbed
-	float	scattering;					// share of the reflected energy scattered rather than mirrored
-	float	transmission[SND_BANDS];	// share of the energy let through
-} spMaterialAcoustics_t;
+	float	absorption[SND_BANDS];
+	float	scattering;
+	float	transmission[SND_BANDS];
+} spAcoustics_t;
 
-extern const spMaterialAcoustics_t	sp_materials[SP_NUM_MATERIALS];
+extern const spAcoustics_t	spg_acoustics[SP_NUM_MATERIALS];
+// a material from a surface's shader name ("" when unknown) and flags
+spMaterial_t	SPG_Material( const char *shader, int surfaceFlags );
 
 // the pressure a face mirrors in band b: sqrt( ( 1 - absorption ) ( 1 - scattering ) )
 float			SP_MaterialReflection( int material, int band );

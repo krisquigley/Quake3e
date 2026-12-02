@@ -29,13 +29,31 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "../client/snd_local.h"
 #include "../client/client.h"
+#include "sdl_snd_native.h"
 #ifdef USE_PIPEWIRE
 #include "../unix/pipewire_snd.h"
-// PipeWire is the driver in use (s_driver auto or pipewire): every SNDDMA_
-// call goes to pipewire_snd.c, and SDL's audio isn't opened
-static qboolean pw_active;
-static qboolean pw_sdlAudio;		// SDL's audio subsystem is up for capture alongside PipeWire
 #endif
+#ifdef USE_COREAUDIO
+#include "../unix/coreaudio_snd.h"
+#endif
+
+// the native drivers (#7), in the order s_driver auto tries them
+static const sndNativeDriver_t snd_natives[] = {
+#ifdef USE_PIPEWIRE
+	{ "pipewire", " pipewire - a PipeWire stream (libpipewire-0.3, s_pipewireLib); SDL if it doesn't start\n",
+		PW_Init, PW_Shutdown, PW_GetDMAPos, PW_BeginPainting, PW_Submit, PW_GetOutputLatency, PW_MasterGain },
+#endif
+#ifdef USE_COREAUDIO
+	{ "coreaudio", " coreaudio - Core Audio's output unit on the default output device; SDL if it doesn't start\n",
+		CA_Init, CA_Shutdown, CA_GetDMAPos, CA_BeginPainting, CA_Submit, CA_GetOutputLatency, CA_MasterGain },
+#endif
+	{ NULL }
+};
+
+// the native driver in use: every SNDDMA_ call goes to it, and SDL's audio
+// is open for VoIP's capture only. NULL: SDL's audio plays.
+static const sndNativeDriver_t *snd_native;
+static qboolean snd_nativeSdlAudio;	// SDL's audio subsystem is up for capture alongside it
 
 qboolean snd_inited = qfalse;
 
@@ -208,6 +226,62 @@ static int SNDDMA_KHzToHz( int khz )
 
 /*
 ===============
+SNDDMA_NativeSpeed, SNDDMA_RingSamples, SNDDMA_NativePeriod
+
+What SDL and the native drivers (sdl_snd_native.h) share: the rate asked
+for, the ring's size and the callback's period.
+===============
+*/
+int SNDDMA_NativeSpeed( void )
+{
+	int speed = SNDDMA_KHzToHz( s_khz->integer );
+	if ( speed < dmaHints.minSpeed )
+		speed = dmaHints.minSpeed;
+	return speed;
+}
+
+
+int SNDDMA_RingSamples( int frames, int channels, int speed )
+{
+	int samples = frames * channels * 10;
+	// a backend that can render in the callback asks for a small period,
+	// and can still mix ahead into the ring instead (capture, tests, the
+	// spatial backend's fallback, #90): room for its longest lead, as a
+	// push period's ring has
+	if ( dmaHints.render && samples < speed * channels * 17 / 100 )
+		samples = speed * channels * 17 / 100;
+	// whole frames, rounded up to a power of 2
+	samples -= samples % channels;
+	return log2pad( samples, 1 );
+}
+
+
+void SNDDMA_NativePeriod( byte *dst, int frames, int *pos )
+{
+	const int bps = dma.samplebits / 8;
+	int samples = frames * dma.channels;
+
+	if ( *pos >= (int)dma.samples )
+		*pos = 0;
+	if ( dma.pull && dma.render ) {
+		dma.render( dst, frames );
+		*pos = ( *pos + samples ) % dma.samples;
+		return;
+	}
+	while ( samples > 0 ) {
+		int n = dma.samples - *pos;
+		if ( n > samples )
+			n = samples;
+		Com_Memcpy( dst, dma.buffer + *pos * bps, n * bps );
+		dst += n * bps;
+		samples -= n;
+		*pos = ( *pos + n ) % dma.samples;
+	}
+}
+
+
+/*
+===============
 SNDDMA_GetOutputLatency
 
 SDL2 doesn't say how much is buffered below its callback (no call reports
@@ -216,10 +290,8 @@ the device or server latency), so -1: s_latencyTest measures it.
 */
 int SNDDMA_GetOutputLatency( void )
 {
-#ifdef USE_PIPEWIRE
-	if ( pw_active )
-		return PW_GetOutputLatency();
-#endif
+	if ( snd_native )
+		return snd_native->GetOutputLatency();
 	return -1;
 }
 
@@ -230,7 +302,7 @@ int SNDDMA_GetOutputLatency( void )
 SNDDMA_OpenCapture / SNDDMA_CloseCapture
 
 VoIP's capture device, opened through SDL's audio subsystem whichever
-driver plays (SDL or PipeWire, #7): SDL's audio must be initialised.
+driver plays (SDL or a native one, #7): SDL's audio must be initialised.
 ===============
 */
 static void SNDDMA_OpenCapture( void )
@@ -289,6 +361,86 @@ static void SNDDMA_CloseCapture( void )
 
 /*
 ===============
+SNDDMA_InitNative
+
+s_driver, as on Windows (win_snd.c): the native driver it names, or for
+auto the first in snd_natives that starts, with SDL's audio alongside for
+VoIP's capture. Under auto, a driver asked of SDL (the test scripts'
+"dummy", for one) is SDL's to open, and SDL_AUDIODRIVER naming a native
+driver picks that one. qfalse: SDL's audio plays.
+===============
+*/
+static qboolean SNDDMA_InitNative( void )
+{
+	const char *sdlDriver = getenv( "SDL_AUDIODRIVER" );
+	const sndNativeDriver_t *d, *want = NULL;
+	qboolean named = qfalse;
+	char help[1024];
+	cvar_t *s_driver;
+
+	s_driver = Cvar_Get( "s_driver", snd_natives[0].name ? "auto" : "sdl", CVAR_LATCH | CVAR_ARCHIVE_ND );
+	Q_strncpyz( help, "Sound output driver:\n", sizeof( help ) );
+	if ( snd_natives[0].name ) {
+		Q_strcat( help, sizeof( help ), " auto - " );
+		for ( d = snd_natives; d->name; d++ )
+			Q_strcat( help, sizeof( help ), va( "%s%s", d == snd_natives ? "" : ", then ", d->name ) );
+		Q_strcat( help, sizeof( help ), " where it runs, otherwise SDL; SDL when the SDL_AUDIODRIVER environment variable names another driver\n" );
+		for ( d = snd_natives; d->name; d++ )
+			Q_strcat( help, sizeof( help ), d->help );
+	}
+	Q_strcat( help, sizeof( help ), " sdl - SDL2's audio (every platform)\n" );
+	Cvar_SetDescription( s_driver, help );
+
+	if ( !Q_stricmp( s_driver->string, "sdl" ) )
+		return qfalse;
+	for ( d = snd_natives; d->name; d++ ) {
+		if ( !Q_stricmp( s_driver->string, d->name ) ) {
+			want = d;
+			named = qtrue;
+		}
+	}
+	if ( !want ) {
+		if ( Q_stricmp( s_driver->string, "auto" ) )
+			Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using %s\n", s_driver->string, snd_natives[0].name ? "auto" : "sdl" );
+		if ( !snd_natives[0].name )
+			return qfalse;
+		if ( sdlDriver && sdlDriver[0] ) {
+			for ( d = snd_natives; d->name; d++ ) {
+				if ( !Q_stricmp( sdlDriver, d->name ) )
+					want = d;
+			}
+			if ( !want ) {
+				Com_Printf( "s_driver auto: SDL_AUDIODRIVER is %s, using sdl\n", sdlDriver );
+				return qfalse;
+			}
+		}
+	}
+
+	// the one wanted alone, else each in turn
+	for ( d = want ? want : snd_natives; d->name; d++ ) {
+		if ( d->Init() ) {
+			snd_native = d;
+			// SDL's audio for VoIP's capture device only: the native driver plays
+			if ( SDL_InitSubSystem( SDL_INIT_AUDIO ) == 0 ) {
+				snd_nativeSdlAudio = qtrue;
+				Com_Printf( "SDL audio driver is \"%s\" (capture only).\n", SDL_GetCurrentAudioDriver() );
+				SNDDMA_OpenCapture();
+			} else {
+				Com_Printf( "SDL_InitSubSystem( SDL_INIT_AUDIO ) failed (%s): no capture\n", SDL_GetError() );
+			}
+			return qtrue;
+		}
+		if ( want )
+			break;
+	}
+	if ( named )
+		Com_Printf( S_COLOR_YELLOW "s_driver %s: it didn't start, using sdl\n", want->name );
+	return qfalse;
+}
+
+
+/*
+===============
 SNDDMA_Init
 ===============
 */
@@ -298,12 +450,8 @@ qboolean SNDDMA_Init( void )
 	SDL_AudioSpec obtained;
 	int tmp;
 
-	if ( snd_inited )
+	if ( snd_inited || snd_native )
 		return qtrue;
-#ifdef USE_PIPEWIRE
-	if ( pw_active )
-		return qtrue;
-#endif
 
 	//if ( !s_sdlBits )
 	{
@@ -321,54 +469,9 @@ qboolean SNDDMA_Init( void )
 		Cvar_SetDescription( s_sdlMixSamps, "Number of audio samples for Quake 3's audio mixer when using SDL audio output." );
 	}
 
-	// the output driver, as on Windows (win_snd.c); the native drivers of #7
-	// (Core Audio and WASAPI in SDL builds) add their names here
-	{
-#ifdef USE_PIPEWIRE
-		cvar_t *s_driver = Cvar_Get( "s_driver", "auto", CVAR_LATCH | CVAR_ARCHIVE_ND );
-		const char *sdlDriver = getenv( "SDL_AUDIODRIVER" );
-		qboolean usePw;
-		Cvar_SetDescription( s_driver, "Sound output driver:\n"
-			" auto - PipeWire where it runs, otherwise SDL; SDL when the SDL_AUDIODRIVER environment variable names another driver than pipewire\n"
-			" pipewire - a PipeWire stream (libpipewire-0.3, s_pipewireLib); SDL if it doesn't start\n"
-			" sdl - SDL2's audio (every platform)\n" );
-		if ( !Q_stricmp( s_driver->string, "pipewire" ) ) {
-			usePw = qtrue;
-		} else if ( !Q_stricmp( s_driver->string, "sdl" ) ) {
-			usePw = qfalse;
-		} else {
-			if ( Q_stricmp( s_driver->string, "auto" ) )
-				Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using auto\n", s_driver->string );
-			// a driver asked of SDL (the test scripts' "dummy", for one) is SDL's
-			// to open; asking for PipeWire gets the native driver
-			usePw = !sdlDriver || !sdlDriver[0] || !Q_stricmp( sdlDriver, "pipewire" );
-			if ( !usePw )
-				Com_Printf( "s_driver auto: SDL_AUDIODRIVER is %s, using sdl\n", sdlDriver );
-		}
-		if ( usePw ) {
-			if ( PW_Init() ) {
-				pw_active = qtrue;
-				// SDL's audio for VoIP's capture device only: PipeWire plays
-				if ( SDL_InitSubSystem( SDL_INIT_AUDIO ) == 0 ) {
-					pw_sdlAudio = qtrue;
-					Com_Printf( "SDL audio driver is \"%s\" (capture only).\n", SDL_GetCurrentAudioDriver() );
-					SNDDMA_OpenCapture();
-				} else {
-					Com_Printf( "SDL_InitSubSystem( SDL_INIT_AUDIO ) failed (%s): no capture\n", SDL_GetError() );
-				}
-				return qtrue;
-			}
-			if ( !Q_stricmp( s_driver->string, "pipewire" ) )
-				Com_Printf( S_COLOR_YELLOW "s_driver pipewire: PipeWire didn't start, using sdl\n" );
-		}
-#else
-		cvar_t *s_driver = Cvar_Get( "s_driver", "sdl", CVAR_LATCH | CVAR_ARCHIVE_ND );
-		Cvar_SetDescription( s_driver, "Sound output driver:\n"
-			" sdl - SDL2's audio (every platform)\n" );
-		if ( Q_stricmp( s_driver->string, "sdl" ) )
-			Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using sdl\n", s_driver->string );
-#endif
-	}
+	// a native driver (#7), else SDL's audio
+	if ( SNDDMA_InitNative() )
+		return qtrue;
 
 	Com_Printf( "SDL_Init( SDL_INIT_AUDIO )... " );
 
@@ -385,11 +488,7 @@ qboolean SNDDMA_Init( void )
 	memset( &desired, '\0', sizeof (desired) );
 	memset( &obtained, '\0', sizeof (obtained) );
 
-	desired.freq = SNDDMA_KHzToHz( s_khz->integer );
-	if ( desired.freq == 0 )
-		desired.freq = 22050;
-	if ( desired.freq < dmaHints.minSpeed )
-		desired.freq = dmaHints.minSpeed;
+	desired.freq = SNDDMA_NativeSpeed();
 
 	tmp = s_sdlBits->integer;
 	if ( tmp < 16 )
@@ -440,15 +539,8 @@ qboolean SNDDMA_Init( void )
 	//  know if it's a good value overall, but at least we know it's
 	//  reasonable...this is why I let the user override.
 	tmp = s_sdlMixSamps->integer;
-	if ( !tmp ) {
-		tmp = (obtained.samples * obtained.channels) * 10;
-		// a backend that can render in the callback asks for a small period,
-		// and can still mix ahead into the ring instead (capture, tests, the
-		// spatial backend's fallback, #90): room for its longest lead, as a
-		// push period's ring has
-		if ( dmaHints.render && tmp < obtained.freq * obtained.channels * 17 / 100 )
-			tmp = obtained.freq * obtained.channels * 17 / 100;
-	}
+	if ( !tmp )
+		tmp = SNDDMA_RingSamples( obtained.samples, obtained.channels, obtained.freq );
 
 	// samples must be divisible by number of channels
 	tmp -= tmp % obtained.channels;
@@ -468,6 +560,7 @@ qboolean SNDDMA_Init( void )
 	dma.render = dmaHints.render;
 	dma.pull = 0;
 	dma.period = obtained.samples;
+	dma.threadSafe = 1;
 	dmasize = (dma.samples * (dma.samplebits/8));
 	dma.buffer = calloc(1, dmasize);
 
@@ -490,10 +583,8 @@ SNDDMA_GetDMAPos
 */
 int SNDDMA_GetDMAPos( void )
 {
-#ifdef USE_PIPEWIRE
-	if ( pw_active )
-		return PW_GetDMAPos();
-#endif
+	if ( snd_native )
+		return snd_native->GetDMAPos();
 	return dmapos;
 }
 
@@ -505,18 +596,16 @@ SNDDMA_Shutdown
 */
 void SNDDMA_Shutdown( void )
 {
-#ifdef USE_PIPEWIRE
-	if ( pw_active )
+	if ( snd_native )
 	{
-		PW_Shutdown();
-		pw_active = qfalse;
+		snd_native->Shutdown();
+		snd_native = NULL;
 		SNDDMA_CloseCapture();
-		if ( pw_sdlAudio )
+		if ( snd_nativeSdlAudio )
 			SDL_QuitSubSystem( SDL_INIT_AUDIO );
-		pw_sdlAudio = qfalse;
+		snd_nativeSdlAudio = qfalse;
 		return;
 	}
-#endif
 	if (sdlPlaybackDevice != 0)
 	{
 		Com_Printf("Closing SDL audio playback device...\n");
@@ -547,13 +636,11 @@ Send sound to device if buffer isn't really the dma buffer
 */
 void SNDDMA_Submit( void )
 {
-#ifdef USE_PIPEWIRE
-	if ( pw_active )
+	if ( snd_native )
 	{
-		PW_Submit();
+		snd_native->Submit();
 		return;
 	}
-#endif
 	SDL_UnlockAudioDevice( sdlPlaybackDevice );
 }
 
@@ -565,13 +652,11 @@ SNDDMA_BeginPainting
 */
 void SNDDMA_BeginPainting( void )
 {
-#ifdef USE_PIPEWIRE
-	if ( pw_active )
+	if ( snd_native )
 	{
-		PW_BeginPainting();
+		snd_native->BeginPainting();
 		return;
 	}
-#endif
 	SDL_LockAudioDevice( sdlPlaybackDevice );
 }
 
@@ -630,8 +715,10 @@ void SNDDMA_MasterGain( float val )
 #ifdef USE_SDL_AUDIO_CAPTURE
 	sdlMasterGain = val;
 #endif
-#ifdef USE_PIPEWIRE
-	PW_MasterGain( val );
-#endif
+	{
+		const sndNativeDriver_t *d;
+		for ( d = snd_natives; d->name; d++ )
+			d->MasterGain( val );
+	}
 }
 #endif

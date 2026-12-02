@@ -583,7 +583,7 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 		for ( b = 0; b < SND_BANDS; b++ ) {
 			gain[b] = dist > IS_UNITS_PER_METRE ? IS_UNITS_PER_METRE / dist : 1.0;
 			for ( k = 0; k < 3; k++ ) {
-				const spMaterialAcoustics_t *m0 = &sp_materials[wallMaterial[k * 2]], *m1 = &sp_materials[wallMaterial[k * 2 + 1]];
+				const spAcoustics_t *m0 = &spg_acoustics[wallMaterial[k * 2]], *m1 = &spg_acoustics[wallMaterial[k * 2 + 1]];
 				const double r0 = sqrt( ( 1.0 - m0->absorption[b] ) * ( 1.0 - m0->scattering ) );
 				const double r1 = sqrt( ( 1.0 - m1->absorption[b] ) * ( 1.0 - m1->scattering ) );
 				gain[b] *= pow( r0, abs( n[k] - q[k] ) ) * pow( r1, abs( n[k] ) );

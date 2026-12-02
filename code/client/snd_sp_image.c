@@ -53,7 +53,7 @@ typedef struct {
 	qboolean	live;				// in the latest valid set
 	qboolean	primed;				// the values below are the last block's end
 	float		fade;
-	float		delay;				// samples, past the kernel's SND_DELAY_HALF
+	float		delay;				// samples, past the kernel's SND_FD_HALF
 	float		gain[SND_BANDS];	// fade and bus gain included
 	float		sh[AMB_MAX_CHANNELS];
 	pthSplit_t	split;
@@ -97,7 +97,7 @@ static struct {
 	int				lineLen;		// samples of each line, a power of two
 	float			maxDelay;		// samples a tap may lag the direct sound
 	float			*lines;			// [SP_IMAGE_VOICES][2 * lineLen]: each sample twice, lineLen apart
-	float			kernel[SND_DELAY_PHASES * SND_DELAY_HALF * 2];
+	const float		*kernel;		// SND_FracDelayKernel
 
 	// render side
 	spImageVoice_t	v[SP_IMAGE_VOICES];
@@ -258,12 +258,12 @@ qboolean SP_ImageInit( int rate, float window ) {
 	window = MIN( MAX( window, 0.0f ), SP_IMAGE_MAX_WINDOW );
 	sp_img.rate = rate;
 	sp_img.maxDelay = window * rate;
-	for ( sp_img.lineLen = 1024; sp_img.lineLen < (int)ceilf( sp_img.maxDelay ) + SP_MAX_BLOCK + 2 * SND_DELAY_HALF + 4; sp_img.lineLen *= 2 )
+	for ( sp_img.lineLen = 1024; sp_img.lineLen < (int)ceilf( sp_img.maxDelay ) + SP_MAX_BLOCK + 2 * SND_FD_HALF + 4; sp_img.lineLen *= 2 )
 		;
 	sp_img.lines = calloc( SP_IMAGE_VOICES * 2 * sp_img.lineLen, sizeof( float ) );
 	if ( !sp_img.lines )
 		return qfalse;
-	SND_SincTable( sp_img.kernel, SND_DELAY_PHASES, SND_DELAY_HALF, SND_DELAY_CUTOFF, SND_DELAY_BETA );
+	sp_img.kernel = SND_FracDelayKernel();
 	Com_Memset( sp_img.v, 0, sizeof( sp_img.v ) );
 	for ( i = 0; i < SP_IMAGE_VOICES; i++ )
 		Com_Memset( sp_img.v[i].taps, 0, sizeof( sp_img.v[i].taps ) );
@@ -582,7 +582,7 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 	// the delay glides: at most a block's worth of change a block (a pitch shift of an octave)
 	delay = Com_Clamp( tap->delay - n, tap->delay + n, delay );
 
-	SND_DelayRead( sp_img.kernel, SND_DELAY_PHASES, SND_DELAY_HALF, in, tap->delay, delay, n, x );
+	SND_DelayRead( sp_img.kernel, SND_FD_PHASES, SND_FD_HALF, in, tap->delay, delay, n, x );
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		g[b] = tap->gain[b];
 		dg[b] = ( gain[b] - g[b] ) / n;
@@ -697,7 +697,7 @@ void SP_MixImages( void *hoaBus ) {
 			spImageTap_t *tap = &v->taps[t];
 			if ( !tap->used )
 				continue;
-			if ( !v->bound && v->quiet > sp_img.maxDelay + 2 * SND_DELAY_HALF + sp_block )
+			if ( !v->bound && v->quiet > sp_img.maxDelay + 2 * SND_FD_HALF + sp_block )
 				tap->live = qfalse;		// rung out: let it go
 			SP_ImageRenderTap( tap, in, v->origin, order, order == 5 ? sp_listener.axis : NULL, busGain, fadeStep, bus );
 			taps++;
@@ -706,7 +706,7 @@ void SP_MixImages( void *hoaBus ) {
 		voices++;
 		v->fed = qfalse;
 		v->pos = ( v->pos + sp_block ) & ( sp_img.lineLen - 1 );
-		if ( !v->bound && !any && v->quiet > sp_img.maxDelay + 2 * SND_DELAY_HALF + sp_block )
+		if ( !v->bound && !any && v->quiet > sp_img.maxDelay + 2 * SND_FD_HALF + sp_block )
 			v->id = 0;		// rung out
 	}
 

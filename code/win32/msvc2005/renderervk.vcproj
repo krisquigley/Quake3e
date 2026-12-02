@@ -299,6 +299,14 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\renderercommon\tr_image_load.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\renderercommon\tr_skin.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\renderercommon\tr_image_bmp.c"
 				>
 			</File>
@@ -320,6 +328,10 @@
 			</File>
 			<File
 				RelativePath="..\..\renderervk\tr_init.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\renderercommon\tr_screenshot.c"
 				>
 			</File>
 			<File
@@ -368,6 +380,10 @@
 			</File>
 			<File
 				RelativePath="..\..\renderercommon\tr_shader_parse.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\renderercommon\tr_shader_registry.c"
 				>
 			</File>
 			<File
@@ -440,7 +456,11 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderercommon\tr_shader_parse.h"
+				RelativePath="..\..\renderercommon\tr_image_load.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\renderercommon\tr_shader_common.h"
 				>
 			</File>
 			<File

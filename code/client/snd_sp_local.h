@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * snd_sp_link.c     the link between the game side and the render side
  * snd_sp_mixer.c    the render side: voices, spatialization, reflections, limiter
  * snd_sp_occlusion.c  occlusion traces (game side)
+ * snd_sp_room.c     the reflection slots' rooms, for the engine's late tail (game side)
  * snd_sp_drive.c    render output to the device; the mixer thread
  */
 #ifndef SND_SP_LOCAL_H
@@ -37,6 +38,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_codec.h"
 #include "snd_renderer.h"
 #include "snd_ambisonics.h"
+#include "snd_reverb.h"
+#include "snd_air.h"
 #include "snd_hrtfdata.h"
 #include "snd_pathing.h"
 #include "snd_pathvoice.h"
@@ -92,6 +95,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_OCCL_REF_THICK	16.0f		// the wall the reference losses are for (about 0.5 m)
 #define SP_MAX_MOVERS		128			// doors, platforms and other brush entities traced for occlusion
 #define SP_UNITS_PER_METRE	SND_UNITS_PER_METRE
+
+// one-shot Doppler (#15)
+#define SP_SOUND_SPEED		( SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE )	// game units per second
+#define SP_DOPPLER_MAX		0.5f		// of the speed of sound: a distance changing faster is a jump (a teleport), not motion
+#define SP_DOPPLER_GLIDE	0.025f		// s for the read rate to move most of the way to a new speed
 
 // reflections
 #define SP_REFL_SLOTS		32			// sound positions simulated at once
@@ -160,12 +168,16 @@ typedef struct {
 	qboolean	reflMagLS;			// s_reflectionDecoder magls
 	qboolean	pathing;			// s_pathing, and the level's pathing (the engine's graph or Steam Audio's probes) is in place
 	qboolean	enginePathing;		// s_pathing with s_pathingEngine engine
-	qboolean	slotsActive;		// reflection slots run: Steam Audio's reflections, or the engine's pathing
+	qboolean	slotsActive;		// reflection slots run: Steam Audio's reflections, the engine's tail or the engine's pathing
 	float		pathingGain;		// s_pathingGain
 	qboolean	pathSource;			// s_pathingRender "source" (with s_spatialHRTF)
 	int			glide;				// s_spatialGlide
 	int			imageDest;			// s_reflectionEarly imagesource: where the taps go (SP_IMAGE_*), 0 = off
 	float		imageFade;			// s_imageSourceFade, ms
+	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
+	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
+	qboolean	airAbsorption;		// s_airAbsorption (#15)
+	qboolean	dopplerOneShot;		// s_dopplerOneShot (#15), for one-shot sounds that start after it is set
 } spSettings_t;
 
 // per-voice spatial state (render side)
@@ -185,6 +197,17 @@ typedef struct {
 	float		occlCurrent[3];		// smoothed values applied at the end of the last block
 	qboolean	occlEngaged;		// filter running (state valid)
 	float		occlState[2][4];	// band-split filter state per channel
+	// air absorption (#15): two one-pole low-passes for the source's distance (snd_air.c)
+	float		airTarget;			// their pole for the last update's distance; 0: none
+	float		airCurrent;			// as applied at the end of the last block
+	qboolean	airEngaged;			// filters running (state valid)
+	float		airState[2][2];		// per channel
+	// one-shot Doppler (#15): the sound is read faster as its distance falls
+	// and slower as it grows, by the rate at which the distance changes
+	qboolean	doppler;			// on for this voice (a one-shot that started with s_dopplerOneShot 1)
+	float		dopplerDist;		// the last update's distance, game units; < 0: none yet
+	float		dopplerSpeed;		// the distance's change per second, game units, from the last two updates
+	float		dopplerNow;			// following it (SP_DOPPLER_GLIDE), as the last block applied it
 	// reflections
 	vec3_t		origin;				// world position (the listener's for head-locked sounds)
 	int			reflKey;			// voices with the same key share reflections; 0 = none
@@ -213,7 +236,7 @@ typedef struct {
 	spSfx_t		*sfx;				// NULL: the slot is free
 	int			seq;				// the START that put it there
 	float		masterVol;			// 0..255 before spatialization
-	int			pos;				// next frame to play
+	double		pos;				// next frame to play; between frames with one-shot Doppler (#15)
 	spSpatial_t	spatial;
 } spChannel_t;
 
@@ -294,5 +317,16 @@ extern int			sp_numMovers;
 void SP_UpdateMovers( void );
 float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OCCL_BANDS] );
 void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, const vec3_t listener, const vec3_t source );
+
+// =======================================================================
+// snd_sp_room.c (game side)
+// =======================================================================
+
+void SP_RoomEstimate( const vec3_t origin, rvbParams_t *p );
+float SP_RoomCoupling( const vec3_t listener, int walls, const vec3_t *wall );
+float SP_RoomEstimateHeard( const vec3_t origin, const vec3_t listener, rvbParams_t *p );
+void SP_RoomUpdate( const char *map, const vec3_t listener );
+void SP_RoomClear( void );
+void SP_RoomInfo( void );
 
 #endif // SND_SP_LOCAL_H

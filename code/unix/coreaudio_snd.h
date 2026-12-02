@@ -1,7 +1,5 @@
 /*
 ===========================================================================
-Copyright (C) 1999-2005 Id Software, Inc.
-
 This file is part of Quake III Arena source code.
 
 Quake III Arena source code is free software; you can redistribute it
@@ -19,22 +17,22 @@ along with Quake III Arena source code; if not, write to the Free Software
 Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
-#ifndef TR_SHADER_PARSE_H
-#define TR_SHADER_PARSE_H
+/*
+ * coreaudio_snd.h -- sound output through Core Audio (#7, stage 2), for the
+ * SDL builds on macOS. sdl_snd.c hands the SNDDMA_* calls to these while
+ * Core Audio is the driver in use (s_driver auto or coreaudio).
+ */
+#ifndef COREAUDIO_SND_H
+#define COREAUDIO_SND_H
 
-// tr_shader_parse.h -- shared between renderercommon/tr_shader_parse.c (the shader script
-// parser) and each renderer's tr_shader.c; include after the renderer's tr_local.h
+// opens the output; qfalse (and nothing left open) when it can't play
+qboolean	CA_Init( void );
+void		CA_Shutdown( void );
+int			CA_GetDMAPos( void );
+void		CA_BeginPainting( void );
+void		CA_Submit( void );
+int			CA_GetOutputLatency( void );
+// VoIP's ducking of the output while capturing (SNDDMA_MasterGain)
+void		CA_MasterGain( float val );
 
-#define generateHashValue Com_GenerateHashValue
-
-// the shader is parsed into these global variables, then copied into
-// dynamically allocated memory if it is valid.
-extern shaderStage_t	stages[MAX_SHADER_STAGES];
-extern shader_t			shader;
-extern texModInfo_t		texMods[MAX_SHADER_STAGES][TR_MAX_TEXMODS+1];
-
-qboolean ParseShader( const char **text );
-const char *FindShaderInShaderText( const char *shadername );
-void ScanAndLoadShaderFiles( void );
-
-#endif // TR_SHADER_PARSE_H
+#endif

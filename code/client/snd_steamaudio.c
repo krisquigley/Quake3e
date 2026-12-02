@@ -593,7 +593,6 @@ static double SA_TimeSec( void ) {
 }
 #endif
 
-
 // Where a slot's paths arrive from, from the order-1 part of Steam Audio's
 // shCoeffs. Steam Audio projects each path onto real orthonormal spherical
 // harmonics (Google's library, core/src/core/sh.cpp, v4.8.1): Y00 = 0.282095
@@ -956,14 +955,14 @@ static void SA_BuildScene( spGeometry_t *geom ) {
 				tris[i].indices[1] = geom->tris[i][1];
 				tris[i].indices[2] = geom->tris[i][2];
 			}
-			// the engine's table (snd_geometry.c), which is Steam Audio's presets
+			// the engine's table (snd_geometry.c), in Steam Audio's struct
 			for ( i = 0; i < SP_NUM_MATERIALS; i++ ) {
-				int k;
-				for ( k = 0; k < 3; k++ ) {
-					materials[i].absorption[k] = sp_materials[i].absorption[k];
-					materials[i].transmission[k] = sp_materials[i].transmission[k];
+				int b;
+				for ( b = 0; b < SND_BANDS; b++ ) {
+					materials[i].absorption[b] = spg_acoustics[i].absorption[b];
+					materials[i].transmission[b] = spg_acoustics[i].transmission[b];
 				}
-				materials[i].scattering = sp_materials[i].scattering;
+				materials[i].scattering = spg_acoustics[i].scattering;
 			}
 
 			Com_Memset( &ms, 0, sizeof( ms ) );

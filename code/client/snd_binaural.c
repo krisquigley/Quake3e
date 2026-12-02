@@ -56,10 +56,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SB_MAX_TAPS			1024
 #define SB_MAX_BLOCK		1024
 #define SB_MAX_DELAY_MS		10.0f		// a file with a longer per-ear delay is refused
-#define SB_DELAY_HALF		SND_DELAY_HALF		// delay kernel taps each side: its latency in samples
-#define SB_DELAY_PHASES		SND_DELAY_PHASES	// fractional positions of the kernel
-#define SB_DELAY_CUTOFF		SND_DELAY_CUTOFF	// relative to Nyquist: 22.6 kHz at 48 kHz
-#define SB_DELAY_BETA		SND_DELAY_BETA		// Kaiser window shape, as the resampler's
+#define SB_DELAY_HALF		SND_FD_HALF		// delay kernel taps each side: its latency in samples
+#define SB_DELAY_PHASES		SND_FD_PHASES	// fractional positions of the kernel (snd_sinc.h)
 
 typedef struct {
 	int			tri;			// last triangle, where the next walk starts; -1 none
@@ -85,7 +83,7 @@ static struct {
 	int			*cells;			// [SB_EL_CELLS][SB_AZ_CELLS]
 	float		maxDelay;
 	void		*mem;
-	float		kernel[SB_DELAY_PHASES * SB_DELAY_HALF * 2];
+	const float	*kernel;		// SND_FracDelayKernel
 	char		desc[256];
 } sb;
 
@@ -412,7 +410,7 @@ static qboolean SB_Init( int rate, int frameSize ) {
 	sb.rate = rate;
 	sb.block = frameSize;
 	sb.hist = (int)ceilf( sb.maxDelay ) + 2 * SB_DELAY_HALF + 2;
-	SND_SincTable( sb.kernel, SB_DELAY_PHASES, SB_DELAY_HALF, SB_DELAY_CUTOFF, SB_DELAY_BETA );
+	sb.kernel = SND_FracDelayKernel();
 	Com_sprintf( sb.desc, sizeof( sb.desc ), "voice renderer, %s: %i directions, %i taps, delays up to %.0f us, %i Hz, %i-frame blocks",
 		COM_SkipPath( (char *)path ), sb.numDirs, sb.taps, sb.maxDelay * 1e6f / rate, rate, frameSize );
 	Com_Printf( "%s\n", sb.desc );

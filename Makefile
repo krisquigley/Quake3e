@@ -581,6 +581,15 @@ ifeq ($(COMPILE_PLATFORM),darwin)
     CLIENT_LDFLAGS += $(OGG_LIBS) $(VORBIS_LIBS)
   endif
 
+  # Core Audio output (#7, code/unix/coreaudio_snd.c) in SDL builds;
+  # USE_COREAUDIO=0 leaves it out
+  ifneq ($(USE_SDL),0)
+    ifneq ($(USE_COREAUDIO),0)
+      USE_COREAUDIO = 1
+      CLIENT_LDFLAGS += -framework AudioToolbox -framework CoreAudio -framework CoreFoundation
+    endif
+  endif
+
   DEBUG_CFLAGS = $(BASE_CFLAGS) -DDEBUG -D_DEBUG -g -O0
   RELEASE_CFLAGS = $(BASE_CFLAGS) -DNDEBUG $(OPTIMIZE)
 
@@ -868,12 +877,15 @@ Q3REND1OBJ = \
   $(B)/rend1/tr_flares.o \
   $(B)/rend1/tr_font.o \
   $(B)/rend1/tr_image.o \
+  $(B)/rend1/tr_image_load.o \
+  $(B)/rend1/tr_skin.o \
   $(B)/rend1/tr_image_png.o \
   $(B)/rend1/tr_image_jpg.o \
   $(B)/rend1/tr_image_bmp.o \
   $(B)/rend1/tr_image_tga.o \
   $(B)/rend1/tr_image_pcx.o \
   $(B)/rend1/tr_init.o \
+  $(B)/rend1/tr_screenshot.o \
   $(B)/rend1/tr_light.o \
   $(B)/rend1/tr_main.o \
   $(B)/rend1/tr_marks.o \
@@ -886,6 +898,7 @@ Q3REND1OBJ = \
   $(B)/rend1/tr_shade_calc.o \
   $(B)/rend1/tr_shader.o \
   $(B)/rend1/tr_shader_parse.o \
+  $(B)/rend1/tr_shader_registry.o \
   $(B)/rend1/tr_shadows.o \
   $(B)/rend1/tr_sky.o \
   $(B)/rend1/tr_surface.o \
@@ -907,12 +920,15 @@ Q3RENDVOBJ = \
   $(B)/rendv/tr_curve.o \
   $(B)/rendv/tr_font.o \
   $(B)/rendv/tr_image.o \
+  $(B)/rendv/tr_image_load.o \
+  $(B)/rendv/tr_skin.o \
   $(B)/rendv/tr_image_png.o \
   $(B)/rendv/tr_image_jpg.o \
   $(B)/rendv/tr_image_bmp.o \
   $(B)/rendv/tr_image_tga.o \
   $(B)/rendv/tr_image_pcx.o \
   $(B)/rendv/tr_init.o \
+  $(B)/rendv/tr_screenshot.o \
   $(B)/rendv/tr_light.o \
   $(B)/rendv/tr_main.o \
   $(B)/rendv/tr_marks.o \
@@ -925,6 +941,7 @@ Q3RENDVOBJ = \
   $(B)/rendv/tr_shade_calc.o \
   $(B)/rendv/tr_shader.o \
   $(B)/rendv/tr_shader_parse.o \
+  $(B)/rendv/tr_shader_registry.o \
   $(B)/rendv/tr_shadows.o \
   $(B)/rendv/tr_sky.o \
   $(B)/rendv/tr_surface.o \
@@ -1083,10 +1100,13 @@ Q3OBJ = \
   $(B)/client/snd_sh.o \
   $(B)/client/snd_ambisonics.o \
   $(B)/client/snd_binaural.o \
+  $(B)/client/snd_nearfield.o \
+  $(B)/client/snd_air.o \
   $(B)/client/snd_hoa.o \
   $(B)/client/snd_pathing.o \
   $(B)/client/snd_pathvoice.o \
   $(B)/client/snd_room.o \
+  $(B)/client/snd_sp_room.o \
   $(B)/client/snd_reverb.o \
   $(B)/client/snd_codec.o \
   $(B)/client/snd_codec_wav.o \
@@ -1248,6 +1268,13 @@ ifeq ($(PLATFORM),linux)
     Q3OBJ += $(B)/client/pipewire_snd.o
     $(B)/client/sdl_snd.o: override CFLAGS += -DUSE_PIPEWIRE
     $(B)/client/pipewire_snd.o: override CFLAGS += -DUSE_PIPEWIRE $(PIPEWIRE_CFLAGS)
+endif
+endif
+ifeq ($(USE_COREAUDIO),1)
+ifeq ($(PLATFORM),darwin)
+    Q3OBJ += $(B)/client/coreaudio_snd.o
+    $(B)/client/sdl_snd.o: override CFLAGS += -DUSE_COREAUDIO
+    $(B)/client/coreaudio_snd.o: override CFLAGS += -DUSE_COREAUDIO
 endif
 endif
 else # !USE_SDL
