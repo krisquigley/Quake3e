@@ -267,6 +267,16 @@ ifneq ($(call bin_path, $(PKG_CONFIG)),)
     X11_INCLUDE ?= $(shell $(PKG_CONFIG) --silence-errors --cflags-only-I x11)
     X11_LIBS ?= $(shell $(PKG_CONFIG) --silence-errors --libs x11)
   endif
+  # PipeWire output (#7, code/unix/pipewire_snd.c) in SDL builds on Linux:
+  # built where its headers are, libpipewire loaded at run time (no link)
+  ifneq ($(USE_SDL),0)
+    ifeq ($(USE_PIPEWIRE),)
+      PIPEWIRE_CFLAGS := $(shell $(PKG_CONFIG) --silence-errors --cflags-only-I libpipewire-0.3)
+      ifneq ($(PIPEWIRE_CFLAGS),)
+        USE_PIPEWIRE = 1
+      endif
+    endif
+  endif
   ifeq ($(USE_SYSTEM_OGG),1)
     OGG_CFLAGS ?= $(shell $(PKG_CONFIG) --silence-errors --cflags ogg || true)
     OGG_LIBS ?= $(shell $(PKG_CONFIG) --silence-errors --libs ogg || echo -logg)
@@ -1316,6 +1326,13 @@ ifeq ($(USE_SDL),1)
         $(B)/client/sdl_gamma.o \
         $(B)/client/sdl_input.o \
         $(B)/client/sdl_snd.o
+ifeq ($(USE_PIPEWIRE),1)
+ifeq ($(PLATFORM),linux)
+    Q3OBJ += $(B)/client/pipewire_snd.o
+    $(B)/client/sdl_snd.o: override CFLAGS += -DUSE_PIPEWIRE
+    $(B)/client/pipewire_snd.o: override CFLAGS += -DUSE_PIPEWIRE $(PIPEWIRE_CFLAGS)
+endif
+endif
 else # !USE_SDL
     Q3OBJ += \
         $(B)/client/linux_glimp.o \

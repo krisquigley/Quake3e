@@ -29,6 +29,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "../client/snd_local.h"
 #include "../client/client.h"
+#ifdef USE_PIPEWIRE
+#include "../unix/pipewire_snd.h"
+// PipeWire is the driver in use (s_driver auto or pipewire): every SNDDMA_
+// call goes to pipewire_snd.c, and SDL's audio isn't opened
+static qboolean pw_active;
+#endif
 
 qboolean snd_inited = qfalse;
 
@@ -209,6 +215,10 @@ the device or server latency), so -1: s_latencyTest measures it.
 */
 int SNDDMA_GetOutputLatency( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+		return PW_GetOutputLatency();
+#endif
 	return -1;
 }
 
@@ -226,6 +236,10 @@ qboolean SNDDMA_Init( void )
 
 	if ( snd_inited )
 		return qtrue;
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+		return qtrue;
+#endif
 
 	//if ( !s_sdlBits )
 	{
@@ -244,13 +258,43 @@ qboolean SNDDMA_Init( void )
 	}
 
 	// the output driver, as on Windows (win_snd.c); the native drivers of #7
-	// (Core Audio, WASAPI and PipeWire in SDL builds) add their names here
+	// (Core Audio and WASAPI in SDL builds) add their names here
 	{
+#ifdef USE_PIPEWIRE
+		cvar_t *s_driver = Cvar_Get( "s_driver", "auto", CVAR_LATCH | CVAR_ARCHIVE_ND );
+		const char *sdlDriver = getenv( "SDL_AUDIODRIVER" );
+		qboolean usePw;
+		Cvar_SetDescription( s_driver, "Sound output driver:\n"
+			" auto - PipeWire where it runs, otherwise SDL; SDL when the SDL_AUDIODRIVER environment variable names a driver\n"
+			" pipewire - a PipeWire stream (libpipewire-0.3, s_pipewireLib); SDL if it doesn't start\n"
+			" sdl - SDL2's audio (every platform)\n" );
+		if ( !Q_stricmp( s_driver->string, "pipewire" ) ) {
+			usePw = qtrue;
+		} else if ( !Q_stricmp( s_driver->string, "sdl" ) ) {
+			usePw = qfalse;
+		} else {
+			if ( Q_stricmp( s_driver->string, "auto" ) )
+				Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using auto\n", s_driver->string );
+			// a driver asked of SDL (the test scripts' "dummy", for one) is SDL's to open
+			usePw = !sdlDriver || !sdlDriver[0];
+			if ( !usePw )
+				Com_Printf( "s_driver auto: SDL_AUDIODRIVER is %s, using sdl\n", sdlDriver );
+		}
+		if ( usePw ) {
+			if ( PW_Init() ) {
+				pw_active = qtrue;
+				return qtrue;
+			}
+			if ( !Q_stricmp( s_driver->string, "pipewire" ) )
+				Com_Printf( S_COLOR_YELLOW "s_driver pipewire: PipeWire didn't start, using sdl\n" );
+		}
+#else
 		cvar_t *s_driver = Cvar_Get( "s_driver", "sdl", CVAR_LATCH | CVAR_ARCHIVE_ND );
 		Cvar_SetDescription( s_driver, "Sound output driver:\n"
 			" sdl - SDL2's audio (every platform)\n" );
 		if ( Q_stricmp( s_driver->string, "sdl" ) )
 			Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using sdl\n", s_driver->string );
+#endif
 	}
 
 	Com_Printf( "SDL_Init( SDL_INIT_AUDIO )... " );
@@ -400,6 +444,10 @@ SNDDMA_GetDMAPos
 */
 int SNDDMA_GetDMAPos( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+		return PW_GetDMAPos();
+#endif
 	return dmapos;
 }
 
@@ -411,6 +459,14 @@ SNDDMA_Shutdown
 */
 void SNDDMA_Shutdown( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+	{
+		PW_Shutdown();
+		pw_active = qfalse;
+		return;
+	}
+#endif
 	if (sdlPlaybackDevice != 0)
 	{
 		Com_Printf("Closing SDL audio playback device...\n");
@@ -449,6 +505,13 @@ Send sound to device if buffer isn't really the dma buffer
 */
 void SNDDMA_Submit( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+	{
+		PW_Submit();
+		return;
+	}
+#endif
 	SDL_UnlockAudioDevice( sdlPlaybackDevice );
 }
 
@@ -460,6 +523,13 @@ SNDDMA_BeginPainting
 */
 void SNDDMA_BeginPainting( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+	{
+		PW_BeginPainting();
+		return;
+	}
+#endif
 	SDL_LockAudioDevice( sdlPlaybackDevice );
 }
 
