@@ -76,11 +76,24 @@ static void SPG_AddTri( spgBuild_t *b, int i0, int i1, int i2, const vec3_t norm
 }
 
 
+// absorption, scattering and transmission of each material (spMaterial_t);
+// Steam Audio's presets
+const spAcoustics_t spg_acoustics[SP_NUM_MATERIALS] = {
+	{ { 0.05f, 0.07f, 0.08f }, 0.05f, { 0.015f, 0.002f, 0.001f } },	// stone (concrete)
+	{ { 0.20f, 0.07f, 0.06f }, 0.05f, { 0.200f, 0.025f, 0.010f } },	// metal
+	{ { 0.11f, 0.07f, 0.06f }, 0.05f, { 0.070f, 0.014f, 0.005f } },	// wood
+	{ { 0.06f, 0.03f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// glass
+	{ { 0.01f, 0.02f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// tile (ceramic)
+	{ { 0.60f, 0.70f, 0.80f }, 0.05f, { 0.031f, 0.012f, 0.008f } },	// soft (gravel)
+	{ { 0.24f, 0.69f, 0.73f }, 0.05f, { 0.020f, 0.005f, 0.003f } },	// fabric (carpet)
+};
+
+
 /*
 Picks an acoustic material from the shader name and surface flags. Quake
 III has no acoustic data, so this is a guess from naming conventions.
 */
-static spMaterial_t SPG_Material( const char *shader, int surfaceFlags ) {
+spMaterial_t SPG_Material( const char *shader, int surfaceFlags ) {
 	char name[MAX_QPATH];
 	Q_strncpyz( name, shader, sizeof( name ) );
 	Q_strlwr( name );

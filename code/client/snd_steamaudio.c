@@ -529,8 +529,13 @@ const sndRenderer_t sr_steamAudio = {
 // =======================================================================
 
 #define SA_UNITS_PER_METRE	32.0f		// a player (56 units) is about 1.75 m
-#define SA_ORDER			1			// Ambisonics order of the reflections
-#define SA_CHANNELS			( ( SA_ORDER + 1 ) * ( SA_ORDER + 1 ) )
+// Ambisonics order of the reflections: s_reflectionOrder, 1 or 3 (sar.order).
+// Arrays are sized for the highest. Pathing and the diffuse field stay at
+// order 1 whatever the reflections' order.
+#define SA_MAX_ORDER		3
+#define SA_MAX_CHANNELS		( ( SA_MAX_ORDER + 1 ) * ( SA_MAX_ORDER + 1 ) )
+#define SA_PATH_ORDER		1
+#define SA_LOW_CHANNELS		4			// order 1
 #define SA_MAX_SLOTS		64
 #define SA_DIFFUSE_SAMPLES	32
 #define SA_SIM_THREADS		2
@@ -588,18 +593,6 @@ static double SA_TimeSec( void ) {
 }
 #endif
 
-// absorption (low, mid, high), scattering, transmission (low, mid, high);
-// Steam Audio's presets
-static const IPLMaterial sa_materials[SP_NUM_MATERIALS] = {
-	{ { 0.05f, 0.07f, 0.08f }, 0.05f, { 0.015f, 0.002f, 0.001f } },	// stone (concrete)
-	{ { 0.20f, 0.07f, 0.06f }, 0.05f, { 0.200f, 0.025f, 0.010f } },	// metal
-	{ { 0.11f, 0.07f, 0.06f }, 0.05f, { 0.070f, 0.014f, 0.005f } },	// wood
-	{ { 0.06f, 0.03f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// glass
-	{ { 0.01f, 0.02f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// tile (ceramic)
-	{ { 0.60f, 0.70f, 0.80f }, 0.05f, { 0.031f, 0.012f, 0.008f } },	// soft (gravel)
-	{ { 0.24f, 0.69f, 0.73f }, 0.05f, { 0.020f, 0.005f, 0.003f } },	// fabric (carpet)
-};
-
 // Where a slot's paths arrive from, from the order-1 part of Steam Audio's
 // shCoeffs. Steam Audio projects each path onto real orthonormal spherical
 // harmonics (Google's library, core/src/core/sh.cpp, v4.8.1): Y00 = 0.282095
@@ -644,20 +637,63 @@ static struct {
 	int					bounces;				// live, under dataLock
 	int					intervalMs;				// live, under dataLock
 	int					irSize;
+	int					order;					// of the reflections: 1 or 3
+	int					channels;				// ( order + 1 )^2
+	int					earlyIrSize;			// order 3: samples of each response at order 3, when less than irSize
+	int					fullChannels;			// channels of effects: 4, or sar.channels at order 3 throughout
+	// The mix (amb) is at busOrder: sar.order, or 1 when at order 3 for
+	// earlyIrSize only. Then early's response goes to ambEarly, at order 3,
+	// less its orders 0 and 1 from amb, so each is decoded at its own
+	// order: amb (the order-1 response after earlyIrSize, the diffusion and
+	// the paths) at order 1 and ambEarly (the response up to earlyIrSize)
+	// at order 3.
+	int					busOrder;
+	int					busChannels;
 	char				desc[MAX_QPATH + 320];
 
 	IPLSimulator		simulator;
 	IPLSource			sources[SA_MAX_SLOTS];
+	// Each slot's reflections (SA_Reflect). effects, on sources' response,
+	// over all of it, at order 1 or, at order 3 with no earlyIrSize, order
+	// 3. At order 3 with earlyIrSize (#12), effects at order 1, and early on
+	// earlySources' response for orders 2 and 3 over its first earlyIrSize
+	// samples. An effect takes each new response into itself, so no two
+	// effects can share one (Steam Audio's OverlapSaveConvolutionEffect
+	// swaps it out of the source): earlySources simulates the same response
+	// again, at the same place (the simulation is deterministic; checked by
+	// s_reflectionOrderTest).
 	IPLReflectionEffect	effects[SA_MAX_SLOTS];
+	IPLReflectionEffect	early[SA_MAX_SLOTS];
+	IPLSource			earlySources[SA_MAX_SLOTS];
+	// earlySources' simulator, at order 3 for earlyIrSize only, so the main
+	// one stays at order 1: every source holds its simulator's whole
+	// response at its order, three times over (Steam Audio's triple buffer,
+	// simulation_data.cpp), which at order 3 for all of it is 4 times the
+	// memory (16 channels against 4)
+	IPLSimulator		earlySimulator;
+	// Each simulation hands its sources' responses over as it finishes, and
+	// an effect takes a new one on its next block. So a slot's two effects
+	// take theirs on the same block, the step holds irLock over both
+	// simulations, and a render that can't get it (SA_Reflect's caller)
+	// gives the effects holdIR and holdEarlyIR instead, the responses of
+	// sources that are never simulated, which keep each effect on the one
+	// it has.
+	sndMutex_t			irLock;
+	IPLSource			holdSource, holdEarlySource;
+	IPLReflectionEffectIR	holdIR, holdEarlyIR;
+	int					simOrder;				// the main simulator's: 1 with earlySimulator, else order
 	IPLAmbisonicsDecodeEffect decode;
-	float				*amb[SA_CHANNELS];		// summed Ambisonics for the current block
-	float				*ambTmp[SA_CHANNELS];
+	float				*amb[SA_MAX_CHANNELS];		// summed Ambisonics for the current block
+	float				*ambTmp[SA_MAX_CHANNELS];
+	float				*ambEarly[SA_MAX_CHANNELS];		// with earlyIrSize, the order-3 mix
+	float				*earlyL, *earlyR;				// its decoding (SPH_ReflectionsOutput)
+	IPLAmbisonicsDecodeEffect	earlyDecode;
 	float				*silence;				// frameSize zeros: the input of a slot with none
 	IPLCoordinateSpace3	listenerSpace;			// main thread's copy, for decoding
 
 	// diffuse field: decorrelated copies of W for the directional channels
-	int					diffusePos[SA_CHANNELS - 1][SA_DIFFUSE_TAPS];
-	float				diffuseGain[SA_CHANNELS - 1][SA_DIFFUSE_TAPS];
+	int					diffusePos[SA_LOW_CHANNELS - 1][SA_DIFFUSE_TAPS];
+	float				diffuseGain[SA_LOW_CHANNELS - 1][SA_DIFFUSE_TAPS];
 	float				*wHistory;				// SA_DIFFUSE_LEN + frameSize samples of W
 
 	// worker
@@ -705,8 +741,9 @@ static struct {
 	qboolean			pathingAvailable;		// library has it
 	qboolean			pathingEnabled;			// s_pathing, under dataLock
 	IPLPathEffect		pathEffects[SA_MAX_SLOTS];
-	float				*pathAmb[SA_CHANNELS];	// summed path output for the current block
-	float				toEngine[SA_CHANNELS * SA_CHANNELS];	// Steam Audio's Ambisonics to the engine's (SA_EngineMatrix)
+	float				*pathAmb[SA_LOW_CHANNELS];	// summed path output for the current block (order 1)
+	float				toEngine[SA_MAX_CHANNELS * SA_MAX_CHANNELS];	// Steam Audio's Ambisonics to the engine's (SA_EngineMatrix), busOrder
+	float				toEngineEarly[SA_MAX_CHANNELS * SA_MAX_CHANNELS];	// the same at order 3, for ambEarly
 	IPLProbeBatch		probes;					// worker-owned; NULL until baked or loaded
 	qboolean			pathReady;				// probes are in the simulator (dataLock)
 	qboolean			slotPathed[SA_MAX_SLOTS];	// the slot's last simulation included pathing (dataLock)
@@ -888,6 +925,8 @@ static void SA_BuildPathing( spGeometry_t *geom ) {
 Builds a Steam Audio scene from level triangles and makes the simulator use
 it. Simulation thread only (or the main thread in sync mode, under simLock).
 */
+static float SA_EarlyDuration( void );
+
 static void SA_BuildScene( spGeometry_t *geom ) {
 	IPLSceneSettings ss;
 	IPLStaticMeshSettings ms;
@@ -912,7 +951,15 @@ static void SA_BuildScene( spGeometry_t *geom ) {
 				tris[i].indices[1] = geom->tris[i][1];
 				tris[i].indices[2] = geom->tris[i][2];
 			}
-			Com_Memcpy( materials, sa_materials, sizeof( materials ) );
+			// the engine's table (snd_geometry.c), in Steam Audio's struct
+			for ( i = 0; i < SP_NUM_MATERIALS; i++ ) {
+				int b;
+				for ( b = 0; b < SND_BANDS; b++ ) {
+					materials[i].absorption[b] = spg_acoustics[i].absorption[b];
+					materials[i].transmission[b] = spg_acoustics[i].transmission[b];
+				}
+				materials[i].scattering = spg_acoustics[i].scattering;
+			}
 
 			Com_Memset( &ms, 0, sizeof( ms ) );
 			ms.numVertices = geom->numVerts;
@@ -936,6 +983,10 @@ static void SA_BuildScene( spGeometry_t *geom ) {
 
 	sa.SimulatorSetScene( sar.simulator, scene );
 	sa.SimulatorCommit( sar.simulator );
+	if ( sar.earlySimulator ) {
+		sa.SimulatorSetScene( sar.earlySimulator, scene );
+		sa.SimulatorCommit( sar.earlySimulator );
+	}
 
 	if ( sar.mesh )
 		sa.StaticMeshRelease( &sar.mesh );
@@ -1056,10 +1107,14 @@ static void SA_SimulateStep( void ) {
 			inputs.visRadius = SA_PATH_RADIUS;
 			inputs.visThreshold = SA_PATH_THRESHOLD;
 			inputs.visRange = SA_PATH_VISRANGE;
-			inputs.pathingOrder = SA_ORDER;
+			inputs.pathingOrder = SA_PATH_ORDER;
 			inputs.deviationModel = &deviation;
 		}
 		sa.SourceSetInputs( sar.sources[i], flags, &inputs );
+		if ( sar.earlySources[i] ) {
+			inputs.flags = active[i] ? IPL_SIMULATIONFLAGS_REFLECTIONS : 0;
+			sa.SourceSetInputs( sar.earlySources[i], IPL_SIMULATIONFLAGS_REFLECTIONS, &inputs );
+		}
 	}
 
 	Com_Memset( &shared, 0, sizeof( shared ) );
@@ -1067,10 +1122,23 @@ static void SA_SimulateStep( void ) {
 	shared.numRays = sar.rays;
 	shared.numBounces = bounces;
 	shared.duration = sar.duration;
-	shared.order = SA_ORDER;
+	shared.order = sar.simOrder;
 	shared.irradianceMinDistance = 1.0f;
 	sa.SimulatorSetSharedInputs( sar.simulator, flags, &shared );
+	if ( sar.earlySimulator )
+		Snd_Lock( &sar.irLock );		// both parts' responses go to the render together (sar.irLock)
 	sa.SimulatorRunReflections( sar.simulator );
+	if ( sar.earlySimulator ) {
+		// the early part, on simulators of its own: separate rays, so its
+		// orders 0 and 1 differ from the main response's as much as two
+		// steps' responses do; SA_Reflect plays orders 0 and 1 from the
+		// main one only
+		shared.duration = SA_EarlyDuration();
+		shared.order = sar.order;
+		sa.SimulatorSetSharedInputs( sar.earlySimulator, IPL_SIMULATIONFLAGS_REFLECTIONS, &shared );
+		sa.SimulatorRunReflections( sar.earlySimulator );
+		Snd_Unlock( &sar.irLock );
+	}
 	if ( pathing ) {
 		sa.SimulatorRunPathing( sar.simulator );
 		for ( i = 0; i < sar.numSlots; i++ ) {
@@ -1128,7 +1196,7 @@ static void SA_InitDiffuse( void ) {
 	int c, t;
 
 	sar.wHistory = calloc( SA_DIFFUSE_LEN + sa.audio.frameSize, sizeof( float ) );
-	for ( c = 0; c < SA_CHANNELS - 1; c++ ) {
+	for ( c = 0; c < SA_LOW_CHANNELS - 1; c++ ) {
 		double sum = 0.0;
 		for ( t = 0; t < SA_DIFFUSE_TAPS; t++ ) {
 			// one impulse at a random spot in each of SA_DIFFUSE_TAPS equal segments
@@ -1163,14 +1231,15 @@ the game's world frame are then sqrt(4 pi) R(G^-1) times Steam Audio's,
 where R(m) Y(d) = Y(m d) (AMB_Rotation).
 ================
 */
-static void SA_EngineMatrix( float *m ) {
+static void SA_EngineMatrix( float *m, int order ) {
 	static const float ginv[3][3] = { { 0.0f, -1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } };
 	static ambRotator_t rot;
 	const float scale = (float)sqrt( 4.0 * M_PI );
+	const int channels = ( order + 1 ) * ( order + 1 );
 	int i;
-	AMB_InitRotator( &rot, SA_ORDER );
+	AMB_InitRotator( &rot, order );
 	AMB_Rotation( &rot, ginv, m );
-	for ( i = 0; i < SA_CHANNELS * SA_CHANNELS; i++ )
+	for ( i = 0; i < channels * channels; i++ )
 		m[i] *= scale;
 }
 
@@ -1182,7 +1251,12 @@ static void SA_Diffuse( void ) {
 
 	memmove( h, h + n, SA_DIFFUSE_LEN * sizeof( float ) );
 	Com_Memcpy( h + SA_DIFFUSE_LEN, sar.amb[0], n * sizeof( float ) );
-	for ( c = 0; c < SA_CHANNELS - 1; c++ ) {
+	if ( sar.earlyIrSize > 0 ) {
+		// the whole response's W (see sar.busOrder)
+		for ( i = 0; i < n; i++ )
+			h[SA_DIFFUSE_LEN + i] += sar.ambEarly[0][i];
+	}
+	for ( c = 0; c < SA_LOW_CHANNELS - 1; c++ ) {
 		float *out = sar.amb[c + 1];
 		for ( t = 0; t < SA_DIFFUSE_TAPS; t++ ) {
 			const float g = sar.diffuseGain[c][t];
@@ -1191,6 +1265,98 @@ static void SA_Diffuse( void ) {
 				out[i] += g * src[i];
 		}
 	}
+}
+
+
+// earlySimulator's response length in seconds; Steam Audio's are
+// ceil( duration * rate ) samples
+static float SA_EarlyDuration( void ) {
+	return ( sar.earlyIrSize - 0.25f ) / sa.audio.samplingRate;
+}
+
+
+/*
+================
+SA_CreateReflectionEffects
+
+A slot's reflection effects (see sar.effects): full, over the whole
+response with fullChannels, and early, at sar.order over its first
+earlyIrSize samples, when earlyIrSize is more than 0.
+================
+*/
+static qboolean SA_CreateReflectionEffects( IPLReflectionEffect *full, int fullChannels,
+	IPLReflectionEffect *early, int earlyIrSize ) {
+	IPLReflectionEffectSettings res;
+
+	Com_Memset( &res, 0, sizeof( res ) );
+	res.type = sar.type;
+	res.irSize = sar.irSize;
+	res.numChannels = fullChannels;
+	if ( sa.ReflectionCreate( sa.context, &sa.audio, &res, full ) != IPL_STATUS_SUCCESS )
+		return qfalse;
+	if ( earlyIrSize <= 0 )
+		return qtrue;
+	res.irSize = earlyIrSize;
+	res.numChannels = sar.channels;
+	return sa.ReflectionCreate( sa.context, &sa.audio, &res, early ) == IPL_STATUS_SUCCESS;
+}
+
+
+/*
+================
+SA_Reflect
+
+One block of mono through a slot's reflection effects (made by
+SA_CreateReflectionEffects): full on fullResponse, its first fullChannels
+channels over the whole response, added into acc; and, with early and
+earlyResponse, early over the first earlyIrSize samples of earlyResponse,
+at sar.order, added into earlyAcc, its orders 0 and 1 taken from acc. With
+the same response in both, acc + earlyAcc is order 3 up to earlyIrSize and
+order 1 after, and acc alone the order-1 part after earlyIrSize. Steam
+Audio lets an effect use fewer channels and samples of a response than
+were simulated (IPLReflectionEffectParams).
+================
+*/
+static IPLAudioEffectState SA_Reflect( IPLReflectionEffect full, int fullChannels, IPLReflectionEffect early,
+	int earlyIrSize, const IPLReflectionEffectParams *fullResponse, const IPLReflectionEffectParams *earlyResponse,
+	const float *mono, float **acc, float **earlyAcc ) {
+	IPLReflectionEffectParams params = *fullResponse;
+	IPLAudioBuffer in, amb;
+	float *inData[1];
+	IPLAudioEffectState state, s;
+	const int n = sa.audio.frameSize;
+	int c, i;
+
+	inData[0] = (float *)mono;
+	in.numChannels = 1;
+	in.numSamples = n;
+	in.data = inData;
+	amb.numSamples = n;
+	amb.data = sar.ambTmp;
+
+	params.numChannels = amb.numChannels = fullChannels;
+	params.irSize = sar.irSize;
+	state = sa.ReflectionApply( full, &params, &in, &amb, NULL );
+	for ( c = 0; c < fullChannels; c++ )
+		for ( i = 0; i < n; i++ )
+			acc[c][i] += sar.ambTmp[c][i];
+	if ( !early || !earlyResponse || earlyIrSize <= 0 )
+		return state;
+
+	params = *earlyResponse;
+	params.numChannels = amb.numChannels = sar.channels;
+	params.irSize = earlyIrSize;
+	s = sa.ReflectionApply( early, &params, &in, &amb, NULL );
+	if ( s == IPL_AUDIOEFFECTSTATE_TAILREMAINING )
+		state = s;
+	for ( c = 0; c < sar.channels; c++ ) {
+		for ( i = 0; i < n; i++ ) {
+			earlyAcc[c][i] += sar.ambTmp[c][i];
+			if ( c < SA_LOW_CHANNELS )
+				acc[c][i] -= sar.ambTmp[c][i];
+		}
+	}
+	return state;
 }
 
 
@@ -1205,7 +1371,6 @@ set separately with SPH_ReflectionsSetLive and can change at any time.
 qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	IPLSimulationSettings sim;
 	IPLSourceSettings src;
-	IPLReflectionEffectSettings res;
 	IPLAmbisonicsDecodeEffectSettings ds;
 	int i;
 
@@ -1227,6 +1392,27 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 		sar.lastUse[i] = -1;
 	sar.duration = settings->duration;
 	sar.irSize = (int)( sar.duration * sa.audio.samplingRate );
+	sar.order = settings->order == 3 ? 3 : 1;
+	if ( sar.order > 1 && !settings->convolution ) {
+		Com_Printf( S_COLOR_YELLOW "Steam Audio: order-%i reflections need s_reflectionType convolution, using order 1\n", sar.order );
+		sar.order = 1;
+	}
+	sar.earlyIrSize = 0;
+	sar.fullChannels = SA_LOW_CHANNELS;
+	if ( sar.order > 1 ) {
+		// the effects work in whole blocks: the early time is rounded up to one
+		const int frame = sa.audio.frameSize;
+		const int early = ( (int)ceilf( settings->earlyTime * sa.audio.samplingRate ) + frame - 1 ) / frame * frame;
+		if ( early >= sar.irSize ) {
+			sar.fullChannels = ( sar.order + 1 ) * ( sar.order + 1 );	// order 3 throughout
+		} else if ( early > 0 ) {
+			sar.earlyIrSize = early;
+		} else {
+			Com_Printf( "Steam Audio: s_reflectionEarlyTime is 0, so the reflections are at order 1\n" );
+			sar.order = 1;
+		}
+	}
+	sar.channels = ( sar.order + 1 ) * ( sar.order + 1 );
 	sar.convolution = settings->convolution;
 	sar.type = settings->convolution ? IPL_REFLECTIONEFFECTTYPE_CONVOLUTION : IPL_REFLECTIONEFFECTTYPE_HYBRID;
 	sar.rays = settings->rays;
@@ -1252,27 +1438,43 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	sim.maxNumRays = sar.rays;
 	sim.numDiffuseSamples = SA_DIFFUSE_SAMPLES;
 	sim.maxDuration = sar.duration;
-	sim.maxOrder = SA_ORDER;
+	sim.maxOrder = sar.simOrder = sar.earlyIrSize > 0 ? 1 : sar.order;
 	sim.maxNumSources = sar.numSlots;
 	sim.numThreads = SA_SIM_THREADS;
 	sim.rayBatchSize = 1;
 	sim.samplingRate = sa.audio.samplingRate;
 	sim.frameSize = sa.audio.frameSize;
-	if ( sa.SimulatorCreate( sa.context, &sim, &sar.simulator ) != IPL_STATUS_SUCCESS ) {
+	if ( sar.earlyIrSize > 0 ) {
+		IPLSimulationSettings es = sim;
+		es.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+		es.maxOrder = sar.order;
+		es.maxDuration = SA_EarlyDuration();
+		if ( sa.SimulatorCreate( sa.context, &es, &sar.earlySimulator ) != IPL_STATUS_SUCCESS ) {
+			Com_Printf( S_COLOR_YELLOW "Steam Audio: no order-%i reflection simulator, using order 1\n", sar.order );
+			sar.earlySimulator = NULL;
+			sar.order = 1;
+			sar.channels = SA_LOW_CHANNELS;
+			sar.earlyIrSize = 0;
+		}
+	}
+	if ( sar.simOrder > 1 && sa.SimulatorCreate( sa.context, &sim, &sar.simulator ) != IPL_STATUS_SUCCESS ) {
+		Com_Printf( S_COLOR_YELLOW "Steam Audio: no order-%i reflection simulator, using order 1\n", sar.order );
+		sar.simulator = NULL;
+		sar.order = sar.simOrder = 1;
+		sar.channels = sar.fullChannels = SA_LOW_CHANNELS;
+		sim.maxOrder = 1;
+	}
+	if ( !sar.simulator && sa.SimulatorCreate( sa.context, &sim, &sar.simulator ) != IPL_STATUS_SUCCESS ) {
 		Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create the reflection simulator\n" );
 		sar.simulator = NULL;
 		SPH_ReflectionsShutdown();
 		return qfalse;
 	}
 
-	Com_Memset( &res, 0, sizeof( res ) );
-	res.type = sar.type;
-	res.irSize = sar.irSize;
-	res.numChannels = SA_CHANNELS;
 	for ( i = 0; i < sar.numSlots; i++ ) {
 		src.flags = sim.flags;
 		if ( sa.SourceCreate( sar.simulator, &src, &sar.sources[i] ) != IPL_STATUS_SUCCESS
-			|| sa.ReflectionCreate( sa.context, &sa.audio, &res, &sar.effects[i] ) != IPL_STATUS_SUCCESS ) {
+			|| !SA_CreateReflectionEffects( &sar.effects[i], sar.fullChannels, &sar.early[i], sar.earlyIrSize ) ) {
 			Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create reflection sources\n" );
 			SPH_ReflectionsShutdown();
 			return qfalse;
@@ -1280,7 +1482,7 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 		if ( sar.pathingAvailable ) {
 			IPLPathEffectSettings ps;
 			Com_Memset( &ps, 0, sizeof( ps ) );
-			ps.maxOrder = SA_ORDER;
+			ps.maxOrder = SA_PATH_ORDER;
 			ps.spatialize = IPL_FALSE;		// mixed with the reflections and decoded once
 			if ( sa.PathEffectCreate( sa.context, &sa.audio, &ps, &sar.pathEffects[i] ) != IPL_STATUS_SUCCESS ) {
 				Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create path effects, pathing disabled\n" );
@@ -1290,14 +1492,58 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 			PTH_InitSplit( &sar.pathVoice[i].split, sa.audio.samplingRate );
 		}
 		sa.SourceAdd( sar.sources[i], sar.simulator );
+		if ( sar.earlyIrSize > 0 ) {
+			IPLSourceSettings es = src;
+			es.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+			if ( sa.SourceCreate( sar.earlySimulator, &es, &sar.earlySources[i] ) != IPL_STATUS_SUCCESS ) {
+				Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create the reflection sources\n" );
+				SPH_ReflectionsShutdown();
+				return qfalse;
+			}
+			sa.SourceAdd( sar.earlySources[i], sar.earlySimulator );
+		}
 		sar.slotDoneGen[i] = -1;
 	}
 	sa.SimulatorCommit( sar.simulator );
+	if ( sar.earlySimulator )
+		sa.SimulatorCommit( sar.earlySimulator );
+	if ( sar.earlyIrSize > 0 ) {
+		// never added to their simulators (sar.irLock)
+		IPLSimulationOutputs out;
+		IPLSourceSettings hs = src;
+		hs.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+		if ( sa.SourceCreate( sar.simulator, &hs, &sar.holdSource ) != IPL_STATUS_SUCCESS
+			|| sa.SourceCreate( sar.earlySimulator, &hs, &sar.holdEarlySource ) != IPL_STATUS_SUCCESS ) {
+			Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create the reflection sources\n" );
+			SPH_ReflectionsShutdown();
+			return qfalse;
+		}
+		Com_Memset( &out, 0, sizeof( out ) );
+		sa.SourceGetOutputs( sar.holdSource, IPL_SIMULATIONFLAGS_REFLECTIONS, &out );
+		sar.holdIR = out.reflections.ir;
+		Com_Memset( &out, 0, sizeof( out ) );
+		sa.SourceGetOutputs( sar.holdEarlySource, IPL_SIMULATIONFLAGS_REFLECTIONS, &out );
+		sar.holdEarlyIR = out.reflections.ir;
+		if ( !sar.holdIR || !sar.holdEarlyIR ) {
+			Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create the reflection sources\n" );
+			SPH_ReflectionsShutdown();
+			return qfalse;
+		}
+	}
 
+	sar.busChannels = sar.fullChannels;
+	sar.busOrder = sar.fullChannels > SA_LOW_CHANNELS ? sar.order : 1;
 	Com_Memset( &ds, 0, sizeof( ds ) );
 	ds.speakerLayout.type = IPL_SPEAKERLAYOUTTYPE_STEREO;
 	ds.hrtf = sa.hrtf;
-	ds.maxOrder = SA_ORDER;
+	ds.maxOrder = sar.order;
+	if ( sar.earlyIrSize > 0 && sa.DecodeCreate( sa.context, &sa.audio, &ds, &sar.earlyDecode ) != IPL_STATUS_SUCCESS ) {
+		Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create the Ambisonics decoder\n" );
+		sar.earlyDecode = NULL;
+		SPH_ReflectionsShutdown();
+		return qfalse;
+	}
+	ds.maxOrder = sar.busOrder;
 	if ( sa.DecodeCreate( sa.context, &sa.audio, &ds, &sar.decode ) != IPL_STATUS_SUCCESS ) {
 		Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't create the Ambisonics decoder\n" );
 		sar.decode = NULL;
@@ -1305,12 +1551,18 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 		return qfalse;
 	}
 
-	SA_EngineMatrix( sar.toEngine );
-	for ( i = 0; i < SA_CHANNELS; i++ ) {
+	SA_EngineMatrix( sar.toEngine, sar.busOrder );
+	SA_EngineMatrix( sar.toEngineEarly, sar.order );
+	for ( i = 0; i < sar.channels; i++ ) {
 		sar.amb[i] = calloc( sa.audio.frameSize, sizeof( float ) );
 		sar.ambTmp[i] = calloc( sa.audio.frameSize, sizeof( float ) );
-		sar.pathAmb[i] = calloc( sa.audio.frameSize, sizeof( float ) );
+		if ( sar.earlyIrSize > 0 )
+			sar.ambEarly[i] = calloc( sa.audio.frameSize, sizeof( float ) );
 	}
+	sar.earlyL = calloc( sa.audio.frameSize, sizeof( float ) );
+	sar.earlyR = calloc( sa.audio.frameSize, sizeof( float ) );
+	for ( i = 0; i < SA_LOW_CHANNELS; i++ )
+		sar.pathAmb[i] = calloc( sa.audio.frameSize, sizeof( float ) );
 	sar.pathL = calloc( sa.audio.frameSize, sizeof( float ) );
 	sar.pathR = calloc( sa.audio.frameSize, sizeof( float ) );
 	for ( i = 0; i < 3; i++ )
@@ -1323,20 +1575,24 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 
 	Snd_MutexInit( &sar.simLock );
 	Snd_MutexInit( &sar.dataLock );
+	Snd_MutexInit( &sar.irLock );
 	Snd_AtomicSet( &sar.quit, 0 );
 	sar.threadRunning = Snd_ThreadStart( &sar.thread, SA_Thread );
 	if ( !sar.threadRunning ) {
 		Com_Printf( S_COLOR_YELLOW "Steam Audio: couldn't start the reflection thread\n" );
 		Snd_MutexDestroy( &sar.simLock );
 		Snd_MutexDestroy( &sar.dataLock );
+		Snd_MutexDestroy( &sar.irLock );
 		SPH_ReflectionsShutdown();
 		return qfalse;
 	}
 
 	sar.active = qtrue;
-	Com_Printf( "Steam Audio reflections: %s, %i sound positions, %.1f s, order %i, %i rays, %s ray tracer%s\n",
-		sar.convolution ? "convolution" : "hybrid", sar.numSlots, sar.duration, SA_ORDER, sar.rays,
-		sar.embree ? "Embree" : "built-in", sar.pathingAvailable ? ", pathing" : "" );
+	Com_Printf( "Steam Audio reflections: %s, %i sound positions, %.1f s, %s, %i rays, %s ray tracer%s\n",
+		sar.convolution ? "convolution" : "hybrid", sar.numSlots, sar.duration,
+		sar.earlyIrSize > 0 ? va( "order %i for the first %.3f s (s_reflectionEarlyTime rounded up to the %i-sample block), then order 1",
+			sar.order, (float)sar.earlyIrSize / sa.audio.samplingRate, sa.audio.frameSize ) : va( "order %i", sar.order ),
+		sar.rays, sar.embree ? "Embree" : "built-in", sar.pathingAvailable ? ", pathing" : "" );
 	return qtrue;
 }
 
@@ -1352,6 +1608,7 @@ void SPH_ReflectionsShutdown( void ) {
 		sar.threadRunning = qfalse;
 		Snd_MutexDestroy( &sar.simLock );
 		Snd_MutexDestroy( &sar.dataLock );
+		Snd_MutexDestroy( &sar.irLock );
 	}
 
 	if ( sar.pendingGeom )
@@ -1366,25 +1623,43 @@ void SPH_ReflectionsShutdown( void ) {
 			sa.BinauralRelease( &sar.pathVoices[i] );
 		if ( sar.effects[i] )
 			sa.ReflectionRelease( &sar.effects[i] );
+		if ( sar.early[i] )
+			sa.ReflectionRelease( &sar.early[i] );
+		if ( sar.earlySources[i] )
+			sa.SourceRelease( &sar.earlySources[i] );
+	}
+	if ( sar.holdSource )
+		sa.SourceRelease( &sar.holdSource );
+	if ( sar.holdEarlySource )
+		sa.SourceRelease( &sar.holdEarlySource );
+	for ( i = 0; i < SA_MAX_SLOTS; i++ ) {
 		if ( sar.sources[i] )
 			sa.SourceRelease( &sar.sources[i] );
 	}
 	if ( sar.decode )
 		sa.DecodeRelease( &sar.decode );
+	if ( sar.earlyDecode )
+		sa.DecodeRelease( &sar.earlyDecode );
 	if ( sar.simulator )
 		sa.SimulatorRelease( &sar.simulator );
+	if ( sar.earlySimulator )
+		sa.SimulatorRelease( &sar.earlySimulator );
 	if ( sar.mesh )
 		sa.StaticMeshRelease( &sar.mesh );
 	if ( sar.scene )
 		sa.SceneRelease( &sar.scene );
 	if ( sar.embree )
 		sa.EmbreeRelease( &sar.embree );
-	for ( i = 0; i < SA_CHANNELS; i++ ) {
+	for ( i = 0; i < SA_MAX_CHANNELS; i++ ) {
 		free( sar.amb[i] );
 		free( sar.ambTmp[i] );
-		free( sar.pathAmb[i] );
+		free( sar.ambEarly[i] );
 	}
+	for ( i = 0; i < SA_LOW_CHANNELS; i++ )
+		free( sar.pathAmb[i] );
 	free( sar.pathL );
+	free( sar.earlyL );
+	free( sar.earlyR );
 	free( sar.pathR );
 	for ( i = 0; i < 3; i++ )
 		free( sar.pathTmp[i] );
@@ -1639,6 +1914,8 @@ void SPH_ReflectionsReset( int slot ) {
 	if ( !sar.active || slot < 0 || slot >= sar.numSlots )
 		return;
 	sa.ReflectionReset( sar.effects[slot] );
+	if ( sar.early[slot] )
+		sa.ReflectionReset( sar.early[slot] );
 	if ( sar.pathEffects[slot] )
 		sa.PathEffectReset( sar.pathEffects[slot] );
 	if ( sar.pathVoices[slot] )
@@ -1734,7 +2011,7 @@ static IPLAudioEffectState SA_PathAmbisonic( int slot, const float *mono ) {
 	Com_Memset( &out, 0, sizeof( out ) );
 	sa.SourceGetOutputs( sar.sources[slot], IPL_SIMULATIONFLAGS_PATHING, &out );
 	pp = out.pathing;
-	pp.order = SA_ORDER;
+	pp.order = SA_PATH_ORDER;
 	pp.binaural = IPL_FALSE;
 	pp.hrtf = sa.hrtf;
 	pp.listener = sar.listenerSpace;
@@ -1743,11 +2020,11 @@ static IPLAudioEffectState SA_PathAmbisonic( int slot, const float *mono ) {
 	in.numChannels = 1;
 	in.numSamples = sa.audio.frameSize;
 	in.data = inData;
-	amb.numChannels = SA_CHANNELS;
+	amb.numChannels = SA_LOW_CHANNELS;
 	amb.numSamples = sa.audio.frameSize;
 	amb.data = sar.ambTmp;
 	state = sa.PathEffectApply( sar.pathEffects[slot], &pp, &in, &amb );
-	for ( c = 0; c < SA_CHANNELS; c++ )
+	for ( c = 0; c < SA_LOW_CHANNELS; c++ )
 		for ( i = 0; i < sa.audio.frameSize; i++ )
 			sar.pathAmb[c][i] += sar.ambTmp[c][i];
 	return state;
@@ -1769,15 +2046,13 @@ paths). Returns qfalse once a silent slot has rung out.
 qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono ) {
 	const float *silence = sar.silence;
 	IPLSimulationOutputs out;
-	IPLReflectionEffectParams params;
-	IPLAudioBuffer in, amb;
-	float *inData[1];
+	IPLReflectionEffectParams params, earlyParams;
 	IPLAudioEffectState state, pathState = IPL_AUDIOEFFECTSTATE_TAILCOMPLETE;
 	const qboolean silent = ( mono == NULL && pathMono == NULL );
-	qboolean pathed = qfalse;
+	qboolean pathed = qfalse, irHeld = qfalse;
 	saPathInfo_t info;
 	double start;
-	int use = -1, i, c;
+	int use = -1, i;
 
 	if ( !sar.active || slot < 0 || slot >= sar.numSlots )
 		return qfalse;
@@ -1826,20 +2101,22 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 	sa.SourceGetOutputs( sar.sources[use], IPL_SIMULATIONFLAGS_REFLECTIONS, &out );
 	params = out.reflections;
 	params.type = sar.type;
-	params.numChannels = SA_CHANNELS;
-	params.irSize = sar.irSize;
-
-	inData[0] = (float *)mono;
-	in.numChannels = 1;
-	in.numSamples = sa.audio.frameSize;
-	in.data = inData;
-	amb.numChannels = SA_CHANNELS;
-	amb.numSamples = sa.audio.frameSize;
-	amb.data = sar.ambTmp;
-	state = sa.ReflectionApply( sar.effects[slot], &params, &in, &amb, NULL );
-	for ( c = 0; c < SA_CHANNELS; c++ )
-		for ( i = 0; i < sa.audio.frameSize; i++ )
-			sar.amb[c][i] += sar.ambTmp[c][i];
+	if ( sar.earlySources[use] ) {
+		Com_Memset( &out, 0, sizeof( out ) );
+		sa.SourceGetOutputs( sar.earlySources[use], IPL_SIMULATIONFLAGS_REFLECTIONS, &out );
+		earlyParams = out.reflections;
+		earlyParams.type = sar.type;
+		// both parts' new responses on the same block (sar.irLock); never waits
+		irHeld = Snd_TryLock( &sar.irLock );
+		if ( !irHeld ) {
+			params.ir = sar.holdIR;
+			earlyParams.ir = sar.holdEarlyIR;
+		}
+	}
+	state = SA_Reflect( sar.effects[slot], sar.fullChannels, sar.early[slot], sar.earlyIrSize,
+		&params, sar.earlySources[use] ? &earlyParams : NULL, mono, sar.amb, sar.ambEarly );
+	if ( irHeld )
+		Snd_Unlock( &sar.irLock );
 
 	if ( pathed && sar.pathRender == SA_PATHRENDER_SOURCE && sar.pathVoices[slot] && info.valid ) {
 		// the directional part (r) as a point source, the rest (sqrt(1 - r^2))
@@ -1884,7 +2161,7 @@ plain panning) into outL/outR, and clears the mix for the next block.
 static void SA_ReflectionsGather( void ) {
 	int c, i;
 	SA_Diffuse();
-	for ( c = 0; c < SA_CHANNELS; c++ ) {
+	for ( c = 0; c < SA_LOW_CHANNELS; c++ ) {
 		for ( i = 0; i < sa.audio.frameSize; i++ )
 			sar.amb[c][i] += sar.pathAmb[c][i];
 		Com_Memset( sar.pathAmb[c], 0, sa.audio.frameSize * sizeof( float ) );
@@ -1896,8 +2173,10 @@ static void SA_ReflectionsGather( void ) {
 // and outR, adding when add, and the block's mixes emptied for the next
 static void SA_ReflectionsFinish( float *outL, float *outR, qboolean add ) {
 	int c;
-	for ( c = 0; c < SA_CHANNELS; c++ )
+	for ( c = 0; c < sar.busChannels; c++ )
 		Com_Memset( sar.amb[c], 0, sa.audio.frameSize * sizeof( float ) );
+	for ( c = 0; sar.earlyIrSize > 0 && c < sar.channels; c++ )
+		Com_Memset( sar.ambEarly[c], 0, sa.audio.frameSize * sizeof( float ) );
 	for ( c = 0; c < sa.audio.frameSize; c++ ) {
 		outL[c] = ( add ? outL[c] : 0.0f ) + sar.pathL[c];
 		outR[c] = ( add ? outR[c] : 0.0f ) + sar.pathR[c];
@@ -1924,7 +2203,7 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 
 	outData[0] = outL;
 	outData[1] = outR;
-	in.numChannels = SA_CHANNELS;
+	in.numChannels = sar.busChannels;
 	in.numSamples = sa.audio.frameSize;
 	in.data = sar.amb;
 	out.numChannels = 2;
@@ -1932,11 +2211,24 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 	out.data = outData;
 
 	Com_Memset( &params, 0, sizeof( params ) );
-	params.order = SA_ORDER;
+	params.order = sar.busOrder;
 	params.hrtf = sa.hrtf;
 	params.orientation = sar.listenerSpace;
 	params.binaural = binaural ? IPL_TRUE : IPL_FALSE;
 	sa.DecodeApply( sar.decode, &params, &in, &out );
+	if ( sar.earlyIrSize > 0 ) {
+		int i;
+		outData[0] = sar.earlyL;
+		outData[1] = sar.earlyR;
+		in.numChannels = sar.channels;
+		in.data = sar.ambEarly;
+		params.order = sar.order;
+		sa.DecodeApply( sar.earlyDecode, &params, &in, &out );
+		for ( i = 0; i < sa.audio.frameSize; i++ ) {
+			outL[i] += sar.earlyL[i];
+			outR[i] += sar.earlyR[i];
+		}
+	}
 	SA_ReflectionsFinish( outL, outR, qtrue );
 	SA_MixDone( start );
 }
@@ -1947,27 +2239,336 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 SPH_ReflectionsBus
 
 This block's reflections as Ambisonics in the engine's convention, in the
-game's world frame (snd_ambisonics.h; SA_EngineMatrix), into bus, for a
-decoder of the engine's own; the paths rendered as point sources go
+game's world frame (snd_ambisonics.h; SA_EngineMatrix), for a decoder of
+the engine's own: the mix into bus, at SPH_ReflectionsOrder, and, when
+SPH_ReflectionsEarlyOrder is more than 0, the early part into earlyBus, at
+that order (see sar.busOrder); the paths rendered as point sources go
 binaural into pathL and pathR. Empties the mixes for the next block, as
 SPH_ReflectionsOutput does. Returns the order, or -1 when reflections are
-off (bus and paths untouched).
+off (buses and paths untouched).
 ================
 */
-int SPH_ReflectionsBus( float *const *bus, float *pathL, float *pathR ) {
+int SPH_ReflectionsBus( float *const *bus, float *const *earlyBus, float *pathL, float *pathR ) {
 	double start;
 
 	if ( !sar.active )
 		return -1;
 	start = SA_TimeSec();
 	SA_ReflectionsGather();
-	AMB_Rotate( SA_CHANNELS, sar.toEngine, sar.toEngine, (const float *const *)sar.amb, bus, sa.audio.frameSize );
+	AMB_Rotate( sar.busChannels, sar.toEngine, sar.toEngine, (const float *const *)sar.amb, bus, sa.audio.frameSize );
+	if ( sar.earlyIrSize > 0 )
+		AMB_Rotate( sar.channels, sar.toEngineEarly, sar.toEngineEarly, (const float *const *)sar.ambEarly, earlyBus, sa.audio.frameSize );
 	SA_ReflectionsFinish( pathL, pathR, qfalse );
 	SA_MixDone( start );
-	return SA_ORDER;
+	return sar.busOrder;
+}
+
+
+/*
+================
+SPH_ReflectionsOrderTest
+
+For s_reflectionOrderTest (#12), at order 3 with an early part, for a
+source at slot's place (SPH_ReflectionsUpdate) and the listener. A test:
+main thread, sync mode. It simulates on simulators and sources of its own,
+so the live ones are untouched: an effect hands its own buffer back to the
+source it takes a response from, so an effect of another size would leave
+a source a buffer of the wrong size (overlap_save_convolution_effect.cpp).
+Each effect takes the response of a source of its own:
+- main and early, simulators set as the live ones (order 1 for the whole
+  response, order 3 for the early part): noise through SA_Reflect against
+  single effects, the largest differences: with no early part against an
+  order-1 effect; at the early time, orders 0 and 1 against an order-1
+  effect and orders 2 and 3 against an order-3 effect of the early time;
+  and the two simulations' orders 0 and 1 over the early time against each
+  other (separate simulations, so separate rays);
+- full, order 3 for the whole response: SA_Reflect with an early part the
+  whole response against an order-3 effect, and an impulse through an
+  order-3 effect for the energy per 10 ms in orders 2 and 3 and in all.
+================
+*/
+#define SA_TEST_BIN_MS		10
+#define SA_TEST_SOURCES		4
+
+typedef struct {
+	IPLSimulator	sim;
+	IPLSource		src[SA_TEST_SOURCES];
+	int				order;
+	float			duration;
+} saTestSim_t;
+
+static float SA_TestDiff( float **a, float **b, int c0, int c1, int n ) {
+	float d = 0.0f;
+	int c, i;
+	for ( c = c0; c < c1; c++ )
+		for ( i = 0; i < n; i++ )
+			d = MAX( d, fabsf( a[c][i] - b[c][i] ) );
+	return d;
+}
+
+static void SA_TestSimFree( saTestSim_t *t ) {
+	int i;
+	for ( i = 0; i < SA_TEST_SOURCES; i++ )
+		if ( t->src[i] )
+			sa.SourceRelease( &t->src[i] );
+	if ( t->sim )
+		sa.SimulatorRelease( &t->sim );
+}
+
+// a simulator at order and duration with SA_TEST_SOURCES sources at origin,
+// simulated once
+static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector3 origin, IPLCoordinateSpace3 listener ) {
+	IPLSimulationSettings sim;
+	IPLSourceSettings src;
+	IPLSimulationInputs inputs;
+	IPLSimulationSharedInputs shared;
+	int i;
+
+	Com_Memset( t, 0, sizeof( *t ) );
+	t->order = order;
+	t->duration = duration;
+	Com_Memset( &sim, 0, sizeof( sim ) );
+	sim.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+	sim.sceneType = sar.embree ? IPL_SCENETYPE_EMBREE : IPL_SCENETYPE_DEFAULT;
+	sim.reflectionType = sar.type;
+	sim.maxNumRays = sar.rays;
+	sim.numDiffuseSamples = SA_DIFFUSE_SAMPLES;
+	sim.maxDuration = duration;
+	sim.maxOrder = order;
+	sim.maxNumSources = SA_TEST_SOURCES;
+	sim.numThreads = SA_SIM_THREADS;
+	sim.rayBatchSize = 1;
+	sim.samplingRate = sa.audio.samplingRate;
+	sim.frameSize = sa.audio.frameSize;
+	if ( sa.SimulatorCreate( sa.context, &sim, &t->sim ) != IPL_STATUS_SUCCESS ) {
+		t->sim = NULL;
+		return qfalse;
+	}
+	sa.SimulatorSetScene( t->sim, sar.scene );
+	Com_Memset( &src, 0, sizeof( src ) );
+	src.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+	for ( i = 0; i < SA_TEST_SOURCES; i++ ) {
+		if ( sa.SourceCreate( t->sim, &src, &t->src[i] ) != IPL_STATUS_SUCCESS ) {
+			t->src[i] = NULL;
+			SA_TestSimFree( t );
+			return qfalse;
+		}
+		sa.SourceAdd( t->src[i], t->sim );
+	}
+	sa.SimulatorCommit( t->sim );
+
+	Com_Memset( &inputs, 0, sizeof( inputs ) );
+	inputs.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+	inputs.source.origin = origin;
+	inputs.source.right.x = 1.0f;
+	inputs.source.up.y = 1.0f;
+	inputs.source.ahead.z = -1.0f;
+	inputs.distanceAttenuationModel.type = IPL_DISTANCEATTENUATIONTYPE_DEFAULT;
+	inputs.airAbsorptionModel.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
+	inputs.reverbScale[0] = inputs.reverbScale[1] = inputs.reverbScale[2] = 1.0f;
+	inputs.hybridReverbTransitionTime = SA_HYBRID_TRANSITION;
+	inputs.hybridReverbOverlapPercent = 0.25f;
+	for ( i = 0; i < SA_TEST_SOURCES; i++ )
+		sa.SourceSetInputs( t->src[i], IPL_SIMULATIONFLAGS_REFLECTIONS, &inputs );
+	Com_Memset( &shared, 0, sizeof( shared ) );
+	shared.listener = listener;
+	shared.numRays = sar.rays;
+	shared.numBounces = sar.bounces;
+	shared.duration = duration;
+	shared.order = order;
+	shared.irradianceMinDistance = 1.0f;
+	sa.SimulatorSetSharedInputs( t->sim, IPL_SIMULATIONFLAGS_REFLECTIONS, &shared );
+	sa.SimulatorRunReflections( t->sim );
+	return qtrue;
+}
+
+static void SA_TestResponse( const saTestSim_t *t, int i, IPLReflectionEffectParams *params ) {
+	IPLSimulationOutputs out;
+	Com_Memset( &out, 0, sizeof( out ) );
+	sa.SourceGetOutputs( t->src[i], IPL_SIMULATIONFLAGS_REFLECTIONS, &out );
+	*params = out.reflections;
+	params->type = sar.type;
+}
+
+qboolean SPH_ReflectionsOrderTest( int slot, sphOrderTest_t *t ) {
+	// the effects: plain ones, and SA_Reflect's (SPLIT*: full, and early when there's one)
+	enum { REF1, REFE, REF3, CONS_MAIN, CONS_EARLY, SPLIT0, SPLITE, SPLITT, NUM };
+	// each effect's response: simulator (0 main, 1 early, 2 full) and source; and early's
+	static const int simOf[NUM] = { 0, 1, 2, 0, 1, 0, 0, 2 }, srcOf[NUM] = { 0, 0, 0, 1, 1, 2, 3, 1 };
+	static const int earlySimOf[NUM] = { -1, -1, -1, -1, -1, -1, 1, 2 }, earlySrcOf[NUM] = { 0, 0, 0, 0, 0, 0, 2, 2 };
+	const int channels[NUM] = { SA_LOW_CHANNELS, sar.channels, sar.channels, SA_LOW_CHANNELS, SA_LOW_CHANNELS,
+		SA_LOW_CHANNELS, SA_LOW_CHANNELS, SA_LOW_CHANNELS };
+	const int irSize[NUM] = { sar.irSize, sar.earlyIrSize, sar.irSize, sar.earlyIrSize, sar.earlyIrSize,
+		sar.irSize, sar.irSize, sar.irSize };
+	const int earlySize[NUM] = { 0, 0, 0, 0, 0, 0, sar.earlyIrSize, sar.irSize };
+	saTestSim_t sims[3];
+	IPLReflectionEffect full[NUM], early[NUM], impulse = NULL;
+	IPLReflectionEffectSettings res;
+	IPLReflectionEffectParams params[NUM], earlyParams[NUM], p;
+	IPLCoordinateSpace3 listener;
+	IPLVector3 origin;
+	IPLAudioBuffer in, amb;
+	float *inData[1];
+	float *acc[NUM][SA_MAX_CHANNELS], *earlyAcc[NUM][SA_MAX_CHANNELS];
+	float *mono;
+	const int n = sa.audio.frameSize;
+	const int binSize = sa.audio.samplingRate * SA_TEST_BIN_MS / 1000;
+	const int blocks = ( 2 * sar.irSize + n - 1 ) / n + 2;
+	unsigned int seed = 0x13579bdfu;
+	qboolean ok = qtrue;
+	int k, b, c, i, pos;
+
+	Com_Memset( t, 0, sizeof( *t ) );
+	if ( !sar.active || sar.order < 3 || sar.earlyIrSize <= 0 || slot < 0 || slot >= sar.numSlots )
+		return qfalse;
+	if ( !sar.scene ) {
+		Com_Printf( "s_reflectionOrderTest: the level's geometry isn't loaded\n" );
+		return qfalse;
+	}
+	Snd_Lock( &sar.dataLock );
+	listener = sar.listener;
+	origin = sar.origins[slot];
+	Snd_Unlock( &sar.dataLock );
+
+	Snd_Lock( &sar.simLock );		// the scene stays
+	Com_Memset( sims, 0, sizeof( sims ) );
+	ok = SA_TestSim( &sims[0], sar.simOrder, sar.duration, origin, listener )
+		&& SA_TestSim( &sims[1], sar.order, SA_EarlyDuration(), origin, listener )
+		&& SA_TestSim( &sims[2], sar.order, sar.duration, origin, listener );
+	Snd_Unlock( &sar.simLock );
+	for ( k = 0; ok && k < NUM; k++ ) {
+		SA_TestResponse( &sims[simOf[k]], srcOf[k], &params[k] );
+		if ( earlySimOf[k] >= 0 )
+			SA_TestResponse( &sims[earlySimOf[k]], earlySrcOf[k], &earlyParams[k] );
+		if ( !params[k].ir || ( earlySimOf[k] >= 0 && !earlyParams[k].ir ) )
+			ok = qfalse;
+	}
+	if ( !ok ) {
+		for ( k = 0; k < 3; k++ )
+			SA_TestSimFree( &sims[k] );
+		return qfalse;
+	}
+
+	Com_Memset( full, 0, sizeof( full ) );
+	Com_Memset( early, 0, sizeof( early ) );
+	Com_Memset( &res, 0, sizeof( res ) );
+	res.type = sar.type;
+	for ( k = 0; k < NUM; k++ ) {
+		if ( k < SPLIT0 ) {
+			res.irSize = irSize[k];
+			res.numChannels = channels[k];
+			ok &= sa.ReflectionCreate( sa.context, &sa.audio, &res, &full[k] ) == IPL_STATUS_SUCCESS;
+		} else {
+			ok &= SA_CreateReflectionEffects( &full[k], channels[k], &early[k], earlySize[k] );
+		}
+		for ( c = 0; c < SA_MAX_CHANNELS; c++ ) {
+			acc[k][c] = calloc( n, sizeof( float ) );
+			earlyAcc[k][c] = calloc( n, sizeof( float ) );
+		}
+	}
+	mono = calloc( n, sizeof( float ) );
+
+	inData[0] = mono;
+	in.numChannels = 1;
+	in.numSamples = n;
+	in.data = inData;
+	amb.numSamples = n;
+	for ( b = 0; ok && b < blocks; b++ ) {
+		// noise for the first half, then the tails ring out
+		for ( i = 0; i < n; i++ ) {
+			seed = seed * 1664525u + 1013904223u;
+			mono[i] = b < blocks / 2 ? ( (int)( seed >> 9 ) - ( 1 << 22 ) ) / (float)( 1 << 22 ) * 0.5f : 0.0f;
+		}
+		for ( k = 0; k < NUM; k++ ) {
+			for ( c = 0; c < SA_MAX_CHANNELS; c++ ) {
+				Com_Memset( acc[k][c], 0, n * sizeof( float ) );
+				Com_Memset( earlyAcc[k][c], 0, n * sizeof( float ) );
+			}
+			if ( k < SPLIT0 ) {
+				p = params[k];
+				p.numChannels = amb.numChannels = channels[k];
+				p.irSize = irSize[k];
+				amb.data = acc[k];
+				sa.ReflectionApply( full[k], &p, &in, &amb, NULL );
+			} else {
+				// the two mixes summed
+				SA_Reflect( full[k], channels[k], early[k], earlySize[k], &params[k],
+					earlySimOf[k] >= 0 ? &earlyParams[k] : NULL, mono, acc[k], earlyAcc[k] );
+				for ( c = 0; c < sar.channels; c++ )
+					for ( i = 0; i < n; i++ )
+						acc[k][c][i] += earlyAcc[k][c][i];
+			}
+		}
+		for ( c = 0; c < sar.channels; c++ )
+			for ( i = 0; i < n; i++ )
+				t->peak = MAX( t->peak, fabsf( acc[REF3][c][i] ) );
+		for ( c = 0; c < SA_LOW_CHANNELS; c++ )
+			for ( i = 0; i < n; i++ )
+				t->peakEarly = MAX( t->peakEarly, fabsf( acc[CONS_MAIN][c][i] ) );
+		t->diffZero = MAX( t->diffZero, SA_TestDiff( acc[SPLIT0], acc[REF1], 0, sar.channels, n ) );
+		t->diffLow = MAX( t->diffLow, SA_TestDiff( acc[SPLITE], acc[REF1], 0, SA_LOW_CHANNELS, n ) );
+		t->diffHigh = MAX( t->diffHigh, SA_TestDiff( acc[SPLITE], acc[REFE], SA_LOW_CHANNELS, sar.channels, n ) );
+		t->diffFull = MAX( t->diffFull, SA_TestDiff( acc[SPLITT], acc[REF3], 0, sar.channels, n ) );
+		t->diffSims = MAX( t->diffSims, SA_TestDiff( acc[CONS_EARLY], acc[CONS_MAIN], 0, SA_LOW_CHANNELS, n ) );
+	}
+
+	// the energy profile: an impulse through an order-3 effect on the full
+	// simulation's last source, after two silent blocks
+	res.irSize = sar.irSize;
+	res.numChannels = sar.channels;
+	SA_TestResponse( &sims[2], SA_TEST_SOURCES - 1, &p );
+	if ( ok && p.ir && sa.ReflectionCreate( sa.context, &sa.audio, &res, &impulse ) == IPL_STATUS_SUCCESS ) {
+		t->bins = MIN( SPH_ORDERTEST_BINS, ( sar.irSize + binSize - 1 ) / binSize );
+		t->binSeconds = SA_TEST_BIN_MS / 1000.0f;
+		p.numChannels = amb.numChannels = sar.channels;
+		p.irSize = sar.irSize;
+		amb.data = acc[REF3];
+		for ( pos = -2 * n; pos < sar.irSize; pos += n ) {
+			Com_Memset( mono, 0, n * sizeof( float ) );
+			if ( pos == 0 )
+				mono[0] = 1.0f;
+			sa.ReflectionApply( impulse, &p, &in, &amb, NULL );
+			if ( pos < 0 )
+				continue;
+			for ( i = 0; i < n && pos + i < sar.irSize; i++ ) {
+				const int bin = ( pos + i ) / binSize;
+				if ( bin >= t->bins )
+					break;
+				for ( c = 0; c < sar.channels; c++ ) {
+					const float e = acc[REF3][c][i] * acc[REF3][c][i];
+					t->total[bin] += e;
+					if ( c >= SA_LOW_CHANNELS )
+						t->high[bin] += e;
+				}
+			}
+		}
+		sa.ReflectionRelease( &impulse );
+	} else {
+		ok = qfalse;
+	}
+
+	for ( k = 0; k < NUM; k++ ) {
+		if ( full[k] )
+			sa.ReflectionRelease( &full[k] );
+		if ( early[k] )
+			sa.ReflectionRelease( &early[k] );
+		for ( c = 0; c < SA_MAX_CHANNELS; c++ ) {
+			free( acc[k][c] );
+			free( earlyAcc[k][c] );
+		}
+	}
+	free( mono );
+	for ( k = 0; k < 3; k++ )
+		SA_TestSimFree( &sims[k] );
+	t->earlySeconds = (float)sar.earlyIrSize / sa.audio.samplingRate;
+	return ok;
 }
 
 
 int SPH_ReflectionsOrder( void ) {
-	return sar.active ? SA_ORDER : -1;
+	return sar.active ? sar.busOrder : -1;
+}
+
+int SPH_ReflectionsEarlyOrder( void ) {
+	return sar.active && sar.earlyIrSize > 0 ? sar.order : 0;
 }

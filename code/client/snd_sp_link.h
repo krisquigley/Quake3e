@@ -36,7 +36,8 @@ typedef enum {
 	SPC_SETTINGS,			// the cvars the render side uses changed
 	SPC_CAPTURE_START,		// video capture starts: on a block boundary, loops on a fresh cycle, limiter reset
 	SPC_PATHS,				// the engine's paths for a reflection slot (#87)
-	SPC_CLICK				// s_latencyClick: a click into the output at the next block (#7)
+	SPC_CLICK,				// s_latencyClick: a click into the output at the next block (#7)
+	SPC_ROOM				// the room of a reflection slot, for the engine's late tail (#17)
 } spCmdType_t;
 
 typedef struct {
@@ -59,6 +60,16 @@ typedef struct {
 	float		gain[PTH_MAX_PATHS][PTH_BANDS];
 } spPathsCmd_t;
 
+// a slot's room (SP_RoomUpdate): the tail's parameters and where they were
+// estimated, when room is set; and how much of it the listener hears
+typedef struct {
+	int			slot;
+	qboolean	room;
+	vec3_t		at;
+	rvbParams_t	params;
+	float		coupling;			// the share of the room's surfaces the listener sees, 0 to 1
+} spRoomCmd_t;
+
 typedef struct {
 	spCmdType_t	type;
 	union {
@@ -66,6 +77,7 @@ typedef struct {
 		int				seq;
 		spSettings_t	settings;
 		spPathsCmd_t	paths;
+		spRoomCmd_t		room;
 	} u;
 } spCmd_t;
 
@@ -97,6 +109,7 @@ typedef struct {
 	int				respatSeq;		// the S_Respatialize the respatialize part is from
 	spListener_t	listener;
 	int				glideSpan;
+	int				updateSpan;		// frames of game time since the previous S_Respatialize; 0: none, or over a second (#15)
 	spChanInput_t	chans[MAX_CHANNELS];
 	int				numLoops;		// loops and live below: entities past it have no loop
 	spLoopInput_t	loops[MAX_GENTITIES];

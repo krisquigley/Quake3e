@@ -145,12 +145,16 @@ def list_builds():
     return sorted(found, key=lambda b: (not b.startswith("release"), b))
 
 
+# renderer2 (opengl2) is no longer built; ignore a stale library from an old build
+RENDERERS = ("opengl", "vulkan")
+
+
 def list_renderers(build):
     d = os.path.join(REPO, "build", build or "")
     names = set()
     for p in glob.glob(os.path.join(d, "quake3e_*" + LIB_EXT)):
         m = re.fullmatch(r"quake3e_([a-z0-9]+)_.*", os.path.basename(p)[:-len(LIB_EXT)])
-        if m:
+        if m and m.group(1) in RENDERERS:
             names.add(m.group(1))
     return sorted(names) or ["opengl"]
 

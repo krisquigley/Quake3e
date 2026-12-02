@@ -63,3 +63,14 @@ void SND_SincTable( float *table, int phases, int half, double cutoff, double be
 			row[j] = (float)( row[j] / sum );
 	}
 }
+
+
+const float *SND_FracDelayKernel( void ) {
+	static float table[SND_FD_PHASES * SND_FD_HALF * 2];
+	static qboolean made;
+	if ( !made ) {
+		SND_SincTable( table, SND_FD_PHASES, SND_FD_HALF, SND_FD_CUTOFF, SND_FD_BETA );
+		made = qtrue;
+	}
+	return table;
+}

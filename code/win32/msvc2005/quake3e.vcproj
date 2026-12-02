@@ -588,6 +588,14 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_air.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_nearfield.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_hrtfdata.c"
 				>
 			</File>
@@ -641,6 +649,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sp_occlusion.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_room.c"
 				>
 			</File>
 			<File
@@ -914,6 +926,14 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_hrtfdata.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_air.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_nearfield.h"
 				>
 			</File>
 			<File

@@ -2218,3 +2218,31 @@ void QGL_DoneARB( void )
 		ARB_DeletePrograms();
 	}
 }
+
+
+/*
+=============
+R_GetDlightMode
+
+Get the dynamic lighing method used
+
+Return 0 for legacy vertex lighting
+       1 for per pixel lighting
+	   2 for per pixel lighting also affecting MD3 models
+
+The frontend shared with the Vulkan renderer (renderercommon) calls this;
+renderervk/tr_local.h defines its own as r_dlightMode->integer.
+=============
+*/
+int R_GetDlightMode( void )
+{
+#ifdef USE_PMLIGHT
+	if (!qglGenProgramsARB) {
+		return 0;
+	} else {
+		return r_dlightMode->integer;
+	}
+#else
+	return 0;
+#endif
+}
