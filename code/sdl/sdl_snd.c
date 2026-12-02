@@ -440,8 +440,15 @@ qboolean SNDDMA_Init( void )
 	//  know if it's a good value overall, but at least we know it's
 	//  reasonable...this is why I let the user override.
 	tmp = s_sdlMixSamps->integer;
-	if ( !tmp )
+	if ( !tmp ) {
 		tmp = (obtained.samples * obtained.channels) * 10;
+		// a backend that can render in the callback asks for a small period,
+		// and can still mix ahead into the ring instead (capture, tests, the
+		// spatial backend's fallback, #90): room for its longest lead, as a
+		// push period's ring has
+		if ( dmaHints.render && tmp < obtained.freq * obtained.channels * 17 / 100 )
+			tmp = obtained.freq * obtained.channels * 17 / 100;
+	}
 
 	// samples must be divisible by number of channels
 	tmp -= tmp % obtained.channels;

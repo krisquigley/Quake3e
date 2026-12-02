@@ -183,6 +183,7 @@ extern sndAtomic_t	sp_resets;
 extern sndAtomic_t	sp_statsResets;
 extern sndAtomic_t	sp_mixAheadFrames;
 extern sndAtomic_t	sp_muteNow;
+extern sndAtomic_t	sp_pullTestDelay;
 extern sndAtomic_t	sp_idleNow;
 extern sndAtomic_t	sp_clearRingAsks;
 extern sndAtomic_t	sp_threadQuit;

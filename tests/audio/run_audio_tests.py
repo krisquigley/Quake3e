@@ -1284,6 +1284,61 @@ def test_pull(args, work, results, golden):
                     "period %s frames, block %d; %d callbacks in the last 2 s, mean %s us (%s%% of the period), "
                     "longest %s us (%s%%), %s over their period; %s started a period or more late since the start"
                     % (m.group(1), block, ran, c.group(2), c.group(3), c.group(4), c.group(5), c.group(6), c.group(7)))
+    # s_spatialDriver auto hands rendering to the mix-ahead when the callback
+    # runs late repeatedly (#90), once; an explicit pull keeps it. The test
+    # cvar is a cheat: devmap.
+    def mixing_ahead(out):
+        """(ok, detail) for the last two s_info blocks: mixing ahead on the
+        mixer thread or the main thread, at auto's 40 ms lead, with no
+        underruns between them"""
+        blocks = out.split("----- Sound Info -----")[1:]
+        if len(blocks) < 2:
+            return False, "fewer than two s_info reports"
+        last, prev = blocks[-1], blocks[-2]
+        mixer = re.search(r"mixer: (own thread|main thread)", last)
+        lead = re.search(r"(\d+) mix ahead \(frames\)", last)
+        speed = re.search(r"(\d+) speed", last)
+        und = [re.search(r"(\d+) underruns", b) for b in (prev, last)]
+        if not ( mixer and lead and speed and und[0] and und[1] ):
+            return False, "s_info lines missing"
+        want = int(0.04 * int(speed.group(1)))
+        grew = int(und[1].group(1)) - int(und[0].group(1))
+        ok = abs(int(lead.group(1)) - want) <= 1 and grew == 0
+        return ok, f"{mixer.group(1)}, lead {lead.group(1)} frames (want {want}), {grew} underruns in the last 2 s"
+    for driver, falls in (("auto", True), ("pull", False)):
+        label = f"[pull] {driver}: a callback running late {'falls back to mixing ahead once' if falls else 'stays in the callback'}"
+        home = os.path.join(work, f"pull-late-{driver}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        script = exec_script(home, "late", [f"devmap {OCCLUSION_MAP}", f"wait {PULL_FPS}", "set s_spatialTestLateCallback 12000",
+                                            f"wait {4 * PULL_FPS}", "s_info", f"wait {2 * PULL_FPS}", "s_info", "quit"])
+        out = run_engine(args, home, VARIANTS[variant] + [
+            "+set", "s_spatialDriver", driver, "+set", "com_maxfps", str(PULL_FPS),
+            "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+        switched = len(re.findall(r"the device callback ran late \d+ times", out))
+        info = out.split("----- Sound Info -----")[-1]
+        if falls:
+            ahead, detail = mixing_ahead(out)
+            ok = switched == 1 and "auto mixes ahead: the device callback ran late" in info and ahead
+        else:
+            detail = "the device callback" if "mixer: the device callback" in info else "not the callback"
+            ok = switched == 0 and "mixer: the device callback" in info
+        results.add(label, "PASS" if ok else "FAIL", f"{switched} switch message(s); {detail}" + ("" if ok else "\n" + out[-1500:]))
+    if REFL_VARIANT in VARIANTS:
+        # reflections heavier than the reflections profile mix ahead from the start
+        home = os.path.join(work, "pull-heavy")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        script = exec_script(home, "heavy", [f"map {OCCLUSION_MAP}", f"wait {2 * PULL_FPS}", "s_info",
+                                             f"wait {2 * PULL_FPS}", "s_info", "quit"])
+        out = run_engine(args, home, VARIANTS[REFL_VARIANT] + [
+            "+set", "s_spatialDriver", "auto", "+set", "s_reflectionSources", "24",
+            "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+        info = out.split("----- Sound Info -----")[-1]
+        ahead, detail = mixing_ahead(out)
+        ok = "auto mixes ahead: reflections heavier" in info and "mixer: the device callback" not in info and ahead
+        results.add("[pull] auto with reflections heavier than the reflections profile mixes ahead", "PASS" if ok else "FAIL",
+                    detail + ("" if ok else "\n" + out[-1500:]))
     print(f"pull test: demo capture ({variant})")
     try:
         # the period caps the block, and the golden is for MIX_BLOCK-frame blocks
