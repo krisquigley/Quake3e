@@ -379,6 +379,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\renderercommon\tr_shader_registry.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\renderercommon\tr_shadows.c"
 				>
 			</File>
@@ -436,7 +440,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderercommon\tr_shader_parse.h"
+				RelativePath="..\..\renderercommon\tr_shader_common.h"
 				>
 			</File>
 			<File
