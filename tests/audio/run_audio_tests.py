@@ -1268,7 +1268,7 @@ def test_pull(args, work, results, golden):
         blocks = out.split("----- Sound Info -----")[1:]
         mixer = [re.search(r"mixer: the device callback, period (\d+) frames \(([0-9.]+) ms\), block (\d+)", b) for b in blocks]
         calls = [re.search(r"callback: (\d+) calls, mean (\d+) us \(([0-9.]+)% of the period\); since the last s_info, "
-                           r"longest (\d+) us \(([0-9.]+)%\); (\d+) took longer than their period, (\d+) started", b) for b in blocks]
+                           r"longest (\d+) us \(([0-9.]+)%\); (\d+) took longer than their period, (\d+) started a period", b) for b in blocks]
         if len(blocks) < 2 or not mixer[-1] or not calls[-1] or not calls[-2]:
             results.add(label, "FAIL", "no callback report in s_info; engine log:\n" + out[-2000:])
             continue
@@ -1278,8 +1278,8 @@ def test_pull(args, work, results, golden):
         ok = int(m.group(1)) == period and block == min(MIX_BLOCK, period) and ran > 0
         results.add(label, "PASS" if ok else "FAIL",
                     "period %s frames, block %d; %d callbacks in the last 2 s, mean %s us (%s%% of the period), "
-                    "longest %s us (%s%%), %s over their period" % (m.group(1), block, ran, c.group(2), c.group(3),
-                                                                     c.group(4), c.group(5), c.group(6)))
+                    "longest %s us (%s%%), %s over their period; %s started a period or more late since the start"
+                    % (m.group(1), block, ran, c.group(2), c.group(3), c.group(4), c.group(5), c.group(6), c.group(7)))
     print(f"pull test: demo capture ({variant})")
     try:
         # the period caps the block, and the golden is for MIX_BLOCK-frame blocks

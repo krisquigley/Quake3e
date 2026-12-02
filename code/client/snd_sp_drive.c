@@ -344,7 +344,10 @@ void SP_PullRender( byte *out, int frames ) {
 	if ( CL_VideoRecording() ) {
 		// capture renders on the main thread from the next S_Update, which
 		// can be long after the recorder starts (a level loading): nothing
-		// is mixed meanwhile, so capture starts from the same point
+		// is mixed meanwhile, so capture starts from the same point. The
+		// commands are still taken, so the queue doesn't fill; they apply
+		// at the same render time either way, as the clock doesn't move.
+		SP_Drain();
 		SP_Silence( out, frames );
 	} else if ( Snd_AtomicGet( &sp_idleNow ) ) {
 		// between levels: the game side's commands, and silence
@@ -364,19 +367,25 @@ void SP_PullRender( byte *out, int frames ) {
 	sp_cursor = sp_clearedTo = sp_soundtime + frames;
 
 	us = (int)( Sys_Microseconds() - start );
-	if ( sp_stats.pullCalls && start - sp_pullLastStart > (int64_t)2 * frames * 1000000 / dma.speed )
-		sp_stats.pullGaps++;
+	{
+		const int64_t periodUs = (int64_t)frames * 1000000 / dma.speed;
+		// a callback starting a period or more after it was due: the device
+		// ran out (sp_pullLastStart is 0 for the first after SP_PullStart)
+		if ( sp_pullLastStart && start - sp_pullLastStart >= 2 * periodUs ) {
+			sp_stats.pullGaps++;
+			sp_stats.underruns++;
+			sp_stats.underrunLate = (int)( ( start - sp_pullLastStart - periodUs ) * dma.speed / 1000000 );
+		}
+		// longer than its period: an underrun only if the next starts late
+		if ( us > periodUs )
+			sp_stats.pullLate++;
+	}
 	sp_pullLastStart = start;
 	sp_stats.pullCalls++;
 	sp_stats.pullFrames = frames;
 	sp_stats.pullUs += us;
 	sp_stats.pullUsMax = MAX( sp_stats.pullUsMax, us );
 	sp_stats.fillMax = MAX( sp_stats.fillMax, us / 1000 );
-	if ( (int64_t)us * dma.speed > (int64_t)frames * 1000000 ) {
-		sp_stats.pullLate++;
-		sp_stats.underruns++;
-		sp_stats.underrunLate = (int)( ( (int64_t)us * dma.speed / 1000000 ) - frames );
-	}
 	SP_PublishStats();
 }
 

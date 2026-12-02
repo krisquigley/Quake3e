@@ -1519,7 +1519,7 @@ static void S_Spatial_SoundInfo( void ) {
 			const double meanUs = st->pullCalls ? (double)st->pullUs / st->pullCalls : 0.0;
 			Com_Printf( "mixer: the device callback, period %i frames (%.2f ms), block %i\n", frames, periodUs / 1000.0, sp_block );
 			Com_Printf( "callback: %i calls, mean %.0f us (%.1f%% of the period); since the last s_info, longest %i us (%.1f%%); "
-				"%i took longer than their period, %i started over two periods after the one before\n",
+				"%i took longer than their period, %i started a period or more late (underruns)\n",
 				st->pullCalls, meanUs, periodUs > 0.0 ? 100.0 * meanUs / periodUs : 0.0,
 				st->pullUsMax, periodUs > 0.0 ? 100.0 * st->pullUsMax / periodUs : 0.0, st->pullLate, st->pullGaps );
 		} else if ( sp_pullSuspended ) {
