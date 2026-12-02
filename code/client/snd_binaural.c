@@ -265,7 +265,48 @@ d0 to d1 over the block, reaching d1 at the last sample.
 ================
 */
 static void SB_DelayRead( const float *in, float d0, float d1, int n, float *__restrict out ) {
-	SND_DelayRead( sb.kernel, SB_DELAY_PHASES, SB_DELAY_HALF, in, d0, d1, n, out );
+	const int taps = SB_DELAY_HALF * 2;
+	int i, j;
+
+	if ( d0 == d1 ) {
+		// one kernel for the block: taps outside, so the samples vectorise
+		const double pos = -SB_DELAY_HALF - (double)d1;
+		int c = (int)floor( pos );
+		int ph = (int)( ( pos - c ) * SB_DELAY_PHASES + 0.5 );
+		const float *k;
+		if ( ph >= SB_DELAY_PHASES ) {
+			ph -= SB_DELAY_PHASES;
+			c++;
+		}
+		k = sb.kernel + ph * taps;
+		for ( i = 0; i < n; i++ )
+			out[i] = 0.0f;
+		for ( j = 0; j < taps; j++ ) {
+			const float kj = k[j];
+			const float *x = in + c - SB_DELAY_HALF + 1 + j;
+			for ( i = 0; i < n; i++ )
+				out[i] += kj * x[i];
+		}
+		return;
+	}
+
+	for ( i = 0; i < n; i++ ) {
+		const float dl = d0 + ( d1 - d0 ) * (float)( i + 1 ) / n;
+		const double pos = i - SB_DELAY_HALF - (double)dl;
+		int c = (int)floor( pos );
+		int ph = (int)( ( pos - c ) * SB_DELAY_PHASES + 0.5 );
+		const float *k, *x;
+		float acc = 0.0f;
+		if ( ph >= SB_DELAY_PHASES ) {
+			ph -= SB_DELAY_PHASES;
+			c++;
+		}
+		k = sb.kernel + ph * taps;
+		x = in + c - SB_DELAY_HALF + 1 - i;
+		for ( j = 0; j < taps; j++ )
+			acc += k[j] * x[i + j];
+		out[i] = acc;
+	}
 }
 
 
