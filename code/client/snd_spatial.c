@@ -144,6 +144,8 @@ static cvar_t		*s_reflectionBounces;
 static cvar_t		*s_reflectionInterval;
 static cvar_t		*s_reflectionEmbree;
 static cvar_t		*s_reflectionSources;
+static cvar_t		*s_airAbsorption;
+static cvar_t		*s_dopplerOneShot;
 extern cvar_t		*s_khz;
 extern cvar_t		*s_show;
 
@@ -914,6 +916,8 @@ static void SP_SyncSettings( void ) {
 	// voice (with s_spatialHRTF), "ambisonic" at order 1 with the reflections
 	s.pathSource = s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" );
 	s.glide = s_spatialGlide->integer;
+	s.airAbsorption = s_airAbsorption->integer != 0;
+	s.dopplerOneShot = s_dopplerOneShot->integer != 0;
 
 	if ( sp_settingsValid && !memcmp( &s, &sp_settingsSent, sizeof( s ) ) )
 		return;
@@ -1226,6 +1230,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		const int ms = cls.realtime - sp_respatializeTime;
 		sp_respatializeTime = cls.realtime;
 		sp_glideSpanNext = ( s_spatialGlide->integer && ms > 0 && ms <= SP_GLIDE_SNAP_MS ) ? ms * dma.speed / 1000 : 0;
+		b->updateSpan = ( ms > 0 && ms <= 1000 ) ? ms * dma.speed / 1000 : 0;
 	}
 
 	sp_gameListener.entnum = entityNum;
@@ -1616,6 +1621,8 @@ static void S_Spatial_SoundInfo( void ) {
 		} else {
 			Com_Printf( "limiter: off\n" );
 		}
+		Com_Printf( "distance cues: air absorption %s, one-shot Doppler %s\n",
+			s_airAbsorption->integer ? "on (ISO 9613-1, 20 C, 50% humidity)" : "off", s_dopplerOneShot->integer ? "on" : "off" );
 		if ( sp_pullRunning ) {
 			// the frames of the last callback; before the first, what the device took
 			const int frames = st->pullFrames ? st->pullFrames : ( dma.period > 0 ? dma.period : sp_pullPeriod );
@@ -1960,7 +1967,8 @@ movement:
   pass  the listener faces +X; the source passes 32 units (1 m) to its left
         at <rate> units per second, from x = -640 to x = +640
 The voice's parameters are set <updateHz> times per second from the pose at
-that time. The device position advances <chunk> frames at a time (default
+that time. The noise plays as a one-shot that starts with the render, so
+with s_dopplerOneShot 1 it has its Doppler (#15). The device position advances <chunk> frames at a time (default
 SP_DEVICE_FRAMES), and blocks are mixed up to SP_MixAhead() past it:
 after each update with "frame" (mixing on the game thread, the default), or
 at each device step with "device" (the mixer thread). The WAV starts at mix
@@ -1980,7 +1988,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	qboolean yaw, deviceMix;
 	float rate, updateHz, seconds, tmp[SP_MAX_BLOCK], *buf;
 	double updateStep, phase = 0.0;
-	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, i, j;
+	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, savedUpdateSpan, i, j;
 	short *pcm;
 
 	if ( Cmd_Argc() < 5 ) {
@@ -2036,13 +2044,16 @@ static void S_Spatial_SweepTest_f( void ) {
 	Com_Memset( &os, 0, sizeof( os ) );
 	bus = SP_NewBus();
 	sp.hrtf = SP_NewVoice( bus );
+	sp.doppler = sp_rs.dopplerOneShot;		// as a one-shot starting now (#15)
 
 	cursor = 0;
 	soundtime = 0;
 	update = 0;
 	// the updates are updateStep frames apart, as S_Spatial_Respatialize would measure
 	savedGlideSpan = sp_glideSpan;
+	savedUpdateSpan = sp_updateSpan;
 	sp_glideSpan = ( sp_rs.glide && updateStep <= SP_GLIDE_SNAP_MS * dma.speed / 1000 ) ? (int)updateStep : 0;
+	sp_updateSpan = (int)updateStep;
 	while ( cursor < total ) {
 		if ( deviceMix ) {
 			// the mixer thread mixes when the device position moves; every
@@ -2071,6 +2082,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	}
 
 	sp_glideSpan = savedGlideSpan;
+	sp_updateSpan = savedUpdateSpan;
 	SP_FreeVoice( &sp.hrtf );
 	SP_FreeBus( &bus );
 
@@ -2959,6 +2971,16 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_limiter = Cvar_Get( "s_limiter", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_limiter, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_limiter, "Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops)." );
+	// the distance cues of #15: off by default, as they change how the game sounds
+	s_airAbsorption = Cvar_Get( "s_airAbsorption", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_airAbsorption, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_airAbsorption, "Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: "
+		"at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. Takes effect at once." );
+	s_dopplerOneShot = Cvar_Get( "s_dopplerOneShot", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_dopplerOneShot, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_dopplerOneShot, "Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls "
+		"and lower while it grows, by the speed at which the distance changes over the speed of sound (a player running past at 320 units/s: 3%, half a semitone). "
+		"Adds no delay. Looping sounds keep the game's own Doppler (s_doppler)." );
 	s_pathingRender = Cvar_Get( "s_pathingRender", "ambisonic", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_pathingRender, "Spatial backend, with pathing: \"ambisonic\" renders sound that comes round obstacles at order 1 with the reflections; \"source\" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1)." );
 	// engine by default, chosen by ear over Steam Audio's pathing (#87); it needs no Steam Audio
@@ -3141,7 +3163,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Com_Memset( &sp_rs, 0, sizeof( sp_rs ) );
 	sp_snapFront = NULL;
 	sp_respatApplied = 0;
-	sp_glideSpan = 0;
+	sp_glideSpan = sp_updateSpan = 0;
+	sp_fdKernel = SND_FracDelayKernel();
 	sp_mixtime = sp_loopEpoch = 0;
 	sp_clickLeft = 0;
 	sp_stageStart = sp_stageEnd = 0;

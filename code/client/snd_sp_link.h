@@ -109,6 +109,7 @@ typedef struct {
 	int				respatSeq;		// the S_Respatialize the respatialize part is from
 	spListener_t	listener;
 	int				glideSpan;
+	int				updateSpan;		// frames of game time since the previous S_Respatialize; 0: none, or over a second (#15)
 	spChanInput_t	chans[MAX_CHANNELS];
 	int				numLoops;		// loops and live below: entities past it have no loop
 	spLoopInput_t	loops[MAX_GENTITIES];

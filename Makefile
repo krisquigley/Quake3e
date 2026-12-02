@@ -1098,6 +1098,7 @@ Q3OBJ = \
   $(B)/client/snd_ambisonics.o \
   $(B)/client/snd_binaural.o \
   $(B)/client/snd_nearfield.o \
+  $(B)/client/snd_air.o \
   $(B)/client/snd_hoa.o \
   $(B)/client/snd_pathing.o \
   $(B)/client/snd_pathvoice.o \
