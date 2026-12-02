@@ -49,6 +49,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_mixer.h"
 #include "snd_noise.h"
 #include "snd_sinc.h"
+#include "snd_imagesource.h"
 
 // ---- read-only while sound runs: set at init, cleared at shutdown ----
 
@@ -1679,6 +1680,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_reflectionTest" );
 	Cmd_RemoveCommand( "s_reflectionOrderTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
+	Cmd_RemoveCommand( "s_imageSourceTest" );
 	Cmd_RemoveCommand( "s_latencyTest" );
 	Cmd_RemoveCommand( "s_latencyClick" );
 
@@ -2420,6 +2422,30 @@ static void S_Spatial_ReflectionOrderTest_f( void ) {
 
 /*
 ================
+S_Spatial_ImageSourceTest_f
+
+s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>
+
+The image sources (#16) in a shoebox room [0, x] x [0, y] x [0, z] built in
+code, with the source at s and the listener at l: the paths of orders 1
+and 2 against Allen and Berkley's images (IS_BoxTest). Needs no level.
+================
+*/
+static void S_Spatial_ImageSourceTest_f( void ) {
+	vec3_t v[3];
+	int i;
+
+	if ( Cmd_Argc() == 11 && !Q_stricmp( Cmd_Argv( 1 ), "box" ) ) {
+		for ( i = 0; i < 9; i++ )
+			v[i / 3][i % 3] = atof( Cmd_Argv( 2 + i ) );
+		IS_BoxTest( v[0], v[1], v[2], dma.speed );
+		return;
+	}
+	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n" );
+}
+
+/*
+================
 S_Spatial_PathingTest_f
 
 s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>
@@ -3142,6 +3168,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
 	Cmd_AddCommand( "s_reflectionOrderTest", S_Spatial_ReflectionOrderTest_f );
 	Cmd_AddCommand( "s_pathingTest", S_Spatial_PathingTest_f );
+	Cmd_AddCommand( "s_imageSourceTest", S_Spatial_ImageSourceTest_f );
 	Cmd_AddCommand( "s_latencyTest", S_Spatial_LatencyTest_f );
 	Cmd_AddCommand( "s_latencyClick", S_Spatial_LatencyClick_f );
 

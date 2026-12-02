@@ -293,6 +293,7 @@
     <ClCompile Include="..\..\client\snd_codec_wav.c" />
     <ClCompile Include="..\..\client\snd_dma.c" />
     <ClCompile Include="..\..\client\snd_geometry.c" />
+    <ClCompile Include="..\..\client\snd_imagesource.c" />
     <ClCompile Include="..\..\client\snd_main.c" />
     <ClCompile Include="..\..\client\snd_mem.c" />
     <ClCompile Include="..\..\client\snd_mix.c" />
@@ -415,6 +416,7 @@
     <ClInclude Include="..\..\client\snd_acoustics.h" />
     <ClInclude Include="..\..\client\snd_ambisonics.h" />
     <ClInclude Include="..\..\client\snd_pathing.h" />
+    <ClInclude Include="..\..\client\snd_imagesource.h" />
     <ClInclude Include="..\..\client\snd_pathvoice.h" />
     <ClInclude Include="..\..\client\snd_reverb.h" />
     <ClInclude Include="..\..\client\snd_room.h" />

@@ -43,6 +43,11 @@ driver opens a 320x240 window for each run. Checks:
               line is blocked: the engine's own pathing (#87) against Steam
               Audio's, reported (who finds a way round, and the angle between
               the arrivals).
+  imagesource The image sources (#16). s_imageSourceTest box builds shoebox rooms
+              in code, each wall of another material: the faces must come out
+              as the six walls, and the paths of orders 1 and 2 must be Allen
+              and Berkley's images, one for one, with the same delays and
+              gains per band to float rounding.
   motion      With Steam Audio, s_spatialSweepTest renders a turning listener
               and a passing source with the timing of live play, at several
               update rates, with the game thread's and the mixer thread's
@@ -150,6 +155,12 @@ REFL_COHERENCE_RANGE = (100.0, 8000.0)  # Hz: the tail's coherence against the t
 REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0.28 at SA_DIFFUSE_GAIN 1, 0.37-0.76 at 0.5 or less
 REFL_REPEAT_DB = 1.5                 # run-to-run tolerance (ray tracing is randomised)
 REFL_REPEAT_T60 = 0.2                # relative
+# s_imageSourceTest box (#16): room size, source, listener
+IS_BOXES = (((320, 256, 192), (100, 80, 60), (230, 170, 120)),
+            ((500, 300, 200), (37, 250, 21), (400, 41, 177)),
+            ((1024, 96, 400), (900, 10, 390), (12, 85, 7)))
+IS_BOX_DELAY_REL = 1e-6              # delay difference relative to the path's delay (float rounding)
+IS_BOX_GAIN_REL = 1e-6               # gain difference, relative
 AB_REFL_MIN_ENVELOPE_CORR = 0.75
 AB_REFL_MAX_LEVEL_DIFF_DB = 3.0
 EYE_HEIGHT = 26
@@ -823,6 +834,34 @@ def test_reflection_order(args, work, results):
                     "largest difference %.3g of their peak (separate rays; SA_Reflect plays orders 0-1 from the main one only)" % float(sims[n]))
         results.add(f"spawn {spawn}: energy in orders 2-3 after the early time", "INFO", "; ".join(
             "after %s s %s%% of it (%s%% of the energy there)" % s for s in shares[3 * n:3 * n + 3]))
+
+
+def test_imagesource_box(args, work, results):
+    """s_imageSourceTest box (#16): paths of orders 1 and 2 in shoebox rooms
+    built in code against Allen and Berkley's images."""
+    print("image source test: shoebox rooms")
+    home = os.path.join(work, "imagesource-box")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    cmds = ["+s_imageSourceTest box " + " ".join("%g" % v for v in size + src + lis) for size, src, lis in IS_BOXES]
+    out = run_engine(args, home, VARIANTS["spatial"] + cmds + ["+quit"])
+    got = re.findall(r"imagesourcetest box: (\d+) faces; order 1: (\d+) paths, (\d+) images of Allen and Berkley; "
+                     r"order 2: (\d+) paths, (\d+) images; (\d+) unmatched; largest delay difference (\S+) samples "
+                     r"\((\S+) of the path's\), largest gain difference (\S+) \(relative\)", out)
+    if len(got) != len(IS_BOXES):
+        results.add("image sources: shoebox", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    for (size, _, _), g in zip(IS_BOXES, got):
+        faces, p1, i1, p2, i2, unmatched = (int(v) for v in g[:6])
+        delay, delay_rel, gain = (float(v) for v in g[6:])
+        where = "image sources: shoebox %gx%gx%g" % size
+        results.add(f"{where}: faces", "PASS" if faces == 6 else "FAIL", f"{faces} (expected the 6 walls)")
+        results.add(f"{where}: paths are Allen and Berkley's images",
+                    "PASS" if p1 == i1 == 6 and p2 == i2 == 18 and unmatched == 0 else "FAIL",
+                    f"order 1: {p1} paths, {i1} images; order 2: {p2} paths, {i2} images; {unmatched} unmatched")
+        results.add(f"{where}: delays and gains", "PASS" if delay_rel <= IS_BOX_DELAY_REL and gain <= IS_BOX_GAIN_REL else "FAIL",
+                    "largest delay difference %.3g samples (%.3g of the delay along the path, at most %g), "
+                    "largest gain difference %.3g (at most %g)" % (delay, delay_rel, IS_BOX_DELAY_REL, gain, IS_BOX_GAIN_REL))
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
@@ -1531,7 +1570,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "cost", "demo", "pull", "latency", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "imagesource", "pathing", "cost", "demo", "pull", "latency", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -1619,6 +1658,8 @@ def main():
             test_reflections(args, work, results, variant)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
+    if args.only in (None, "imagesource"):
+        test_imagesource_box(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)
