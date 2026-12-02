@@ -33,6 +33,28 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * direction), then a parametric tail matched to it. All slots are summed,
  * spread into a diffuse field and decoded once per block to headphones
  * with the same HRTF.
+ *
+ * Threads (#5). Three roles call in here:
+ *  - The game side (the main thread): SPH_Init, SPH_Shutdown,
+ *    SPH_SetInterpolation, SPH_Describe, creating and releasing voices,
+ *    SPH_ReflectionsInit/Shutdown, SPH_ReflectionsDescribe,
+ *    SPH_ReflectionsSetGeometry, SPH_PathingSetEnabled, SPH_PathingReady,
+ *    SPH_PathingTakeCache, SPH_ReflectionsOrder and SPH_ReflectionsSetSync. Init and shutdown
+ *    run only while the render side is stopped (no mixer thread yet, or
+ *    joined).
+ *  - The render side (the spatial mixer's thread, or the main thread in
+ *    push mode, video capture and the test commands): processing voices,
+ *    SPH_ReflectionsProcess/Output/Bus/Update/Reset, SPH_ReflectionsSetLive,
+ *    SPH_PathingSetRender, SPH_PathingArrival, and SPH_ReflectionsSimulate
+ *    when the simulation is synchronous (capture, tests). Process and
+ *    Output own the mixing buffers (amb, ambTmp, path*, silence) and the
+ *    mixing stats, which they publish with atomics for s_info.
+ *  - The reflection worker (SA_Thread): one simulation step at a time
+ *    under simLock, and the scene, mesh and probes it alone builds.
+ * What the worker and the other two share goes under dataLock. A voice is
+ * one Steam Audio effect, used by one side at a time: made on the game side
+ * before the render side first sees it, and released only after the render
+ * side has stopped using it.
  */
 
 #include "snd_local.h"
@@ -361,11 +383,12 @@ directions. Read on every SA_Process, so it can change while sound plays.
 ================
 */
 // a setting, not library state: kept out of sa, which SPH_Shutdown clears
-// (and SPH_Init calls SPH_Shutdown first)
-static qboolean sa_nearest;
+// (and SPH_Init calls SPH_Shutdown first). Set on the game side, read on
+// the render side.
+static sndAtomic_t sa_nearest;
 
 void SPH_SetInterpolation( qboolean nearest ) {
-	sa_nearest = nearest;
+	Snd_AtomicSet( &sa_nearest, nearest ? 1 : 0 );
 }
 
 
@@ -428,7 +451,7 @@ static void SA_Process( void *voice, const float *mono, const vec3_t dirStart, c
 	params.direction.x = -dirEnd[1];
 	params.direction.y = dirEnd[2];
 	params.direction.z = -dirEnd[0];
-	params.interpolation = sa_nearest ? IPL_HRTFINTERPOLATION_NEAREST : IPL_HRTFINTERPOLATION_BILINEAR;
+	params.interpolation = Snd_AtomicGet( &sa_nearest ) ? IPL_HRTFINTERPOLATION_NEAREST : IPL_HRTFINTERPOLATION_BILINEAR;
 	params.spatialBlend = 1.0f;
 	params.hrtf = sa.hrtf;
 	params.peakDelays = NULL;
@@ -621,7 +644,7 @@ static struct {
 	int					bounces;				// live, under dataLock
 	int					intervalMs;				// live, under dataLock
 	int					irSize;
-	char				desc[MAX_QPATH + 128];
+	char				desc[MAX_QPATH + 320];
 
 	IPLSimulator		simulator;
 	IPLSource			sources[SA_MAX_SLOTS];
@@ -629,6 +652,7 @@ static struct {
 	IPLAmbisonicsDecodeEffect decode;
 	float				*amb[SA_CHANNELS];		// summed Ambisonics for the current block
 	float				*ambTmp[SA_CHANNELS];
+	float				*silence;				// frameSize zeros: the input of a slot with none
 	IPLCoordinateSpace3	listenerSpace;			// main thread's copy, for decoding
 
 	// diffuse field: decorrelated copies of W for the directional channels
@@ -648,16 +672,30 @@ static struct {
 	IPLCoordinateSpace3	listener;
 	IPLVector3			origins[SA_MAX_SLOTS];
 	qboolean			slotActive[SA_MAX_SLOTS];
-	int					slotGen[SA_MAX_SLOTS];		// bumped when a slot gets a new sound position
+	int					slotGen[SA_MAX_SLOTS];		// bumped when a slot gets a new sound position: slotGenRender as of the last SPH_ReflectionsUpdate
+	int					slotGenRender[SA_MAX_SLOTS];	// render side: bumped by SPH_ReflectionsReset without the lock
+	// render side: the device callback renders (SPH_SetRealtime), and what
+	// SPH_ReflectionsProcess last chose per slot, reused when the lock is held
+	qboolean			realtime;
+	int					lastUse[SA_MAX_SLOTS];		// -1: none yet
+	qboolean			lastPathed[SA_MAX_SLOTS];
+	saPathInfo_t		lastInfo[SA_MAX_SLOTS];
+	sndAtomic_t			lockMisses;					// times the render side found the lock held
 	int					slotDoneGen[SA_MAX_SLOTS];	// generation the last finished simulation used
 	char				sceneName[MAX_QPATH];
 	int					sceneTris;
 	int					lastSimMs;					// duration of the last simulation step
 
-	// audio-side cost, for s_info
-	double				mixSeconds;					// spent in Process/Output since the last report
-	int					mixBlocks;
-	int					mixSlots;					// slot blocks processed
+	// audio-side cost, for s_info: running totals the render side keeps and
+	// publishes after each block, and SPH_ReflectionsDescribe's view of them
+	// at its last report (the differences are since that report)
+	double				mixSeconds;					// spent in Process/Output; render side
+	unsigned int		mixBlocks;					// render side
+	unsigned int		mixSlots;					// slot blocks processed; render side
+	sndAtomic_t			pubMixUs;					// mixSeconds in microseconds, wrapping
+	sndAtomic_t			pubMixBlocks;
+	sndAtomic_t			pubMixSlots;
+	unsigned int		seenMixUs, seenMixBlocks, seenMixSlots;	// game side
 
 	// worker-owned
 	IPLScene			scene;
@@ -1185,6 +1223,8 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	}
 
 	sar.numSlots = MIN( settings->numSlots, SA_MAX_SLOTS );
+	for ( i = 0; i < SA_MAX_SLOTS; i++ )
+		sar.lastUse[i] = -1;
 	sar.duration = settings->duration;
 	sar.irSize = (int)( sar.duration * sa.audio.samplingRate );
 	sar.convolution = settings->convolution;
@@ -1275,6 +1315,7 @@ qboolean SPH_ReflectionsInit( const sphReflSettings_t *settings ) {
 	sar.pathR = calloc( sa.audio.frameSize, sizeof( float ) );
 	for ( i = 0; i < 3; i++ )
 		sar.pathTmp[i] = calloc( sa.audio.frameSize, sizeof( float ) );
+	sar.silence = calloc( sa.audio.frameSize, sizeof( float ) );
 	SA_InitDiffuse();
 	sar.listener.right.x = sar.listenerSpace.right.x = 1.0f;
 	sar.listener.up.y = sar.listenerSpace.up.y = 1.0f;
@@ -1347,6 +1388,7 @@ void SPH_ReflectionsShutdown( void ) {
 	free( sar.pathR );
 	for ( i = 0; i < 3; i++ )
 		free( sar.pathTmp[i] );
+	free( sar.silence );
 	free( sar.wHistory );
 	Com_Memset( &sar, 0, sizeof( sar ) );
 }
@@ -1357,12 +1399,26 @@ qboolean SPH_ReflectionsActive( void ) {
 }
 
 
+// render side: a block's output is done; publish the mixing cost for s_info
+static void SA_MixDone( double start ) {
+	sar.mixSeconds += SA_TimeSec() - start;
+	sar.mixBlocks++;
+	Snd_AtomicSet( &sar.pubMixUs, (int)(unsigned int)(long long)( sar.mixSeconds * 1e6 ) );
+	Snd_AtomicSet( &sar.pubMixBlocks, (int)sar.mixBlocks );
+	Snd_AtomicSet( &sar.pubMixSlots, (int)sar.mixSlots );
+}
+
+
 const char *SPH_ReflectionsDescribe( void ) {
 	if ( !sar.active )
 		return "off";
 	Snd_Lock( &sar.dataLock );
 	if ( sar.sceneName[0] ) {
-		const double audio = sar.mixBlocks ? (double)sar.mixBlocks * sa.audio.frameSize / sa.audio.samplingRate : 0.0;
+		const unsigned int mixUs = (unsigned int)Snd_AtomicGet( &sar.pubMixUs );
+		const unsigned int mixBlocks = (unsigned int)Snd_AtomicGet( &sar.pubMixBlocks );
+		const unsigned int mixSlots = (unsigned int)Snd_AtomicGet( &sar.pubMixSlots );
+		const unsigned int blocks = mixBlocks - sar.seenMixBlocks;
+		const double audio = blocks ? (double)blocks * sa.audio.frameSize / sa.audio.samplingRate : 0.0;
 		char pathing[128];
 		if ( !sar.pathingAvailable )
 			Q_strncpyz( pathing, "pathing unavailable", sizeof( pathing ) );
@@ -1377,10 +1433,13 @@ const char *SPH_ReflectionsDescribe( void ) {
 			Q_strncpyz( pathing, "pathing: no probes", sizeof( pathing ) );
 		Com_sprintf( sar.desc, sizeof( sar.desc ), "%s%s, %i rays, %i bounces every %i ms; %s, %i triangles, last simulation %i ms, mixing %.1f%% of a core (%.1f positions); %s",
 			sar.convolution ? "convolution" : "hybrid", sar.embree ? " (Embree)" : "", sar.rays, sar.bounces, sar.intervalMs,
-			sar.sceneName, sar.sceneTris, sar.lastSimMs, audio > 0.0 ? 100.0 * sar.mixSeconds / audio : 0.0,
-			sar.mixBlocks ? (double)sar.mixSlots / sar.mixBlocks : 0.0, pathing );
-		sar.mixSeconds = 0.0;
-		sar.mixBlocks = sar.mixSlots = 0;
+			sar.sceneName, sar.sceneTris, sar.lastSimMs, audio > 0.0 ? 100.0 * ( mixUs - sar.seenMixUs ) * 1e-6 / audio : 0.0,
+			blocks ? (double)( mixSlots - sar.seenMixSlots ) / blocks : 0.0, pathing );
+		if ( Snd_AtomicGet( &sar.lockMisses ) )
+			Q_strcat( sar.desc, sizeof( sar.desc ), va( "; the callback found the simulation's lock held %i times", Snd_AtomicGet( &sar.lockMisses ) ) );
+		sar.seenMixUs = mixUs;
+		sar.seenMixBlocks = mixBlocks;
+		sar.seenMixSlots = mixSlots;
 	}
 	else
 		Q_strncpyz( sar.desc, "no level loaded", sizeof( sar.desc ) );
@@ -1389,10 +1448,29 @@ const char *SPH_ReflectionsDescribe( void ) {
 }
 
 
+// the data lock from the render side: with pull rendering only if it is free
+static qboolean SA_RenderLock( void ) {
+	if ( !sar.realtime ) {
+		Snd_Lock( &sar.dataLock );
+		return qtrue;
+	}
+	if ( Snd_TryLock( &sar.dataLock ) )
+		return qtrue;
+	Snd_AtomicSet( &sar.lockMisses, Snd_AtomicGet( &sar.lockMisses ) + 1 );
+	return qfalse;
+}
+
+
+void SPH_SetRealtime( qboolean realtime ) {
+	sar.realtime = realtime;
+}
+
+
 void SPH_ReflectionsSetLive( int bounces, int intervalMs ) {
 	if ( !sar.active )
 		return;
-	Snd_Lock( &sar.dataLock );
+	if ( !SA_RenderLock() )
+		return;		// set again with the next block
 	sar.bounces = bounces;
 	sar.intervalMs = intervalMs;
 	Snd_Unlock( &sar.dataLock );
@@ -1514,8 +1592,15 @@ void SPH_ReflectionsSetSync( qboolean sync ) {
 
 
 void SPH_ReflectionsSimulate( void ) {
+	int i;
 	if ( !sar.active || !sar.sync )
 		return;
+	// the render side is idle on this thread (capture, the test commands):
+	// the slots it reset since its last update are simulated afresh
+	Snd_Lock( &sar.dataLock );
+	for ( i = 0; i < sar.numSlots; i++ )
+		sar.slotGen[i] = sar.slotGenRender[i];
+	Snd_Unlock( &sar.dataLock );
 	Snd_Lock( &sar.simLock );
 	SA_SimulateStep();
 	Snd_Unlock( &sar.simLock );
@@ -1537,10 +1622,12 @@ void SPH_ReflectionsUpdate( const vec3_t listener, vec3_t axis[3], const vec3_t 
 	space.ahead = SA_Direction( axis[0] );
 	sar.listenerSpace = space;
 
-	Snd_Lock( &sar.dataLock );
+	if ( !SA_RenderLock() )
+		return;		// handed over with the next block
 	sar.listener = space;
 	for ( i = 0; i < sar.numSlots; i++ ) {
 		sar.slotActive[i] = active[i];
+		sar.slotGen[i] = sar.slotGenRender[i];
 		if ( active[i] )
 			sar.origins[i] = SA_Position( origins[i] );
 	}
@@ -1558,9 +1645,9 @@ void SPH_ReflectionsReset( int slot ) {
 		sa.BinauralReset( sar.pathVoices[slot] );
 	Com_Memset( &sar.pathVoice[slot], 0, sizeof( sar.pathVoice[slot] ) );
 	PTH_InitSplit( &sar.pathVoice[slot].split, sa.audio.samplingRate );
-	Snd_Lock( &sar.dataLock );
-	sar.slotGen[slot]++;
-	Snd_Unlock( &sar.dataLock );
+	// the simulation hears of it with the next SPH_ReflectionsUpdate
+	sar.slotGenRender[slot]++;
+	sar.lastUse[slot] = -1;
 }
 
 
@@ -1680,7 +1767,7 @@ paths). Returns qfalse once a silent slot has rung out.
 ================
 */
 qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono ) {
-	static float *silence;
+	const float *silence = sar.silence;
 	IPLSimulationOutputs out;
 	IPLReflectionEffectParams params;
 	IPLAudioBuffer in, amb;
@@ -1696,35 +1783,42 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 		return qfalse;
 
 	Com_Memset( &info, 0, sizeof( info ) );
-	Snd_Lock( &sar.dataLock );
-	if ( sar.slotDoneGen[slot] == sar.slotGen[slot] ) {
-		use = slot;
-		pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
-		info = sar.pathInfo[slot];
+	if ( !SA_RenderLock() ) {
+		// the simulation is handing over results: this slot's last choice
+		use = sar.lastUse[slot];
+		pathed = sar.lastPathed[slot];
+		info = sar.lastInfo[slot];
 	} else {
-		float best = 1e30f;
-		for ( i = 0; i < sar.numSlots; i++ ) {
-			float dx, dy, dz, d;
-			if ( i == slot || !sar.slotActive[i] || sar.slotDoneGen[i] != sar.slotGen[i] )
-				continue;
-			dx = sar.origins[i].x - sar.origins[slot].x;
-			dy = sar.origins[i].y - sar.origins[slot].y;
-			dz = sar.origins[i].z - sar.origins[slot].z;
-			d = dx * dx + dy * dy + dz * dz;
-			if ( d < best ) {
-				best = d;
-				use = i;
+		if ( sar.slotDoneGen[slot] == sar.slotGenRender[slot] ) {
+			use = slot;
+			pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
+			info = sar.pathInfo[slot];
+		} else {
+			float best = 1e30f;
+			for ( i = 0; i < sar.numSlots; i++ ) {
+				float dx, dy, dz, d;
+				if ( i == slot || !sar.slotActive[i] || sar.slotDoneGen[i] != sar.slotGenRender[i] )
+					continue;
+				dx = sar.origins[i].x - sar.origins[slot].x;
+				dy = sar.origins[i].y - sar.origins[slot].y;
+				dz = sar.origins[i].z - sar.origins[slot].z;
+				d = dx * dx + dy * dy + dz * dz;
+				if ( d < best ) {
+					best = d;
+					use = i;
+				}
 			}
 		}
+		Snd_Unlock( &sar.dataLock );
+		sar.lastUse[slot] = use;
+		sar.lastPathed[slot] = pathed;
+		sar.lastInfo[slot] = info;
 	}
-	Snd_Unlock( &sar.dataLock );
 	if ( use < 0 )
 		return !silent;		// not simulated yet: keep the slot
 	start = SA_TimeSec();
 	sar.mixSlots++;
 
-	if ( !silence )
-		silence = calloc( sa.audio.frameSize, sizeof( float ) );
 	if ( !mono )
 		mono = silence;
 
@@ -1844,8 +1938,7 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 	params.binaural = binaural ? IPL_TRUE : IPL_FALSE;
 	sa.DecodeApply( sar.decode, &params, &in, &out );
 	SA_ReflectionsFinish( outL, outR, qtrue );
-	sar.mixSeconds += SA_TimeSec() - start;
-	sar.mixBlocks++;
+	SA_MixDone( start );
 }
 
 
@@ -1870,8 +1963,7 @@ int SPH_ReflectionsBus( float *const *bus, float *pathL, float *pathR ) {
 	SA_ReflectionsGather();
 	AMB_Rotate( SA_CHANNELS, sar.toEngine, sar.toEngine, (const float *const *)sar.amb, bus, sa.audio.frameSize );
 	SA_ReflectionsFinish( pathL, pathR, qfalse );
-	sar.mixSeconds += SA_TimeSec() - start;
-	sar.mixBlocks++;
+	SA_MixDone( start );
 	return SA_ORDER;
 }
 

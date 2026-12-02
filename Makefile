@@ -267,6 +267,20 @@ ifneq ($(call bin_path, $(PKG_CONFIG)),)
     X11_INCLUDE ?= $(shell $(PKG_CONFIG) --silence-errors --cflags-only-I x11)
     X11_LIBS ?= $(shell $(PKG_CONFIG) --silence-errors --libs x11)
   endif
+  # PipeWire output (#7, code/unix/pipewire_snd.c) in SDL builds on Linux:
+  # built where its headers are, libpipewire loaded at run time (no link).
+  # USE_PIPEWIRE=0 leaves it out; USE_PIPEWIRE=1 builds it (the headers
+  # from pkg-config, or PIPEWIRE_CFLAGS when given)
+  ifneq ($(USE_SDL),0)
+    ifneq ($(USE_PIPEWIRE),0)
+      PIPEWIRE_CFLAGS ?= $(shell $(PKG_CONFIG) --silence-errors --cflags-only-I libpipewire-0.3)
+      ifeq ($(USE_PIPEWIRE),)
+        ifneq ($(strip $(PIPEWIRE_CFLAGS)),)
+          USE_PIPEWIRE = 1
+        endif
+      endif
+    endif
+  endif
   ifeq ($(USE_SYSTEM_OGG),1)
     OGG_CFLAGS ?= $(shell $(PKG_CONFIG) --silence-errors --cflags ogg || true)
     OGG_LIBS ?= $(shell $(PKG_CONFIG) --silence-errors --libs ogg || echo -logg)
@@ -1139,6 +1153,10 @@ Q3OBJ = \
   \
   $(B)/client/snd_main.o \
   $(B)/client/snd_spatial.o \
+  $(B)/client/snd_sp_link.o \
+  $(B)/client/snd_sp_mixer.o \
+  $(B)/client/snd_sp_occlusion.o \
+  $(B)/client/snd_sp_drive.o \
   $(B)/client/snd_geometry.o \
   $(B)/client/snd_steamaudio.o \
   $(B)/client/snd_noise.o \
@@ -1312,6 +1330,13 @@ ifeq ($(USE_SDL),1)
         $(B)/client/sdl_gamma.o \
         $(B)/client/sdl_input.o \
         $(B)/client/sdl_snd.o
+ifeq ($(USE_PIPEWIRE),1)
+ifeq ($(PLATFORM),linux)
+    Q3OBJ += $(B)/client/pipewire_snd.o
+    $(B)/client/sdl_snd.o: override CFLAGS += -DUSE_PIPEWIRE
+    $(B)/client/pipewire_snd.o: override CFLAGS += -DUSE_PIPEWIRE $(PIPEWIRE_CFLAGS)
+endif
+endif
 else # !USE_SDL
     Q3OBJ += \
         $(B)/client/linux_glimp.o \

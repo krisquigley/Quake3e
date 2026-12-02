@@ -4,8 +4,11 @@ Threads, mutexes and atomic flags for the sound backends
 (snd_spatial.c and snd_steamaudio.c): Win32 or pthreads.
 
 A flag that one thread writes and another reads is an sndAtomic_t, read and
-written only through Snd_AtomicGet / Snd_AtomicSet. A plain or volatile int
-gives no ordering between threads in C, so sharing one is a data race.
+written only through Snd_AtomicGet / Snd_AtomicSet / Snd_AtomicExchange. A
+plain or volatile int gives no ordering between threads in C, so sharing one
+is a data race. A set releases what the thread wrote before it, and a get
+that sees the value acquires it (the MSVC Interlocked functions are full
+barriers).
 ===========================================================================
 */
 
@@ -27,9 +30,11 @@ static ID_INLINE void Snd_MutexInit( sndMutex_t *m ) { InitializeCriticalSection
 static ID_INLINE void Snd_MutexDestroy( sndMutex_t *m ) { DeleteCriticalSection( m ); }
 static ID_INLINE void Snd_Lock( sndMutex_t *m ) { EnterCriticalSection( m ); }
 static ID_INLINE void Snd_Unlock( sndMutex_t *m ) { LeaveCriticalSection( m ); }
+static ID_INLINE qboolean Snd_TryLock( sndMutex_t *m ) { return TryEnterCriticalSection( m ) ? qtrue : qfalse; }
 static ID_INLINE void Snd_SleepMs( int ms ) { Sleep( ms ); }
 static ID_INLINE int Snd_AtomicGet( sndAtomic_t *v ) { return InterlockedCompareExchange( v, 0, 0 ); }
 static ID_INLINE void Snd_AtomicSet( sndAtomic_t *v, int x ) { InterlockedExchange( v, x ); }
+static ID_INLINE int Snd_AtomicExchange( sndAtomic_t *v, int x ) { return InterlockedExchange( v, x ); }
 
 static DWORD WINAPI Snd_ThreadMain( LPVOID arg ) {
 	( (sndThreadFunc_t)arg )();
@@ -56,6 +61,7 @@ static ID_INLINE void Snd_MutexInit( sndMutex_t *m ) { pthread_mutex_init( m, NU
 static ID_INLINE void Snd_MutexDestroy( sndMutex_t *m ) { pthread_mutex_destroy( m ); }
 static ID_INLINE void Snd_Lock( sndMutex_t *m ) { pthread_mutex_lock( m ); }
 static ID_INLINE void Snd_Unlock( sndMutex_t *m ) { pthread_mutex_unlock( m ); }
+static ID_INLINE qboolean Snd_TryLock( sndMutex_t *m ) { return pthread_mutex_trylock( m ) == 0 ? qtrue : qfalse; }
 static ID_INLINE void Snd_SleepMs( int ms ) {
 	struct timespec ts;
 	ts.tv_sec = ms / 1000;
@@ -64,6 +70,7 @@ static ID_INLINE void Snd_SleepMs( int ms ) {
 }
 static ID_INLINE int Snd_AtomicGet( sndAtomic_t *v ) { return __atomic_load_n( v, __ATOMIC_ACQUIRE ); }
 static ID_INLINE void Snd_AtomicSet( sndAtomic_t *v, int x ) { __atomic_store_n( v, x, __ATOMIC_RELEASE ); }
+static ID_INLINE int Snd_AtomicExchange( sndAtomic_t *v, int x ) { return __atomic_exchange_n( v, x, __ATOMIC_ACQ_REL ); }
 
 static void *Snd_ThreadMain( void *arg ) {
 	sndThreadFunc_t func;

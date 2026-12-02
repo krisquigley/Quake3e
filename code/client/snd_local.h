@@ -72,6 +72,20 @@ typedef struct {
 	int			speed;
 	byte		*buffer;
 	const char	*driver;
+	// pull rendering (#6): set by a driver that can call the backend from its
+	// device callback, from dmaHints.render; NULL when it can't or wasn't asked
+	void		(*render)( byte *out, int frames );
+	// the callback calls render instead of copying from buffer: changed only
+	// between SNDDMA_BeginPainting and SNDDMA_Submit, which exclude the callback
+	int			pull;
+	// pull rendering: when set, qtrue while the callback has stopped (the
+	// device went away) or the device asks to be restarted. The driver
+	// restarts it only with pull off and on the main thread (WASAPI, from
+	// SNDDMA_GetDMAPos), so the backend renders there until it plays again.
+	// NULL: the callback runs as long as the device is open.
+	qboolean	(*stopped)( void );
+	// frames per device callback, when the driver knows it; 0 otherwise
+	int			period;
 } dma_t;
 
 extern byte *dma_buffer2;
@@ -163,12 +177,22 @@ qboolean SNDDMA_Init(void);
 // gets the current DMA position
 int		SNDDMA_GetDMAPos(void);
 
+// the output latency below the device callback, in frames at dma.speed:
+// from the moment the callback (or the driver's thread) hands audio over
+// to the moment it leaves the device; -1 when the driver can't report it
+// (#7). Main thread.
+int		SNDDMA_GetOutputLatency(void);
+
 // shutdown the DMA xfer.
 void	SNDDMA_Shutdown(void);
 
 void	SNDDMA_BeginPainting (void);
 
 void	SNDDMA_Submit(void);
+
+// s_info's line for the output below the mixer: the driver, its period and
+// SNDDMA_GetOutputLatency (snd_main.c)
+void	S_PrintOutputLatency( void );
 
 //====================================================================
 
@@ -297,6 +321,10 @@ void		SPH_ReflectionsSetSync( qboolean sync );
 void		SPH_ReflectionsSimulate( void );
 void		SPH_ReflectionsUpdate( const vec3_t listener, vec3_t axis[3], const vec3_t *origins, const qboolean *active );
 void		SPH_ReflectionsReset( int slot );
+// pull rendering (#6): the render side runs on the device callback, so it
+// doesn't wait for the simulation's lock: it skips an update, or reuses the
+// slot's last simulation result, when the lock is held. Render side.
+void		SPH_SetRealtime( qboolean realtime );
 qboolean	SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono );
 qboolean	SPH_PathingReady( void );
 qboolean	SPH_PathingTakeCache( char *name, int nameSize, byte **data, int *size );	// a new bake to save
@@ -316,6 +344,12 @@ int			SPH_ReflectionsOrder( void );		// of SPH_ReflectionsBus; -1 when reflectio
 typedef struct {
 	int		minSpeed;			// lowest acceptable sample rate in Hz
 	int		deviceSamples;		// preferred device buffer size in frames
+	// pull rendering (#6): fills out with frames frames in the device's
+	// format, from the device's own callback or thread. A driver that can
+	// keeps it in dma.render (the hints are cleared after init) and opens
+	// the device with a period of exactly deviceSamples frames; it calls it
+	// only while dma.pull is set, and plays silence before that.
+	void	(*render)( byte *out, int frames );
 } dmaHints_t;
 
 extern dmaHints_t dmaHints;

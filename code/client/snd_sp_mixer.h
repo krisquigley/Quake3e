@@ -1,0 +1,122 @@
+/*
+===========================================================================
+Copyright (C) 1999-2005 Id Software, Inc.
+
+This file is part of Quake III Arena source code.
+
+Quake III Arena source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+
+Quake III Arena source code is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Quake III Arena source code; if not, write to the Free Software
+Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+===========================================================================
+*/
+
+/*
+ * snd_sp_mixer.h -- the render side of the spatial backend (snd_sp_mixer.c)
+ */
+#ifndef SND_SP_MIXER_H
+#define SND_SP_MIXER_H
+
+#include "snd_sp_link.h"
+
+// =======================================================================
+// snd_sp_mixer.c (render side)
+// =======================================================================
+
+// a sound position in the reflection simulation (SP_ReflSlot)
+typedef struct {
+	qboolean	used;
+	vec3_t		origin;
+	vec3_t		sumPos;				// this block's voices, weighted by level
+	float		sumWeight;
+	int			lastFed;			// sp_mixtime of the last block with input
+	qboolean	fed;				// has input this block
+	float		in[SP_MAX_BLOCK];
+	qboolean	pathFed;
+	float		pathIn[SP_MAX_BLOCK];	// the blocked part of the slot's sounds, for pathing
+	int			lastPathFed;		// sp_mixtime of the last block with pathing input
+	// the engine's pathing (#87): the paths' voices (searched on the game side, played here)
+	pthVoices_t	paths;
+} spReflSlot_t;
+
+// a decode state of the reflections (SP_ReflectionsOut)
+typedef struct {
+	ambBus_t	*bus;
+	float		R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];	// the last block's rotation
+	qboolean	primed;
+} spReflDecode_t;
+
+extern spChannel_t	sp_channels[MAX_CHANNELS];
+extern spEntity_t	sp_entities[MAX_GENTITIES];
+extern spListener_t	sp_listener;
+extern int			sp_glideSpan;
+extern spSettings_t	sp_rs;
+extern int			sp_respatApplied;
+extern int			sp_mixtime;
+extern int			sp_loopEpoch;
+extern spSpatial_t	sp_chanTail[MAX_CHANNELS];
+extern void			*sp_chanHRTF[MAX_CHANNELS];
+extern int			sp_stageStart;
+extern int			sp_stageEnd;
+extern spStats_t	sp_stats;
+extern int			sp_statsResetsSeen;
+extern spReflSlot_t	sp_refl[SP_REFL_SLOTS];
+extern ambDecoder_t		sp_reflDecoder;
+extern spReflDecode_t	sp_reflDecode;
+void SP_NewReflDecode( spReflDecode_t *d );
+void SP_FreeReflDecode( spReflDecode_t *d );
+void SP_ReflDecodeInit( void );
+void SP_ReflDecodeShutdown( void );
+void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );
+void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, qboolean headLocked,
+	const spOccl_t *occl );
+void *SP_NewVoice( void *bus );
+void *SP_NewBus( void );
+void SP_FreeBus( void **bus );
+void SP_MixBus( void *bus, float *out );
+void SP_FreeVoice( void **voice );
+void SP_ClearVoice( void *voice );
+int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, float *left, float *right );
+int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, float *out );
+void SP_LimiterReset( void );
+extern int			sp_clickLeft;		// frames of s_latencyClick's click still to play; 0: none
+int SP_ClickFrames( void );
+extern const spSnapshot_t	*sp_snapFront;
+extern int			sp_snapTime;
+void SP_Drain( void );
+void SP_RenderRestart( int t );
+void SP_PublishStats( void );
+void SP_Render( float *out, int frames );
+
+// =======================================================================
+// snd_sp_drive.c (the drive)
+// =======================================================================
+
+extern int			sp_soundtime;
+extern int			sp_cursor;
+extern int			sp_clearedTo;
+extern int			sp_dmaBuffers;
+extern int			sp_oldSamplePos;
+extern qboolean		sp_clockValid;
+extern int			sp_clearRingDone;
+extern spLeadStats_t	sp_lead;
+extern sndThread_t	sp_thread;
+void SP_DriveClearRing( void );
+void SP_WriteVideoFrame( void );
+void SP_Pump( void );
+void SP_MixerThread( void );
+extern qboolean		sp_pullActive;
+void SP_PullRender( byte *out, int frames );
+void SP_PullStart( void );
+void SP_PullStop( void );
+
+#endif // SND_SP_MIXER_H

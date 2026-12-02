@@ -51,6 +51,16 @@ driver opens a 320x240 window for each run. Checks:
               deterministic) through each backend and extracts the audio.
               Checks run-to-run determinism, golden hashes, and that the
               spatial backend matches the classic one in loudness and timing.
+  pull        Rendering in the device callback (s_spatialDriver pull, #6),
+              with SDL's dummy driver: q3dm1 plays at periods of 64 and 256
+              frames, and s_info must show the callback rendering at that
+              period with a block no larger; and a demo captured with pull on
+              must give the push golden, as capture renders on the main
+              thread. Every other test pins s_spatialDriver push.
+  latency     s_latencyClick (#7): a demo is captured with two clicks, and
+              each must start at the first sample of the block the command
+              printed, in both ears, also with reflections on. s_info must
+              print the output line (driver, period, latency below it).
   lead        Only with --only lead, as it runs for about half an hour.
               Plays q3dm6 with 8 bots (addbot) at 125 fps for --lead-seconds per
               setting, at s_spatialMixAhead 0.01, 0.015, 0.02 and 0.04 with
@@ -59,7 +69,7 @@ driver opens a 320x240 window for each run. Checks:
               --steamaudio the load includes HRTF, reflections, occlusion and
               pathing, without it the stereo-pan backend only. After a
               20 s warm-up it reports the underruns, the lowest mix lead
-              before a fill, and the longest wait for the mixer lock. The
+              before a fill, and the longest fill on the mixer thread. The
               waits count frames, so a setting fails if its wall-clock time
               is over 2 minutes longer than the play it measures (sleep, or a
               lower frame rate); on macOS, caffeinate -i keeps the computer
@@ -151,7 +161,7 @@ ITD_MAX_LAG = 0.001                        # seconds
 ILD_BAND_RANGE = (250.0, 15000.0)          # Hz, one ERB per band
 TRACK_SMOOTH_HZ = 10.0                     # cutoff of the smoother that stands in for the movement
 ITD_DEVIATION_US = 20.0                    # windows further than this from the smoothed track are counted
-MIX_BLOCK = 256                            # SP_BLOCK in snd_spatial.c
+MIX_BLOCK = 256                            # s_spatialBlock, pinned for every run
 DEVICE_FRAMES = 512                        # SP_DEVICE_FRAMES in snd_spatial.c
 
 # name -> extra engine arguments. "spatial" is pinned to stereo panning with
@@ -275,6 +285,9 @@ def run_engine(args, home, extra, audio_device=False, timeout=None):
         "+set", "fs_homepath", home,
         "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240",
         "+set", "r_fullscreen", "0", "+set", "in_nograb", "1", "+set", "com_skipIdLogo", "1",
+        # the goldens and the block-boundary measurements are for 256-frame
+        # blocks, mixed ahead into the device's buffer (the pull test sets its own)
+        "+set", "s_spatialBlock", str(MIX_BLOCK), "+set", "s_spatialDriver", "push",
     ] + extra
     p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, errors="replace", timeout=timeout or args.timeout)
@@ -1193,29 +1206,30 @@ def test_lead(args, work, results):
             underruns = int(re.search(r"(\d+) underruns", after).group(1)) - int(re.search(r"(\d+) underruns", before).group(1))
             lead = re.search(r"lowest before a fill (\d+) frames \(([0-9.]+) ms\), mean before (\d+), mean after (\d+), "
                              r"highest after a fill (\d+) frames \(([0-9.]+) ms\); (\d+) fills", after)
-            wait = re.search(r"longest wait for the lock (\d+) ms, longest fill (\d+) ms", after)
+            # older builds also report the longest wait for the mixer lock
+            wait = re.search(r"(?:longest wait for the lock (\d+) ms, )?longest fill (\d+) ms", after)
             row = dict(load=load, thread=thread, mix_ahead=ahead, seconds=args.lead_seconds, wall_seconds=round(wall),
                        underruns=underruns,
                        lead_min_frames=int(lead.group(1)) if lead else None,
                        lead_max_frames=int(lead.group(5)) if lead else None,
-                       lock_wait_max_ms=int(wait.group(1)) if wait else None,
+                       lock_wait_max_ms=int(wait.group(1)) if wait and wait.group(1) else None,
                        fill_max_ms=int(wait.group(2)) if wait else None)
             report.append(row)
             results.add(f"[lead] {label}", "INFO",
                         "%d underruns in %d s; last second: lowest lead before a fill %s, highest after %s frames; %s"
                         % (underruns, args.lead_seconds, row["lead_min_frames"], row["lead_max_frames"],
-                           "longest lock wait %d ms, longest fill %d ms" % (row["lock_wait_max_ms"], row["fill_max_ms"])
-                           if wait else "main thread"))
+                           ("longest lock wait %d ms, " % row["lock_wait_max_ms"] if row["lock_wait_max_ms"] is not None else "")
+                           + "longest fill %d ms" % row["fill_max_ms"] if wait else "main thread"))
     with open(os.path.join(work, "lead.json"), "w") as f:
         json.dump(report, f, indent=1)
 
 
-def capture_demo(args, work, backend, run):
+def capture_demo(args, work, backend, run, extra=()):
     home = os.path.join(work, f"demo-{backend}-{run}")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     # s_info after the demo, for the time the HRTF took (a cfg keeps the quotes)
-    out = run_engine(args, home, VARIANTS[backend] + [
+    out = run_engine(args, home, VARIANTS[backend] + list(extra) + [
         "+set", "cl_aviFrameRate", "50",
         "+set", "cl_aviMotionJpeg", "1",
     ] + exec_script(home, "demoend", ['set nextdemo "s_info; quit"']) + [
@@ -1233,6 +1247,170 @@ def capture_demo(args, work, backend, run):
     # s_info also runs when the sound system starts: the demo's end is the last one
     paths = (re.findall(r"pathing: the engine's, (.*)", out) or [None])[-1]
     return audio, rate, digest, (cost, bus, paths)
+
+
+PULL_PERIODS = (64, 256)                # s_spatialPeriod for the pull smoke test
+PULL_FPS = 125
+
+
+def test_pull(args, work, results, golden):
+    """Rendering in the device callback (s_spatialDriver pull, #6), with SDL's
+    dummy driver: a level plays with the callback rendering at each period,
+    and a demo captured with pull on is the push golden, since capture
+    renders on the main thread with the callback stopped."""
+    variant = "spatial-hoa5" if "spatial-hoa5" in VARIANTS else "spatial"
+    for period in PULL_PERIODS:
+        label = f"[pull] {variant}, period {period}"
+        home = os.path.join(work, f"pull-{period}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        script = exec_script(home, "pull", [f"map {OCCLUSION_MAP}", f"wait {4 * PULL_FPS}", "s_info",
+                                            f"wait {2 * PULL_FPS}", "s_info", "quit"])
+        out = run_engine(args, home, VARIANTS[variant] + [
+            "+set", "s_spatialDriver", "pull", "+set", "s_spatialPeriod", str(period),
+            "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+        blocks = out.split("----- Sound Info -----")[1:]
+        mixer = [re.search(r"mixer: the device callback, period (\d+) frames \(([0-9.]+) ms\), block (\d+)", b) for b in blocks]
+        calls = [re.search(r"callback: (\d+) calls, mean (\d+) us \(([0-9.]+)% of the period\); since the last s_info, "
+                           r"longest (\d+) us \(([0-9.]+)%\); (\d+) took longer than their period, (\d+) started a period", b) for b in blocks]
+        if len(blocks) < 2 or not mixer[-1] or not calls[-1] or not calls[-2]:
+            results.add(label, "FAIL", "no callback report in s_info; engine log:\n" + out[-2000:])
+            continue
+        m, c, c0 = mixer[-1], calls[-1], calls[-2]
+        block = int(m.group(3))
+        ran = int(c.group(1)) - int(c0.group(1))
+        ok = int(m.group(1)) == period and block == min(MIX_BLOCK, period) and ran > 0
+        results.add(label, "PASS" if ok else "FAIL",
+                    "period %s frames, block %d; %d callbacks in the last 2 s, mean %s us (%s%% of the period), "
+                    "longest %s us (%s%%), %s over their period; %s started a period or more late since the start"
+                    % (m.group(1), block, ran, c.group(2), c.group(3), c.group(4), c.group(5), c.group(6), c.group(7)))
+    # s_spatialDriver auto hands rendering to the mix-ahead when the callback
+    # runs late repeatedly (#90), once; an explicit pull keeps it. The test
+    # cvar is a cheat: devmap.
+    def mixing_ahead(out):
+        """(ok, detail) for the last two s_info blocks: mixing ahead on the
+        mixer thread or the main thread, at auto's 40 ms lead, with no
+        underruns between them"""
+        blocks = out.split("----- Sound Info -----")[1:]
+        if len(blocks) < 2:
+            return False, "fewer than two s_info reports"
+        last, prev = blocks[-1], blocks[-2]
+        mixer = re.search(r"mixer: (own thread|main thread)", last)
+        lead = re.search(r"(\d+) mix ahead \(frames\)", last)
+        speed = re.search(r"(\d+) speed", last)
+        und = [re.search(r"(\d+) underruns", b) for b in (prev, last)]
+        if not ( mixer and lead and speed and und[0] and und[1] ):
+            return False, "s_info lines missing"
+        want = int(0.04 * int(speed.group(1)))
+        grew = int(und[1].group(1)) - int(und[0].group(1))
+        ok = abs(int(lead.group(1)) - want) <= 1 and grew == 0
+        return ok, f"{mixer.group(1)}, lead {lead.group(1)} frames (want {want}), {grew} underruns in the last 2 s"
+    for driver, falls in (("auto", True), ("pull", False)):
+        label = f"[pull] {driver}: a callback running late {'falls back to mixing ahead once' if falls else 'stays in the callback'}"
+        home = os.path.join(work, f"pull-late-{driver}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        script = exec_script(home, "late", [f"devmap {OCCLUSION_MAP}", f"wait {PULL_FPS}", "set s_spatialTestLateCallback 12000",
+                                            f"wait {4 * PULL_FPS}", "s_info", f"wait {2 * PULL_FPS}", "s_info", "quit"])
+        out = run_engine(args, home, VARIANTS[variant] + [
+            "+set", "s_spatialDriver", driver, "+set", "com_maxfps", str(PULL_FPS),
+            "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+        switched = len(re.findall(r"the device callback ran late \d+ times", out))
+        info = out.split("----- Sound Info -----")[-1]
+        if falls:
+            ahead, detail = mixing_ahead(out)
+            ok = switched == 1 and "auto mixes ahead: the device callback ran late" in info and ahead
+        else:
+            detail = "the device callback" if "mixer: the device callback" in info else "not the callback"
+            ok = switched == 0 and "mixer: the device callback" in info
+        results.add(label, "PASS" if ok else "FAIL", f"{switched} switch message(s); {detail}" + ("" if ok else "\n" + out[-1500:]))
+    if REFL_VARIANT in VARIANTS:
+        # reflections heavier than the reflections profile mix ahead from the start
+        home = os.path.join(work, "pull-heavy")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        script = exec_script(home, "heavy", [f"map {OCCLUSION_MAP}", f"wait {2 * PULL_FPS}", "s_info",
+                                             f"wait {2 * PULL_FPS}", "s_info", "quit"])
+        out = run_engine(args, home, VARIANTS[REFL_VARIANT] + [
+            "+set", "s_spatialDriver", "auto", "+set", "s_reflectionSources", "24",
+            "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+        info = out.split("----- Sound Info -----")[-1]
+        ahead, detail = mixing_ahead(out)
+        ok = "auto mixes ahead: reflections heavier" in info and "mixer: the device callback" not in info and ahead
+        results.add("[pull] auto with reflections heavier than the reflections profile mixes ahead", "PASS" if ok else "FAIL",
+                    detail + ("" if ok else "\n" + out[-1500:]))
+    print(f"pull test: demo capture ({variant})")
+    try:
+        # the period caps the block, and the golden is for MIX_BLOCK-frame blocks
+        _, _, digest, _ = capture_demo(args, work, variant, "pull", ["+set", "s_spatialDriver", "pull",
+                                                                     "+set", "s_spatialPeriod", str(MIX_BLOCK)])
+        want = golden.get(f"demo/{variant}")
+        if want:
+            results.add(f"[pull] demo capture with pull on is the push golden ({variant})",
+                        "PASS" if digest == want else "FAIL", "" if digest == want else f"{digest} != {want}")
+        else:
+            results.add(f"[pull] demo capture ({variant})", "SKIP", "no golden for this build")
+    except Exception as e:  # noqa: BLE001 - report and continue
+        results.add(f"[pull] demo capture ({variant})", "FAIL", str(e))
+
+
+LATENCY_CLICK_HZ = 3000.0               # s_latencyClick's burst (SP_MixClick)
+LATENCY_CLICK_MS = 2.0
+LATENCY_WAITS = (100, 37)               # frames before each click, in the capture
+
+
+def latency_click_template(rate):
+    n = max(int(rate * LATENCY_CLICK_MS / 1000), 1)
+    k = np.arange(n)
+    return 0.5 * np.cos(2 * np.pi * LATENCY_CLICK_HZ * k / rate) * (1.0 - k / n)
+
+
+def test_latency(args, work, results, golden):
+    """s_latencyClick (#7): a demo is captured with clicks at known frames,
+    and each click must start at the first sample of the block the command
+    printed, in both ears: the block it was drained in, not one before or
+    after. With reflections on, the click must still be the bare burst (it
+    goes in after the limiter, with no voice or reflection). s_info must
+    print the output line with the driver's period and latency."""
+    variants = [v for v in ("spatial-hoa5", REFL_VARIANT) if v in VARIANTS] or ["spatial"]
+    for variant in variants:
+        label = f"[latency] {variant}"
+        print(f"latency test ({variant})")
+        home = os.path.join(work, f"latency-{variant}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        lines = [f"demo {DEMO}", "video"]
+        for w in LATENCY_WAITS:
+            lines += [f"wait {w}", "s_latencyClick"]
+        lines += ["wait 60", "s_info", "quit"]
+        out = run_engine(args, home, VARIANTS[variant] + ["+set", "cl_aviFrameRate", "50", "+set", "cl_aviMotionJpeg", "1"]
+                         + exec_script(home, "latency", lines))
+        line = re.search(r"output: (\S+), device period (.*), latency below the callback (.*)", out)
+        results.add(f"{label}: s_info output line", "PASS" if line else "FAIL",
+                    line.group(0) if line else "no output line; engine log:\n" + out[-1500:])
+        frames = [int(f) for f in re.findall(r"s_latencyClick: capture frame (\d+)", out)]
+        avi = os.path.join(home, "baseq3", "videos", "video0000.avi")
+        if len(frames) != len(LATENCY_WAITS) or not os.path.exists(avi):
+            results.add(f"{label}: clicks", "FAIL", f"{len(frames)} clicks printed; engine log:\n" + out[-1500:])
+            continue
+        audio, rate = extract_avi_audio(avi)
+        if not args.keep:
+            os.remove(avi)
+        t = latency_click_template(rate)
+        span = 2 * MIX_BLOCK
+        for i, f in enumerate(frames):
+            found = []
+            for ch in range(audio.shape[1]):
+                lo, hi = max(f - span, 0), min(f + span, len(audio) - len(t))
+                x = audio[:, ch]
+                score = [np.dot(x[o:o + len(t)], t) / (np.linalg.norm(x[o:o + len(t)]) * np.linalg.norm(t) + 1e-12)
+                         for o in range(lo, hi)]
+                best = int(np.argmax(score))
+                found.append((lo + best, score[best]))
+            ok = all(at == f and s > 0.5 for at, s in found) and f % MIX_BLOCK == 0   # the demo plays under it
+            results.add(f"{label}: click {i + 1} at its block", "PASS" if ok else "FAIL",
+                        "printed capture frame %d (block %d); found at %s" % (
+                            f, f // MIX_BLOCK, ", ".join("%d (match %.2f)" % fs for fs in found)))
 
 
 def test_demo(args, work, results, golden):
@@ -1303,7 +1481,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "cost", "demo", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "cost", "demo", "pull", "latency", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -1397,6 +1575,10 @@ def main():
         test_cost(args, work, results)
     if args.only in (None, "demo"):
         test_demo(args, work, results, golden)
+    if args.only in (None, "pull"):
+        test_pull(args, work, results, golden)
+    if args.only in (None, "latency"):
+        test_latency(args, work, results, golden)
     if args.only == "lead":
         test_lead(args, work, results)
 
