@@ -226,8 +226,18 @@ static DWORD WINAPI ThreadProc( HANDLE hInited )
 
 			EnterCriticalSection( &cs );
 
+			if ( dma.pull && dma.render )
+			{
+				// pull rendering (#6): the backend renders the frames the
+				// device wants; the ring position moves on as if they had
+				// been read, so push rendering can take over
+				dma.render( pData, (int)numFramesAvailable );
+				bufferPosition = ( bufferPosition + numFramesAvailable ) & ( dma.fullsamples - 1 );
+				samples = 0;
+			}
+
 			// fill pData with numFramesAvailable
-			do
+			if ( samples ) do
 			{
 				if ( bufferPosition + samples > dma.fullsamples )
 					n = dma.fullsamples - bufferPosition;
@@ -555,6 +565,9 @@ static qboolean SNDDMA_InitWASAPI( void )
 	dma.channels = desiredFormat.Format.nChannels;
 	dma.speed = desiredFormat.Format.nSamplesPerSec;
 	dma.samplebits = desiredFormat.Format.wBitsPerSample;
+	// pull rendering: off until the backend has its mixer set up
+	dma.render = dmaHints.render;
+	dma.pull = 0;
 
 	dma.fullsamples = log2pad( bufferFrameCount * 8, 1 );
 	while ( dma.fullsamples * desiredFormat.Format.nBlockAlign > sizeof( buffer ) )
