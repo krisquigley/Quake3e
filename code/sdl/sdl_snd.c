@@ -33,12 +33,19 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #ifdef USE_PIPEWIRE
 #include "../unix/pipewire_snd.h"
 #endif
+#ifdef USE_COREAUDIO
+#include "../unix/coreaudio_snd.h"
+#endif
 
 // the native drivers (#7), in the order s_driver auto tries them
 static const sndNativeDriver_t snd_natives[] = {
 #ifdef USE_PIPEWIRE
 	{ "pipewire", " pipewire - a PipeWire stream (libpipewire-0.3, s_pipewireLib); SDL if it doesn't start\n",
 		PW_Init, PW_Shutdown, PW_GetDMAPos, PW_BeginPainting, PW_Submit, PW_GetOutputLatency, PW_MasterGain },
+#endif
+#ifdef USE_COREAUDIO
+	{ "coreaudio", " coreaudio - Core Audio's output unit on the default output device; SDL if it doesn't start\n",
+		CA_Init, CA_Shutdown, CA_GetDMAPos, CA_BeginPainting, CA_Submit, CA_GetOutputLatency, CA_MasterGain },
 #endif
 	{ NULL }
 };

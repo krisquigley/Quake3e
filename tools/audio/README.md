@@ -319,6 +319,20 @@ another client wins. When the PipeWire server restarts, the stream
 reconnects within a second or so; VoIP's microphone still goes through
 SDL. `s_pipewireLib` is read once, when the library first loads.
 
+On macOS the SDL builds play through Core Audio (`s_driver auto`, the
+default, or `coreaudio`; `sdl` for SDL's own audio), on the default output
+device, with its IO buffer set to the engine's period. The latency it
+reports is that buffer plus what the device reports below it: its safety
+offset, its latency and its stream's. On a MacBook Pro's speakers that last
+part is 798 frames (16.6 ms at 48 kHz), most of it the speakers' own
+processing; headphones report their own. The engine's rate is kept, and Core
+Audio converts only when the device runs at another (a startup line says
+so); Audio MIDI Setup sets the device's rate. When the default output
+device changes (headphones plugged in, say) or the device goes away, the
+engine restarts its output on the new default device. As on Linux, `s_driver auto` uses SDL when `SDL_AUDIODRIVER`
+names another driver than `coreaudio`, and VoIP's microphone goes through
+SDL.
+
 You need a microphone and anything that records it to a WAV file at 44.1 or
 48 kHz, such as Audacity. A phone's voice recorder will do if it saves
 uncompressed audio.

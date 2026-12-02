@@ -19,7 +19,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 /*
  * sdl_snd_native.h -- the native output drivers of the SDL builds (#7):
- * PipeWire on Linux (code/unix/pipewire_snd.c). sdl_snd.c hands every SNDDMA_ call to the
+ * PipeWire on Linux (code/unix/pipewire_snd.c), Core Audio on macOS
+ * (code/unix/coreaudio_snd.c). sdl_snd.c hands every SNDDMA_ call to the
  * one s_driver picks, and plays through SDL's own audio when none is picked
  * or none starts. A driver is added with its functions and one entry in
  * sdl_snd.c's list (snd_natives).
