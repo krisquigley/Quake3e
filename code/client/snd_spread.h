@@ -64,12 +64,21 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 typedef struct sprBus_s sprBus_t;
 
-// a voice's crossover state; zero for a new sound
+// the crossover's state
 typedef struct {
-	qboolean	wide;				// the last block was split
 	float		x1;					// the last input
 	float		lp1, hp1;			// the first-order sections' last outputs
 	float		lp2[2], hp2[2];		// the second-order sections' states
+} sprCrossover_t;
+
+// a voice's split; zero for a new sound
+typedef struct {
+	qboolean		wide;			// the last block was split
+	qboolean		started;		// off has been set
+	float			off;			// how far s_widthDiffuse 0 has faded the split out, 0 to 1
+	float			splitWidth;		// at the end of the last block, the width the split worked at
+	float			directWidth;	// and the width it gave the direct share (for the tests)
+	sprCrossover_t	xo;
 } sprVoice_t;
 
 // loads the order-3 decoder from the tables file (s_hrtfData) and designs
@@ -90,12 +99,16 @@ void		SPR_FreeBus( sprBus_t **bus );
 
 // splits one block of a voice's mono, the pose moving from start to end:
 // writes the direct share into direct (which may be mono) and the poses to
-// render it at into directStart and directEnd (start and end as point
-// sources), and adds the diffuse share into the bus. With both widths 0,
-// and the last block narrow too, it copies mono into direct and adds
-// nothing.
-void		SPR_Split( sprBus_t *bus, sprVoice_t *v, const float *mono, const srPose_t *start, const srPose_t *end,
-				float *direct, srPose_t *directStart, srPose_t *directEnd );
+// render it at into directStart and directEnd (start and end, as point
+// sources while s_widthDiffuse is on), and adds the diffuse share into the
+// bus. With both widths 0,
+// and the last block narrow too, it copies mono into direct, passes start
+// and end on, and adds nothing. diffuse is s_widthDiffuse: switched off,
+// the width passes from the split to the renderer over SPR_FADE (the split
+// narrows as the direct share widens, with hoa5's cap weights), and the
+// voice then plays whole at its own width; switched on, it passes back.
+void		SPR_Split( sprBus_t *bus, sprVoice_t *v, qboolean diffuse, const float *mono, const srPose_t *start,
+				const srPose_t *end, float *direct, srPose_t *directStart, srPose_t *directEnd );
 // one block of the bus's sound, after the block's SPR_Split calls; writes
 // (does not add) outL and outR, and empties the bus for the next block
 void		SPR_Mix( sprBus_t *bus, float *outL, float *outR );
