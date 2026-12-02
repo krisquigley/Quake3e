@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_sp_mixer.h"
 #include "snd_noise.h"
+#include "snd_sh.h"
 #include "snd_sinc.h"
 
 // ---- render side ----
@@ -460,27 +461,56 @@ static void SP_GlideBlock( spSpatial_t *sp ) {
 	for ( i = 0; i < SP_GAINS; i++ )	// at f = 1 the targets themselves, not from + (to - from)
 		sp->end[i] = f >= 1.0f ? to[i] : sp->from[i] + ( to[i] - sp->from[i] ) * f;
 	if ( f >= 1.0f ) {
-		VectorCopy( sp->toDir, sp->endDir );
+		sp->endPose = sp->toPose;
 	} else {
 		vec3_t d;
 		for ( i = 0; i < 3; i++ )
-			d[i] = sp->fromDir[i] + ( sp->toDir[i] - sp->fromDir[i] ) * f;
+			d[i] = sp->fromPose.dir[i] + ( sp->toPose.dir[i] - sp->fromPose.dir[i] ) * f;
 		// opposite directions blend through zero: keep the target there
 		if ( VectorNormalize( d ) > 1e-3f )
-			VectorCopy( d, sp->endDir );
+			VectorCopy( d, sp->endPose.dir );
 		else
-			VectorCopy( sp->toDir, sp->endDir );
+			VectorCopy( sp->toPose.dir, sp->endPose.dir );
+		sp->endPose.width = sp->fromPose.width + ( sp->toPose.width - sp->fromPose.width ) * f;
 	}
 }
 
 
-// occl: the game side's occlusion for the voice (SP_OcclUpdate)
-void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, qboolean headLocked,
-	const spOccl_t *occl ) {
+/*
+================
+SP_Width
+
+The half-angle of the cone that a sphere of the given radius fills, seen
+from dist away (#88): asin(radius / dist) outside the sphere; inside it,
+from 90 degrees at the surface to 180 at the centre, so the width has no
+step when the listener walks in. 0 for a point source (radius 0).
+================
+*/
+float SP_Width( float radius, float dist ) {
+	if ( radius <= 0.0f )
+		return 0.0f;
+	if ( dist > radius )
+		return asinf( radius / dist );
+	return (float)M_PI - asinf( dist / radius );
+}
+
+
+/*
+================
+SP_Spatialize
+
+Sets a voice's targets for a source at origin. radius: the size of the
+source, in game units (0 for a point source), which gives it a width.
+occl: the game side's occlusion for the voice (SP_OcclUpdate).
+================
+*/
+void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, float radius,
+	qboolean headLocked, const spOccl_t *occl ) {
 	vec3_t dir;
 	float dist, atten = 1.0f, lscale, rscale, dot, straight = 0.0f;
 
 	sp->headLocked = headLocked;
+	sp->width = 0.0f;
 	VectorCopy( headLocked ? listener->origin : origin, sp->origin );
 	// reflections handle their own distance falloff
 	sp->reflTarget = masterVol * sp_rs.reflGain * sp_saGain / 256.0f;
@@ -493,6 +523,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		VectorSubtract( origin, listener->origin, dir );
 		dist = VectorNormalize( dir );
 		straight = dist;
+		sp->width = SP_Width( radius, dist );
 
 		if ( dist < 1.0f ) {
 			// on top of the listener: no meaningful direction
@@ -509,6 +540,12 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 			atten = 0.0f;
 
 		dot = -sp->dir[1];	// +1 = fully right, -1 = fully left
+		if ( sp->width > 0.0f ) {
+			// a wide source pans by its mean direction, which is shorter (SND_CapGains)
+			float g[2];
+			SND_CapGains( 1, sp->width, g );
+			dot *= g[1];
+		}
 		if ( dma.channels == 1 ) {
 			lscale = rscale = 1.0f;
 		} else {
@@ -552,14 +589,15 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		VectorCopy( sp->occlTarget, sp->occlCurrent );
 		sp->occlEngaged = qfalse;
 		sp->primed = qtrue;
-		VectorCopy( sp->dir, sp->fromDir );
-		VectorCopy( sp->dir, sp->toDir );
+		VectorCopy( sp->dir, sp->toPose.dir );
+		sp->toPose.width = sp->width;
+		sp->fromPose = sp->endPose = sp->toPose;
 		VectorCopy( sp->dir, sp->prevDir );
-		VectorCopy( sp->dir, sp->endDir );
 	} else {
 		// an update to a playing voice: glide on from where it is now
-		VectorCopy( sp->endDir, sp->fromDir );
-		VectorCopy( sp->dir, sp->toDir );
+		sp->fromPose = sp->endPose;
+		VectorCopy( sp->dir, sp->toPose.dir );
+		sp->toPose.width = sp->width;
 		if ( sp_rs.glide == 2 && sp_glideSpan > 0 ) {
 			// reach where the direction will be by the next update, if it keeps turning as it did
 			vec3_t ahead;
@@ -567,7 +605,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 			for ( i = 0; i < 3; i++ )
 				ahead[i] = 2.0f * sp->dir[i] - sp->prevDir[i];
 			if ( VectorNormalize( ahead ) > 1e-3f )
-				VectorCopy( ahead, sp->toDir );
+				VectorCopy( ahead, sp->toPose.dir );
 		}
 		VectorCopy( sp->dir, sp->prevDir );
 	}
@@ -723,12 +761,9 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 	const float step = 1.0f / sp_block;
 	int i, n;
 
-	srPose_t start, end;
+	const srPose_t start = sp->endPose;
 
-	VectorCopy( sp->endDir, start.dir );
 	SP_GlideBlock( sp );
-	VectorCopy( sp->endDir, end.dir );
-	start.width = end.width = 0.0f;
 
 	if ( SP_UseHRTF( sp ) ) {
 		float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
@@ -740,7 +775,7 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 			a[i] *= g0 + dg * i;
 		{
 			const int64_t t0 = Sys_Microseconds();
-			sp_renderer->Process( sp->hrtf, a, &start, &end, l, r );
+			sp_renderer->Process( sp->hrtf, a, &start, &sp->endPose, l, r );
 			sp_stats.hrtfUs += Sys_Microseconds() - t0;
 			sp_stats.hrtfBlocks++;
 		}
@@ -882,7 +917,7 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	ch->spatial.reflKey = 1 + ( c->fixedOrigin ? MAX_GENTITIES + c->slot : c->entnum );
 
 	// spatialize now so the first block has the right gains
-	SP_Spatialize( &ch->spatial, &sp_listener, c->origin, ch->masterVol, c->headLocked, &c->occl );
+	SP_Spatialize( &ch->spatial, &sp_listener, c->origin, ch->masterVol, 0.0f, c->headLocked, &c->occl );
 }
 
 
@@ -901,7 +936,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 		if ( !ch->sfx || in->seq != ch->seq )
 			continue;
 		// the listener's own sounds are always full volume and centred
-		SP_Spatialize( &ch->spatial, &sp_listener, in->origin, ch->masterVol, in->headLocked, &in->occl );
+		SP_Spatialize( &ch->spatial, &sp_listener, in->origin, ch->masterVol, 0.0f, in->headLocked, &in->occl );
 	}
 
 	for ( i = 0, ent = sp_entities; i < MAX_GENTITIES; i++, ent++ ) {
@@ -920,7 +955,8 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 				Snd_AtomicSet( &sp_loopPlaying[i], 1 + (int)( in->sfx - sp_sfx ) );
 			}
 			fresh = !ent->spatial.primed;
-			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->kill ? SP_MASTER_VOL : SP_SPHERE_VOL, qfalse, &in->occl );
+			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->kill ? SP_MASTER_VOL : SP_SPHERE_VOL,
+				in->kill ? 0.0f : sp_rs.ambientRadius, qfalse, &in->occl );
 			if ( ent->fadeIn ) {
 				// back after the stale fade (pull rendering): a loop that faded
 				// all the way out glides up from silence instead of starting at

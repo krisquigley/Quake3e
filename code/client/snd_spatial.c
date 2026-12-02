@@ -111,6 +111,7 @@ static cvar_t		*s_spatialBlock;
 static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_spatialGlide;
+static cvar_t		*s_ambientRadius;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
 static cvar_t		*s_hrtfInterpolation;
@@ -897,6 +898,7 @@ static void SP_SyncSettings( void ) {
 	// voice (with s_spatialHRTF), "ambisonic" at order 1 with the reflections
 	s.pathSource = s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" );
 	s.glide = s_spatialGlide->integer;
+	s.ambientRadius = s_ambientRadius->value;
 
 	if ( sp_settingsValid && !memcmp( &s, &sp_settingsSent, sizeof( s ) ) )
 		return;
@@ -1389,6 +1391,17 @@ static void S_Spatial_Update( int msec ) {
 				total++;
 			}
 		}
+		// loops: "entity" from S_AddLoopingSound, "map" from S_AddRealLoopingSound
+		// (target_speaker in baseq3's cgame), with the width that s_ambientRadius gives
+		for ( i = 0; i < sp_gameLoopsHigh; i++ ) {
+			const spLoopInput_t *in = &sp_snapBuild.loops[i];
+			if ( sp_gameEntities[i].active && in->sfx ) {
+				const float dist = Distance( in->origin, sp_gameListener.origin );
+				Com_Printf( "loop %i %s: dist %.0f width %.0f %s\n", i, in->kill ? "entity" : "map", dist,
+					RAD2DEG( SP_Width( in->kill ? 0.0f : s_ambientRadius->value, dist ) ), in->sfx->name );
+				total++;
+			}
+		}
 		Com_Printf( "----(%i)---- mixed: %i\n", total, SP_MixTimeNow() );
 	}
 
@@ -1703,7 +1716,7 @@ static int SP_TestBegin( void ) {
 // SP_Spatialize, with occlusion traced on the game side's schedule as for a live voice
 static void SP_TestSpatialize( spSpatial_t *sp, spOcclState_t *os, const spListener_t *listener, const vec3_t origin, float masterVol ) {
 	SP_OcclUpdate( os, !sp->primed, qfalse, listener->origin, origin );
-	SP_Spatialize( sp, listener, origin, masterVol, qfalse, &os->occl );
+	SP_Spatialize( sp, listener, origin, masterVol, 0.0f, qfalse, &os->occl );
 }
 
 typedef struct {
@@ -2863,6 +2876,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" 1 - over the time to the next update, reaching each update's values one update later\n"
 		" 2 - as 1, with the direction aimed where it will be at the next update if it keeps turning\n"
 		"Gaps over 100 ms are not glided across." );
+	s_ambientRadius = Cvar_Get( "s_ambientRadius", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_ambientRadius, "0", "1024", CV_FLOAT );
+	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. 0 plays them as point sources. Takes effect at once." );
 
 	// the device period for pull rendering: from the four demo's callbacks
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128

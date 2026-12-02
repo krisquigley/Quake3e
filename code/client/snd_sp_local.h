@@ -163,6 +163,7 @@ typedef struct {
 	qboolean	slotsActive;		// reflection slots run: Steam Audio's reflections, or the engine's pathing
 	float		pathingGain;		// s_pathingGain
 	qboolean	pathSource;			// s_pathingRender "source" (with s_spatialHRTF)
+	float		ambientRadius;		// s_ambientRadius: the size of the loops that maps place (#88)
 	int			glide;				// s_spatialGlide
 } spSettings_t;
 
@@ -173,6 +174,7 @@ typedef struct {
 	float		monoTarget;			// distance gain for HRTF mode
 	float		monoCurrent;
 	vec3_t		dir;				// direction to the source in the listener frame (forward, left, up)
+	float		width;				// half-angle of the cone the source fills (srPose_t), from its radius (#88)
 	qboolean	headLocked;			// the listener's own sounds: not positioned
 	qboolean	primed;				// current values are valid
 	void		*hrtf;				// binaural state, NULL without Steam Audio
@@ -195,10 +197,10 @@ typedef struct {
 	// frames of output, from the values the voice had when the update came
 	float		from[SP_GAINS];		// gains when the update came (SP_GainCurrents order)
 	float		end[SP_GAINS];		// gains at the end of the block being mixed
-	vec3_t		fromDir;			// direction when the update came
-	vec3_t		toDir;				// direction the glide ends at: dir, or extrapolated from prevDir
+	srPose_t	fromPose;			// pose when the update came
+	srPose_t	toPose;				// pose the glide ends at: dir and width, the direction perhaps extrapolated from prevDir
 	vec3_t		prevDir;			// the previous update's dir
-	vec3_t		endDir;				// direction at the end of the block being mixed
+	srPose_t	endPose;			// pose at the end of the block being mixed
 	int			glideLen;			// frames from the update to its targets
 	int			glidePos;			// frames mixed since the update
 } spSpatial_t;
