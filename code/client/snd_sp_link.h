@@ -146,6 +146,14 @@ typedef struct {
 	int				pullUsMax;		// longest, since the last s_info
 	int				pullLate;		// that took longer than the audio they rendered (an underrun only if the next starts late)
 	int				pullGaps;		// that started a period or more late: underruns
+	// image sources (#16): SP_MixImages
+	int64_t			imageUs;
+	int				imageBlocks;
+	int64_t			imageVoices;	// image voices playing, summed over the blocks
+	int64_t			imageTaps;
+	int				imageAsked;		// voices that asked for an image voice, since the start
+	int				imageRefused;	// of those, the ones that found none free
+	int				imageFull;		// blocks with every image voice in use
 } spStats_t;
 
 // the reflection slots as the render side last left them, for the game

@@ -25,18 +25,38 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * brushes: the compiler has already removed hidden faces, and curves are
  * included. Only the world model is used (no doors or platforms); sky,
  * nodraw and non-solid surfaces (water, fog, decals) are skipped.
+ *
+ * For the image sources (#16) it also merges the triangles into planar faces
+ * and reads the BSP's tree, leaves and visibility, so a face can be tested
+ * against the potentially visible set of a point without the collision code.
+ * The materials' acoustic values live here, for Steam Audio's scene and the
+ * image sources alike.
  */
 
 #include "snd_local.h"
 
 #define SPG_PATCH_STEPS		4		// subdivisions per bezier span
+// faces: triangles sharing an edge merge when their normals are within 1
+// degree and their plane distances within half a unit
+#define SPG_FACE_COS		0.99984770f	// cos( 1 degree )
+#define SPG_FACE_DIST		0.5f
+#define SPG_WELD			8.0f		// vertices are matched on a grid of 1/8 unit
+
+float SP_MaterialReflection( int material, int band ) {
+	const spAcoustics_t *m = &spg_acoustics[material];
+	return sqrtf( ( 1.0f - m->absorption[band] ) * ( 1.0f - m->scattering ) );
+}
 
 typedef struct {
 	vec3_t	*verts;
 	int		numVerts, maxVerts;
 	int		(*tris)[3];
 	int		*materials;
+	int		*surfaces;
+	byte	*patch;
 	int		numTris, maxTris;
+	int		surface;		// the draw surface being read
+	byte	inPatch;
 } spgBuild_t;
 
 
@@ -49,6 +69,8 @@ static void SPG_Grow( spgBuild_t *b, int verts, int tris ) {
 		b->maxTris = ( b->numTris + tris ) * 2;
 		b->tris = realloc( b->tris, b->maxTris * sizeof( *b->tris ) );
 		b->materials = realloc( b->materials, b->maxTris * sizeof( *b->materials ) );
+		b->surfaces = realloc( b->surfaces, b->maxTris * sizeof( *b->surfaces ) );
+		b->patch = realloc( b->patch, b->maxTris * sizeof( *b->patch ) );
 	}
 }
 
@@ -72,6 +94,8 @@ static void SPG_AddTri( spgBuild_t *b, int i0, int i1, int i2, const vec3_t norm
 		b->tris[b->numTris][2] = i1;
 	}
 	b->materials[b->numTris] = material;
+	b->surfaces[b->numTris] = b->surface;
+	b->patch[b->numTris] = b->inPatch;
 	b->numTris++;
 }
 
@@ -179,6 +203,421 @@ static void SPG_AddPatch( spgBuild_t *b, const drawVert_t *dv, int width, int he
 }
 
 
+// =======================================================================
+// Faces (#16)
+// =======================================================================
+
+typedef struct {
+	int		q[3];
+	int		vert;
+} spgWeld_t;
+
+typedef struct {
+	int		a, b;			// welded vertices, a < b
+	int		key;			// a triangle, or a face
+	int		v0, v1;			// the edge's vertices as the triangle has them
+} spgEdge_t;
+
+typedef struct {
+	int		a, b;
+} spgPair_t;
+
+static int SPG_WeldCompare( const void *x, const void *y ) {
+	const spgWeld_t *a = x, *b = y;
+	int i;
+	for ( i = 0; i < 3; i++ )
+		if ( a->q[i] != b->q[i] )
+			return a->q[i] < b->q[i] ? -1 : 1;
+	return a->vert - b->vert;
+}
+
+// by key, then vertices
+static int SPG_EdgeCompare( const void *x, const void *y ) {
+	const spgEdge_t *a = x, *b = y;
+	if ( a->key != b->key )
+		return a->key < b->key ? -1 : 1;
+	if ( a->a != b->a )
+		return a->a < b->a ? -1 : 1;
+	return a->b < b->b ? -1 : a->b > b->b;
+}
+
+// by vertices, then key
+static int SPG_EdgeCompareAB( const void *x, const void *y ) {
+	const spgEdge_t *a = x, *b = y;
+	if ( a->a != b->a )
+		return a->a < b->a ? -1 : 1;
+	if ( a->b != b->b )
+		return a->b < b->b ? -1 : 1;
+	return a->key < b->key ? -1 : a->key > b->key;
+}
+
+static int SPG_PairCompare( const void *x, const void *y ) {
+	const spgPair_t *a = x, *b = y;
+	if ( a->a != b->a )
+		return a->a < b->a ? -1 : 1;
+	return a->b < b->b ? -1 : a->b > b->b;
+}
+
+static int SPG_Find( int *parent, int i ) {
+	while ( parent[i] != i ) {
+		parent[i] = parent[parent[i]];
+		i = parent[i];
+	}
+	return i;
+}
+
+static void SPG_FreeFaces( spGeometry_t *geom ) {
+	free( geom->faces );
+	free( geom->faceTris );
+	free( geom->faceEdges );
+	free( geom->faceClusters );
+	geom->faces = NULL;
+	geom->faceTris = NULL;
+	geom->faceEdges = NULL;
+	geom->faceClusters = NULL;
+	geom->numFaces = geom->numFaceEdges = geom->numFaceClusters = 0;
+}
+
+
+/*
+================
+SP_BuildFaces
+
+Merges the triangles that are not from patches into faces: triangles that
+share an edge (matched by position, so across draw surfaces), are of one
+material, and whose planes agree (SPG_FACE_COS, SPG_FACE_DIST). A face's
+plane is the area-weighted mean of its triangles'; its outline is the
+edges that only one of its triangles has.
+================
+*/
+void SP_BuildFaces( spGeometry_t *geom ) {
+	spgWeld_t *weld;
+	spgEdge_t *edges;
+	int *weldId, *parent, *faceOf;
+	vec3_t *triNormal;
+	float *triDist, *triArea;
+	int numEdges = 0, numFaces = 0, i, j, k, id;
+
+	SPG_FreeFaces( geom );
+	if ( geom->numTris <= 0 )
+		return;
+
+	// weld the vertices on a grid, so edges match across draw surfaces
+	weld = malloc( geom->numVerts * sizeof( *weld ) );
+	weldId = malloc( geom->numVerts * sizeof( *weldId ) );
+	for ( i = 0; i < geom->numVerts; i++ ) {
+		for ( k = 0; k < 3; k++ )
+			weld[i].q[k] = (int)floorf( geom->verts[i][k] * SPG_WELD + 0.5f );
+		weld[i].vert = i;
+	}
+	qsort( weld, geom->numVerts, sizeof( *weld ), SPG_WeldCompare );
+	for ( i = 0, id = -1; i < geom->numVerts; i++ ) {
+		if ( i == 0 || weld[i - 1].q[0] != weld[i].q[0] || weld[i - 1].q[1] != weld[i].q[1] || weld[i - 1].q[2] != weld[i].q[2] )
+			id++;
+		weldId[weld[i].vert] = id;
+	}
+	free( weld );
+
+	// each triangle's plane
+	triNormal = malloc( geom->numTris * sizeof( *triNormal ) );
+	triDist = malloc( geom->numTris * sizeof( *triDist ) );
+	triArea = malloc( geom->numTris * sizeof( *triArea ) );
+	parent = malloc( geom->numTris * sizeof( *parent ) );
+	edges = malloc( geom->numTris * 3 * sizeof( *edges ) );
+	for ( i = 0; i < geom->numTris; i++ ) {
+		const int *t = geom->tris[i];
+		vec3_t e1, e2;
+		VectorSubtract( geom->verts[t[1]], geom->verts[t[0]], e1 );
+		VectorSubtract( geom->verts[t[2]], geom->verts[t[0]], e2 );
+		CrossProduct( e1, e2, triNormal[i] );
+		triArea[i] = 0.5f * VectorNormalize( triNormal[i] );
+		triDist[i] = DotProduct( triNormal[i], geom->verts[t[0]] );
+		parent[i] = i;
+		if ( geom->triPatch && geom->triPatch[i] )
+			continue;
+		for ( k = 0; k < 3; k++ ) {
+			const int v0 = t[k], v1 = t[( k + 1 ) % 3];
+			spgEdge_t *e = &edges[numEdges++];
+			e->a = MIN( weldId[v0], weldId[v1] );
+			e->b = MAX( weldId[v0], weldId[v1] );
+			e->key = i;
+			e->v0 = v0;
+			e->v1 = v1;
+		}
+	}
+
+	// join the triangles on each shared edge whose planes and materials agree
+	qsort( edges, numEdges, sizeof( *edges ), SPG_EdgeCompareAB );
+	for ( i = 0; i < numEdges; i = j ) {
+		for ( j = i + 1; j < numEdges && edges[j].a == edges[i].a && edges[j].b == edges[i].b; j++ )
+			;
+		for ( k = i; k < j; k++ ) {
+			int m;
+			for ( m = k + 1; m < j; m++ ) {
+				const int t0 = edges[k].key, t1 = edges[m].key;
+				if ( geom->materials[t0] != geom->materials[t1] )
+					continue;
+				if ( DotProduct( triNormal[t0], triNormal[t1] ) < SPG_FACE_COS )
+					continue;
+				if ( fabsf( triDist[t0] - triDist[t1] ) > SPG_FACE_DIST )
+					continue;
+				parent[SPG_Find( parent, t0 )] = SPG_Find( parent, t1 );
+			}
+		}
+	}
+
+	// number the faces
+	faceOf = malloc( geom->numTris * sizeof( *faceOf ) );
+	for ( i = 0; i < geom->numTris; i++ )
+		faceOf[i] = -1;
+	for ( i = 0; i < geom->numTris; i++ ) {
+		int root;
+		if ( geom->triPatch && geom->triPatch[i] )
+			continue;
+		root = SPG_Find( parent, i );
+		if ( faceOf[root] < 0 )
+			faceOf[root] = numFaces++;
+		faceOf[i] = faceOf[root];
+	}
+	geom->faces = calloc( MAX( numFaces, 1 ), sizeof( *geom->faces ) );
+	geom->faceTris = malloc( geom->numTris * sizeof( *geom->faceTris ) );
+	geom->numFaces = numFaces;
+	for ( i = 0; i < geom->numTris; i++ ) {
+		spFace_t *f;
+		if ( faceOf[i] < 0 )
+			continue;
+		f = &geom->faces[faceOf[i]];
+		f->numTris++;
+		f->material = geom->materials[i];
+	}
+	for ( i = 0, k = 0; i < numFaces; i++ ) {
+		geom->faces[i].firstTri = k;
+		k += geom->faces[i].numTris;
+		geom->faces[i].numTris = 0;
+		ClearBounds( geom->faces[i].mins, geom->faces[i].maxs );
+	}
+	for ( i = 0; i < geom->numTris; i++ ) {
+		spFace_t *f;
+		if ( faceOf[i] < 0 )
+			continue;
+		f = &geom->faces[faceOf[i]];
+		geom->faceTris[f->firstTri + f->numTris++] = i;
+		// the plane: area-weighted normals; the distance below, once the normal is known
+		VectorMA( f->normal, triArea[i], triNormal[i], f->normal );
+		f->area += triArea[i];
+		for ( k = 0; k < 3; k++ )
+			AddPointToBounds( geom->verts[geom->tris[i][k]], f->mins, f->maxs );
+	}
+	for ( i = 0; i < numFaces; i++ ) {
+		spFace_t *f = &geom->faces[i];
+		double dist = 0.0;
+		VectorNormalize( f->normal );
+		for ( j = 0; j < f->numTris; j++ ) {
+			const int t = geom->faceTris[f->firstTri + j];
+			vec3_t c;
+			VectorAdd( geom->verts[geom->tris[t][0]], geom->verts[geom->tris[t][1]], c );
+			VectorAdd( c, geom->verts[geom->tris[t][2]], c );
+			dist += triArea[t] * DotProduct( f->normal, c ) / 3.0;
+		}
+		f->dist = f->area > 0.0f ? (float)( dist / f->area ) : 0.0f;
+	}
+
+	// outlines: the edges of a face that only one of its triangles has
+	for ( i = 0; i < numEdges; i++ )
+		edges[i].key = faceOf[edges[i].key];
+	qsort( edges, numEdges, sizeof( *edges ), SPG_EdgeCompare );
+	geom->faceEdges = malloc( MAX( numEdges, 1 ) * sizeof( *geom->faceEdges ) );
+	for ( i = 0; i < numEdges; i = j ) {
+		spFace_t *f = &geom->faces[edges[i].key];
+		for ( j = i + 1; j < numEdges && !SPG_EdgeCompare( &edges[i], &edges[j] ); j++ )
+			;
+		if ( !f->numEdges )
+			f->firstEdge = geom->numFaceEdges;
+		if ( j == i + 1 ) {
+			VectorCopy( geom->verts[edges[i].v0], geom->faceEdges[geom->numFaceEdges][0] );
+			VectorCopy( geom->verts[edges[i].v1], geom->faceEdges[geom->numFaceEdges][1] );
+			geom->numFaceEdges++;
+			f->numEdges++;
+		}
+	}
+
+	free( edges );
+	free( faceOf );
+	free( parent );
+	free( triArea );
+	free( triDist );
+	free( triNormal );
+	free( weldId );
+}
+
+
+/*
+================
+SPG_FaceClusters
+
+The clusters each face is in: those of the leaves that list one of its
+draw surfaces.
+================
+*/
+static void SPG_FaceClusters( spGeometry_t *geom, const dleaf_t *leafs, int numLeafs, const int *leafSurfaces, int numLeafSurfaces,
+	int numSurfs ) {
+	spgPair_t *surfFace, *faceCluster;
+	int *surfStart;
+	int numSurfFace = 0, numFaceCluster = 0, maxFaceCluster, i, j, k;
+
+	free( geom->faceClusters );
+	geom->faceClusters = NULL;
+	geom->numFaceClusters = 0;
+	if ( !geom->numFaces || !geom->triSurface || numSurfs <= 0 )
+		return;
+
+	// each surface's faces
+	surfFace = malloc( geom->numTris * sizeof( *surfFace ) );
+	for ( i = 0; i < geom->numFaces; i++ ) {
+		const spFace_t *f = &geom->faces[i];
+		for ( j = 0; j < f->numTris; j++ ) {
+			const int s = geom->triSurface[geom->faceTris[f->firstTri + j]];
+			if ( s < 0 || s >= numSurfs )
+				continue;
+			surfFace[numSurfFace].a = s;
+			surfFace[numSurfFace].b = i;
+			numSurfFace++;
+		}
+	}
+	qsort( surfFace, numSurfFace, sizeof( *surfFace ), SPG_PairCompare );
+	for ( i = 0, k = 0; i < numSurfFace; i++ )
+		if ( !k || SPG_PairCompare( &surfFace[k - 1], &surfFace[i] ) )
+			surfFace[k++] = surfFace[i];
+	numSurfFace = k;
+	surfStart = calloc( numSurfs + 1, sizeof( *surfStart ) );
+	for ( i = 0; i < numSurfFace; i++ )
+		surfStart[surfFace[i].a + 1]++;
+	for ( i = 0; i < numSurfs; i++ )
+		surfStart[i + 1] += surfStart[i];
+
+	// (face, cluster) for each leaf's surfaces
+	maxFaceCluster = 1024;
+	faceCluster = malloc( maxFaceCluster * sizeof( *faceCluster ) );
+	for ( i = 0; i < numLeafs; i++ ) {
+		const int cluster = LittleLong( leafs[i].cluster );
+		const int first = LittleLong( leafs[i].firstLeafSurface ), count = LittleLong( leafs[i].numLeafSurfaces );
+		if ( cluster < 0 || first < 0 || count < 0 || first + count > numLeafSurfaces )
+			continue;
+		for ( j = first; j < first + count; j++ ) {
+			const int s = LittleLong( leafSurfaces[j] );
+			if ( s < 0 || s >= numSurfs )
+				continue;
+			for ( k = surfStart[s]; k < surfStart[s + 1]; k++ ) {
+				if ( numFaceCluster == maxFaceCluster ) {
+					maxFaceCluster *= 2;
+					faceCluster = realloc( faceCluster, maxFaceCluster * sizeof( *faceCluster ) );
+				}
+				faceCluster[numFaceCluster].a = surfFace[k].b;
+				faceCluster[numFaceCluster].b = cluster;
+				numFaceCluster++;
+			}
+		}
+	}
+	qsort( faceCluster, numFaceCluster, sizeof( *faceCluster ), SPG_PairCompare );
+	geom->faceClusters = malloc( MAX( numFaceCluster, 1 ) * sizeof( *geom->faceClusters ) );
+	for ( i = 0; i < numFaceCluster; i++ ) {
+		spFace_t *f;
+		if ( i && !SPG_PairCompare( &faceCluster[i - 1], &faceCluster[i] ) )
+			continue;
+		f = &geom->faces[faceCluster[i].a];
+		if ( !f->numClusters )
+			f->firstCluster = geom->numFaceClusters;
+		geom->faceClusters[geom->numFaceClusters++] = faceCluster[i].b;
+		f->numClusters++;
+	}
+	free( faceCluster );
+	free( surfStart );
+	free( surfFace );
+}
+
+
+// =======================================================================
+// Visibility (#16)
+// =======================================================================
+
+int SP_PointCluster( const spVis_t *vis, const vec3_t p ) {
+	int node = 0, steps = 0;
+	if ( !vis->numNodes || !vis->numLeafs )
+		return -1;
+	while ( node >= 0 ) {
+		const float *plane;
+		if ( node >= vis->numNodes || ++steps > vis->numNodes )
+			return -1;		// a damaged tree
+		plane = vis->planes[vis->nodes[node][0]];
+		node = ( DotProduct( p, plane ) - plane[3] >= 0.0f ) ? vis->nodes[node][1] : vis->nodes[node][2];
+	}
+	node = -( node + 1 );
+	return node < vis->numLeafs ? vis->leafCluster[node] : -1;
+}
+
+
+qboolean SP_ClusterSees( const spVis_t *vis, int from, int to ) {
+	if ( !vis->vis || from < 0 || to < 0 || from >= vis->numClusters || to >= vis->numClusters )
+		return qtrue;
+	return ( vis->vis[from * vis->clusterBytes + ( to >> 3 )] & ( 1 << ( to & 7 ) ) ) ? qtrue : qfalse;
+}
+
+
+void SP_FreeVis( spVis_t *vis ) {
+	free( vis->planes );
+	free( vis->nodes );
+	free( vis->leafCluster );
+	free( vis->vis );
+	Com_Memset( vis, 0, sizeof( *vis ) );
+}
+
+
+// the tree, the leaves' clusters and the visibility; a damaged tree leaves
+// it empty, and damaged visibility leaves it without (every cluster then
+// sees every other)
+static void SPG_LoadVis( spVis_t *vis, const dplane_t *planes, int numPlanes, const dnode_t *nodes, int numNodes,
+	const dleaf_t *leafs, int numLeafs, const byte *visData, int visLen ) {
+	int i, k;
+
+	Com_Memset( vis, 0, sizeof( *vis ) );
+	if ( numPlanes <= 0 || numNodes <= 0 || numLeafs <= 0 )
+		return;
+	vis->planes = malloc( numPlanes * sizeof( *vis->planes ) );
+	vis->nodes = malloc( numNodes * sizeof( *vis->nodes ) );
+	vis->leafCluster = malloc( numLeafs * sizeof( *vis->leafCluster ) );
+	vis->numPlanes = numPlanes;
+	vis->numNodes = numNodes;
+	vis->numLeafs = numLeafs;
+	for ( i = 0; i < numPlanes; i++ ) {
+		for ( k = 0; k < 3; k++ )
+			vis->planes[i][k] = LittleFloat( planes[i].normal[k] );
+		vis->planes[i][3] = LittleFloat( planes[i].dist );
+	}
+	for ( i = 0; i < numNodes; i++ ) {
+		vis->nodes[i][0] = LittleLong( nodes[i].planeNum );
+		vis->nodes[i][1] = LittleLong( nodes[i].children[0] );
+		vis->nodes[i][2] = LittleLong( nodes[i].children[1] );
+		if ( vis->nodes[i][0] < 0 || vis->nodes[i][0] >= numPlanes ) {
+			SP_FreeVis( vis );
+			return;
+		}
+	}
+	for ( i = 0; i < numLeafs; i++ )
+		vis->leafCluster[i] = LittleLong( leafs[i].cluster );
+	if ( visLen >= 8 ) {
+		const int numClusters = LittleLong( ( (const int *)visData )[0] );
+		const int clusterBytes = LittleLong( ( (const int *)visData )[1] );
+		if ( numClusters > 0 && clusterBytes > 0 && clusterBytes >= ( numClusters + 7 ) / 8
+			&& (int64_t)numClusters * clusterBytes <= visLen - 8 ) {
+			vis->numClusters = numClusters;
+			vis->clusterBytes = clusterBytes;
+			vis->vis = malloc( numClusters * clusterBytes );
+			Com_Memcpy( vis->vis, visData + 8, numClusters * clusterBytes );
+		}
+	}
+}
+
+
 /*
 ================
 SP_LoadMapGeometry
@@ -194,7 +633,13 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	const dsurface_t *surfs;
 	const drawVert_t *dverts;
 	const int *dindexes;
+	const dplane_t *planes;
+	const dnode_t *nodes;
+	const dleaf_t *leafs;
+	const int *leafSurfaces;
+	const byte *visData;
 	int numShaders, numSurfs, numDVerts, numDIndexes, length, i, j;
+	int numPlanes, numNodes, numLeafs, numLeafSurfaces, visLen;
 	int first, count;
 	spgBuild_t b;
 	spGeometry_t *geom;
@@ -227,6 +672,11 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	dverts = LUMP( drawVert_t, LUMP_DRAWVERTS, numDVerts );
 	dindexes = LUMP( int, LUMP_DRAWINDEXES, numDIndexes );
 	model = LUMP( dmodel_t, LUMP_MODELS, count );
+	planes = LUMP( dplane_t, LUMP_PLANES, numPlanes );
+	nodes = LUMP( dnode_t, LUMP_NODES, numNodes );
+	leafs = LUMP( dleaf_t, LUMP_LEAFS, numLeafs );
+	leafSurfaces = LUMP( int, LUMP_LEAFSURFACES, numLeafSurfaces );
+	visData = LUMP( byte, LUMP_VISIBILITY, visLen );
 #undef LUMP
 	if ( count < 1 ) {
 		FS_FreeFile( buf.v );
@@ -259,6 +709,8 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 		if ( !( contents & CONTENTS_SOLID ) )
 			continue;
 		material = SPG_Material( shaders[shaderNum].shader, surfaceFlags );
+		b.surface = i;
+		b.inPatch = ( type == MST_PATCH );
 
 		if ( type == MST_PLANAR || type == MST_TRIANGLE_SOUP ) {
 			int base;
@@ -292,12 +744,13 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 			SPG_AddPatch( &b, dverts + firstVert, w, h, material );
 		}
 	}
-	FS_FreeFile( buf.v );
-
 	if ( !b.numTris ) {
+		FS_FreeFile( buf.v );
 		free( b.verts );
 		free( b.tris );
 		free( b.materials );
+		free( b.surfaces );
+		free( b.patch );
 		return NULL;
 	}
 
@@ -306,8 +759,15 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	geom->numVerts = b.numVerts;
 	geom->tris = b.tris;
 	geom->materials = b.materials;
+	geom->triSurface = b.surfaces;
+	geom->triPatch = b.patch;
 	geom->numTris = b.numTris;
 	Q_strncpyz( geom->name, bspName, sizeof( geom->name ) );
+
+	SP_BuildFaces( geom );
+	SPG_LoadVis( &geom->vis, planes, numPlanes, nodes, numNodes, leafs, numLeafs, visData, visLen );
+	SPG_FaceClusters( geom, leafs, numLeafs, leafSurfaces, numLeafSurfaces, first + count );
+	FS_FreeFile( buf.v );
 	return geom;
 }
 
@@ -318,6 +778,10 @@ void SP_FreeGeometry( spGeometry_t *geom ) {
 	free( geom->verts );
 	free( geom->tris );
 	free( geom->materials );
+	free( geom->triSurface );
+	free( geom->triPatch );
+	SPG_FreeFaces( geom );
+	SP_FreeVis( &geom->vis );
 	free( geom->probes );
 	free( geom->pathCache );
 	free( geom );

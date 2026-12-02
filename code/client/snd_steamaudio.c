@@ -640,6 +640,10 @@ static struct {
 	int					order;					// of the reflections: 1 or 3
 	int					channels;				// ( order + 1 )^2
 	int					earlyIrSize;			// order 3: samples of each response at order 3, when less than irSize
+	// the image sources play the early part (#16), SPH_IMAGES_*. Cut: early's
+	// response only takes its orders 0 and 1 out of the mix, and gives
+	// nothing to ambEarly; keep: it isn't applied. Render side.
+	int					imageSources;
 	int					fullChannels;			// channels of effects: 4, or sar.channels at order 3 throughout
 	// The mix (amb) is at busOrder: sar.order, or 1 when at order 3 for
 	// earlyIrSize only. Then early's response goes to ambEarly, at order 3,
@@ -1340,23 +1344,43 @@ static IPLAudioEffectState SA_Reflect( IPLReflectionEffect full, int fullChannel
 	for ( c = 0; c < fullChannels; c++ )
 		for ( i = 0; i < n; i++ )
 			acc[c][i] += sar.ambTmp[c][i];
-	if ( !early || !earlyResponse || earlyIrSize <= 0 )
+	if ( !early || !earlyResponse || earlyIrSize <= 0 || sar.imageSources == SPH_IMAGES_KEEP )
 		return state;
 
 	params = *earlyResponse;
-	params.numChannels = amb.numChannels = sar.channels;
+	// with the image sources, only the orders taken out of acc (Steam Audio's
+	// effect convolves the channels it is asked for)
+	params.numChannels = amb.numChannels = sar.imageSources ? SA_LOW_CHANNELS : sar.channels;
 	params.irSize = earlyIrSize;
 	s = sa.ReflectionApply( early, &params, &in, &amb, NULL );
 	if ( s == IPL_AUDIOEFFECTSTATE_TAILREMAINING )
 		state = s;
-	for ( c = 0; c < sar.channels; c++ ) {
+	for ( c = 0; c < params.numChannels; c++ ) {
 		for ( i = 0; i < n; i++ ) {
-			earlyAcc[c][i] += sar.ambTmp[c][i];
+			if ( !sar.imageSources )
+				earlyAcc[c][i] += sar.ambTmp[c][i];
 			if ( c < SA_LOW_CHANNELS )
 				acc[c][i] -= sar.ambTmp[c][i];
 		}
 	}
 	return state;
+}
+
+
+/*
+================
+SPH_ReflectionsSetImageSources
+
+With the image sources (#16) playing the early reflections, Steam Audio
+plays, for SPH_IMAGES_CUT, only the response after s_reflectionEarlyTime:
+B - C of #12, the order-1 response less its first earlyIrSize samples; for
+SPH_IMAGES_KEEP, the whole order-1 response B, and not its order-3 early
+part. Takes effect at the next block; needs an early part
+(SPH_ReflectionsEarlyOrder above 0). Render side.
+================
+*/
+void SPH_ReflectionsSetImageSources( int mode ) {
+	sar.imageSources = sar.earlyIrSize > 0 ? mode : SPH_IMAGES_OFF;
 }
 
 
@@ -2216,7 +2240,7 @@ void SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural ) {
 	params.orientation = sar.listenerSpace;
 	params.binaural = binaural ? IPL_TRUE : IPL_FALSE;
 	sa.DecodeApply( sar.decode, &params, &in, &out );
-	if ( sar.earlyIrSize > 0 ) {
+	if ( sar.earlyIrSize > 0 && !sar.imageSources ) {
 		int i;
 		outData[0] = sar.earlyL;
 		outData[1] = sar.earlyR;
