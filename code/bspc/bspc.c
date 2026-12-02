@@ -280,6 +280,10 @@ int main (int argc, char **argv)
 
 	start_time = I_FloatTime();
 
+	// Quake3e: bspc's files and the engine's botlib files share aasworld
+	if (sizeof(aas_t) != bspc_engine_aas_size)
+		Error("aas_t is %d bytes in bspc and %d in the engine's botlib",
+			(int)sizeof(aas_t), (int)bspc_engine_aas_size);
 	Log_Open("bspc.log");		//open a log file
 	Log_Print("BSPC version "BSPC_VERSION", %s %s\n", __DATE__, __TIME__);
 

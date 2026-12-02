@@ -29,8 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "botlib/l_struct.h"
 #include "botlib/aasfile.h"
 #include "botlib/botlib.h"
-#include "botlib/be_aas.h"
-#include "botlib/be_aas_def.h"
+#include "aas_world.h"	// Quake3e: botlib/be_aas.h and be_aas_def.h, with the engine's MAX_PATH
 #include "qcommon/cm_public.h"
 #include "be_aas_bspc.h"
 
@@ -143,7 +142,7 @@ int BotImport_PointContents(vec3_t p)
 // Returns:					-
 // Changes Globals:		-
 //===========================================================================
-void *BotImport_GetMemory(int size)
+void *BotImport_GetMemory(size_t size)	// Quake3e: the engine botlib_import_t takes size_t
 {
 	return GetMemory(size);
 } //end of the function BotImport_GetMemory
@@ -153,7 +152,7 @@ void *BotImport_GetMemory(int size)
 // Returns:				-
 // Changes Globals:		-
 //===========================================================================
-void BotImport_Print(int type, char *fmt, ...)
+void BotImport_Print(int type, const char *fmt, ...)	// Quake3e: const, as the engine botlib_import_t
 {
 	va_list argptr;
 	char buf[1024];

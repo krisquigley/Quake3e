@@ -36,8 +36,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define AAS_MAX_CLUSTERS					65536
 
 #define BSPCINCLUDE
-#include "botlib/be_aas.h"
-#include "botlib/be_aas_def.h"
+#include "aas_world.h"	// Quake3e: botlib/be_aas.h and be_aas_def.h, with the engine's MAX_PATH
 
 /*
 typedef struct bspc_aas_s

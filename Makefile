@@ -1668,6 +1668,65 @@ $(Q3LCC): $(Q3LCCOBJ) $(Q3RCC) $(Q3CPP)
 $(Q3ASM): $(Q3ASMOBJ)
 	$(DO_TOOLS_LD)
 
+#############################################################################
+# BSPC: the AAS compiler (#143)
+#
+#   make bspc                 build $(BR)/tools/bspc
+#
+# A fork of bspc (GPL-2.0-or-later, like the engine) that compiles the
+# engine's own botlib and collision code (code/botlib, code/qcommon) in place
+# of the old copies upstream bspc carries. It is a build-host tool for the
+# asset pipeline (tools/assets/cook_map.py --bspc): nothing the game ships
+# links it. The flags are upstream bspc's, so that its maths matches.
+#############################################################################
+
+BSPCDIR=$(MOUNT_DIR)/bspc
+BSPC = $(TB)/bspc$(TOOLS_BINEXT)
+
+BSPC_CFLAGS = -std=gnu99 -O3 -ffast-math -w -fno-common \
+  -Dstricmp=strcasecmp -DCom_Memcpy=memcpy -DCom_Memset=memset \
+  -DMAC_STATIC= -DQDECL= -DLINUX -DBSPC -I$(BSPCDIR) -I$(MOUNT_DIR)
+ifeq ($(GENERATE_DEPENDENCIES),1)
+  BSPC_CFLAGS += -MMD
+endif
+
+BSPC_OBJ = $(addprefix $(TB)/obj/bspc/, _files.o aas_areamerging.o aas_cfg.o \
+  aas_create.o aas_edgemelting.o aas_facemerging.o aas_file.o aas_gsubdiv.o \
+  aas_map.o aas_prunenodes.o aas_store.o be_aas_bspc.o brushbsp.o bspc.o \
+  bspc_engine.o csg.o glfile.o l_bsp_ent.o l_bsp_hl.o l_bsp_q1.o l_bsp_q2.o \
+  l_bsp_q3.o l_bsp_sin.o l_cmd.o l_log.o l_math.o l_mem.o l_poly.o l_qfiles.o \
+  l_threads.o l_utils.o leakfile.o map.o map_hl.o map_q1.o map_q2.o map_q3.o \
+  map_sin.o nodraw.o portals.o textures.o tree.o) \
+  $(addprefix $(TB)/obj/bspc/botlib/, be_aas_bspq3.o be_aas_cluster.o \
+  be_aas_move.o be_aas_optimize.o be_aas_reach.o be_aas_sample.o l_libvar.o \
+  l_precomp.o l_script.o l_struct.o) \
+  $(addprefix $(TB)/obj/bspc/qcommon/, cm_load.o cm_patch.o cm_test.o \
+  cm_trace.o md4.o unzip.o)
+
+define DO_BSPC_CC
+$(echo_cmd) "BSPC_CC $<"
+$(Q)mkdir -p $(@D)
+$(Q)$(TOOLS_CC) $(BSPC_CFLAGS) -o $@ -c $<
+endef
+
+$(TB)/obj/bspc/%.o: $(BSPCDIR)/%.c
+	$(DO_BSPC_CC)
+
+$(TB)/obj/bspc/botlib/%.o: $(BLIBDIR)/%.c
+	$(DO_BSPC_CC)
+
+$(TB)/obj/bspc/qcommon/%.o: $(CMDIR)/%.c
+	$(DO_BSPC_CC)
+
+# bspc.compiler records the compiler for the cook record (cook_map.py)
+$(BSPC): $(BSPC_OBJ)
+	$(echo_cmd) "TOOLS_LD $@"
+	$(Q)$(TOOLS_CC) -o $@ $^ -lm -lpthread
+	$(Q)$(TOOLS_CC) --version | head -n 1 > $@.compiler
+
+bspc:
+	@$(MAKE) $(BR)/tools/bspc$(TOOLS_BINEXT) B=$(BR) V=$(V)
+
 # headers the game modules see; any change rebuilds all QVM objects
 QVM_HEADERS = $(wildcard $(GDIR)/*.h $(CGDIR)/*.h $(Q3UIDIR)/*.h $(UIDIR)/*.h \
   $(BLIBDIR)/botlib.h $(BLIBDIR)/be_*.h $(RCDIR)/tr_types.h \
@@ -1798,4 +1857,4 @@ endif
 
 .PHONY: FORCE all clean clean2 clean-debug clean-release copyfiles \
 	debug default dist distclean makedirs release \
-	targets tools toolsclean qvm qvm-targets qvm-pk3
+	targets tools toolsclean qvm qvm-targets qvm-pk3 bspc
