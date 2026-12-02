@@ -32,7 +32,9 @@ driver opens a 320x240 window for each run. Checks:
               an early part the whole response: order 3; at the early time,
               orders 0-1 against order 1 and orders 2-3 against order 3 for
               that time), and the share of the energy in orders 2 and 3
-              after 0.05, 0.1 and 0.2 s is reported.
+              after 0.05, 0.1 and 0.2 s, and how far the early simulation's
+              orders 0-1 are from the main one's, are reported. It simulates
+              on simulators of its own, so it leaves the live ones alone.
   pathing     With Steam Audio, in q3dm1: a sound behind walls must also come
               round them (Steam Audio pathing, baked for the level on first
               use), a sound in the open must get nothing extra, and the saved
@@ -789,7 +791,8 @@ def test_reflections(args, work, results, variant):
 def test_reflection_order(args, work, results):
     """s_reflectionOrderTest (#12) at order 3 at the reflection test's places:
     the order-3 split against single effects, each on a response of its own
-    simulated at the same place, and the energy in orders 2 and 3."""
+    simulated at the same place, the early simulation against the main one,
+    and the energy in orders 2 and 3."""
     print("reflection order test")
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
     home = os.path.join(work, "reflection-order")
@@ -803,8 +806,10 @@ def test_reflection_order(args, work, results):
     diffs = re.findall(r"reflectionordertest: early ([\d.]+) s; largest differences relative to the order-3 peak ([\d.e+-]+): "
                        r"split at the early time, orders 0-1, against order 1 (\S+), orders 2-3 against order 3 for the early time (\S+); "
                        r"no early part against order 1 (\S+); early part the whole response against order 3 (\S+)", out)
+    sims = re.findall(r"reflectionordertest: the early simulation's orders 0-1 against the main one's over the early time: "
+                      r"largest difference (\S+) of their peak", out)
     shares = re.findall(r"reflectionordertest: after ([\d.]+) s: ([\d.]+)% of the orders 2-3 energy, which is ([\d.]+)%", out)
-    if len(diffs) != len(REFL_SPAWNS) or len(shares) != 3 * len(REFL_SPAWNS):
+    if len(diffs) != len(REFL_SPAWNS) or len(sims) != len(REFL_SPAWNS) or len(shares) != 3 * len(REFL_SPAWNS):
         results.add("reflection order test", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
     names = ("early time, orders 0-1 = order 1", "early time, orders 2-3 = order 3 for that time",
@@ -814,6 +819,8 @@ def test_reflection_order(args, work, results):
         for name, v in zip(names, vals):
             results.add(f"spawn {spawn}: order-3 split, {name}", "PASS" if float(d[1]) > 0 and v <= REFL_ORDER_TOLERANCE else "FAIL",
                         "largest difference %.3g of the peak (at most %g)" % (v, REFL_ORDER_TOLERANCE))
+        results.add(f"spawn {spawn}: early simulation against the main one, orders 0-1 over the early time", "INFO",
+                    "largest difference %.3g of their peak (separate rays; SA_Reflect plays orders 0-1 from the main one only)" % float(sims[n]))
         results.add(f"spawn {spawn}: energy in orders 2-3 after the early time", "INFO", "; ".join(
             "after %s s %s%% of it (%s%% of the energy there)" % s for s in shares[3 * n:3 * n + 3]))
 

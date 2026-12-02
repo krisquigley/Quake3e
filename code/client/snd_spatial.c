@@ -2267,7 +2267,7 @@ and prints how much of the response's energy is in orders 2 and 3, per
 static void S_Spatial_ReflectionOrderTest_f( void ) {
 	static const float earlyTimes[] = { 0.05f, 0.1f, 0.2f };
 	static sphOrderTest_t t;
-	int slots[SPH_ORDERTEST_SLOTS];
+	const int slot = SP_REFL_SLOTS - 1;
 	vec3_t listenerOrigin, source, origins[SP_REFL_SLOTS], axis[3];
 	qboolean active[SP_REFL_SLOTS];
 	float highSum = 0.0f, totalMax = 0.0f;
@@ -2297,19 +2297,14 @@ static void S_Spatial_ReflectionOrderTest_f( void ) {
 	SP_TestBegin();
 	Com_Memset( active, 0, sizeof( active ) );
 	Com_Memset( origins, 0, sizeof( origins ) );
-	for ( i = 0; i < SPH_ORDERTEST_SLOTS; i++ ) {
-		slots[i] = SP_REFL_SLOTS - 1 - i;
-		active[slots[i]] = qtrue;
-		VectorCopy( source, origins[slots[i]] );
-	}
+	// the place goes through the live slot's conversion; the test simulates
+	// on simulators of its own (SPH_ReflectionsOrderTest)
+	active[slot] = qtrue;
+	VectorCopy( source, origins[slot] );
 	SPH_ReflectionsSetSync( qtrue );
 	SPH_ReflectionsUpdate( listenerOrigin, axis, (const vec3_t *)origins, active );
-	for ( i = 0; i < SPH_ORDERTEST_SLOTS; i++ )
-		SPH_ReflectionsReset( slots[i] );
-	SPH_ReflectionsSimulate();
-	b = SPH_ReflectionsOrderTest( slots, &t );
-	for ( i = 0; i < SPH_ORDERTEST_SLOTS; i++ )
-		SPH_ReflectionsReset( slots[i] );
+	SPH_ReflectionsSimulate();		// a normal step: builds the level's scene if it's new
+	b = SPH_ReflectionsOrderTest( slot, &t );
 	if ( !b ) {
 		Com_Printf( "s_reflectionOrderTest: no response for that position\n" );
 		return;
@@ -2319,6 +2314,8 @@ static void S_Spatial_ReflectionOrderTest_f( void ) {
 		"split at the early time, orders 0-1, against order 1 %.3g, orders 2-3 against order 3 for the early time %.3g; "
 		"no early part against order 1 %.3g; early part the whole response against order 3 %.3g\n",
 		t.earlySeconds, t.peak, t.diffLow / t.peak, t.diffHigh / t.peak, t.diffZero / t.peak, t.diffFull / t.peak );
+	Com_Printf( "reflectionordertest: the early simulation's orders 0-1 against the main one's over the early time: "
+		"largest difference %.3g of their peak %g\n", t.peakEarly > 0.0f ? t.diffSims / t.peakEarly : 0.0f, t.peakEarly );
 	for ( b = 0; b < t.bins; b++ ) {
 		highSum += t.high[b];
 		totalMax = MAX( totalMax, t.total[b] );
@@ -2837,10 +2834,10 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionDuration, "Spatial backend: seconds of each reflection response simulated. Requires snd_restart." );
 	s_reflectionOrder = Cvar_Get( "s_reflectionOrder", "1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionOrder, "1", "3", CV_INTEGER );
-	Cvar_SetDescription( s_reflectionOrder, "Spatial backend: Ambisonics order of the early reflections, 1 or 3 (2 counts as 1). At 3, the first s_reflectionEarlyTime seconds of each response are rendered at order 3 (sharper directions) and the rest at order 1. On the four demo it doubled the reflections' mixing cost and took the simulation about four times as long. Needs s_reflectionType convolution. Requires snd_restart." );
+	Cvar_SetDescription( s_reflectionOrder, "Spatial backend: Ambisonics order of the early reflections, 1 or 3 (2 counts as 1). At 3, the first s_reflectionEarlyTime seconds of each response are rendered at order 3 (sharper directions) and the rest at order 1, from a second, short simulation at order 3. On the four demo it doubled the reflections' mixing cost and the simulation time; memory after loading q3dm6 with the reflections profile was 509 MB at order 1 and 612 MB at order 3 (1224 MB with s_reflectionEarlyTime covering the whole response). Needs s_reflectionType convolution. Requires snd_restart." );
 	s_reflectionEarlyTime = Cvar_Get( "s_reflectionEarlyTime", "0.1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionEarlyTime, "0", "3", CV_FLOAT );
-	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3; 0 renders it all at order 1, s_reflectionDuration or more all at order 3. Requires snd_restart." );
+	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the mix block; 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart." );
 	s_reflectionBounces = Cvar_Get( "s_reflectionBounces", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionBounces, "1", "64", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionBounces, "Spatial backend: bounces per ray (more = longer, more accurate reverb tails, slower)." );

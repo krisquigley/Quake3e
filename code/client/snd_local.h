@@ -351,13 +351,14 @@ typedef struct {
 	float	diffHigh;				// split at earlySeconds, orders 2-3, against order 3 for earlySeconds
 	float	diffZero;				// split with no early part against order 1 throughout
 	float	diffFull;				// split with an early part the whole response against order 3 throughout
+	float	peakEarly;				// largest sample of orders 0-1 over the early time, from the main simulation
+	float	diffSims;				// orders 0-1 over the early time: the early simulation's against the main one's
 	int		bins;
 	float	binSeconds;
 	float	high[SPH_ORDERTEST_BINS];	// energy in orders 2 and 3, from an impulse
 	float	total[SPH_ORDERTEST_BINS];	// in all orders
 } sphOrderTest_t;
-#define SPH_ORDERTEST_SLOTS	8		// sound positions it uses, all at the source
-qboolean	SPH_ReflectionsOrderTest( const int *slots, sphOrderTest_t *t );
+qboolean	SPH_ReflectionsOrderTest( int slot, sphOrderTest_t *t );
 
 // Optional requests from the active backend to the device layer, read by
 // SNDDMA_Init. Zero means "no preference". Drivers may ignore them.
