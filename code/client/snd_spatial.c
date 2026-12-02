@@ -691,9 +691,11 @@ SP_ImageDest
 
 Where the image sources' taps go (#16), from s_reflectionEarly and what
 the backend has: the order-5 bus of hoa5, or the order-3 early reflections
-of s_reflectionOrder 3 decoded by MagLS. With Steam Audio's reflections they
-need its early part (s_reflectionOrder 3), which they replace. Game side;
-why is set when they are asked for and can't play.
+decoded by MagLS (of Steam Audio's reflections at s_reflectionOrder 3, or
+of the engine's tail). With Steam Audio's reflections and
+s_imageSourceHandOver cut they need its early part (s_reflectionOrder 3),
+which they replace. Game side; why is set when they are asked for and
+can't play.
 ================
 */
 static int SP_ImageDest( const char **why ) {
@@ -708,8 +710,9 @@ static int SP_ImageDest( const char **why ) {
 		*why = "they need s_spatialHRTF 1";
 		return SP_IMAGE_OFF;
 	}
-	if ( sp_reflActive && SPH_ReflectionsEarlyOrder() <= 0 ) {
-		*why = "Steam Audio's reflections have no early part to hand over (s_reflectionOrder 3, s_reflectionEarlyTime below s_reflectionDuration)";
+	if ( sp_reflActive && SPH_ReflectionsEarlyOrder() <= 0 && Q_stricmp( s_imageSourceHandOver->string, "keep" ) ) {
+		*why = "Steam Audio's reflections have no early part to hand over (s_reflectionOrder 3, s_reflectionEarlyTime below s_reflectionDuration), "
+			"so s_imageSourceHandOver cut can't";
 		return SP_IMAGE_OFF;
 	}
 	if ( sp_renderer == &sr_hoa5 && sp_bus )
