@@ -82,6 +82,7 @@ static qboolean		sp_settingsValid;
 static int			sp_resetsSeen;
 static qboolean		sp_pathReady;		// pathing probes are in place for this level
 static char			sp_reflMap[MAX_QPATH];
+static char			sp_imageMap[MAX_QPATH];		// the level the image sources have (#16); only while they are wanted
 static qboolean		sp_threadRunning;	// the render side runs off the main thread: the mixer thread, or the device callback
 static qboolean		sp_threadWanted;	// s_spatialThread, with a driver that allows it; cleared if the thread can't start
 static qboolean		sp_pullWanted;		// s_spatialDriver: the device callback renders (#6)
@@ -642,24 +643,53 @@ static void SP_PathingSaveBakes( void ) {
 }
 
 
+// s_reflectionEarly imagesource, where the image sources can run
+static qboolean SP_ImageWanted( void ) {
+	return SP_ImageActive() && !Q_stricmp( s_reflectionEarly->string, "imagesource" );
+}
+
+// s_imageSourceHandOver: SPH_IMAGES_KEEP or SPH_IMAGES_CUT
+static int SP_ImageHandOver( void ) {
+	if ( !Q_stricmp( s_imageSourceHandOver->string, "cut" ) )
+		return SPH_IMAGES_CUT;
+	if ( Q_stricmp( s_imageSourceHandOver->string, "keep" ) && s_imageSourceHandOver->modified )
+		Com_Printf( S_COLOR_YELLOW "s_imageSourceHandOver: %s is neither keep nor cut; keep plays\n", s_imageSourceHandOver->string );
+	s_imageSourceHandOver->modified = qfalse;
+	return SPH_IMAGES_KEEP;
+}
+
+
 /*
-Keeps the reflection scene on the level being played. Main thread. Waits
-for the client to have the level's collision map (for the pathing probes).
+Keeps the reflection scene and the image sources' level on the level being
+played. Main thread. Waits for the client to have the level's collision map
+(for the pathing probes). The image sources' level is built only while they
+are wanted, and let go when they are not.
 */
 static void SP_ReflUpdateLevel( const char *override ) {
 	const char *want = override ? override : ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
+	const qboolean images = SP_ImageWanted();
+	const qboolean newRefl = sp_reflActive && Q_stricmp( want, sp_reflMap );
+	const qboolean newImages = images && Q_stricmp( want, sp_imageMap );
+	spGeometry_t *geom;
 
-	if ( ( !sp_reflActive && !SP_ImageActive() ) || !Q_stricmp( want, sp_reflMap ) )
+	if ( !images && sp_imageMap[0] ) {
+		SP_ImageSetLevel( NULL, 0.0f );
+		sp_imageMap[0] = '\0';
+	}
+	if ( !newRefl && !newImages )
 		return;
-	Q_strncpyz( sp_reflMap, want, sizeof( sp_reflMap ) );
-	if ( want[0] ) {
-		spGeometry_t *geom = SP_LoadMapGeometry( want );
+	geom = want[0] ? SP_LoadMapGeometry( want ) : NULL;
+	if ( newImages ) {
 		// the image sources build their faces and hierarchy from it now (#16)
 		SP_ImageSetLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE );
-		if ( !sp_reflActive ) {
-			SP_FreeGeometry( geom );
-			return;
-		}
+		Q_strncpyz( sp_imageMap, want, sizeof( sp_imageMap ) );
+	}
+	if ( !newRefl ) {
+		SP_FreeGeometry( geom );
+		return;
+	}
+	Q_strncpyz( sp_reflMap, want, sizeof( sp_reflMap ) );
+	if ( want[0] ) {
 		if ( geom && s_pathing->integer ) {
 			void *cache;
 			const int size = FS_ReadFile( SP_PathCacheName( want ), &cache );
@@ -679,7 +709,6 @@ static void SP_ReflUpdateLevel( const char *override ) {
 			Com_Printf( S_COLOR_YELLOW "reflections: no usable geometry in %s\n", want );
 		SPH_ReflectionsSetGeometry( geom );
 	} else {
-		SP_ImageSetLevel( NULL, 0.0f );
 		SPH_ReflectionsSetGeometry( NULL );
 	}
 }
@@ -710,7 +739,7 @@ static int SP_ImageDest( const char **why ) {
 		*why = "they need s_spatialHRTF 1";
 		return SP_IMAGE_OFF;
 	}
-	if ( sp_reflActive && SPH_ReflectionsEarlyOrder() <= 0 && Q_stricmp( s_imageSourceHandOver->string, "keep" ) ) {
+	if ( sp_reflActive && SPH_ReflectionsEarlyOrder() <= 0 && SP_ImageHandOver() == SPH_IMAGES_CUT ) {
 		*why = "Steam Audio's reflections have no early part to hand over (s_reflectionOrder 3, s_reflectionEarlyTime below s_reflectionDuration), "
 			"so s_imageSourceHandOver cut can't";
 		return SP_IMAGE_OFF;
@@ -978,7 +1007,7 @@ static void SP_SyncSettings( void ) {
 		isSettings_t is;
 		s.imageDest = SP_ImageDest( &why );
 		s.imageFade = s_imageSourceFade->value;
-		s.imageHandOver = !Q_stricmp( s_imageSourceHandOver->string, "cut" ) ? SPH_IMAGES_CUT : SPH_IMAGES_KEEP;
+		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
 			if ( why )
 				Com_Printf( S_COLOR_YELLOW "s_reflectionEarly imagesource: Steam Audio's early reflections play instead: %s\n", why );
@@ -2358,6 +2387,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	float coupling = 1.0f;
 	isLevel_t *images = NULL;
 	const spListener_t liveListener = sp_listener;
+	const int64_t tapsBefore = sp_stats.imageTaps;
+	const int blocksBefore = sp_stats.imageBlocks;
 	qboolean hadImages;
 	int segment, total, p, i;
 
@@ -2533,6 +2564,10 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
 	}
+	if ( hadImages )
+		Com_Printf( "reflectiontest: image sources: %.2f taps a block over %i blocks\n",
+			sp_stats.imageBlocks > blocksBefore ? (double)( sp_stats.imageTaps - tapsBefore ) / ( sp_stats.imageBlocks - blocksBefore ) : 0.0,
+			sp_stats.imageBlocks - blocksBefore );
 	Com_Printf( "reflectiontest: wrote %s (%s, %s%s)\n", Cmd_Argv( 2 ),
 		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", tail ? "the engine's late tail" : SPH_ReflectionsDescribe(),
 		hadImages ? ", the image sources' early part" : "" );
@@ -3180,7 +3215,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionEarly = Cvar_Get( "s_reflectionEarly", "steamaudio", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_reflectionEarly, "Spatial backend: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).\n"
 		" steamaudio  - Steam Audio's reflections, convolved in blocks (default)\n"
-		" imagesource - the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 (s_reflectionOrder 3, MagLS decoder). Steam Audio's reflections then play the rest (they need s_reflectionOrder 3); without them, the early reflections play alone\n"
+		" imagesource - the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 through the MagLS decoder (with Steam Audio's reflections, s_reflectionOrder 3 and s_reflectionDecoder magls). On top of Steam Audio's reflections as s_imageSourceHandOver says, or of the engine's tail (s_reflectionEngine engine). The level's faces are read only while this is set\n"
 		"Takes effect at once." );
 	s_imageSourceMaxPaths = Cvar_Get( "s_imageSourceMaxPaths", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceMaxPaths, "0", va( "%i", IS_MAX_PATHS ), CV_INTEGER );
@@ -3200,7 +3235,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_imageSourceHandOver = Cvar_Get( "s_imageSourceHandOver", "keep", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_imageSourceHandOver, "Spatial backend: with s_reflectionEarly imagesource over Steam Audio's reflections, what Steam Audio keeps. "
 		"keep: its whole response at order 1, with the image sources' paths sharp at the higher orders on top; "
-		"cut: only its response after s_reflectionEarlyTime, the image sources alone before it (first-order paths only, so a sparser, quieter early part). "
+		"cut: only its response after s_reflectionEarlyTime, the image sources alone before it (first-order paths only, so a sparser, quieter early part; "
+		"for every sound, so one with no image sources, beyond the 64 at once or with s_imageSourceMaxPaths 0, has no early reflections). "
 		"Takes effect at once." );
 	s_reflectionBounces = Cvar_Get( "s_reflectionBounces", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionBounces, "1", "64", CV_INTEGER );
@@ -3416,6 +3452,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		SP_ImageInit( dma.speed, s_reflectionEarlyTime->value );
 	s_reflectionEarly->modified = qtrue;
 	sp_reflMap[0] = '\0';
+	sp_imageMap[0] = '\0';
 
 	// other drivers may restart the device or shut sound down from inside
 	// their buffer calls, which must stay on the main thread

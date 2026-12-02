@@ -925,6 +925,9 @@ def test_imagesource_ab(args, work, results):
             results.add(f"image sources A/B: {case}", "FAIL", f"{len(wrote)} files, {len(images)} with image sources; engine log:\n" + out[-2000:])
             continue
         db = lambda a, b: 10 * np.log10(a / b) if a > 0 and b > 0 else float("nan")
+        taps = [float(t) for t in re.findall(r"^reflectiontest: image sources: ([\d.]+) taps a block", out, re.M)]
+        results.add(f"image sources A/B: {case}: taps rendered", "PASS" if len(taps) == len(images) and min(taps) > 0 else "FAIL",
+                    "taps a block in each render with them: " + ", ".join("%.2f" % t for t in taps))
         for i in REFL_SPAWNS:
             where = f"image sources A/B: {case}: spawn {i}"
             f = lambda tag, run: early_late(os.path.join(home, "baseq3", f"ab-{tag}-{i}-{run}.wav"), IS_AB_EARLY, IS_AB_LATE_FROM)
@@ -955,8 +958,11 @@ def test_imagesource_ab(args, work, results):
                 o = [onset_ms(f(t, run)[2], f(t, run)[4]) for t in ("steamaudio", "cut")]
                 onsets.append("%g units (direct %.1f ms): Steam Audio's %.1f ms, the image sources' %.1f ms" % (
                     ahead, ahead / IS_AB_UNITS_PER_S * 1000, o[0], o[1]))
-            results.add(f"{where}: cut, early parts", "INFO", "first %.0f ms %+.1f dB with first-order image sources alone; onsets at -%.0f dB, " % (
-                IS_AB_EARLY * 1000, db(cut[0], sa[0]), IS_AB_ONSET_DB) + "; ".join(onsets))
+            results.add(f"{where}: cut, the image sources play the early part",
+                        "PASS" if db(cut[0], sa[0]) >= IS_AB_ADDED_DB else "FAIL",
+                        "first %.0f ms %+.1f dB with first-order image sources alone, against Steam Audio's (at least %+.0f; silent taps leave almost nothing)" % (
+                            IS_AB_EARLY * 1000, db(cut[0], sa[0]), IS_AB_ADDED_DB))
+            results.add(f"{where}: cut, onsets", "INFO", "at -%.0f dB, " % IS_AB_ONSET_DB + "; ".join(onsets))
 
 
 def onset_ms(env, rate):

@@ -1356,6 +1356,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 			ent->spatial.monoTarget = 0.0f;
 			ent->spatial.reflTarget = 0.0f;
 			ent->spatial.pathTarget = 0.0f;
+			ent->spatial.imageTarget = 0.0f;
 			ent->fadeIn = qfalse;
 		} else {
 			ent->fadeIn = qfalse;	// the game dropped the loop meanwhile
@@ -1625,6 +1626,7 @@ static void SP_MixBlock( float *out ) {
 				ent->spatial.monoTarget = 0.0f;
 				ent->spatial.reflTarget = 0.0f;
 				ent->spatial.pathTarget = 0.0f;
+				ent->spatial.imageTarget = 0.0f;
 			}
 			SP_MixVoice( ent->playing, &ent->phase, rate, qtrue, &ent->spatial, tmp );
 			if ( !ent->active && ent->spatial.current[0] == 0.0f && ent->spatial.current[1] == 0.0f
