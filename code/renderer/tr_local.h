@@ -155,5 +155,4 @@ void ARB_ProgramEnableExt( GLuint vertexProgram, GLuint fragmentProgram );
 
 void QGL_SetRenderScale( qboolean verbose );
 
-
 #endif //TR_LOCAL_H
