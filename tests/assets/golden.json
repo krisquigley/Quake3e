@@ -1,0 +1,14 @@
+{
+  "linux-x86_64": {
+    "kqcook1": {
+      "files": {
+        "kqcook1.aas": "da6830f91627dddb15e3a0af6795a0d05a094175b7b2dcd3977e492c6d8e6081",
+        "kqcook1.bsp": "977ecb0673c3f52e577bc49e48ddb58630c825cc10aae9912683b41b4ffe65aa"
+      },
+      "tools": {
+        "bspc": "10d23c5ebd042ddc5d03e17de0f560f5076649dc",
+        "q3map2": "270af88f3c2471f6773bded0b5760a3115b52965"
+      }
+    }
+  }
+}
