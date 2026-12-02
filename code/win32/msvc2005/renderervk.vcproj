@@ -279,7 +279,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderervk\tr_bsp.c"
+				RelativePath="..\..\renderercommon\tr_bsp.c"
 				>
 			</File>
 			<File

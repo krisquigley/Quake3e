@@ -22,6 +22,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_map.c
 
 #include "tr_local.h"
+#ifdef USE_VULKAN
+#include "vk.h"
+#endif
 
 /*
 
@@ -360,9 +363,6 @@ static void R_LoadMergedLightmaps( const lump_t *l, byte *image )
 	// create all the lightmaps
 	tr.numLightmaps = l->filelen / (LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3);
 
-	// we are about to upload textures
-	//R_IssuePendingRenderCommands();
-
 	tr.numLightmaps = SetLightmapParams( tr.numLightmaps, glConfig.maxTextureSize );
 
 	tr.lightmaps = ri.Hunk_Alloc( tr.numLightmaps * sizeof(image_t *), h_low );
@@ -381,14 +381,19 @@ static void R_LoadMergedLightmaps( const lump_t *l, byte *image )
 					break;
 
 				R_ProcessLightmap( image, buf + offs, maxIntensity );
-
-				R_UploadSubImage( image, x * LIGHTMAP_LEN, y * LIGHTMAP_LEN,
-					LIGHTMAP_LEN, LIGHTMAP_LEN, tr.lightmaps[ i ] );
+				
+#ifdef USE_VULKAN
+				vk_upload_image_data( tr.lightmaps[ i ], x * LIGHTMAP_LEN, y * LIGHTMAP_LEN, LIGHTMAP_LEN, LIGHTMAP_LEN, 1, image, LIGHTMAP_LEN * LIGHTMAP_LEN * 4, qtrue );
+#else
+				R_UploadSubImage( image, x * LIGHTMAP_LEN, y * LIGHTMAP_LEN, LIGHTMAP_LEN, LIGHTMAP_LEN, tr.lightmaps[ i ] );
+#endif
 
 				offs += LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3;
 			}
 		}
+#ifndef USE_VULKAN
 		ri.Printf( PRINT_DEVELOPER, "lightmaps[%i]=%i\n", i, tr.lightmaps[i]->texnum );
+#endif
 	}
 
 	//if ( r_lightmap->integer == 2 )	{
@@ -434,6 +439,11 @@ static void R_LoadLightmaps( const lump_t *l ) {
 	if ( r_mergeLightmaps->integer && numLightmaps > 1 ) {
 		// check for low texture sizes
 		if ( glConfig.maxTextureSize >= LIGHTMAP_LEN * 2 ) {
+#ifdef USE_VULKAN
+			tr.mergeLightmaps = qtrue;
+			R_LoadMergedLightmaps( l, image ); // reuse stack space
+			return;
+#else
 			if ( textureBorderClampAvailable ) {
 				tr.mergeLightmaps = qtrue;
 				R_LoadMergedLightmaps( l, image ); // reuse stack space
@@ -441,6 +451,7 @@ static void R_LoadLightmaps( const lump_t *l ) {
 			} else {
 				ri.Printf( PRINT_DEVELOPER, "...GL_ARB_texture_border_clamp is not available, merged lighmaps disabled.\n" );
 			}
+#endif
 		}
 	}
 
@@ -448,9 +459,6 @@ static void R_LoadLightmaps( const lump_t *l ) {
 
 	// create all the lightmaps
 	tr.numLightmaps = numLightmaps;
-
-	// we are about to upload textures
-	//R_IssuePendingRenderCommands();
 
 	tr.lightmaps = ri.Hunk_Alloc( tr.numLightmaps * sizeof(image_t *), h_low );
 
@@ -618,6 +626,44 @@ static void GenerateNormals( srfSurfaceFace_t *face )
 #endif // USE_PMLIGHT
 
 
+#ifdef USE_VULKAN
+/*
+=============
+qsort_idx
+
+Sorts a face's triangles by index sum: the Vulkan renderer reorders
+indexes to work around an Intel gen 9.5 driver bug (see R_LoadFace).
+=============
+*/
+void qsort_idx( int32_t *a, const int n ) {
+	int32_t temp[3], m;
+	int i, j, x;
+
+	i = 0;
+	j = n;
+	x = (n >> 1)*3;
+	m = a[ x + 0 ] + a[ x + 1 ] + a[ x + 2 ];
+
+	do {
+		while ( a[i*3+0]+a[i*3+1]+a[i*3+2] < m )
+			i++;
+		while ( a[j*3+0]+a[j*3+1]+a[j*3+2] > m )
+			j--;
+		if ( i <= j ) {
+			memcpy( temp, &a[i*3], sizeof( temp ) );
+			memcpy( &a[i*3], &a[j*3], sizeof( temp ) );
+			memcpy( &a[j*3], temp, sizeof( temp ) );
+			i++;
+			j--;
+		}
+	} while ( i <= j );
+
+	if ( j > 0 ) qsort_idx( a, j );
+	if ( n > i ) qsort_idx( a+i*3, n-i );
+}
+#endif // USE_VULKAN
+
+
 /*
 ===============
 ParseFace
@@ -630,6 +676,10 @@ static void ParseFace( const dsurface_t *ds, const drawVert_t *verts, int numPoi
 	int			lightmapNum;
 	float		lightmapX, lightmapY;
 	int			sfaceSize, ofsIndexes;
+#ifdef USE_VULKAN
+	//static const int idx_pattern[] = {2, 3, 4, 3, 5, 4};
+	//static const int idx_pattern2[] = {5, 4, 3, 2, 3, 4};
+#endif
 
 	lightmapNum = LittleLong( ds->lightmapNum );
 	if ( lightmapNum >= 0 && tr.mergeLightmaps ) {
@@ -685,6 +735,18 @@ static void ParseFace( const dsurface_t *ds, const drawVert_t *verts, int numPoi
 			ri.Error( ERR_DROP, "%s: bad index", __func__ );
 		indexes[i] = num;
 	}
+
+#ifdef USE_VULKAN
+	// reorder certain indexes to avoid bug on intel gen 9.5 hardware/vulkan driver
+	// can be observed on lun3dm5 map
+	//if ( numIndexes >=6 && memcmp( indexes, idx_pattern, sizeof( idx_pattern ) ) == 0 ) {
+	//	memcpy( indexes, idx_pattern2, sizeof( idx_pattern2 ) );
+	//}
+
+	if ( numIndexes >= 6 ) {
+		qsort_idx( indexes, (numIndexes / 3) - 1 );
+	}
+#endif
 
 	// take the plane information from the lightmap vector
 	for ( i = 0 ; i < 3 ; i++ ) {
@@ -2010,6 +2072,25 @@ static	void R_LoadPlanes( const lump_t *l ) {
 }
 
 
+#ifdef USE_VULKAN
+/*
+=================
+R_PreLoadFogs
+
+Vulkan's shader loading (tr_shader.c) looks at tr.numFogs to collapse
+fog passes, so the count is known before R_LoadShaders.
+=================
+*/
+static void R_PreLoadFogs( const lump_t *l ) {
+	if ( l->filelen % sizeof( dfog_t ) ) {
+		tr.numFogs = 0;
+	} else {
+		tr.numFogs = l->filelen / sizeof( dfog_t );
+	}
+}
+#endif
+
+
 /*
 =================
 R_LoadFogs
@@ -2382,6 +2463,9 @@ void RE_LoadWorldMap( const char *name ) {
 
 	// load into heap
 	R_LoadLightmaps( &header->lumps[LUMP_LIGHTMAPS] );
+#ifdef USE_VULKAN
+	R_PreLoadFogs( &header->lumps[LUMP_FOGS] );
+#endif
 	R_LoadShaders( &header->lumps[LUMP_SHADERS] );
 	R_LoadPlanes( &header->lumps[LUMP_PLANES] );
 	R_LoadFogs( &header->lumps[LUMP_FOGS], &header->lumps[LUMP_BRUSHES], &header->lumps[LUMP_BRUSHSIDES] );
