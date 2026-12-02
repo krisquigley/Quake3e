@@ -268,12 +268,16 @@ ifneq ($(call bin_path, $(PKG_CONFIG)),)
     X11_LIBS ?= $(shell $(PKG_CONFIG) --silence-errors --libs x11)
   endif
   # PipeWire output (#7, code/unix/pipewire_snd.c) in SDL builds on Linux:
-  # built where its headers are, libpipewire loaded at run time (no link)
+  # built where its headers are, libpipewire loaded at run time (no link).
+  # USE_PIPEWIRE=0 leaves it out; USE_PIPEWIRE=1 builds it (the headers
+  # from pkg-config, or PIPEWIRE_CFLAGS when given)
   ifneq ($(USE_SDL),0)
-    ifeq ($(USE_PIPEWIRE),)
-      PIPEWIRE_CFLAGS := $(shell $(PKG_CONFIG) --silence-errors --cflags-only-I libpipewire-0.3)
-      ifneq ($(PIPEWIRE_CFLAGS),)
-        USE_PIPEWIRE = 1
+    ifneq ($(USE_PIPEWIRE),0)
+      PIPEWIRE_CFLAGS ?= $(shell $(PKG_CONFIG) --silence-errors --cflags-only-I libpipewire-0.3)
+      ifeq ($(USE_PIPEWIRE),)
+        ifneq ($(strip $(PIPEWIRE_CFLAGS)),)
+          USE_PIPEWIRE = 1
+        endif
       endif
     endif
   endif

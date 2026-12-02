@@ -312,10 +312,12 @@ On Linux the SDL builds play through PipeWire where it runs (`s_driver
 auto`, the default, or `pipewire`; `sdl` for SDL's own audio). PipeWire
 reports its latency: the delay from the stream to the device, as the
 server measures it. `s_driver auto` uses SDL when the `SDL_AUDIODRIVER`
-environment variable names a driver, as the test scripts' `dummy` does.
-`pw-top` shows the quantum the graph runs at; the engine asks for its
-period with `node.latency`, and a smaller one asked by another client
-wins.
+environment variable names another driver than `pipewire`, as the test
+scripts' `dummy` does. `pw-top` shows the quantum the graph runs at; the
+engine asks for its period with `node.latency`, and a smaller one asked by
+another client wins. When the PipeWire server restarts, the stream
+reconnects within a second or so; VoIP's microphone still goes through
+SDL. `s_pipewireLib` is read once, when the library first loads.
 
 You need a microphone and anything that records it to a WAV file at 44.1 or
 48 kHz, such as Audacity. A phone's voice recorder will do if it saves

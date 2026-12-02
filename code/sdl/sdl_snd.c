@@ -329,7 +329,7 @@ qboolean SNDDMA_Init( void )
 		const char *sdlDriver = getenv( "SDL_AUDIODRIVER" );
 		qboolean usePw;
 		Cvar_SetDescription( s_driver, "Sound output driver:\n"
-			" auto - PipeWire where it runs, otherwise SDL; SDL when the SDL_AUDIODRIVER environment variable names a driver\n"
+			" auto - PipeWire where it runs, otherwise SDL; SDL when the SDL_AUDIODRIVER environment variable names another driver than pipewire\n"
 			" pipewire - a PipeWire stream (libpipewire-0.3, s_pipewireLib); SDL if it doesn't start\n"
 			" sdl - SDL2's audio (every platform)\n" );
 		if ( !Q_stricmp( s_driver->string, "pipewire" ) ) {
@@ -339,8 +339,9 @@ qboolean SNDDMA_Init( void )
 		} else {
 			if ( Q_stricmp( s_driver->string, "auto" ) )
 				Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using auto\n", s_driver->string );
-			// a driver asked of SDL (the test scripts' "dummy", for one) is SDL's to open
-			usePw = !sdlDriver || !sdlDriver[0];
+			// a driver asked of SDL (the test scripts' "dummy", for one) is SDL's
+			// to open; asking for PipeWire gets the native driver
+			usePw = !sdlDriver || !sdlDriver[0] || !Q_stricmp( sdlDriver, "pipewire" );
 			if ( !usePw )
 				Com_Printf( "s_driver auto: SDL_AUDIODRIVER is %s, using sdl\n", sdlDriver );
 		}
