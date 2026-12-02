@@ -40,7 +40,7 @@ Source folders under `code/`: asm, botlib, cgame, client, game, qcommon, rendere
 Quake3e also has a feature-discovery call, `trap_GetValue`, handled at `server/sv_game.c:354` (`SV_GetValue`) and `client/cl_cgame.c:428` (`CL_GetValue`). A module asks by name whether an engine feature exists. This is the natural mechanism for opt-in extensions: old mods never ask, so they keep working.
 
 **The BSP coupling is through the file format, not shared memory.**
-- Each renderer parses the BSP itself (`renderer*/tr_bsp.c`) and has its own visibility (PVS) code (`renderer*/tr_world.c`).
+- Each renderer parsed the BSP itself (`renderer*/tr_bsp.c`) and had its own visibility (PVS) code (`renderer*/tr_world.c`); since #40 the OpenGL and Vulkan renderers share both from `renderercommon`, and only `renderer2` keeps its own.
 - Collision parses it separately (`qcommon/cm_load.c`).
 - The one in-memory link is network relevance: `server/sv_snapshot.c` uses the collision code's PVS (`CM_ClusterPVS`) to decide what each client is sent.
 - **Collision runs on the client too.** The cgame calls `CM_BoxTrace` and related functions (`client/cl_cgame.c:554-578`) to predict player movement. Client and server must give bit-identical collision results or prediction breaks, so any replacement collision system must be shared by both.
