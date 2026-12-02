@@ -51,6 +51,12 @@ driver opens a 320x240 window for each run. Checks:
               deterministic) through each backend and extracts the audio.
               Checks run-to-run determinism, golden hashes, and that the
               spatial backend matches the classic one in loudness and timing.
+  pull        Rendering in the device callback (s_spatialDriver pull, #6),
+              with SDL's dummy driver: q3dm1 plays at periods of 64 and 256
+              frames, and s_info must show the callback rendering at that
+              period with a block no larger; and a demo captured with pull on
+              must give the push golden, as capture renders on the main
+              thread. Every other test pins s_spatialDriver push.
   lead        Only with --only lead, as it runs for about half an hour.
               Plays q3dm6 with 8 bots (addbot) at 125 fps for --lead-seconds per
               setting, at s_spatialMixAhead 0.01, 0.015, 0.02 and 0.04 with
@@ -275,8 +281,9 @@ def run_engine(args, home, extra, audio_device=False, timeout=None):
         "+set", "fs_homepath", home,
         "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240",
         "+set", "r_fullscreen", "0", "+set", "in_nograb", "1", "+set", "com_skipIdLogo", "1",
-        # the goldens and the block-boundary measurements are for 256-frame blocks
-        "+set", "s_spatialBlock", str(MIX_BLOCK),
+        # the goldens and the block-boundary measurements are for 256-frame
+        # blocks, mixed ahead into the device's buffer (the pull test sets its own)
+        "+set", "s_spatialBlock", str(MIX_BLOCK), "+set", "s_spatialDriver", "push",
     ] + extra
     p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, errors="replace", timeout=timeout or args.timeout)
@@ -1213,12 +1220,12 @@ def test_lead(args, work, results):
         json.dump(report, f, indent=1)
 
 
-def capture_demo(args, work, backend, run):
+def capture_demo(args, work, backend, run, extra=()):
     home = os.path.join(work, f"demo-{backend}-{run}")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     # s_info after the demo, for the time the HRTF took (a cfg keeps the quotes)
-    out = run_engine(args, home, VARIANTS[backend] + [
+    out = run_engine(args, home, VARIANTS[backend] + list(extra) + [
         "+set", "cl_aviFrameRate", "50",
         "+set", "cl_aviMotionJpeg", "1",
     ] + exec_script(home, "demoend", ['set nextdemo "s_info; quit"']) + [
@@ -1236,6 +1243,54 @@ def capture_demo(args, work, backend, run):
     # s_info also runs when the sound system starts: the demo's end is the last one
     paths = (re.findall(r"pathing: the engine's, (.*)", out) or [None])[-1]
     return audio, rate, digest, (cost, bus, paths)
+
+
+PULL_PERIODS = (64, 256)                # s_spatialPeriod for the pull smoke test
+PULL_FPS = 125
+
+
+def test_pull(args, work, results, golden):
+    """Rendering in the device callback (s_spatialDriver pull, #6), with SDL's
+    dummy driver: a level plays with the callback rendering at each period,
+    and a demo captured with pull on is the push golden, since capture
+    renders on the main thread with the callback stopped."""
+    variant = "spatial-hoa5" if "spatial-hoa5" in VARIANTS else "spatial"
+    for period in PULL_PERIODS:
+        label = f"[pull] {variant}, period {period}"
+        home = os.path.join(work, f"pull-{period}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        script = exec_script(home, "pull", [f"map {OCCLUSION_MAP}", f"wait {4 * PULL_FPS}", "s_info",
+                                            f"wait {2 * PULL_FPS}", "s_info", "quit"])
+        out = run_engine(args, home, VARIANTS[variant] + [
+            "+set", "s_spatialDriver", "pull", "+set", "s_spatialPeriod", str(period),
+            "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+        blocks = out.split("----- Sound Info -----")[1:]
+        mixer = [re.search(r"mixer: the device callback, period (\d+) frames \(([0-9.]+) ms\), block (\d+)", b) for b in blocks]
+        calls = [re.search(r"callback: (\d+) calls, mean (\d+) us \(([0-9.]+)% of the period\); since the last s_info, "
+                           r"longest (\d+) us \(([0-9.]+)%\); (\d+) took longer than their period, (\d+) started", b) for b in blocks]
+        if len(blocks) < 2 or not mixer[-1] or not calls[-1] or not calls[-2]:
+            results.add(label, "FAIL", "no callback report in s_info; engine log:\n" + out[-2000:])
+            continue
+        m, c, c0 = mixer[-1], calls[-1], calls[-2]
+        block = int(m.group(3))
+        ran = int(c.group(1)) - int(c0.group(1))
+        ok = int(m.group(1)) == period and block == min(MIX_BLOCK, period) and ran > 0
+        results.add(label, "PASS" if ok else "FAIL",
+                    "period %s frames, block %d; %d callbacks in the last 2 s, mean %s us (%s%% of the period), "
+                    "longest %s us (%s%%), %s over their period" % (m.group(1), block, ran, c.group(2), c.group(3),
+                                                                     c.group(4), c.group(5), c.group(6)))
+    print(f"pull test: demo capture ({variant})")
+    try:
+        _, _, digest, _ = capture_demo(args, work, variant, "pull", ["+set", "s_spatialDriver", "pull"])
+        want = golden.get(f"demo/{variant}")
+        if want:
+            results.add(f"[pull] demo capture with pull on is the push golden ({variant})",
+                        "PASS" if digest == want else "FAIL", "" if digest == want else f"{digest} != {want}")
+        else:
+            results.add(f"[pull] demo capture ({variant})", "SKIP", "no golden for this build")
+    except Exception as e:  # noqa: BLE001 - report and continue
+        results.add(f"[pull] demo capture ({variant})", "FAIL", str(e))
 
 
 def test_demo(args, work, results, golden):
@@ -1306,7 +1361,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "cost", "demo", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "cost", "demo", "pull", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -1400,6 +1455,8 @@ def main():
         test_cost(args, work, results)
     if args.only in (None, "demo"):
         test_demo(args, work, results, golden)
+    if args.only in (None, "pull"):
+        test_pull(args, work, results, golden)
     if args.only == "lead":
         test_lead(args, work, results)
 
