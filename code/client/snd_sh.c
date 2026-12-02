@@ -36,6 +36,27 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sh.h"
 
 
+void SND_CapGains( int order, float width, float *g ) {
+	const double c = cos( width ), oneMinusC = 1.0 - c;
+	double p[SND_SH_MAX_ORDER + 2];
+	int n;
+
+	g[0] = 1.0f;
+	if ( oneMinusC < 1e-9 ) {
+		for ( n = 1; n <= order; n++ )
+			g[n] = 1.0f;
+		return;
+	}
+	// Legendre polynomials P_0 .. P_(order + 1) at c
+	p[0] = 1.0;
+	p[1] = c;
+	for ( n = 1; n <= order; n++ )
+		p[n + 1] = ( ( 2 * n + 1 ) * c * p[n] - n * p[n - 1] ) / ( n + 1 );
+	for ( n = 1; n <= order; n++ )
+		g[n] = (float)( ( p[n - 1] - p[n + 1] ) / ( ( 2 * n + 1 ) * oneMinusC ) );
+}
+
+
 void SND_RealSH( int order, const float *dir, float *y ) {
 	static const double fact[2 * SND_SH_MAX_ORDER + 1] = {
 		1, 1, 2, 6, 24, 120, 720, 5040, 40320, 362880, 3628800

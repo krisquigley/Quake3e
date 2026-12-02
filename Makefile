@@ -1790,7 +1790,7 @@ distclean: clean
 # DEPENDENCIES
 #############################################################################
 
-D_FILES=$(shell find . -name '*.d')
+D_FILES=$(shell find $(BUILD_DIR) -name '*.d' 2>/dev/null)
 
 ifneq ($(strip $(D_FILES)),)
  include $(D_FILES)

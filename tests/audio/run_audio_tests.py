@@ -80,6 +80,11 @@ driver opens a 320x240 window for each run. Checks:
               stereo panning ("spatial") only, as an HRTF's delays between
               the ears change with direction and the track would take them
               for Doppler.
+  width       s_spatialWidthTest: each HRTF variant's renderer with sources of
+              half-angle 0 to 180 degrees (#88). The renderers that have a
+              width (hoa5) must keep the level of point sources within
+              WIDTH_LEVEL_TOL_DB, averaged over sources all over the sphere;
+              the interaural cross-correlation of a source ahead is reported.
   cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
@@ -1507,6 +1512,38 @@ def test_distance(args, work, results, variant):
               1200 * np.log2((1 + top) / (1 - top)) / 2, delays.min() / rate * 1000, delays.max() / rate * 1000))
 
 
+WIDTH_STEP_DEG = 15                 # s_spatialWidthTest: widths from 0 to 180 degrees (#88)
+WIDTH_LEVEL_TOL_DB = 0.5            # level of a wide source against point sources
+WIDTH_RENDERERS = ("hoa5",)         # renderers that render a width
+
+
+def test_width(args, work, results):
+    report = []
+    for variant in [v for v in VARIANTS if v in HRTF_VARIANTS]:
+        print(f"width test ({variant})")
+        home = os.path.join(work, f"width-{variant}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        out = run_engine(args, home, VARIANTS[variant] + exec_script(
+            home, "width", [f"s_spatialWidthTest {WIDTH_STEP_DEG}"]) + ["+quit"])
+        rows = re.findall(r"widthtest: (\w+) renderer, width (\d+): level ([+-][\d.]+) dB, iacc ([\d.]+)", out)
+        if [int(r[1]) for r in rows] != list(range(0, 181, WIDTH_STEP_DEG)):
+            results.add(f"[{variant}] width", "FAIL", "missing s_spatialWidthTest output; engine log:\n" + out[-2000:])
+            continue
+        renderer = rows[0][0]
+        levels = [float(r[2]) for r in rows]
+        table = ", ".join(f"{r[1]}: {float(r[2]):+.2f} dB / {float(r[3]):.3f}" for r in rows)
+        if renderer in WIDTH_RENDERERS:
+            worst = max(abs(x) for x in levels)
+            results.add(f"[{variant}] width keeps the level", "PASS" if worst <= WIDTH_LEVEL_TOL_DB else "FAIL",
+                        f"{renderer} renderer, largest change {worst:.2f} dB (limit {WIDTH_LEVEL_TOL_DB} dB)")
+        results.add(f"[{variant}] width: level and IACC ahead", "INFO", f"{renderer} renderer, width (deg): {table}")
+        report.append(dict(variant=variant, renderer=renderer,
+                           widths=[dict(width_deg=int(r[1]), level_db=float(r[2]), iacc=float(r[3])) for r in rows]))
+    with open(os.path.join(work, "width.json"), "w") as f:
+        json.dump(report, f, indent=1)
+
+
 COST_VOICES = (8, 32, 96)   # s_spatialCostTest: voices at once (#10)
 
 
@@ -1860,7 +1897,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "distance", "occlusion", "reflection", "imagesource", "pathing", "cost", "demo", "pull", "latency", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "distance", "occlusion", "reflection", "imagesource", "pathing", "width", "cost", "demo", "pull", "latency", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -1962,6 +1999,8 @@ def main():
             test_pathing(args, work, results, variant)
         if REFL_VARIANT in VARIANTS:
             test_path_compare(args, work, results)
+    if args.only in (None, "width"):
+        test_width(args, work, results)
     if args.only in (None, "cost"):
         test_cost(args, work, results)
     if args.only in (None, "demo"):

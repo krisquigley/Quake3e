@@ -97,8 +97,9 @@ void SP_TailsRetune( void );
 void SP_ReflDecodeShutdown( void );
 // images: with the image sources' taps of the block (sp_imageEarly), when they go there
 void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images );
-void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, qboolean headLocked,
-	const spOccl_t *occl );
+float SP_Width( float radius, float dist );
+void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, float radius,
+	qboolean headLocked, const spOccl_t *occl );
 void *SP_NewVoice( void *bus );
 void *SP_NewBus( void );
 void SP_FreeBus( void **bus );

@@ -114,6 +114,7 @@ static cvar_t		*s_spatialBlock;
 static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_spatialGlide;
+static cvar_t		*s_ambientRadius;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
 static cvar_t		*s_hrtfInterpolation;
@@ -1023,6 +1024,7 @@ static void SP_SyncSettings( void ) {
 		is.vis = qtrue;
 		SP_ImageSetSettings( &is, s_imageSourceInterval->integer );
 	}
+	s.ambientRadius = s_ambientRadius->value;
 	s.airAbsorption = s_airAbsorption->integer != 0;
 	s.dopplerOneShot = s_dopplerOneShot->integer != 0;
 
@@ -1523,6 +1525,17 @@ static void S_Spatial_Update( int msec ) {
 				total++;
 			}
 		}
+		// loops: "entity" from S_AddLoopingSound, "map" from S_AddRealLoopingSound
+		// (target_speaker in baseq3's cgame), with the width that s_ambientRadius gives
+		for ( i = 0; i < sp_gameLoopsHigh; i++ ) {
+			const spLoopInput_t *in = &sp_snapBuild.loops[i];
+			if ( sp_gameEntities[i].active && in->sfx ) {
+				const float dist = Distance( in->origin, sp_gameListener.origin );
+				Com_Printf( "loop %i %s: dist %.0f width %.0f %s\n", i, in->kill ? "entity" : "map", dist,
+					RAD2DEG( SP_Width( in->kill ? 0.0f : s_ambientRadius->value, dist ) ), in->sfx->name );
+				total++;
+			}
+		}
 		Com_Printf( "----(%i)---- mixed: %i\n", total, SP_MixTimeNow() );
 	}
 
@@ -1824,6 +1837,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialTest" );
 	Cmd_RemoveCommand( "s_pathingCompare" );
 	Cmd_RemoveCommand( "s_spatialCostTest" );
+	Cmd_RemoveCommand( "s_spatialWidthTest" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
@@ -1860,7 +1874,7 @@ static int SP_TestBegin( void ) {
 // SP_Spatialize, with occlusion traced on the game side's schedule as for a live voice
 static void SP_TestSpatialize( spSpatial_t *sp, spOcclState_t *os, const spListener_t *listener, const vec3_t origin, float masterVol ) {
 	SP_OcclUpdate( os, !sp->primed, qfalse, listener->origin, origin );
-	SP_Spatialize( sp, listener, origin, masterVol, qfalse, &os->occl );
+	SP_Spatialize( sp, listener, origin, masterVol, 0.0f, qfalse, &os->occl );
 }
 
 typedef struct {
@@ -2910,6 +2924,45 @@ static void S_Spatial_PathingTest_f( void ) {
 
 /*
 ================
+S_Spatial_WidthTest_f
+
+s_spatialWidthTest [step]: for widths (half-angles) from 0 to 180 degrees in
+steps of step degrees (default 15), the HRTF renderer's level for pink
+noise from sources all over the sphere, in dB relative to point sources,
+and the interaural cross-correlation of one source straight ahead
+(SR_WidthResponse, #88).
+================
+*/
+static void S_Spatial_WidthTest_f( void ) {
+	const int step = Cmd_Argc() > 1 ? atoi( Cmd_Argv( 1 ) ) : 15;
+	float level0 = 0.0f;
+	int deg;
+
+	if ( !sp_started || !sp_renderer ) {
+		Com_Printf( "s_spatialWidthTest: no HRTF renderer\n" );
+		return;
+	}
+	if ( step < 1 || step > 180 ) {
+		Com_Printf( "usage: s_spatialWidthTest [step in degrees, 1 to 180]\n" );
+		return;
+	}
+	SP_TestBegin();
+	for ( deg = 0; deg <= 180; deg += step ) {
+		float level, iacc;
+		if ( !SR_WidthResponse( sp_renderer, dma.speed, sp_block, DEG2RAD( deg ), &level, &iacc ) ) {
+			Com_Printf( "s_spatialWidthTest: the renderer made no voices\n" );
+			return;
+		}
+		if ( deg == 0 )
+			level0 = level;
+		Com_Printf( "widthtest: %s renderer, width %i: level %+.2f dB, iacc %.3f\n", sp_renderer->name, deg,
+			( level0 > 0.0f && level > 0.0f ) ? 20.0f * log10f( level / level0 ) : 0.0f, iacc );
+	}
+}
+
+
+/*
+================
 S_Spatial_CostTest_f
 
 s_spatialCostTest <voices> [seconds]: the HRTF renderer's time for that many
@@ -2925,7 +2978,7 @@ static void S_Spatial_CostTest_f( void ) {
 	static float in[SP_COST_MAX_VOICES][SP_MAX_BLOCK];
 	static sndPinkNoise_t pink[SP_COST_MAX_VOICES];
 	void *voices[SP_COST_MAX_VOICES];
-	vec3_t dirs[SP_COST_MAX_VOICES];
+	srPose_t poses[SP_COST_MAX_VOICES];
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	void *bus;
 	int numVoices, blocks, timed = 0, b, v;
@@ -2958,23 +3011,25 @@ static void S_Spatial_CostTest_f( void ) {
 			break;
 		}
 		SND_PinkNoiseInit( &pink[v], 1000 + v );
-		VectorSet( dirs[v], 1.0f, 0.0f, 0.0f );
+		VectorSet( poses[v].dir, 1.0f, 0.0f, 0.0f );
+		poses[v].width = 0.0f;
 	}
 
 	for ( b = 0; b < blocks && numVoices; b++ ) {
 		const double t = (double)( b + 1 ) * sp_block / dma.speed;
-		vec3_t ends[SP_COST_MAX_VOICES];
+		srPose_t ends[SP_COST_MAX_VOICES];
 		int64_t t0;
 		for ( v = 0; v < numVoices; v++ ) {
 			const double speed = 60.0 + 300.0 * v / MAX( numVoices - 1, 1 );
 			const double az = DEG2RAD( 360.0 * v / numVoices + speed * t );
 			const double el = DEG2RAD( -60.0 + 120.0 * ( ( v * 7 ) % numVoices ) / numVoices );
 			SND_PinkNoiseFill( &pink[v], in[v], sp_block );
-			VectorSet( ends[v], (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
+			VectorSet( ends[v].dir, (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
+			ends[v].width = 0.0f;
 		}
 		t0 = Sys_Microseconds();
 		for ( v = 0; v < numVoices; v++ )
-			sp_renderer->Process( voices[v], in[v], dirs[v], ends[v], l, r );
+			sp_renderer->Process( voices[v], in[v], &poses[v], &ends[v], l, r );
 		if ( bus )
 			sp_renderer->MixBus( bus, l, r );
 		if ( b >= 4 ) {		// after the caches warm up
@@ -2982,7 +3037,7 @@ static void S_Spatial_CostTest_f( void ) {
 			timed++;
 		}
 		for ( v = 0; v < numVoices; v++ )
-			VectorCopy( ends[v], dirs[v] );
+			poses[v] = ends[v];
 	}
 
 	if ( timed )
@@ -3272,6 +3327,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" 1 - over the time to the next update, reaching each update's values one update later\n"
 		" 2 - as 1, with the direction aimed where it will be at the next update if it keeps turning\n"
 		"Gaps over 100 ms are not glided across." );
+	s_ambientRadius = Cvar_Get( "s_ambientRadius", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_ambientRadius, "0", "1024", CV_FLOAT );
+	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. 0 plays them as point sources. Takes effect at once." );
 
 	// the device period for pull rendering: from the four demo's callbacks
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128
@@ -3468,6 +3526,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_spatialTest", S_Spatial_Test_f );
 	Cmd_AddCommand( "s_pathingCompare", S_Spatial_PathingCompare_f );
 	Cmd_AddCommand( "s_spatialCostTest", S_Spatial_CostTest_f );
+	Cmd_AddCommand( "s_spatialWidthTest", S_Spatial_WidthTest_f );
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
