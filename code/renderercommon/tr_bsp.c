@@ -632,7 +632,7 @@ static void GenerateNormals( srfSurfaceFace_t *face )
 qsort_idx
 
 Sorts a face's triangles by index sum: the Vulkan renderer reorders
-indexes to work around an Intel gen 9.5 driver bug (see R_LoadFace).
+indexes to work around an Intel gen 9.5 driver bug (see ParseFace).
 =============
 */
 void qsort_idx( int32_t *a, const int n ) {
@@ -2077,8 +2077,10 @@ static	void R_LoadPlanes( const lump_t *l ) {
 =================
 R_PreLoadFogs
 
-Vulkan's shader loading (tr_shader.c) looks at tr.numFogs to collapse
-fog passes, so the count is known before R_LoadShaders.
+Vulkan's shader loading (tr_shader.c, USE_FOG_COLLAPSE) reads tr.numFogs
+to decide fog collapse, and with no fogs at all to allow every colour
+optimisation, so the count is needed before R_LoadShaders. tr.numFogs
+only exists in renderervk's trGlobals_t.
 =================
 */
 static void R_PreLoadFogs( const lump_t *l ) {

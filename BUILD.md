@@ -57,7 +57,7 @@ Copy the resulting binaries from created `build` directory or use command:
 
 The OpenGL (`code/renderer`) and Vulkan (`code/renderervk`) renderers share their frontend (#40): the files in `code/renderercommon` that include `"tr_local.h"` (`tr_marks.c`, `tr_curve.c`, ...) are compiled once into each of the two renderers, with that renderer's folder on the include path so they pick up its `tr_local.h`. Where the two differ, the shared file uses `#ifdef USE_VULKAN`, which `renderervk/tr_common.h` defines. Any build of these renderers (Makefile, CMake, a Visual Studio project) has to add `code/renderer` or `code/renderervk` to the include path for the `renderercommon` files; the ones in this repository do. `code/renderer2` (OpenGL2) keeps its own copies.
 
-A build folder made before a file moved into `code/renderercommon` still lists the old path in its `.d` dependency files, so its next `make` stops with "No rule to make target ...". Run `make clean` (or delete the `.d` files of the moved sources) once after updating past such a move. (`-MP` keeps moved headers from doing this, but not moved `.c` files.)
+A build folder made before a file moved into `code/renderercommon` still lists the old path in its `.d` dependency files, so its next `make` stops with "No rule to make target ...". Run `make clean` (or delete the `.d` files of the moved sources) once after updating past such a move. (`-MP` keeps moved headers from doing this, but not moved `.c` files.) A CMake build folder lists `code/renderercommon` when it is configured, so re-run `cmake` on it after such a move.
 
 ---
 
