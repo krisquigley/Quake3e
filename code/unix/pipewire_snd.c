@@ -49,13 +49,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "../qcommon/qcommon.h"
 #include "../client/snd_local.h"
+#include "../sdl/sdl_snd_native.h"
 #include "pipewire_snd.h"
 
 #include <pthread.h>
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
-
-extern cvar_t *s_khz;
 
 #define PW_LIB_DEFAULT	"libpipewire-0.3.so.0"
 #define PW_PERIOD_PUSH	1024		// frames, when the backend renders ahead (no period hint)
@@ -89,7 +88,6 @@ static struct pw_stream		*pw_stream;
 static pthread_mutex_t		pw_lock = PTHREAD_MUTEX_INITIALIZER;
 static int					pw_state;			// enum pw_stream_state, from the loop's thread (atomic)
 static int					pw_dmapos;			// in mono samples, as SDL's dmapos; written by the data thread (atomic)
-static int					pw_dmasize;			// bytes
 static int					pw_gain = 65536;	// SNDDMA_MasterGain, 16.16 fixed point; 65536 is unity (atomic)
 static int					pw_busy;			// periods played silent because the game side held pw_lock (atomic)
 static int					pw_speed, pw_period;	// the stream's, for reconnecting
@@ -105,22 +103,6 @@ static void PW_OnStateChanged( void *data, enum pw_stream_state old, enum pw_str
 	if ( error )
 		Q_strncpyz( pw_error, error, sizeof( pw_error ) );
 	__atomic_store_n( &pw_state, (int)state, __ATOMIC_RELEASE );
-}
-
-
-// frames from the ring at pos (in mono samples), wrapping as often as needed
-static void PW_RingRead( byte *dst, int bytes, int *pos ) {
-	const int bps = dma.samplebits / 8;
-	while ( bytes > 0 ) {
-		const int at = *pos * bps;
-		int n = pw_dmasize - at;
-		if ( n > bytes )
-			n = bytes;
-		Com_Memcpy( dst, dma.buffer + at, n );
-		dst += n;
-		bytes -= n;
-		*pos = ( *pos + n / bps ) % ( pw_dmasize / bps );
-	}
 }
 
 
@@ -161,16 +143,7 @@ static void PW_OnProcess( void *data ) {
 			Com_Memset( dst, 0, len );
 		} else {
 			int dmapos = __atomic_load_n( &pw_dmapos, __ATOMIC_RELAXED );
-			if ( dmapos * ( dma.samplebits / 8 ) >= pw_dmasize )
-				dmapos = 0;
-			if ( dma.pull && dma.render ) {
-				// the ring position moves on as if read, so the device clock
-				// (SNDDMA_GetDMAPos) runs on for push rendering afterwards
-				dma.render( dst, frames );
-				dmapos = ( dmapos + len / ( dma.samplebits / 8 ) ) % ( pw_dmasize / ( dma.samplebits / 8 ) );
-			} else {
-				PW_RingRead( dst, len, &dmapos );
-			}
+			SNDDMA_NativePeriod( dst, frames, &dmapos );
 			// read without the lock by the game side or the mixer thread
 			__atomic_store_n( &pw_dmapos, dmapos, __ATOMIC_RELAXED );
 			// VoIP ducks the output while it captures, as SDL's callback does
@@ -389,15 +362,7 @@ qboolean PW_Init( void ) {
 
 	// the rate and period as for SDL (sdl_snd.c): s_khz, raised to the
 	// backend's minimum; the period the backend asks for
-	switch ( s_khz->integer ) {
-	case 48: pw_speed = 48000; break;
-	case 44: pw_speed = 44100; break;
-	case 11: pw_speed = 11025; break;
-	case 8: pw_speed = 8000; break;
-	default: pw_speed = 22050; break;
-	}
-	if ( pw_speed < dmaHints.minSpeed )
-		pw_speed = dmaHints.minSpeed;
+	pw_speed = SNDDMA_NativeSpeed();
 	pw_period = dmaHints.deviceSamples ? dmaHints.deviceSamples : PW_PERIOD_PUSH;
 
 	// the ring for push rendering: ten periods, as SDL sizes it, and at
@@ -421,10 +386,9 @@ qboolean PW_Init( void ) {
 	dma.stopped = PW_Stopped;
 	dma.period = pw_period;			// asked for: the graph may run another quantum
 	dma.threadSafe = 1;				// reconnects only from the thread that opened it
-	pw_dmasize = dma.samples * ( dma.samplebits / 8 );
 	__atomic_store_n( &pw_dmapos, 0, __ATOMIC_RELAXED );
 	__atomic_store_n( &pw_busy, 0, __ATOMIC_RELAXED );
-	dma.buffer = calloc( 1, pw_dmasize );
+	dma.buffer = calloc( 1, dma.samples * ( dma.samplebits / 8 ) );
 	if ( !dma.buffer ) {
 		Com_Memset( &dma, 0, sizeof( dma ) );
 		return qfalse;
@@ -453,7 +417,6 @@ void PW_Shutdown( void ) {
 	dma.pull = 0;
 	dma.stopped = NULL;
 	__atomic_store_n( &pw_dmapos, 0, __ATOMIC_RELAXED );
-	pw_dmasize = 0;
 	Com_Printf( "PipeWire: stream closed; %i periods played silent while the game held the ring\n", busy );
 }
 
