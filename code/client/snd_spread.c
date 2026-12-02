@@ -446,7 +446,7 @@ static qboolean SPR_InitWidthSet( sprWidthSet_t *s, const sndRenderer_t *r, int 
 	Com_Memset( s, 0, sizeof( *s ) );
 	s->r = r;
 	s->n = frameSize;
-	if ( spreadScale > 0.0f && !( s->spread = SPR_NewBus( spreadScale ) ) )
+	if ( !( s->spread = SPR_NewBus( spreadScale ) ) )
 		return qfalse;
 	if ( r->CreateBus && !( s->bus = r->CreateBus() ) ) {
 		SPR_FreeWidthSet( s );
@@ -488,6 +488,7 @@ static void SPR_AddInto( const sprWidthSet_t *s ) {
 static double SPR_WidthBlock( sprWidthSet_t *s ) {
 	const int n = s->n;
 	double inSum = 0.0;
+	srPose_t ds, de;
 	int v, i;
 
 	Com_Memset( s->sumL, 0, n * sizeof( float ) );
@@ -497,23 +498,16 @@ static double SPR_WidthBlock( sprWidthSet_t *s ) {
 		SND_PinkNoiseFill( &s->pink[v], in, n );
 		for ( i = 0; i < n; i++ )
 			inSum += in[i] * in[i];
-		if ( s->spread ) {
-			srPose_t ds, de;
-			SPR_Split( s->spread, &s->split[v], in, &s->pose[v], &s->pose[v], s->direct, &ds, &de );
-			s->r->Process( s->voice[v], s->direct, &ds, &de, s->l, s->r1 );
-		} else {
-			s->r->Process( s->voice[v], in, &s->pose[v], &s->pose[v], s->l, s->r1 );
-		}
+		SPR_Split( s->spread, &s->split[v], in, &s->pose[v], &s->pose[v], s->direct, &ds, &de );
+		s->r->Process( s->voice[v], s->direct, &ds, &de, s->l, s->r1 );
 		SPR_AddInto( s );
 	}
 	if ( s->bus ) {
 		s->r->MixBus( s->bus, s->l, s->r1 );
 		SPR_AddInto( s );
 	}
-	if ( s->spread ) {
-		SPR_Mix( s->spread, s->l, s->r1 );
-		SPR_AddInto( s );
-	}
+	SPR_Mix( s->spread, s->l, s->r1 );
+	SPR_AddInto( s );
 	return inSum;
 }
 
@@ -599,7 +593,7 @@ correlation| of the ears within 1 ms of lag, the range of the interaural
 time difference. Deterministic.
 ================
 */
-qboolean SPR_WidthResponse( const sndRenderer_t *r, int rate, int frameSize, float width, qboolean diffuse, float *level, float *iacc ) {
+qboolean SPR_WidthResponse( const sndRenderer_t *r, int rate, int frameSize, float width, float *level, float *iacc ) {
 	const int n = frameSize, maxLag = rate / 1000, len = SPR_WIDTH_BLOCKS * frameSize;
 	sprWidthSet_t s;
 	double inSum = 0.0, outSum = 0.0, ll = 0.0, rr = 0.0, best = 0.0;
@@ -609,7 +603,7 @@ qboolean SPR_WidthResponse( const sndRenderer_t *r, int rate, int frameSize, flo
 	float scale = 0.0f;
 
 	*level = *iacc = 0.0f;
-	if ( diffuse && ( !spr.dec.h || frameSize != spr.block || ( scale = SPR_Calibrate( r ) ) <= 0.0f ) )
+	if ( !spr.dec.h || frameSize != spr.block || ( scale = SPR_Calibrate( r ) ) <= 0.0f )
 		return qfalse;
 	if ( !r || n <= 0 || !SPR_InitWidthSet( &s, r, frameSize, SPR_WIDTH_DIRS, scale ) )
 		return qfalse;
