@@ -72,6 +72,12 @@ typedef struct {
 	int			speed;
 	byte		*buffer;
 	const char	*driver;
+	// pull rendering (#6): set by a driver that can call the backend from its
+	// device callback, from dmaHints.render; NULL when it can't or wasn't asked
+	void		(*render)( byte *out, int frames );
+	// the callback calls render instead of copying from buffer: changed only
+	// between SNDDMA_BeginPainting and SNDDMA_Submit, which exclude the callback
+	int			pull;
 } dma_t;
 
 extern byte *dma_buffer2;
@@ -316,6 +322,12 @@ int			SPH_ReflectionsOrder( void );		// of SPH_ReflectionsBus; -1 when reflectio
 typedef struct {
 	int		minSpeed;			// lowest acceptable sample rate in Hz
 	int		deviceSamples;		// preferred device buffer size in frames
+	// pull rendering (#6): fills out with frames frames in the device's
+	// format, from the device's own callback or thread. A driver that can
+	// keeps it in dma.render (the hints are cleared after init) and opens
+	// the device with a period of exactly deviceSamples frames; it calls it
+	// only while dma.pull is set, and plays silence before that.
+	void	(*render)( byte *out, int frames );
 } dmaHints_t;
 
 extern dmaHints_t dmaHints;
