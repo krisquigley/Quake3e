@@ -340,6 +340,33 @@ evaluation of individual and non-individual HRTFs: a case study of the
 SADIE II database. Applied Sciences 8(11), 2029,
 https://doi.org/10.3390/app8112029.
 
+## Air absorption (`air.py`, #15)
+
+With `s_airAbsorption 1`, every positioned sound goes through two equal
+one-pole low-passes whose pole is set from its distance, so that together
+they lose ISO 9613-1's loss at 10 kHz (20 °C, 50% humidity;
+`code/client/snd_air.c`). ISO's loss in dB grows about as the square of the
+frequency above 2 kHz, as a one-pole's does well below its corner, so the
+pair follows it. `air.py` holds ISO 9613-1 (the harness's `distance` test
+reads it there) and compares the pair with ISO's loss at 48 kHz, and with a
+fourth band in occlusion's filter (splits at 500 Hz, 2 kHz and 6 kHz, each
+band's gain fitted), as #15 first planned:
+
+| Distance | two one-poles, to 11 kHz | four bands, to 11 kHz | two one-poles, to 16 kHz | four bands, to 16 kHz |
+|---|---|---|---|---|
+| 8 m (256 units) | 0.02 / 0.04 dB | 0.13 / 0.60 dB | 0.08 / 0.51 dB | 0.33 / 1.44 dB |
+| 16 m | 0.05 / 0.12 dB | 0.25 / 1.14 dB | 0.21 / 1.29 dB | 0.62 / 2.67 dB |
+| 32 m | 0.17 / 0.42 dB | 0.45 / 1.94 dB | 0.57 / 3.33 dB | 1.01 / 4.01 dB |
+| 42 m (1,330 units) | 0.29 / 0.69 dB | 0.52 / 2.20 dB | 0.84 / 4.84 dB | 1.06 / 3.51 dB |
+
+RMS / largest error from 200 Hz. The retail sounds are sampled at 22 kHz,
+so the range to 11 kHz is theirs. At the game's ranges the effect is small:
+at 1,000 units (31 m), 3.3 dB at 8 kHz and 0.9 dB at 4 kHz.
+
+```sh
+python3 tools/audio/air.py
+```
+
 ## Measuring key-to-sound latency (`s_latencyTest`, #7)
 
 This measures the whole chain, from pressing a key to the sound leaving the
