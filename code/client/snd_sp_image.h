@@ -28,7 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_link.h"
 #include "snd_imagesource.h"
 
-#define SP_IMAGE_VOICES		32			// voices with image sources at once
+#define SP_IMAGE_VOICES		64			// voices with image sources at once
 #define SP_IMAGE_MAX_WINDOW	0.25f		// s: the longest a tap may lag the direct sound
 
 // where the taps go (spSettings_t.imageDest)
@@ -53,7 +53,8 @@ void		SP_ImageSync( const isLevel_t *level, const isSettings_t *settings );
 extern float	sp_imageEarly[SND_SH_CHANNELS( 3 )][SP_MAX_BLOCK];	// the taps, for SP_ReflectionsOut
 extern qboolean	sp_imageEarlyFed;
 extern qboolean	sp_imageSend;		// voices may take image voices; off while a test renders
-void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float g0, float g1 );
+// level: the send's gain at the block's end, gliding from the last block's
+void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level );
 void		SP_ImageRelease( spSpatial_t *sp );
 void		SP_MixImages( void *hoaBus );
 

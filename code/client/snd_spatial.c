@@ -700,7 +700,7 @@ static int SP_ImageDest( const char **why ) {
 	if ( Q_stricmp( s_reflectionEarly->string, "imagesource" ) )
 		return SP_IMAGE_OFF;
 	if ( !SP_ImageActive() ) {
-		*why = "they need s_hrtfRenderer hoa5, or Steam Audio's reflections at s_reflectionOrder 3 with MagLS tables (s_hrtfData)";
+		*why = "they need s_hrtfRenderer hoa5, or MagLS tables (s_hrtfData) with Steam Audio's reflections at s_reflectionOrder 3 or with s_reflectionEngine engine";
 		return SP_IMAGE_OFF;
 	}
 	if ( !s_spatialHRTF->integer ) {
@@ -715,7 +715,10 @@ static int SP_ImageDest( const char **why ) {
 		return SP_IMAGE_HOA5;
 	if ( sp_reflActive && sp_reflDecode.earlyBus && !Q_stricmp( s_reflectionDecoder->string, "magls" ) )
 		return SP_IMAGE_EARLY3;
-	*why = "they need s_hrtfRenderer hoa5, or s_reflectionDecoder magls";
+	if ( sp_tailActive && sp_reflDecode.earlyBus )
+		return SP_IMAGE_EARLY3;		// over the engine's tail (#17)
+	*why = sp_tailActive ? "they need s_hrtfRenderer hoa5, or HRTF tables with an order-3 decoder (s_hrtfData)"
+		: "they need s_hrtfRenderer hoa5, or s_reflectionDecoder magls";
 	return SP_IMAGE_OFF;
 }
 
@@ -3347,11 +3350,6 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 				SP_ReflDecodeInit( qfalse );
 		}
 	}
-	// the image sources (#16), where their taps can go: hoa5's bus, or the
-	// reflections' order-3 early part decoded by MagLS
-	if ( dma.channels == 2 && ( sp_renderer == &sr_hoa5 || sp_reflEarlyDecoder.h ) )
-		SP_ImageInit( dma.speed, s_reflectionEarlyTime->value );
-	s_reflectionEarly->modified = qtrue;
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
 	SP_PathVoicesInit();
@@ -3363,6 +3361,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		SP_ReflDecodeInit( qtrue );
 		Com_Printf( "reflections: the engine's late tail, %i slots\n", SP_REFL_SLOTS );
 	}
+	// the image sources (#16), where their taps can go: hoa5's bus, or the
+	// reflections' order-3 early part decoded by MagLS (of
+	// Steam Audio's reflections or the engine's tail)
+	if ( dma.channels == 2 && ( sp_renderer == &sr_hoa5 || sp_reflEarlyDecoder.h ) )
+		SP_ImageInit( dma.speed, s_reflectionEarlyTime->value );
+	s_reflectionEarly->modified = qtrue;
 	sp_reflMap[0] = '\0';
 
 	// other drivers may restart the device or shut sound down from inside

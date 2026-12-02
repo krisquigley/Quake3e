@@ -151,7 +151,9 @@ typedef struct {
 	int				imageBlocks;
 	int64_t			imageVoices;	// image voices playing, summed over the blocks
 	int64_t			imageTaps;
-	int				imageRefused;	// sends that found no free image voice, since the start
+	int				imageAsked;		// voices that asked for an image voice, since the start
+	int				imageRefused;	// of those, the ones that found none free
+	int				imageFull;		// blocks with every image voice in use
 } spStats_t;
 
 // the reflection slots as the render side last left them, for the game

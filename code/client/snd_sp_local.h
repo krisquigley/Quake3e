@@ -216,9 +216,11 @@ typedef struct {
 	// pathing: what occlusion takes off the direct sound goes round the obstacles
 	float		pathTarget;			// send level into the path simulation
 	float		pathCurrent;
-	// image sources (#16): the image voice it sends to (snd_sp_image.c), 1-based, and that voice's id then
+	// image sources (#16): the image voice it sends to (snd_sp_image.c), 1-based, and that voice's id then;
+	// -1 when it found none free
 	int			image;
 	int			imageId;
+	float		imageTarget;		// the send's level, before the paths' distance law
 	// glide (s_spatialGlide): each update's targets are reached over glideLen
 	// frames of output, from the values the voice had when the update came
 	float		from[SP_GAINS];		// gains when the update came (SP_GainCurrents order)

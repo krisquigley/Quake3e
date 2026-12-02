@@ -46,6 +46,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #define SP_IMAGE_TAPS		( 2 * IS_MAX_PATHS )	// the valid paths and those fading out
 #define SP_IMAGE_SPEED		( SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE )	// units per second
+#define SP_IMAGE_IDLE		0.25f		// s: a bound image voice not sent to for this long is let go
 
 typedef struct {
 	qboolean	used;
@@ -66,6 +67,7 @@ typedef struct {
 	vec3_t			origin;
 	int				pos;			// line index of this block's first sample, below sp_img.lineLen
 	int				quiet;			// samples since the last send
+	float			gain;			// the last send's level, at the end of its block
 	spImageTap_t	taps[SP_IMAGE_TAPS];
 } spImageVoice_t;
 
@@ -104,7 +106,9 @@ static struct {
 	int				nextId;
 	int				levelGen;		// of the taps playing
 	const spImageResult_t	*result;		// the latest taken
-	int				refused;		// sends that found every image voice in use
+	int				sends;			// voices that asked for an image voice
+	int				refused;		// of those, the ones that found every image voice in use
+	int				fullBlocks;		// blocks with every image voice in use
 	// the tests (SP_ImageSync): validity on the render side's thread
 	const isLevel_t	*syncLevel;
 	isSettings_t	syncSettings;
@@ -271,6 +275,8 @@ qboolean SP_ImageInit( int rate, float window ) {
 	sp_img.levelGen = 0;
 	sp_img.result = NULL;
 	sp_img.refused = 0;
+	sp_img.sends = 0;
+	sp_img.fullBlocks = 0;
 	SP_TripleInit( &sp_img.reqLink, &sp_img.reqBufs[0], &sp_img.reqBufs[1], &sp_img.reqBufs[2] );
 	SP_TripleInit( &sp_img.resLink, &sp_img.resBufs[0], &sp_img.resBufs[1], &sp_img.resBufs[2] );
 	Com_Memset( sp_img.resBufs, 0, sizeof( sp_img.resBufs ) );
@@ -391,9 +397,9 @@ void SP_ImageDescribe( const spStats_t *st ) {
 			(double)ws.counts.candidates / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
 			(double)ws.counts.valid / ws.updates, (double)ws.counts.dropped / ws.updates );
 	if ( st->imageBlocks )
-		Com_Printf( "image sources: render %.2f us per block, %.4f%% of a core (%i blocks), %.1f voices and %.1f taps a block; %i sends found no free voice\n",
+		Com_Printf( "image sources: render %.2f us per block, %.4f%% of a core (%i blocks), %.1f voices and %.1f taps a block; %i of %i voices found no free image voice, every one in use in %i blocks\n",
 			(double)st->imageUs / st->imageBlocks, (double)st->imageUs / st->imageBlocks * sp_img.rate / sp_block * 1e-4, st->imageBlocks,
-			(double)st->imageVoices / st->imageBlocks, (double)st->imageTaps / st->imageBlocks, st->imageRefused );
+			(double)st->imageVoices / st->imageBlocks, (double)st->imageTaps / st->imageBlocks, st->imageRefused, st->imageAsked, st->imageFull );
 }
 
 
@@ -430,24 +436,29 @@ has none), scaled from g0 to g1 across the block. sp: the voice's spatial
 state, for its position and its hold on the image voice.
 ================
 */
-void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float g0, float g1 ) {
-	const float dg = ( g1 - g0 ) / sp_block;
+void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level ) {
 	spImageVoice_t *v;
-	float *line;
+	float *line, g0, dg;
 	int i;
 
 	if ( !sp_img.active || !sp_imageSend || !sp_rs.imageDest || sp->headLocked )
 		return;
-	if ( sp->image > 0 && sp_img.v[sp->image - 1].id == sp->imageId ) {
+	if ( sp->image > 0 && sp_img.v[sp->image - 1].id == sp->imageId && sp_img.v[sp->image - 1].bound ) {
 		v = &sp_img.v[sp->image - 1];
+		if ( level == 0.0f && v->gain == 0.0f )
+			return;		// silent: not fed, so an idle voice lets the image voice go
 	} else {
-		if ( g0 == 0.0f && g1 == 0.0f )
+		if ( level == 0.0f )
 			return;
+		// counted once a voice: image -1 is a voice already refused
+		if ( sp->image >= 0 )
+			sp_img.sends++;
 		for ( i = 0; i < SP_IMAGE_VOICES && sp_img.v[i].id; i++ )
 			;
 		if ( i == SP_IMAGE_VOICES ) {
-			sp_img.refused++;
-			sp->image = 0;
+			if ( sp->image >= 0 )
+				sp_img.refused++;
+			sp->image = -1;
 			return;
 		}
 		v = &sp_img.v[i];
@@ -456,25 +467,29 @@ void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float g0, float g1 ) 
 			sp_img.nextId = 1;
 		v->id = sp_img.nextId;
 		v->bound = qtrue;
+		v->gain = level;
 		Com_Memset( SP_ImageLine( i ), 0, 2 * sp_img.lineLen * sizeof( float ) );
 		sp->image = i + 1;
 		sp->imageId = v->id;
 	}
+	g0 = v->gain;
+	dg = ( level - g0 ) / sp_block;
 	VectorCopy( sp->origin, v->origin );
 	line = SP_ImageLine( v - sp_img.v );
 	if ( v->fed ) {
 		// a second send this block (never from the mixer): add to it
 		for ( i = 0; i < sp_block; i++ ) {
 			const int k = ( v->pos + i ) & ( sp_img.lineLen - 1 );
-			line[k] += src[i] * ( g0 + dg * i );
+			line[k] += src[i] * ( g0 + dg * ( i + 1 ) );
 			line[k + sp_img.lineLen] = line[k];
 		}
 		return;
 	}
 	for ( i = 0; i < sp_block; i++ ) {
 		const int k = ( v->pos + i ) & ( sp_img.lineLen - 1 );
-		line[k] = line[k + sp_img.lineLen] = src[i] * ( g0 + dg * i );
+		line[k] = line[k + sp_img.lineLen] = src[i] * ( g0 + dg * ( i + 1 ) );
 	}
+	v->gain = level;
 	v->fed = qtrue;
 	v->quiet = 0;
 }
@@ -671,7 +686,9 @@ void SP_MixImages( void *hoaBus ) {
 			bus[i] = sp_imageEarly[i];
 			Com_Memset( sp_imageEarly[i], 0, sp_block * sizeof( float ) );
 		}
-		busGain = sp_saGain;
+		// decoded as the reflections are: with Steam Audio's normalisation
+		// for its reflections, without for the engine's tail (SP_ReflDecodeInit)
+		busGain = sp_rs.reflTail ? 1.0f : sp_saGain;
 		sp_imageEarlyFed = qtrue;
 	}
 	fadeStep = (float)sp_block / ( MAX( sp_rs.imageFade, 1.0f ) * 0.001f * sp_img.rate );
@@ -690,6 +707,10 @@ void SP_MixImages( void *hoaBus ) {
 				line[j] = line[j + sp_img.lineLen] = 0.0f;
 			}
 			v->quiet += sp_block;
+			// a voice that has sent nothing for a while (silent, or off the
+			// HRTF's path) lets its image voice ring out, so the pool stays free
+			if ( v->bound && v->quiet > SP_IMAGE_IDLE * sp_img.rate )
+				v->bound = qfalse;
 		}
 		// this block, with lineLen - sp_block samples of history before it
 		in = line + ( ( v->pos + sp_block ) & ( sp_img.lineLen - 1 ) ) + sp_img.lineLen - sp_block;
@@ -723,4 +744,8 @@ void SP_MixImages( void *hoaBus ) {
 	sp_stats.imageVoices += voices;
 	sp_stats.imageTaps += taps;
 	sp_stats.imageRefused = sp_img.refused;
+	sp_stats.imageAsked = sp_img.sends;
+	if ( voices == SP_IMAGE_VOICES )
+		sp_img.fullBlocks++;
+	sp_stats.imageFull = sp_img.fullBlocks;
 }
