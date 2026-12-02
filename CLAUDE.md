@@ -7,7 +7,7 @@ Guidance for Claude Code sessions in this repository. Two people work here, Kris
 Each fact has one home on GitHub. Read it there; don't keep a copy of it in a comment or a file.
 
 - **Claim:** the issue's assignee. Assign the issue to yourself when you start it, and unassign yourself if you stop. An issue has one assignee; split an issue that both sides work on into two.
-- **In progress:** a draft PR that closes the issue (`Closes #N`), opened with the branch's first commit so the other side sees which files it touches. Mark it ready for review when its tests pass.
+- **In progress:** a draft PR that names the issue, opened with the branch's first commit so the other side sees which files it touches. It says `Closes #N` when it finishes the issue, or `Part of #N` when the issue takes more than one PR; close such an issue by hand when its last part merges. Mark the PR ready for review when its tests pass.
 - **Sets of work:** sub-issues of a tracking issue (#2 for spatial audio). Add each new issue in a set as a sub-issue of its tracking issue, which then shows the set and its progress.
 - **Order:** GitHub's "blocked by" relationship between issues.
 - **File holds:** a PR that moves, splits or renames code has the label `restructure` and lists those files in its description. While it is open, other branches don't change those files; say on that PR what the other work needs from them.
