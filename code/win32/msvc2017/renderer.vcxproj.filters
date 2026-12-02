@@ -56,10 +56,10 @@
     <ClCompile Include="..\..\renderer\tr_init.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderer\tr_light.c">
+    <ClCompile Include="..\..\renderercommon\tr_light.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderer\tr_main.c">
+    <ClCompile Include="..\..\renderercommon\tr_main.c">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\renderercommon\tr_marks.c">
@@ -77,7 +77,7 @@
     <ClCompile Include="..\..\renderercommon\tr_noise.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderer\tr_scene.c">
+    <ClCompile Include="..\..\renderercommon\tr_scene.c">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\renderer\tr_shade.c">

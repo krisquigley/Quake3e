@@ -57,10 +57,10 @@
     <ClCompile Include="..\..\renderervk\tr_init.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderervk\tr_light.c">
+    <ClCompile Include="..\..\renderercommon\tr_light.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderervk\tr_main.c">
+    <ClCompile Include="..\..\renderercommon\tr_main.c">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\renderercommon\tr_marks.c">
@@ -75,7 +75,7 @@
     <ClCompile Include="..\..\renderercommon\tr_model_iqm.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderervk\tr_scene.c">
+    <ClCompile Include="..\..\renderercommon\tr_scene.c">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\renderervk\tr_shade.c">

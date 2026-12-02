@@ -323,11 +323,11 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderervk\tr_light.c"
+				RelativePath="..\..\renderercommon\tr_light.c"
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderervk\tr_main.c"
+				RelativePath="..\..\renderercommon\tr_main.c"
 				>
 			</File>
 			<File
@@ -351,7 +351,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderervk\tr_scene.c"
+				RelativePath="..\..\renderercommon\tr_scene.c"
 				>
 			</File>
 			<File
