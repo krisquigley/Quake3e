@@ -80,7 +80,7 @@ void RB_AddQuadStampExt( const vec3_t origin, const vec3_t left, const vec3_t up
 
 	RB_CHECKOVERFLOW( 4, 6 );
 
-#ifdef USE_VBO
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_TRIANGLES;
 #endif
 
@@ -153,7 +153,7 @@ void RB_AddQuadStamp2( float x, float y, float w, float h, float s1, float t1, f
 
 	RB_CHECKOVERFLOW( 4, 6 );
 
-#ifdef USE_VBO
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_TRIANGLES;
 #endif
 
@@ -264,7 +264,7 @@ static void RB_SurfacePolychain( const srfPoly_t *p ) {
 
 	RB_CHECKOVERFLOW( p->numVerts, 3*(p->numVerts - 2) );
 
-#ifdef USE_VBO
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_POLY;
 #endif
 
@@ -338,7 +338,7 @@ static void RB_SurfaceTriangles( const srfTriangles_t *srf ) {
 	tess.dlightBits |= dlightBits;
 #endif
 
-#ifdef USE_VBO
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_TRIANGLES;
 #endif
 
@@ -405,7 +405,7 @@ static void RB_SurfaceBeam( void )
 	int	i;
 	vec3_t perpvec;
 	vec3_t direction, normalized_direction;
-	vec3_t	points[NUM_BEAM_SEGS+1][2];
+	vec3_t points[NUM_BEAM_SEGS+1][2]; // [startPoint,endPoint]
 	vec3_t oldorigin, origin;
 
 	e = &backEnd.currentEntity->e;
@@ -838,7 +838,7 @@ static void RB_SurfaceMesh(md3Surface_t *surface) {
 
 	RB_CHECKOVERFLOW( surface->numVerts, surface->numTriangles * 3 );
 
-#ifdef USE_VBO
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_MD3;
 #endif
 
@@ -917,7 +917,7 @@ static void RB_SurfaceFace( const srfSurfaceFace_t *surf ) {
 
 	RB_CHECKOVERFLOW( surf->numPoints, surf->numIndices );
 
-#ifdef USE_VBO
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_FACE;
 #endif
 
@@ -1130,7 +1130,8 @@ static void RB_SurfaceGrid( srfGridMesh_t *cv ) {
 	tess.dlightBits |= dlightBits;
 #endif
 
-#ifdef USE_VBO_GRID
+// OpenGL always sets these; Vulkan only with USE_VBO_GRID
+#if !defined (USE_VULKAN) || defined (USE_VBO_GRID)
 	tess.surfType = SF_GRID;
 
 	// determine the allowable discrepance
@@ -1141,7 +1142,7 @@ static void RB_SurfaceGrid( srfGridMesh_t *cv ) {
 #endif
 		lodError = r_lodCurveError->value; // fixed quality for VBO
 	else
-#endif // USE_VBO_GRID
+#endif // !USE_VULKAN || USE_VBO_GRID
 		lodError = LodErrorForVolume( cv->lodOrigin, cv->lodRadius );
 
 	// determine which rows and columns of the subdivision
@@ -1412,7 +1413,7 @@ static void RB_SurfaceEntity( const surfaceType_t *surfType ) {
 		RB_SurfaceAxis();
 		break;
 	}
-#ifdef USE_VBO
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_ENTITY;
 #endif
 }
@@ -1427,6 +1428,8 @@ static void RB_SurfaceFlare( srfFlare_t *surf ) {
 	if ( r_flares->integer ) {
 #ifdef USE_VBO
 		VBO_Flush();
+#endif
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 		tess.surfType = SF_FLARE;
 #endif
 		RB_AddFlare( surf, tess.fogNum, surf->origin, surf->color, surf->normal );

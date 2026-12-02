@@ -986,7 +986,8 @@ static qboolean SurfIsOffscreen( const drawSurf_t *drawSurf, qboolean *isMirror 
 
 	R_DecomposeSort( drawSurf->sort, &entityNum, &shader, &fogNum, &dlighted );
 	RB_BeginSurface( shader, fogNum );
-#ifdef USE_VBO
+// OpenGL always has allowVBO; Vulkan only with USE_VBO
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.allowVBO = qfalse;
 #endif
 #ifdef USE_TESS_NEEDS_NORMAL
