@@ -934,6 +934,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		VectorCopy( sp->occlTarget, sp->occlCurrent );
 		sp->occlEngaged = qfalse;
 		sp->primed = qtrue;
+		Com_Memset( &sp->split, 0, sizeof( sp->split ) );
 		VectorCopy( sp->dir, sp->toPose.dir );
 		sp->toPose.width = sp->width;
 		sp->fromPose = sp->endPose = sp->toPose;
@@ -988,6 +989,22 @@ void SP_MixBus( void *bus, float *out ) {
 	sp_renderer->MixBus( bus, l, r );
 	sp_stats.busUs += Sys_Microseconds() - t0;
 	sp_stats.busBlocks++;
+	for ( i = 0; i < sp_block; i++ ) {
+		out[i * 2] += l[i];
+		out[i * 2 + 1] += r[i];
+	}
+}
+
+// adds a block of the spread bus's sound to out (interleaved stereo), after its voices
+void SP_MixSpread( sprBus_t *spread, float *out ) {
+	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
+	int64_t t0;
+	int i;
+	if ( !spread )
+		return;
+	t0 = Sys_Microseconds();
+	SPR_Mix( spread, l, r );
+	sp_stats.busUs += Sys_Microseconds() - t0;
 	for ( i = 0; i < sp_block; i++ ) {
 		out[i * 2] += l[i];
 		out[i * 2 + 1] += r[i];
@@ -1164,10 +1181,12 @@ int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, floa
 SP_MixVoice
 
 Mixes one block of a voice into out (interleaved stereo), ramping gains
-from the previous block's values to the targets. Returns the frames read.
+from the previous block's values to the targets. spread: the mix's spread
+bus, for the diffuse share of a wide source (#88); NULL plays it through
+the renderer alone. Returns the frames read.
 ================
 */
-int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, float *out ) {
+int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, sprBus_t *spread, float *out ) {
 	float a[SP_MAX_BLOCK], b[SP_MAX_BLOCK];
 	const float step = 1.0f / sp_block;
 	int i, n;
@@ -1189,8 +1208,13 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		for ( i = 0; i < sp_block; i++ )
 			a[i] *= g0 + dg * i;
 		{
-			const int64_t t0 = Sys_Microseconds();
-			sp_renderer->Process( sp->hrtf, a, &start, &sp->endPose, l, r );
+			srPose_t from = start, to = sp->endPose;
+			int64_t t0;
+			// a wide source: the diffuse share into the mix's spread bus, the direct share through the renderer
+			if ( spread )
+				SPR_Split( spread, &sp->split, a, &start, &sp->endPose, a, &from, &to );
+			t0 = Sys_Microseconds();
+			sp_renderer->Process( sp->hrtf, a, &from, &to, l, r );
 			sp_stats.hrtfUs += Sys_Microseconds() - t0;
 			sp_stats.hrtfBlocks++;
 		}
@@ -1648,7 +1672,7 @@ static void SP_MixBlock( float *out ) {
 				continue;
 			}
 			phase = ch->pos;
-			SP_MixVoice( ch->sfx, &phase, 1.0, qfalse, &ch->spatial, tmp );
+			SP_MixVoice( ch->sfx, &phase, 1.0, qfalse, &ch->spatial, sp_spread, tmp );
 			ch->pos = phase;
 			if ( ch->pos >= ch->sfx->frames )
 				SP_ChannelFree( ch );
@@ -1666,7 +1690,7 @@ static void SP_MixBlock( float *out ) {
 				ent->spatial.pathTarget = 0.0f;
 				ent->spatial.imageTarget = 0.0f;
 			}
-			SP_MixVoice( ent->playing, &ent->phase, rate, qtrue, &ent->spatial, tmp );
+			SP_MixVoice( ent->playing, &ent->phase, rate, qtrue, &ent->spatial, sp_spread, tmp );
 			if ( !ent->active && ent->spatial.current[0] == 0.0f && ent->spatial.current[1] == 0.0f
 				&& ent->spatial.monoCurrent == 0.0f && ent->spatial.reflCurrent == 0.0f && ent->spatial.pathCurrent == 0.0f ) {
 				SP_LoopStopped( i );		// faded out
@@ -1676,6 +1700,7 @@ static void SP_MixBlock( float *out ) {
 		SP_MixPaths( tmp );
 		SP_MixImages( sp_renderer == &sr_hoa5 ? sp_bus : NULL );
 		SP_MixBus( sp_bus, tmp );
+		SP_MixSpread( sp_spread, tmp );
 		SP_MixReflections( tmp );
 
 		for ( i = 0; i < sp_block * 2; i++ )

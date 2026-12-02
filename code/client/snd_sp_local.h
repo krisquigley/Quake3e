@@ -43,6 +43,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_hrtfdata.h"
 #include "snd_pathing.h"
 #include "snd_pathvoice.h"
+#include "snd_spread.h"
 #include "client.h"
 #include "snd_thread.h"
 
@@ -234,6 +235,7 @@ typedef struct {
 	srPose_t	endPose;			// pose at the end of the block being mixed
 	int			glideLen;			// frames from the update to its targets
 	int			glidePos;			// frames mixed since the update
+	sprVoice_t	split;				// crossover of the spread bus's split (#88)
 } spSpatial_t;
 
 // a one-shot sound playing in a channel slot (render side)
@@ -298,6 +300,7 @@ extern float		sp_hrtfGain;
 extern float		sp_saGain;
 extern const sndRenderer_t	*sp_renderer;
 extern void			*sp_bus;
+extern sprBus_t		*sp_spread;
 extern qboolean		sp_reflActive;
 extern spSfx_t		sp_sfx[SP_MAX_SFX];
 extern cvar_t		*s_occlusion;

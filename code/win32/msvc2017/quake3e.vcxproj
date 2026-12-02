@@ -314,6 +314,7 @@
     <ClCompile Include="..\..\client\snd_pathvoice.c" />
     <ClCompile Include="..\..\client\snd_reverb.c" />
     <ClCompile Include="..\..\client\snd_room.c" />
+    <ClCompile Include="..\..\client\snd_spread.c" />
     <ClCompile Include="..\..\client\snd_spatial.c" />
     <ClCompile Include="..\..\client\snd_sp_link.c" />
     <ClCompile Include="..\..\client\snd_sp_mixer.c" />
@@ -429,6 +430,7 @@
     <ClInclude Include="..\..\client\snd_pathvoice.h" />
     <ClInclude Include="..\..\client\snd_reverb.h" />
     <ClInclude Include="..\..\client\snd_room.h" />
+    <ClInclude Include="..\..\client\snd_spread.h" />
     <ClInclude Include="..\..\client\snd_thread.h" />
     <ClInclude Include="..\..\game\bg_public.h" />
     <ClInclude Include="..\..\game\g_public.h" />

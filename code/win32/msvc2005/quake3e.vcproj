@@ -644,6 +644,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_spread.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>
@@ -986,6 +990,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_room.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_spread.h"
 				>
 			</File>
 			<File
