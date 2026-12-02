@@ -68,6 +68,8 @@ extern spChannel_t	sp_channels[MAX_CHANNELS];
 extern spEntity_t	sp_entities[MAX_GENTITIES];
 extern spListener_t	sp_listener;
 extern int			sp_glideSpan;
+extern int			sp_updateSpan;
+extern const float	*sp_fdKernel;
 extern spSettings_t	sp_rs;
 extern int			sp_respatApplied;
 extern int			sp_mixtime;

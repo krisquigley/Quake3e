@@ -35,6 +35,8 @@ spChannel_t	sp_channels[MAX_CHANNELS];
 spEntity_t	sp_entities[MAX_GENTITIES];
 spListener_t	sp_listener;
 int			sp_glideSpan;			// frames over which SP_Spatialize's targets are reached (0: one block)
+int			sp_updateSpan;			// frames of game time between the last two updates; 0: none (one-shot Doppler, #15)
+const float	*sp_fdKernel;			// SND_FracDelayKernel, for one-shots read between samples (#15); set at init
 spSettings_t	sp_rs;					// settings as last received
 int			sp_respatApplied;		// the last snapshot whose respatialize part was applied
 int			sp_mixtime;				// next frame to be mixed
@@ -123,6 +125,29 @@ static void SP_Occlude( spSpatial_t *sp, float *a, float *b ) {
 		}
 	}
 	sp->occlEngaged = qtrue;
+}
+
+
+/*
+================
+SP_AirAbsorb
+
+Air absorption (#15, s_airAbsorption): one block of a voice (a, and b when
+stereo) through the filters of snd_air.c for its distance, their pole
+moving from the last block's to the target across the block.
+Voices without it are left untouched.
+================
+*/
+static void SP_AirAbsorb( spSpatial_t *sp, float *a, float *b ) {
+	if ( sp->airCurrent == 0.0f && sp->airTarget == 0.0f ) {
+		sp->airEngaged = qfalse;
+		return;
+	}
+	AIR_Process( sp->airState[0], !sp->airEngaged, sp->airCurrent, sp->airTarget, a, sp_block );
+	if ( b )
+		AIR_Process( sp->airState[1], !sp->airEngaged, sp->airCurrent, sp->airTarget, b, sp_block );
+	sp->airCurrent = sp->airTarget;
+	sp->airEngaged = qtrue;
 }
 
 
@@ -698,6 +723,47 @@ static void SP_GlideBlock( spSpatial_t *sp ) {
 }
 
 
+/*
+================
+SP_DistanceCues
+
+The distance cues of #15, from an update's distance in game units: air
+absorption's pole, and for one-shot Doppler the speed at which the
+distance changes, over the game time since the previous update. The speed
+comes from the updates after a voice's START, from the second on: the
+START's position can be from the same frame as the first update's. A
+distance changing faster than SP_DOPPLER_MAX of the speed of sound has
+jumped (a teleport): the speed is kept.
+================
+*/
+static void SP_DistanceCues( spSpatial_t *sp, float dist ) {
+	sp->airTarget = sp_rs.airAbsorption ? AIR_Pole( dist / SP_UNITS_PER_METRE, dma.speed ) : 0.0f;
+	if ( !sp->primed ) {
+		sp->airCurrent = sp->airTarget;
+		sp->airEngaged = qfalse;
+		sp->dopplerDist = -1.0f;
+		sp->dopplerSpeed = sp->dopplerNow = 0.0f;
+		return;
+	}
+	if ( !sp->doppler )
+		return;
+	if ( sp->dopplerDist >= 0.0f && sp_updateSpan > 0 ) {
+		const float speed = ( dist - sp->dopplerDist ) * dma.speed / sp_updateSpan;
+		if ( fabsf( speed ) <= SP_DOPPLER_MAX * SP_SOUND_SPEED )
+			sp->dopplerSpeed = speed;
+	}
+	sp->dopplerDist = dist;
+}
+
+
+// one-shot Doppler (#15): the read rate of the next block, its speed glided on
+static double SP_DopplerRate( spSpatial_t *sp ) {
+	const float k = 1.0f - expf( -(float)sp_block / ( SP_DOPPLER_GLIDE * dma.speed ) );
+	sp->dopplerNow += k * ( sp->dopplerSpeed - sp->dopplerNow );
+	return 1.0 - (double)sp->dopplerNow / SP_SOUND_SPEED;
+}
+
+
 // occl: the game side's occlusion for the voice (SP_OcclUpdate)
 void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, qboolean headLocked,
 	const spOccl_t *occl ) {
@@ -750,6 +816,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 
 	sp->occlAmount = occl->amount;
 	VectorCopy( occl->loss, sp->occlTarget );
+	SP_DistanceCues( sp, straight );
 
 	// the engine's tail (#17) plays the room round the sound at the room's
 	// level against the sound 1 m away. Its send falls 3 dB each doubling of
@@ -862,12 +929,76 @@ static qboolean SP_UseHRTF( const spSpatial_t *sp ) {
 
 /*
 ================
+SP_ReadBetween
+
+SP_Read for a one-shot read between its samples (one-shot Doppler, #15):
+frame i is at *phase + rate i, from the fractional-delay kernel over the
+samples round it (none before the sound's start or past its end).
+================
+*/
+static int SP_ReadBetween( const spSfx_t *sfx, double *phase, double rate, float *left, float *right ) {
+	const short *data = sfx->data;
+	const int taps = SND_FD_HALF * 2, frames = sfx->frames;
+	const float scale = 1.0f / 32768.0f;
+	int i, j, n = 0;
+
+	for ( i = 0; i < sp_block; i++ ) {
+		const double pos = *phase + rate * i;
+		const float *k;
+		float l = 0.0f, r = 0.0f;
+		int c, ph, first, j0, j1;
+
+		if ( pos >= frames )
+			break;
+		c = (int)floor( pos );
+		ph = (int)( ( pos - c ) * SND_FD_PHASES + 0.5 );
+		if ( ph >= SND_FD_PHASES ) {
+			ph -= SND_FD_PHASES;
+			c++;
+		}
+		k = sp_fdKernel + ph * taps;
+		first = c - SND_FD_HALF + 1;		// the sample that tap 0 weights
+		j0 = MAX( 0, -first );
+		j1 = MIN( taps, frames - first );
+		if ( sfx->channels == 2 ) {
+			for ( j = j0; j < j1; j++ ) {
+				l += k[j] * data[( first + j ) * 2];
+				r += k[j] * data[( first + j ) * 2 + 1];
+			}
+		} else {
+			for ( j = j0; j < j1; j++ )
+				l += k[j] * data[first + j];
+			r = l;
+		}
+		if ( right ) {
+			left[i] = l * scale;
+			right[i] = r * scale;
+		} else {
+			left[i] = 0.5f * ( l + r ) * scale;
+		}
+		n++;
+	}
+	for ( i = n; i < sp_block; i++ ) {
+		left[i] = 0.0f;
+		if ( right )
+			right[i] = 0.0f;
+	}
+	*phase += rate * sp_block;
+	return n;
+}
+
+
+/*
+================
 SP_Read
 
 Reads up to sp_block frames of a voice from *phase, advancing by rate per
 frame, into left/right (or mono when right is NULL, stereo sounds are
 averaged). Unread frames are zeroed. Returns the frames read (less than
-sp_block only for a one-shot that ended).
+sp_block only for a one-shot that ended). A one-shot off its samples (one-
+shot Doppler) is read with the fractional-delay kernel (SP_ReadBetween);
+loops resampled for the game's Doppler interpolate linearly, as the
+classic mixer does.
 ================
 */
 int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, float *left, float *right ) {
@@ -876,6 +1007,8 @@ int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, floa
 	const float scale = 1.0f / 32768.0f;
 	int i, n = 0;
 
+	if ( data && frames > 0 && !loop && ( rate != 1.0 || *phase != floor( *phase ) ) )
+		return SP_ReadBetween( sfx, phase, rate, left, right );
 	if ( data && frames > 0 && rate == 1.0 && !loop ) {
 		// one-shot at native rate: integer stepping
 		const int p = (int)*phase;
@@ -959,6 +1092,8 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 
 	VectorCopy( sp->endDir, startDir );
 	SP_GlideBlock( sp );
+	if ( sp->doppler )
+		rate *= SP_DopplerRate( sp );
 
 	if ( SP_UseHRTF( sp ) ) {
 		float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
@@ -966,6 +1101,7 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		n = SP_Read( sfx, phase, rate, loop, a, NULL );
 		SP_ReflSend( sp, a );
 		SP_Occlude( sp, a, NULL );
+		SP_AirAbsorb( sp, a, NULL );
 		for ( i = 0; i < sp_block; i++ )
 			a[i] *= g0 + dg * i;
 		{
@@ -990,6 +1126,7 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 			SP_ReflSend( sp, m );
 		}
 		SP_Occlude( sp, a, b );
+		SP_AirAbsorb( sp, a, b );
 		for ( i = 0; i < sp_block; i++ ) {
 			out[i * 2] += a[i] * ( l0 + dl * i );
 			out[i * 2 + 1] += b[i] * ( r0 + dr * i );
@@ -1107,6 +1244,7 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	ch->spatial.hrtf = sp_chanHRTF[c->slot];
 	sp_chanTail[c->slot].tail = qfalse;
 	SP_ClearVoice( ch->spatial.hrtf );
+	ch->spatial.doppler = sp_rs.dopplerOneShot && !c->headLocked;
 
 	// reflections are shared per entity, or per channel for sounds at a fixed spot
 	ch->spatial.reflKey = 1 + ( c->fixedOrigin ? MAX_GENTITIES + c->slot : c->entnum );
@@ -1123,6 +1261,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 
 	sp_respatApplied = snap->respatSeq;
 	sp_glideSpan = snap->glideSpan;
+	sp_updateSpan = snap->updateSpan;
 	sp_listener = snap->listener;
 
 	for ( i = 0, ch = sp_channels; i < MAX_CHANNELS; i++, ch++ ) {
@@ -1421,7 +1560,7 @@ static void SP_MixBlock( float *out ) {
 			}
 			phase = ch->pos;
 			SP_MixVoice( ch->sfx, &phase, 1.0, qfalse, &ch->spatial, tmp );
-			ch->pos = (int)phase;
+			ch->pos = phase;
 			if ( ch->pos >= ch->sfx->frames )
 				SP_ChannelFree( ch );
 		}

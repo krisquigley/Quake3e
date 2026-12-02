@@ -39,6 +39,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_renderer.h"
 #include "snd_ambisonics.h"
 #include "snd_reverb.h"
+#include "snd_air.h"
 #include "snd_hrtfdata.h"
 #include "snd_pathing.h"
 #include "snd_pathvoice.h"
@@ -94,6 +95,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_OCCL_REF_THICK	16.0f		// the wall the reference losses are for (about 0.5 m)
 #define SP_MAX_MOVERS		128			// doors, platforms and other brush entities traced for occlusion
 #define SP_UNITS_PER_METRE	SND_UNITS_PER_METRE
+
+// one-shot Doppler (#15)
+#define SP_SOUND_SPEED		( SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE )	// game units per second
+#define SP_DOPPLER_MAX		0.5f		// of the speed of sound: a distance changing faster is a jump (a teleport), not motion
+#define SP_DOPPLER_GLIDE	0.025f		// s for the read rate to move most of the way to a new speed
 
 // reflections
 #define SP_REFL_SLOTS		32			// sound positions simulated at once
@@ -168,6 +174,8 @@ typedef struct {
 	int			glide;				// s_spatialGlide
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
+	qboolean	airAbsorption;		// s_airAbsorption (#15)
+	qboolean	dopplerOneShot;		// s_dopplerOneShot (#15), for one-shot sounds that start after it is set
 } spSettings_t;
 
 // per-voice spatial state (render side)
@@ -187,6 +195,17 @@ typedef struct {
 	float		occlCurrent[3];		// smoothed values applied at the end of the last block
 	qboolean	occlEngaged;		// filter running (state valid)
 	float		occlState[2][4];	// band-split filter state per channel
+	// air absorption (#15): two one-pole low-passes for the source's distance (snd_air.c)
+	float		airTarget;			// their pole for the last update's distance; 0: none
+	float		airCurrent;			// as applied at the end of the last block
+	qboolean	airEngaged;			// filters running (state valid)
+	float		airState[2][2];		// per channel
+	// one-shot Doppler (#15): the sound is read faster as its distance falls
+	// and slower as it grows, by the rate at which the distance changes
+	qboolean	doppler;			// on for this voice (a one-shot that started with s_dopplerOneShot 1)
+	float		dopplerDist;		// the last update's distance, game units; < 0: none yet
+	float		dopplerSpeed;		// the distance's change per second, game units, from the last two updates
+	float		dopplerNow;			// following it (SP_DOPPLER_GLIDE), as the last block applied it
 	// reflections
 	vec3_t		origin;				// world position (the listener's for head-locked sounds)
 	int			reflKey;			// voices with the same key share reflections; 0 = none
@@ -212,7 +231,7 @@ typedef struct {
 	spSfx_t		*sfx;				// NULL: the slot is free
 	int			seq;				// the START that put it there
 	float		masterVol;			// 0..255 before spatialization
-	int			pos;				// next frame to play
+	double		pos;				// next frame to play; between frames with one-shot Doppler (#15)
 	spSpatial_t	spatial;
 } spChannel_t;
 
