@@ -126,6 +126,7 @@ def write_tables(src, args):
     import hrtf_grid as grid      # scipy: needed for .hrtf only
     import hrtf_report as report
     import hrtf_tables as tables
+    import nearfield
 
     spec = dsp.smoothed_minphase(src.ir, src.rate, args.smooth)
     bare = dsp.fade(dsp.delayed(spec, 0.0, src.rate, args.taps))
@@ -139,6 +140,9 @@ def write_tables(src, args):
                for n in magls.ORDERS}
     edges = magls.coherence_edges(src.rate)
     coherence = magls.band_coherence(magls.cooked_covariance(bare, delay, w, src.rate, dsp.NFFT), src.rate, edges)
+    # the near-field shelves for the set's own distance (#13)
+    measured_at = float(np.median(src.pos[:, 2]))
+    nf_dist, nf_ang, nf_shelves = nearfield.table(measured_at)
     chunks = {
         "NOTE": notice(src, args.output, steps_done(args) + f", {args.taps} taps, Ambisonics decoders at orders "
                        + ", ".join(map(str, magls.ORDERS)) + f" (MagLS above {args.transition:g} Hz)"),
@@ -147,6 +151,7 @@ def write_tables(src, args):
         **{f"DEC{n}": magls.causal(p, args.decoder_taps) for n, p in periods.items()},
         "DLAT": [magls.LATENCY],
         "COHR": np.stack([edges[:-1], edges[1:], coherence], axis=1),
+        "NFRD": nf_dist, "NFTH": nf_ang, "NFLD": nf_shelves,
     }
     tables.write(args.output, src.rate, chunks)
     rate, back = tables.read(args.output)
@@ -161,12 +166,16 @@ def write_tables(src, args):
         "leave_ring_out": report.leave_ring_out(src, dirs, bare, delay),
         "decoders": report.decoders(src, dirs, w, bare, delay, periods, args.transition, args.decoder_taps, magls.LATENCY),
         "coherence": report.coherence(src, w, edges, coherence),
+        "near_field": {"measured_at_m": measured_at, "nearest_m": float(nf_dist[0]),
+                       "shelves_from_ratio_db": nearfield.fit_error(nf_dist, nf_ang, nf_shelves, measured_at)},
         "file": report.file_checks(chunks, back, dirs, built),
     }
     rep["file"]["reads_back_identically"] &= rate == round(src.rate)
     print("%d-tap minimum-phase HRIRs: at most %.1f dB of the energy is past the cut; %.2f samples of onset removed"
           % (args.taps, rep["energy_past_taps_db"], rep["onset_removed_samples"]))
     report.print_summary(rep)
+    print("near field: each ear's shelf for sources from %.2f m to the set's %.2f m, within %.2f dB of the sphere's ratio"
+          % (rep["near_field"]["nearest_m"], measured_at, rep["near_field"]["shelves_from_ratio_db"]))
     if not rep["file"]["reads_back_identically"]:
         os.remove(args.output)
         sys.exit(f"{args.output}: did not read back identically; removed")
