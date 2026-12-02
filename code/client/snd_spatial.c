@@ -114,7 +114,6 @@ static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_spatialGlide;
 static cvar_t		*s_ambientRadius;
-static cvar_t		*s_widthDiffuse;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
 static cvar_t		*s_hrtfInterpolation;
@@ -920,7 +919,6 @@ static void SP_SyncSettings( void ) {
 	s.pathSource = s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" );
 	s.glide = s_spatialGlide->integer;
 	s.ambientRadius = s_ambientRadius->value;
-	s.widthDiffuse = s_widthDiffuse->integer != 0;
 	s.airAbsorption = s_airAbsorption->integer != 0;
 	s.dopplerOneShot = s_dopplerOneShot->integer != 0;
 
@@ -1978,7 +1976,7 @@ static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t
 ================
 S_Spatial_SweepTest_f
 
-s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius] [toggle]
+s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius]
 
 Renders pink noise through SP_Spatialize and SP_MixVoice with the timing of
 live play, so the harness can measure how the interaural cues follow
@@ -1994,13 +1992,9 @@ SP_DEVICE_FRAMES), and blocks are mixed up to SP_MixAhead() past it:
 after each update with "frame" (mixing on the game thread, the default), or
 at each device step with "device" (the mixer thread). With a radius (game
 units, #88) the source is that size: its width grows as it comes closer, and
-with s_widthDiffuse 1 its diffuse share plays through a spread bus of the
-test's own, so the harness can check that the width brings no steps. With
-a toggle (seconds), s_widthDiffuse flips every toggle seconds of the render,
-from its value at the start, so the harness can check that switching it
-while a wide source plays brings no steps either. Reports the largest change
-from one block to the next in the voice's pose, its direction and width,
-and in the widths the split worked at and gave the direct share. The WAV
+its diffuse share plays through a spread bus of the test's own, so the harness can check that the width brings no steps. Reports
+the largest change from one block to the next in the pose the renderer gets,
+its direction and its width. The WAV
 starts at mix position 0. Independent of live sound state: the same
 arguments write the same file.
 ================
@@ -2017,16 +2011,14 @@ static void S_Spatial_SweepTest_f( void ) {
 	vec3_t origin;
 	qboolean yaw, deviceMix, diffuse;
 	srPose_t prev;
-	float dirStep = 0.0f, widthStep = 0.0f, splitStep = 0.0f, directStep = 0.0f, prevSplit = 0.0f, prevDirect = 0.0f;
-	float rate, updateHz, radius, toggle, seconds, tmp[SP_MAX_BLOCK], *buf;
+	float dirStep = 0.0f, widthStep = 0.0f;
+	float rate, updateHz, radius, seconds, tmp[SP_MAX_BLOCK], *buf;
 	double updateStep, phase = 0.0;
-	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, savedUpdateSpan, toggleFrames, nextToggle, i, j;
-	qboolean savedDiffuse;
-	char switched[64];
+	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, savedUpdateSpan, i, j;
 	short *pcm;
 
 	if ( Cmd_Argc() < 5 ) {
-		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius] [toggle]\n" );
+		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius]\n" );
 		return;
 	}
 	if ( !sp_started ) {
@@ -2043,12 +2035,11 @@ static void S_Spatial_SweepTest_f( void ) {
 	chunk = ( Cmd_Argc() > 5 ) ? atoi( Cmd_Argv( 5 ) ) : SP_DEVICE_FRAMES;
 	deviceMix = ( Cmd_Argc() > 6 && !Q_stricmp( Cmd_Argv( 6 ), "device" ) );
 	radius = ( Cmd_Argc() > 7 ) ? atof( Cmd_Argv( 7 ) ) : 0.0f;
-	toggle = ( Cmd_Argc() > 8 ) ? atof( Cmd_Argv( 8 ) ) : 0.0f;
 	// a "set s_hrtfInterpolation" in the same frame has not reached S_Spatial_Update yet
 	if ( s_hrtfInterpolation->modified )
 		SP_ApplyHRTFInterpolation();
-	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 || radius < 0.0f || toggle < 0.0f ) {
-		Com_Printf( "s_spatialSweepTest: rate, updateHz and chunk must be positive, and radius and toggle not negative\n" );
+	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 || radius < 0.0f ) {
+		Com_Printf( "s_spatialSweepTest: rate, updateHz and chunk must be positive, and radius not negative\n" );
 		return;
 	}
 
@@ -2082,7 +2073,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	sp.hrtf = SP_NewVoice( bus );
 	sp.doppler = sp_rs.dopplerOneShot;		// as a one-shot starting now (#15)
 	// a wide source's diffuse share, as the main mix plays it
-	if ( radius > 0.0f && ( sp_rs.widthDiffuse || toggle > 0.0f ) && sp_renderer )
+	if ( radius > 0.0f && sp_renderer )
 		spread = SPR_CreateBus( sp_renderer );
 	diffuse = spread != NULL;
 
@@ -2094,9 +2085,6 @@ static void S_Spatial_SweepTest_f( void ) {
 	savedUpdateSpan = sp_updateSpan;
 	sp_glideSpan = ( sp_rs.glide && updateStep <= SP_GLIDE_SNAP_MS * dma.speed / 1000 ) ? (int)updateStep : 0;
 	sp_updateSpan = (int)updateStep;
-	savedDiffuse = sp_rs.widthDiffuse;
-	toggleFrames = (int)( toggle * dma.speed );
-	nextToggle = toggleFrames;
 	while ( cursor < total ) {
 		if ( deviceMix ) {
 			// the mixer thread mixes when the device position moves; every
@@ -2116,25 +2104,15 @@ static void S_Spatial_SweepTest_f( void ) {
 			update++;
 		}
 		while ( cursor < total && cursor < soundtime + lead ) {
-			// s_widthDiffuse switched while the source plays, from the block that reaches each toggle
-			if ( toggleFrames > 0 && cursor + sp_block > nextToggle ) {
-				sp_rs.widthDiffuse = !sp_rs.widthDiffuse;
-				nextToggle += toggleFrames;
-			}
 			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, spread, buf + cursor * 2 );
 			SP_MixBus( bus, buf + cursor * 2 );
 			SP_MixSpread( spread, buf + cursor * 2 );
-			// the pose's largest change between blocks, after the first, and the
-			// widths the spread bus's split worked at and gave the direct share
+			// the pose's largest change between blocks, after the first
 			if ( cursor > 0 ) {
 				dirStep = MAX( dirStep, RAD2DEG( acosf( Com_Clamp( -1.0f, 1.0f, DotProduct( prev.dir, sp.endPose.dir ) ) ) ) );
 				widthStep = MAX( widthStep, RAD2DEG( fabsf( sp.endPose.width - prev.width ) ) );
-				splitStep = MAX( splitStep, RAD2DEG( fabsf( sp.split.splitWidth - prevSplit ) ) );
-				directStep = MAX( directStep, RAD2DEG( fabsf( sp.split.directWidth - prevDirect ) ) );
 			}
 			prev = sp.endPose;
-			prevSplit = sp.split.splitWidth;
-			prevDirect = sp.split.directWidth;
 			cursor += sp_block;
 		}
 		if ( deviceMix )
@@ -2143,7 +2121,6 @@ static void S_Spatial_SweepTest_f( void ) {
 
 	sp_glideSpan = savedGlideSpan;
 	sp_updateSpan = savedUpdateSpan;
-	sp_rs.widthDiffuse = savedDiffuse;
 	SP_FreeVoice( &sp.hrtf );
 	SP_FreeBus( &bus );
 	SPR_FreeBus( &spread );
@@ -2162,16 +2139,11 @@ static void S_Spatial_SweepTest_f( void ) {
 		SP_WriteWavHeader( f, total, dma.speed );
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
-		switched[0] = '\0';
-		if ( toggleFrames > 0 )
-			Com_sprintf( switched, sizeof( switched ), ", s_widthDiffuse switched every %g s", toggle );
-		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i%s%s, glide %i, %i frames at %i Hz, %s)\n",
+		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i%s, glide %i, %i frames at %i Hz, %s)\n",
 			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead,
 			radius > 0.0f ? va( ", radius %g %s", radius, diffuse ? "with the spread bus" : "through the renderer alone" ) : "",
-			switched,
 			s_spatialGlide->integer, total, dma.speed, SP_HRTFMode() );
-		Com_Printf( "sweeptest: %s: largest change per block: direction %.2f deg, width %.2f deg, split's width %.2f deg, direct share's width %.2f deg\n",
-			Cmd_Argv( 1 ), dirStep, widthStep, splitStep, directStep );
+		Com_Printf( "sweeptest: %s: largest change per block: direction %.2f deg, width %.2f deg\n", Cmd_Argv( 1 ), dirStep, widthStep );
 	}
 
 	free( pcm );
@@ -2796,15 +2768,14 @@ S_Spatial_WidthTest_f
 s_spatialWidthTest [step]: for widths (half-angles) from 0 to 180 degrees in
 steps of step degrees (default 15), the level for pink noise from sources
 all over the sphere, in dB relative to point sources, and the interaural
-cross-correlation of one source straight ahead (SPR_WidthResponse, #88):
-"coherent" through the HRTF renderer alone (s_widthDiffuse 0), "diffuse"
-with the spread bus (s_widthDiffuse 1), when there is one.
+cross-correlation of one source straight ahead (SPR_WidthResponse, #88),
+through the HRTF renderer and the spread bus. Needs the spread bus.
 ================
 */
 static void S_Spatial_WidthTest_f( void ) {
-	static const char *const modeNames[2] = { "coherent", "diffuse" };
 	const int step = Cmd_Argc() > 1 ? atoi( Cmd_Argv( 1 ) ) : 15;
-	int mode, deg;
+	float level0 = 0.0f;
+	int deg;
 
 	if ( !sp_started || !sp_renderer ) {
 		Com_Printf( "s_spatialWidthTest: no HRTF renderer\n" );
@@ -2814,24 +2785,21 @@ static void S_Spatial_WidthTest_f( void ) {
 		Com_Printf( "usage: s_spatialWidthTest [step in degrees, 1 to 180]\n" );
 		return;
 	}
+	if ( !sp_spread ) {
+		Com_Printf( "widthtest: no spread bus (%s)\n", SPR_Describe() );
+		return;
+	}
 	SP_TestBegin();
-	for ( mode = 0; mode < 2; mode++ ) {
-		float level0 = 0.0f;
-		if ( mode == 1 && !sp_spread ) {
-			Com_Printf( "widthtest: no spread bus (%s)\n", SPR_Describe() );
-			break;
+	for ( deg = 0; deg <= 180; deg += step ) {
+		float level, iacc;
+		if ( !SPR_WidthResponse( sp_renderer, dma.speed, sp_block, DEG2RAD( deg ), &level, &iacc ) ) {
+			Com_Printf( "s_spatialWidthTest: the renderer made no voices\n" );
+			return;
 		}
-		for ( deg = 0; deg <= 180; deg += step ) {
-			float level, iacc;
-			if ( !SPR_WidthResponse( sp_renderer, dma.speed, sp_block, DEG2RAD( deg ), mode == 1, &level, &iacc ) ) {
-				Com_Printf( "s_spatialWidthTest: the renderer made no voices\n" );
-				return;
-			}
-			if ( deg == 0 )
-				level0 = level;
-			Com_Printf( "widthtest: %s renderer, %s, width %i: level %+.2f dB, iacc %.3f\n", sp_renderer->name, modeNames[mode], deg,
-				( level0 > 0.0f && level > 0.0f ) ? 20.0f * log10f( level / level0 ) : 0.0f, iacc );
-		}
+		if ( deg == 0 )
+			level0 = level;
+		Com_Printf( "widthtest: %s renderer, width %i: level %+.2f dB, iacc %.3f\n", sp_renderer->name, deg,
+			( level0 > 0.0f && level > 0.0f ) ? 20.0f * log10f( level / level0 ) : 0.0f, iacc );
 	}
 }
 
@@ -2846,7 +2814,7 @@ voice plays its own pink noise and circles the listener at its own speed (60
 to 360 degrees per second) and elevation, so every voice moves in every
 block. Only the renderer is timed: every voice's Process, then its bus if it
 has one. With a width in degrees (#88), every voice is that wide and the
-spread bus's split and mix are timed with it (s_widthDiffuse 1).
+spread bus's split and mix are timed with it.
 ================
 */
 #define SP_COST_MAX_VOICES	256
@@ -2921,7 +2889,7 @@ static void S_Spatial_CostTest_f( void ) {
 		for ( v = 0; v < numVoices; v++ ) {
 			if ( spread ) {
 				srPose_t from, to;
-				SPR_Split( spread, &split[v], qtrue, in[v], &poses[v], &ends[v], direct, &from, &to );
+				SPR_Split( spread, &split[v], in[v], &poses[v], &ends[v], direct, &from, &to );
 				sp_renderer->Process( voices[v], direct, &from, &to, l, r );
 			} else {
 				sp_renderer->Process( voices[v], in[v], &poses[v], &ends[v], l, r );
@@ -3203,13 +3171,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		"Gaps over 100 ms are not glided across." );
 	s_ambientRadius = Cvar_Get( "s_ambientRadius", "192", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_ambientRadius, "0", "1024", CV_FLOAT );
-	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. 0 plays them as point sources. Takes effect at once." );
-	s_widthDiffuse = Cvar_Get( "s_widthDiffuse", "1", CVAR_ARCHIVE_ND );
-	Cvar_CheckRange( s_widthDiffuse, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( s_widthDiffuse, "Spatial backend: how a wide source (s_ambientRadius) plays.\n"
-		" 0 - through the HRTF renderer alone: hoa5 blurs its direction over the width (and takes treble out at large widths), voice and steamaudio play a point\n"
-		" 1 - below 500 Hz and for the share ((1 + cos w) / 2)^2 of the power above, a point at the source's direction; the rest decorrelated over the directions the width covers (snd_spread.c, needs s_hrtfData)\n"
-		"Takes effect at once: playing sounds pass from one to the other over 50 ms." );
+	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. Below 500 Hz, and for the share ((1 + cos w) / 2)^2 of the power above, a wide sound plays as a point at its direction; the rest is decorrelated over the directions its width w covers (snd_spread.c). Needs the HRTF tables (s_hrtfData); without them, and at 0, the sounds play as point sources. Takes effect at once." );
 
 	// the device period for pull rendering: from the four demo's callbacks
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128

@@ -42,7 +42,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SPR_DENSITY		1000.0		// velvet-noise pulses per second
 #define SPR_DECAY_DB	30.0		// fall of the decorrelators' envelope over their length
 #define SPR_CROSSOVER_HZ	500.0	// below it a wide source stays in the direct share
-#define SPR_FADE		0.05		// seconds over which s_widthDiffuse fades a voice's split out or in
 #define SPR_MAX_PULSES	64
 #define SPR_MAX_BLOCK	1024
 
@@ -55,7 +54,6 @@ typedef struct {
 static struct {
 	int					rate, block;
 	int					hist;					// samples of input each decorrelator remembers
-	float				fadeStep;				// of sprVoice_t.off per block: SPR_FADE's
 	ambDecoder_t		dec;
 	vec3_t				dir[SPR_DIRS];
 	float				enc[SPR_DIRS][SPR_CHANNELS];	// Y at each direction
@@ -176,7 +174,6 @@ qboolean SPR_Init( int rate, int frameSize ) {
 	}
 	spr.rate = rate;
 	spr.block = frameSize;
-	spr.fadeStep = (float)frameSize / (float)( SPR_FADE * rate );
 	spr.hist = (int)( SPR_DECOR_MS * 0.001 * rate ) - 1;
 
 	for ( k = 0; k < SPR_DIRS; k++ ) {
@@ -287,7 +284,7 @@ static ID_INLINE float SPR_Biquad( const float *b, const float *a, float *s, flo
 
 
 // n samples of x into the crossover's two bands
-static void SPR_Crossover( sprCrossover_t *v, const float *x, float *lp, float *hp, int n ) {
+static void SPR_Crossover( sprVoice_t *v, const float *x, float *lp, float *hp, int n ) {
 	int i;
 	for ( i = 0; i < n; i++ ) {
 		const float l = spr.xo1Lp * ( x[i] + v->x1 ) - spr.xo1A * v->lp1;
@@ -309,64 +306,35 @@ static float SPR_DirectShare( float width ) {
 }
 
 
-void SPR_Split( sprBus_t *bus, sprVoice_t *v, qboolean diffuse, const float *mono, const srPose_t *start,
-		const srPose_t *end, float *direct, srPose_t *directStart, srPose_t *directEnd ) {
+void SPR_Split( sprBus_t *bus, sprVoice_t *v, const float *mono, const srPose_t *start, const srPose_t *end,
+		float *direct, srPose_t *directStart, srPose_t *directEnd ) {
 	const int n = spr.block;
 	const float step = 1.0f / n;
-	const float target = diffuse ? 0.0f : 1.0f;
-	float lp[SPR_MAX_BLOCK], hp[SPR_MAX_BLOCK], w0[SPR_DIRS], w1[SPR_DIRS], r0 = 1.0f, r1 = 1.0f, dr, off0;
-	srPose_t s = *start, e = *end;		// the poses the split works at
-	qboolean wide;
+	const qboolean wide = start->width > 0.0f || end->width > 0.0f;
+	float lp[SPR_MAX_BLOCK], hp[SPR_MAX_BLOCK], w0[SPR_DIRS], w1[SPR_DIRS], r0 = 1.0f, r1 = 1.0f, dr;
 	int k, i;
-
-	// s_widthDiffuse hands the width between the split and the renderer over
-	// SPR_FADE: switched off, the split works at the width's share 1 - off,
-	// as if the source turned narrow, and the renderer plays the direct share
-	// at the share off (hoa5's cap weights); switched on, the reverse. A new
-	// voice starts as the cvar is.
-	if ( !v->started ) {
-		v->off = target;
-		v->started = qtrue;
-	}
-	off0 = v->off;
-	if ( v->off < target )
-		v->off = MIN( target, v->off + spr.fadeStep );
-	else if ( v->off > target )
-		v->off = MAX( target, v->off - spr.fadeStep );
-	s.width *= 1.0f - off0;
-	e.width *= 1.0f - v->off;
-	wide = s.width > 0.0f || e.width > 0.0f;
 
 	*directStart = *start;
 	*directEnd = *end;
+	directStart->width = directEnd->width = 0.0f;
 	if ( !wide && !v->wide ) {
-		// whole, at the voice's own width: 0 while s_widthDiffuse is on, the
-		// renderer's (hoa5's cap weights) while it is off
 		if ( direct != mono )
 			Com_Memcpy( direct, mono, n * sizeof( float ) );
-		v->splitWidth = 0.0f;
-		v->directWidth = end->width;
 		return;
 	}
-	// split: the direct share at the renderer's share of the width, a point
-	// while s_widthDiffuse is on
-	directStart->width = off0 * start->width;
-	directEnd->width = v->off * end->width;
-	v->splitWidth = e.width;
-	v->directWidth = directEnd->width;
 	if ( !v->wide )
-		Com_Memset( &v->xo, 0, sizeof( v->xo ) );	// turning wide: the crossover starts from rest
-	SPR_Crossover( &v->xo, mono, lp, hp, n );
+		Com_Memset( v, 0, sizeof( *v ) );	// turning wide: the crossover starts from rest
+	SPR_Crossover( v, mono, lp, hp, n );
 
 	if ( wide ) {
 		// turning wide, the diffuse share fades in with the crossfade below
 		float d0, d1;
-		r0 = SPR_DirectShare( s.width );
-		r1 = SPR_DirectShare( e.width );
+		r0 = SPR_DirectShare( start->width );
+		r1 = SPR_DirectShare( end->width );
 		d0 = v->wide ? sqrtf( MAX( 0.0f, 1.0f - r0 * r0 ) ) * bus->scale : 0.0f;
 		d1 = sqrtf( MAX( 0.0f, 1.0f - r1 * r1 ) ) * bus->scale;
-		SPR_Weights( &s, w0 );
-		SPR_Weights( &e, w1 );
+		SPR_Weights( start, w0 );
+		SPR_Weights( end, w1 );
 		for ( k = 0; k < SPR_DIRS; k++ ) {
 			const float a0 = d0 * w0[k], a1 = d1 * w1[k], da = ( a1 - a0 ) * step;
 			float *x = bus->sig[k] + spr.hist;
@@ -478,7 +446,7 @@ static qboolean SPR_InitWidthSet( sprWidthSet_t *s, const sndRenderer_t *r, int 
 	Com_Memset( s, 0, sizeof( *s ) );
 	s->r = r;
 	s->n = frameSize;
-	if ( spreadScale > 0.0f && !( s->spread = SPR_NewBus( spreadScale ) ) )
+	if ( !( s->spread = SPR_NewBus( spreadScale ) ) )
 		return qfalse;
 	if ( r->CreateBus && !( s->bus = r->CreateBus() ) ) {
 		SPR_FreeWidthSet( s );
@@ -520,6 +488,7 @@ static void SPR_AddInto( const sprWidthSet_t *s ) {
 static double SPR_WidthBlock( sprWidthSet_t *s ) {
 	const int n = s->n;
 	double inSum = 0.0;
+	srPose_t ds, de;
 	int v, i;
 
 	Com_Memset( s->sumL, 0, n * sizeof( float ) );
@@ -529,23 +498,16 @@ static double SPR_WidthBlock( sprWidthSet_t *s ) {
 		SND_PinkNoiseFill( &s->pink[v], in, n );
 		for ( i = 0; i < n; i++ )
 			inSum += in[i] * in[i];
-		if ( s->spread ) {
-			srPose_t ds, de;
-			SPR_Split( s->spread, &s->split[v], qtrue, in, &s->pose[v], &s->pose[v], s->direct, &ds, &de );
-			s->r->Process( s->voice[v], s->direct, &ds, &de, s->l, s->r1 );
-		} else {
-			s->r->Process( s->voice[v], in, &s->pose[v], &s->pose[v], s->l, s->r1 );
-		}
+		SPR_Split( s->spread, &s->split[v], in, &s->pose[v], &s->pose[v], s->direct, &ds, &de );
+		s->r->Process( s->voice[v], s->direct, &ds, &de, s->l, s->r1 );
 		SPR_AddInto( s );
 	}
 	if ( s->bus ) {
 		s->r->MixBus( s->bus, s->l, s->r1 );
 		SPR_AddInto( s );
 	}
-	if ( s->spread ) {
-		SPR_Mix( s->spread, s->l, s->r1 );
-		SPR_AddInto( s );
-	}
+	SPR_Mix( s->spread, s->l, s->r1 );
+	SPR_AddInto( s );
 	return inSum;
 }
 
@@ -563,7 +525,7 @@ equal. Kept for r until SPR_Shutdown. 0 if r can't make the voices.
 */
 static float SPR_Calibrate( const sndRenderer_t *r ) {
 	const int n = spr.block;
-	static sprCrossover_t xo[SPR_WIDTH_DIRS];
+	static sprVoice_t xo[SPR_WIDTH_DIRS];
 	srPose_t all, ds, de;
 	sprWidthSet_t s;
 	double direct = 0.0, diffuse = 0.0;
@@ -588,7 +550,7 @@ static float SPR_Calibrate( const sndRenderer_t *r ) {
 			float *in = s.in + v * n;
 			SND_PinkNoiseFill( &s.pink[v], in, n );
 			VectorCopy( s.pose[v].dir, all.dir );
-			SPR_Split( s.spread, &s.split[v], qtrue, in, &all, &all, lp, &ds, &de );	// its direct share is not used
+			SPR_Split( s.spread, &s.split[v], in, &all, &all, lp, &ds, &de );	// its direct share is not used
 			SPR_Crossover( &xo[v], in, lp, hp, n );
 			r->Process( s.voice[v], hp, &s.pose[v], &s.pose[v], s.l, s.r1 );
 			SPR_AddInto( &s );
@@ -630,7 +592,7 @@ correlation| of the ears within 1 ms of lag, the range of the interaural
 time difference. Deterministic.
 ================
 */
-qboolean SPR_WidthResponse( const sndRenderer_t *r, int rate, int frameSize, float width, qboolean diffuse, float *level, float *iacc ) {
+qboolean SPR_WidthResponse( const sndRenderer_t *r, int rate, int frameSize, float width, float *level, float *iacc ) {
 	const int n = frameSize, maxLag = rate / 1000, len = SPR_WIDTH_BLOCKS * frameSize;
 	sprWidthSet_t s;
 	double inSum = 0.0, outSum = 0.0, ll = 0.0, rr = 0.0, best = 0.0;
@@ -640,7 +602,7 @@ qboolean SPR_WidthResponse( const sndRenderer_t *r, int rate, int frameSize, flo
 	float scale = 0.0f;
 
 	*level = *iacc = 0.0f;
-	if ( diffuse && ( !spr.dec.h || frameSize != spr.block || ( scale = SPR_Calibrate( r ) ) <= 0.0f ) )
+	if ( !spr.dec.h || frameSize != spr.block || ( scale = SPR_Calibrate( r ) ) <= 0.0f )
 		return qfalse;
 	if ( !r || n <= 0 || !SPR_InitWidthSet( &s, r, frameSize, SPR_WIDTH_DIRS, scale ) )
 		return qfalse;

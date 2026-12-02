@@ -68,26 +68,18 @@ driver opens a 320x240 window for each run. Checks:
               stereo panning ("spatial") only, as an HRTF's delays between
               the ears change with direction and the track would take them
               for Doppler.
-  width       s_spatialWidthTest: each HRTF variant's renderer with sources of
-              half-angle 0 to 180 degrees (#88), through the renderer alone
-              ("coherent") and with the spread bus's decorrelated share
-              ("diffuse", with --hrtf-data). Averaged over sources all over
-              the sphere, the level must stay within WIDTH_LEVEL_TOL_DB of
-              point sources (coherent: for the renderers with a width of
-              their own, hoa5); with the diffuse share, the interaural
+  width       s_spatialWidthTest: each HRTF variant's renderer with the spread
+              bus (needs --hrtf-data, which the Steam Audio variants get here
+              too), with sources of half-angle 0 to 180 degrees (#88).
+              Averaged over sources all over the sphere, the level must stay
+              within WIDTH_LEVEL_TOL_DB of point sources, and the interaural
               cross-correlation of a source ahead must fall by WIDTH_IACC_DROP
               from width 0 to 180 degrees. Then s_spatialSweepTest passes a
               source of radius WIDTH_MOTION_RADIUS 32 units from the listener,
               into its sphere and out again, against a point source: the
               renderer's pose may not jump between blocks, the level may not
               step or stray from the point's, the ILD may step no more than
-              the point's, and the block boundaries may add no clicks. Then,
-              with the spread bus, a source of s_ambientRadius's default size
-              ahead of a turning listener, with s_widthDiffuse switched every
-              WIDTH_SWITCH_EVERY seconds: the widths the split works at and
-              gives the direct share may change per block no more than
-              WIDTH_MOTION_WIDTH_STEP_DEG, and after each switch the render
-              must settle to the steady render of the new setting.
+              the point's, and the block boundaries may add no clicks.
   cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
@@ -1386,7 +1378,6 @@ def test_distance(args, work, results, variant):
 
 WIDTH_STEP_DEG = 15                 # s_spatialWidthTest: widths from 0 to 180 degrees (#88)
 WIDTH_LEVEL_TOL_DB = 0.5            # level of a wide source against point sources
-WIDTH_RENDERERS = ("hoa5",)         # renderers that render a width themselves (s_widthDiffuse 0)
 WIDTH_MOTION = ("pass", 320, 125)   # s_spatialSweepTest: the source passes 32 units away at 320 u/s, 125 updates/s
 WIDTH_MOTION_RADIUS = 96            # game units: the pass goes into the source's sphere and out again
 WIDTH_MOTION_WIDTH_STEP_DEG = 30.0  # largest change in width between blocks: 17 at the sphere's surface, where
@@ -1399,11 +1390,6 @@ WIDTH_MOTION_ILD_SPAN = 0.05        # seconds each side of a point for the ILD's
 WIDTH_MOTION_ILD_TOL_DB = 0.5       # how much larger the wide source's ILD steps may be than the point's
 WIDTH_MOTION_FLUX_TOL_DB = 0.5      # the same for the spectral change at mix block boundaries
 WIDTH_IACC_DROP = 0.2               # diffuse share: IACC ahead at width 0 minus at 180 degrees, at least
-WIDTH_SWITCH = ("yaw", 90, 125)     # s_spatialSweepTest: the listener turns at 90 deg/s, the source 200 units ahead
-WIDTH_SWITCH_RADIUS = 192           # s_ambientRadius's default: 74 degrees wide at 200 units
-WIDTH_SWITCH_EVERY = 0.25           # seconds between switches of s_widthDiffuse
-WIDTH_SWITCH_SETTLE = 0.15          # seconds after a switch from which the render must match the steady one's
-WIDTH_SWITCH_SETTLE_DB = 0.1        # how closely: the level of 10 ms windows
 
 
 def test_width(args, work, results):
@@ -1414,91 +1400,35 @@ def test_width(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         mode, speed, hz = WIDTH_MOTION
-        switch = "%s %g %g %d frame %g" % (WIDTH_SWITCH + (DEVICE_FRAMES, WIDTH_SWITCH_RADIUS))
-        out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"] + exec_script(
+        # the spread bus needs the tables, which the Steam Audio variants don't load otherwise
+        tables = ["+set", "s_hrtfData", os.path.abspath(args.hrtf_data)] if args.hrtf_data and "s_hrtfData" not in VARIANTS[variant] else []
+        out = run_engine(args, home, VARIANTS[variant] + tables + ["+set", "s_occlusion", "0"] + exec_script(
             home, "width", [f"s_spatialWidthTest {WIDTH_STEP_DEG}"] +
             [f"s_spatialSweepTest width-{kind}.wav {mode} {speed} {hz} {DEVICE_FRAMES} frame {radius}"
-             for kind, radius in (("point", 0), ("wide", WIDTH_MOTION_RADIUS))] +
-            ["set s_widthDiffuse 0", f"s_spatialSweepTest width-off.wav {switch}",
-             "set s_widthDiffuse 1", f"s_spatialSweepTest width-on.wav {switch}",
-             f"s_spatialSweepTest width-switched.wav {switch} {WIDTH_SWITCH_EVERY:g}"]) + ["+quit"])
+             for kind, radius in (("point", 0), ("wide", WIDTH_MOTION_RADIUS))]) + ["+quit"])
         test_width_motion(variant, home, out, results, report)
-        test_width_switch(variant, home, out, results, report)
-        rows = re.findall(r"widthtest: (\w+) renderer, (coherent|diffuse), width (\d+): level ([+-][\d.]+) dB, iacc ([\d.]+)", out)
-        widths = list(range(0, 181, WIDTH_STEP_DEG))
-        modes = {}
-        for renderer, mode, width, level, iacc in rows:
-            modes.setdefault(mode, []).append((int(width), float(level), float(iacc)))
-        if [w for w, _, _ in modes.get("coherent", [])] != widths:
+        rows = re.findall(r"widthtest: (\w+) renderer, width (\d+): level ([+-][\d.]+) dB, iacc ([\d.]+)", out)
+        if "widthtest: no spread bus" in out:
+            results.add(f"[{variant}] width", "INFO", "no spread bus (needs --hrtf-data): wide sources play as points")
+            continue
+        table = [(int(w), float(level), float(iacc)) for _, w, level, iacc in rows]
+        if [w for w, _, _ in table] != list(range(0, 181, WIDTH_STEP_DEG)):
             results.add(f"[{variant}] width", "FAIL", "missing s_spatialWidthTest output; engine log:\n" + out[-2000:])
             continue
         renderer = rows[0][0]
-        for mode, table in sorted(modes.items()):
-            text = ", ".join(f"{w}: {level:+.2f} dB / {iacc:.3f}" for w, level, iacc in table)
-            if mode == "diffuse" or renderer in WIDTH_RENDERERS:
-                worst = max(abs(level) for _, level, _ in table)
-                results.add(f"[{variant}] width, {mode}: keeps the level", "PASS" if worst <= WIDTH_LEVEL_TOL_DB else "FAIL",
-                            f"{renderer} renderer, largest change {worst:.2f} dB (limit {WIDTH_LEVEL_TOL_DB} dB)")
-            if mode == "diffuse":
-                drop = table[0][2] - table[-1][2]
-                results.add(f"[{variant}] width, diffuse: the ears decorrelate", "PASS" if drop >= WIDTH_IACC_DROP else "FAIL",
-                            f"{renderer} renderer, IACC ahead {table[0][2]:.3f} at width 0, {table[-1][2]:.3f} at 180 "
-                            f"(drop {drop:.3f}, at least {WIDTH_IACC_DROP})")
-            results.add(f"[{variant}] width, {mode}: level and IACC ahead", "INFO", f"{renderer} renderer, width (deg): {text}")
-            report.append(dict(variant=variant, renderer=renderer, mode=mode,
-                               widths=[dict(width_deg=w, level_db=level, iacc=iacc) for w, level, iacc in table]))
+        worst = max(abs(level) for _, level, _ in table)
+        results.add(f"[{variant}] width: keeps the level", "PASS" if worst <= WIDTH_LEVEL_TOL_DB else "FAIL",
+                    f"{renderer} renderer, largest change {worst:.2f} dB (limit {WIDTH_LEVEL_TOL_DB} dB)")
+        drop = table[0][2] - table[-1][2]
+        results.add(f"[{variant}] width: the ears decorrelate", "PASS" if drop >= WIDTH_IACC_DROP else "FAIL",
+                    f"{renderer} renderer, IACC ahead {table[0][2]:.3f} at width 0, {table[-1][2]:.3f} at 180 "
+                    f"(drop {drop:.3f}, at least {WIDTH_IACC_DROP})")
+        text = ", ".join(f"{w}: {level:+.2f} dB / {iacc:.3f}" for w, level, iacc in table)
+        results.add(f"[{variant}] width: level and IACC ahead", "INFO", f"{renderer} renderer, width (deg): {text}")
+        report.append(dict(variant=variant, renderer=renderer,
+                           widths=[dict(width_deg=w, level_db=level, iacc=iacc) for w, level, iacc in table]))
     with open(os.path.join(work, "width.json"), "w") as f:
         json.dump(report, f, indent=1)
-
-
-def test_width_switch(variant, home, out, results, report):
-    """s_widthDiffuse switched every WIDTH_SWITCH_EVERY seconds while a wide
-    source plays, from 1 (the review of #111). The width passes between the
-    spread bus's split and the renderer over SPR_FADE, so neither width the
-    split reports may jump between blocks; after each switch the render must
-    settle to the steady render of the new setting, which shares its noise.
-    The level's jump across each switching boundary is reported."""
-    name = f"[{variant}] width, switching s_widthDiffuse"
-    if not re.search(r"sweeptest: wrote width-switched\.wav \(.*with the spread bus", out):
-        results.add(name, "INFO", "no spread bus (needs --hrtf-data and the engine's renderers): not switched")
-        return
-    widths = re.search(r"sweeptest: width-switched\.wav: largest change per block: direction [\d.]+ deg, width [\d.]+ deg, "
-                       r"split's width ([\d.]+) deg, direct share's width ([\d.]+) deg", out)
-    paths = {k: os.path.join(home, "baseq3", f"width-{k}.wav") for k in ("on", "off", "switched")}
-    if not widths or not all(os.path.exists(p) for p in paths.values()):
-        results.add(name, "FAIL", "missing s_spatialSweepTest output; engine log:\n" + out[-2000:])
-        return
-    split_step, direct_step = float(widths.group(1)), float(widths.group(2))
-    audio = {k: read_wav(p) for k, p in paths.items()}
-    rate = audio["switched"][1]
-    level = {k: level_track(a, rate) for k, (a, _) in audio.items()}
-    hop, win, every = int(TRACK_HOP * rate), int(ITD_WINDOW * rate), int(WIDTH_SWITCH_EVERY * rate)
-    starts = np.arange(len(level["switched"])) * hop
-    settle, jumps = 0.0, []
-    for k in range(1, len(audio["switched"][0]) // every):
-        p = (k * every) // MIX_BLOCK * MIX_BLOCK
-        before, after = ("on", "off") if k % 2 else ("off", "on")
-        late = (starts >= p + WIDTH_SWITCH_SETTLE * rate) & (starts + win <= p + every - MIX_BLOCK)
-        settle = max(settle, float(np.abs(level["switched"][late] - level[after][late]).max()))
-        d = level["switched"] - level[before]
-        jumps.append(abs(d[(starts >= p) & (starts < p + win)].mean() - d[(starts + win <= p) & (starts + 2 * win > p)].mean()))
-
-    def check(what, ok, detail):
-        results.add(f"{name}: {what}", "PASS" if ok else "FAIL", detail)
-
-    check("the widths hand over gradually", max(split_step, direct_step) <= WIDTH_MOTION_WIDTH_STEP_DEG,
-          "largest change per block: the split's width %.1f deg, the direct share's %.1f deg (limit %.0f deg)"
-          % (split_step, direct_step, WIDTH_MOTION_WIDTH_STEP_DEG))
-    check("each switch settles to the steady render", settle <= WIDTH_SWITCH_SETTLE_DB,
-          "from %g ms after each switch, furthest %.2f dB from the steady render of the new setting (limit %.1f dB)"
-          % (WIDTH_SWITCH_SETTLE * 1e3, settle, WIDTH_SWITCH_SETTLE_DB))
-    results.add(name, "INFO", "%d switches, radius %d %.0f units ahead; level's jump across the switching boundary "
-                "(10 ms windows, against the steady render of the old setting) mean %.2f dB, worst %.2f dB"
-                % (len(jumps), WIDTH_SWITCH_RADIUS, 200, np.mean(jumps), np.max(jumps)))
-    report.append(dict(variant=variant, switching=dict(every_s=WIDTH_SWITCH_EVERY, radius=WIDTH_SWITCH_RADIUS,
-                                                       split_width_step_deg=split_step, direct_width_step_deg=direct_step,
-                                                       settle_db=settle, jump_mean_db=float(np.mean(jumps)),
-                                                       jump_max_db=float(np.max(jumps)))))
 
 
 def test_width_motion(variant, home, out, results, report):

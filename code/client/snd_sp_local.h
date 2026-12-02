@@ -173,7 +173,6 @@ typedef struct {
 	float		pathingGain;		// s_pathingGain
 	qboolean	pathSource;			// s_pathingRender "source" (with s_spatialHRTF)
 	float		ambientRadius;		// s_ambientRadius: the size of the loops that maps place (#88)
-	qboolean	widthDiffuse;		// s_widthDiffuse: a wide source's diffuse share through the spread bus (#88)
 	int			glide;				// s_spatialGlide
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's

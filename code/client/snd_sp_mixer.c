@@ -1163,10 +1163,9 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		{
 			srPose_t from = start, to = sp->endPose;
 			int64_t t0;
-			// a wide source: the diffuse share into the mix's spread bus, the direct share through the
-			// renderer; with s_widthDiffuse 0 the split fades out, and the renderer plays the width alone
+			// a wide source: the diffuse share into the mix's spread bus, the direct share through the renderer
 			if ( spread )
-				SPR_Split( spread, &sp->split, sp_rs.widthDiffuse, a, &start, &sp->endPose, a, &from, &to );
+				SPR_Split( spread, &sp->split, a, &start, &sp->endPose, a, &from, &to );
 			t0 = Sys_Microseconds();
 			sp_renderer->Process( sp->hrtf, a, &from, &to, l, r );
 			sp_stats.hrtfUs += Sys_Microseconds() - t0;
