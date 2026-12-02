@@ -94,8 +94,11 @@ driver opens a 320x240 window for each run. Checks:
               the point's, and the block boundaries may add no clicks.
   speakers    s_mapSpeakers on q3tourney1 and q3dm7 (#92): the engine's list of
               the map's looping target_speakers must match the map's
-              entities, every loop that baseq3's cgame adds with
-              S_AddRealLoopingSound must match a speaker, and no other loop.
+              entities, sounds and origins, every loop that baseq3's cgame
+              adds with S_AddRealLoopingSound must match a speaker, and no
+              other loop. With check, a loop of S_AddLoopingSound's kind
+              (CPMA's speakers) must match at each speaker's origin, and
+              not just off it.
   cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
@@ -1602,7 +1605,8 @@ SPEAKER_MAPS = ("q3tourney1", "q3dm7")    # maps with looping target_speakers (#
 
 def looping_speakers(basepath, mapname):
     """The looping target_speakers of a map as the game registers them:
-    looped on or off, not a player sound, ".wav" added to a noise without it."""
+    looped on or off, not a player sound, ".wav" added to a noise without it.
+    (sound, origin as s_mapSpeakers prints it) pairs."""
     out = []
     for kv in map_entities(basepath, mapname):
         noise = kv.get("noise", "")
@@ -1610,7 +1614,8 @@ def looping_speakers(basepath, mapname):
             continue
         if not noise or noise.startswith("*"):
             continue
-        out.append(noise if ".wav" in noise else noise + ".wav")
+        origin = (kv.get("origin", "0 0 0").split() + ["0", "0", "0"])[:3]
+        out.append((noise if ".wav" in noise else noise + ".wav", " ".join("%.0f" % float(v) for v in origin)))
     return out
 
 
@@ -1626,23 +1631,35 @@ def test_speakers(args, work, results):
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + [
             "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
-            "+devmap", mapname, "+wait 250", "+s_mapSpeakers", "+quit"])
+            "+devmap", mapname, "+wait 250", "+s_mapSpeakers check", "+quit"])
         head = re.search(r"mapspeakers: maps/(\S+)\.bsp: (\d+) looping speakers", out)
         now = re.search(r"mapspeakers: loops now: (\d+) from S_AddRealLoopingSound, (\d+) of them matched; "
                         r"(\d+) from S_AddLoopingSound, (\d+) of them matched", out)
         if not head or not now:
             results.add(f"[{mapname}] map speakers", "FAIL", "missing s_mapSpeakers output; engine log:\n" + out[-2000:])
             continue
-        want = sorted(s.lower() for s in looping_speakers(args.basepath, mapname))
-        got = sorted(s.lower() for s in re.findall(r"^speaker \d+: \S+ \S+ \S+ looped-o(?:n|ff) (\S+)$", out, re.M))
+        want = sorted((s.lower(), o) for s, o in looping_speakers(args.basepath, mapname))
+        got = sorted((s.lower(), o) for o, s in
+                     re.findall(r"^speaker \d+: (\S+ \S+ \S+) looped-o(?:n|ff) (\S+)$", out, re.M))
         real, real_matched, other, other_matched = (int(v) for v in now.groups())
-        results.add(f"[{mapname}] map speakers: the list matches the map's entities",
+        results.add(f"[{mapname}] map speakers: the list matches the map's entities, sounds and origins",
                     "PASS" if got == want and len(want) > 0 else "FAIL",
                     f"{len(got)} listed, {len(want)} in the map")
         results.add(f"[{mapname}] map speakers: every loop of S_AddRealLoopingSound is matched",
                     "PASS" if real > 0 and real_matched == real else "FAIL", f"{real_matched} of {real}")
         results.add(f"[{mapname}] map speakers: no other loop is matched",
                     "PASS" if other_matched == 0 else "FAIL", f"{other_matched} of {other}")
+        # loops of S_AddLoopingSound's kind (CPMA's speakers) at each speaker and just off it
+        check = re.search(r"mapspeakers: check: of (\d+) speakers, (\d+) matched by a loop at their origin, "
+                          r"(\d+) by one (\S+) units off", out)
+        if not check:
+            results.add(f"[{mapname}] map speakers: check", "FAIL", "missing s_mapSpeakers check output")
+            continue
+        tried, at, off = (int(v) for v in check.groups()[:3])
+        results.add(f"[{mapname}] map speakers: an S_AddLoopingSound loop at a speaker's origin matches it",
+                    "PASS" if tried > 0 and at == tried else "FAIL", f"{at} of {tried}")
+        results.add(f"[{mapname}] map speakers: an S_AddLoopingSound loop {check.group(4)} units off matches none",
+                    "PASS" if off == 0 else "FAIL", f"{off} of {tried}")
 
 
 def test_width_motion(variant, home, out, results, report):
