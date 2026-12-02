@@ -49,7 +49,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_mixer.h"
 #include "snd_noise.h"
 #include "snd_sinc.h"
-#include "snd_imagesource.h"
+#include "snd_sp_image.h"
 
 // ---- read-only while sound runs: set at init, cleared at shutdown ----
 
@@ -142,6 +142,12 @@ static cvar_t		*s_reflectionBounces;
 static cvar_t		*s_reflectionInterval;
 static cvar_t		*s_reflectionEmbree;
 static cvar_t		*s_reflectionSources;
+static cvar_t		*s_reflectionEarly;
+static cvar_t		*s_imageSourceMaxPaths;
+static cvar_t		*s_imageSourceEdge;
+static cvar_t		*s_imageSourceFade;
+static cvar_t		*s_imageSourceMinArea;
+static cvar_t		*s_imageSourceInterval;
 extern cvar_t		*s_khz;
 extern cvar_t		*s_show;
 
@@ -627,11 +633,17 @@ for the client to have the level's collision map (for the pathing probes).
 static void SP_ReflUpdateLevel( const char *override ) {
 	const char *want = override ? override : ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
 
-	if ( !sp_reflActive || !Q_stricmp( want, sp_reflMap ) )
+	if ( ( !sp_reflActive && !SP_ImageActive() ) || !Q_stricmp( want, sp_reflMap ) )
 		return;
 	Q_strncpyz( sp_reflMap, want, sizeof( sp_reflMap ) );
 	if ( want[0] ) {
 		spGeometry_t *geom = SP_LoadMapGeometry( want );
+		// the image sources build their faces and hierarchy from it now (#16)
+		SP_ImageSetLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE );
+		if ( !sp_reflActive ) {
+			SP_FreeGeometry( geom );
+			return;
+		}
 		if ( geom && s_pathing->integer ) {
 			void *cache;
 			const int size = FS_ReadFile( SP_PathCacheName( want ), &cache );
@@ -651,8 +663,45 @@ static void SP_ReflUpdateLevel( const char *override ) {
 			Com_Printf( S_COLOR_YELLOW "reflections: no usable geometry in %s\n", want );
 		SPH_ReflectionsSetGeometry( geom );
 	} else {
+		SP_ImageSetLevel( NULL, 0.0f );
 		SPH_ReflectionsSetGeometry( NULL );
 	}
+}
+
+
+/*
+================
+SP_ImageDest
+
+Where the image sources' taps go (#16), from s_reflectionEarly and what
+the backend has: the order-5 bus of hoa5, or the order-3 early reflections
+of s_reflectionOrder 3 decoded by MagLS. With Steam Audio's reflections they
+need its early part (s_reflectionOrder 3), which they replace. Game side;
+why is set when they are asked for and can't play.
+================
+*/
+static int SP_ImageDest( const char **why ) {
+	*why = NULL;
+	if ( Q_stricmp( s_reflectionEarly->string, "imagesource" ) )
+		return SP_IMAGE_OFF;
+	if ( !SP_ImageActive() ) {
+		*why = "they need s_hrtfRenderer hoa5, or Steam Audio's reflections at s_reflectionOrder 3 with MagLS tables (s_hrtfData)";
+		return SP_IMAGE_OFF;
+	}
+	if ( !s_spatialHRTF->integer ) {
+		*why = "they need s_spatialHRTF 1";
+		return SP_IMAGE_OFF;
+	}
+	if ( sp_reflActive && SPH_ReflectionsEarlyOrder() <= 0 ) {
+		*why = "Steam Audio's reflections have no early part to hand over (s_reflectionOrder 3, s_reflectionEarlyTime below s_reflectionDuration)";
+		return SP_IMAGE_OFF;
+	}
+	if ( sp_renderer == &sr_hoa5 && sp_bus )
+		return SP_IMAGE_HOA5;
+	if ( sp_reflActive && sp_reflDecode.earlyBus && !Q_stricmp( s_reflectionDecoder->string, "magls" ) )
+		return SP_IMAGE_EARLY3;
+	*why = "they need s_hrtfRenderer hoa5, or s_reflectionDecoder magls";
+	return SP_IMAGE_OFF;
 }
 
 
@@ -900,6 +949,26 @@ static void SP_SyncSettings( void ) {
 	// voice (with s_spatialHRTF), "ambisonic" at order 1 with the reflections
 	s.pathSource = s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" );
 	s.glide = s_spatialGlide->integer;
+	{
+		const char *why;
+		isSettings_t is;
+		s.imageDest = SP_ImageDest( &why );
+		s.imageFade = s_imageSourceFade->value;
+		if ( s_reflectionEarly->modified ) {
+			if ( why )
+				Com_Printf( S_COLOR_YELLOW "s_reflectionEarly imagesource: Steam Audio's early reflections play instead: %s\n", why );
+			s_reflectionEarly->modified = qfalse;
+		}
+		// the worker's
+		Com_Memset( &is, 0, sizeof( is ) );
+		is.order = 1;
+		is.window = SP_ImageWindow() * SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE;
+		is.fromEmission = qtrue;
+		is.edge = s_imageSourceEdge->value;
+		is.maxPaths = s_imageSourceMaxPaths->integer;
+		is.vis = qtrue;
+		SP_ImageSetSettings( &is, s_imageSourceInterval->integer );
+	}
 
 	if ( sp_settingsValid && !memcmp( &s, &sp_settingsSent, sizeof( s ) ) )
 		return;
@@ -1568,6 +1637,14 @@ static void S_Spatial_SoundInfo( void ) {
 				sp_pathMap[0] ? sp_pathMap : "no level", PTH_Describe(), playing, sp_pathSearches,
 				sp_pathSearches ? (double)sp_pathSearchUs / sp_pathSearches : 0.0, sp_pathsFound );
 		}
+		if ( SP_ImageActive() ) {
+			const char *why;
+			const int dest = SP_ImageDest( &why );
+			Com_Printf( "early reflections: %s\n", dest == SP_IMAGE_HOA5 ? "image sources, order 5 (hoa5's bus)"
+				: dest == SP_IMAGE_EARLY3 ? "image sources, order 3 (the reflections' early part, MagLS)"
+				: why ? va( "Steam Audio's (image sources asked for: %s)", why ) : "Steam Audio's" );
+			SP_ImageDescribe( st );
+		}
 		if ( sp_reflActive )
 			Com_Printf( "reflections decoded by: %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer && !Q_stricmp( s_reflectionDecoder->string, "magls" ) )
 				? va( "MagLS, order %i, %i taps", sp_reflDecoder.order, sp_reflDecoder.taps ) : "Steam Audio" );
@@ -1641,6 +1718,7 @@ static void S_Spatial_Shutdown( void ) {
 		return;
 
 	SP_StopThread();
+	SP_ImageShutdown();
 
 	SNDDMA_Shutdown();
 	{
@@ -1701,6 +1779,9 @@ static int SP_TestBegin( void ) {
 	SP_StopThread();
 	SP_SyncSettings();
 	SP_Drain();
+	sp_imageSend = qfalse;		// the test's voices take no image voices (the next SP_MixBlock allows them again)
+	if ( sp_reflActive )
+		SPH_ReflectionsSetImageSources( qfalse );
 	return lead;
 }
 
@@ -2298,7 +2379,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 				for ( i = 0; i < sp_block; i++ )
 					mono[i] *= sp.reflTarget;
 				SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
-				SP_ReflectionsOut( &refl, listener.axis, l, r );
+				SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
 				for ( i = 0; i < sp_block; i++ ) {
 					out[i * 2] += l[i];
 					out[i * 2 + 1] += r[i];
@@ -2611,7 +2692,7 @@ static void S_Spatial_PathingTest_f( void ) {
 			SP_MixBus( bus, out );
 			if ( p > 0 && !engine ) {
 				SPH_ReflectionsProcess( slot, NULL, n > 0 ? mono : NULL );
-				SP_ReflectionsOut( &refl, listener.axis, l, r );
+				SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
 				for ( i = 0; i < sp_block; i++ ) {
 					out[i * 2] += l[i];
 					out[i * 2 + 1] += r[i];
@@ -2949,6 +3030,26 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionEarlyTime = Cvar_Get( "s_reflectionEarlyTime", "0.1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionEarlyTime, "0", "3", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the mix block; 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart." );
+	s_reflectionEarly = Cvar_Get( "s_reflectionEarly", "steamaudio", CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_reflectionEarly, "Spatial backend: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).\n"
+		" steamaudio  - Steam Audio's reflections, convolved in blocks (default)\n"
+		" imagesource - the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 (s_reflectionOrder 3, MagLS decoder). Steam Audio's reflections then play the rest (they need s_reflectionOrder 3); without them, the early reflections play alone\n"
+		"Takes effect at once." );
+	s_imageSourceMaxPaths = Cvar_Get( "s_imageSourceMaxPaths", "8", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_imageSourceMaxPaths, "0", va( "%i", IS_MAX_PATHS ), CV_INTEGER );
+	Cvar_SetDescription( s_imageSourceMaxPaths, "Spatial backend: with s_reflectionEarly imagesource, the most reflection paths each sound plays; the strongest are kept." );
+	s_imageSourceEdge = Cvar_Get( "s_imageSourceEdge", "8", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_imageSourceEdge, "0", "64", CV_FLOAT );
+	Cvar_SetDescription( s_imageSourceEdge, "Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at a face's edges: a reflection starts when it lands this far inside the face and stops when it lands this far outside, so it doesn't flicker on the edge." );
+	s_imageSourceFade = Cvar_Get( "s_imageSourceFade", "20", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_imageSourceFade, "1", "500", CV_FLOAT );
+	Cvar_SetDescription( s_imageSourceFade, "Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears." );
+	s_imageSourceMinArea = Cvar_Get( "s_imageSourceMinArea", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_imageSourceMinArea, "0", "100", CV_FLOAT );
+	Cvar_SetDescription( s_imageSourceMinArea, "Spatial backend: with s_reflectionEarly imagesource, square metres a flat face needs to reflect (1 m is 32 game units). Applies from the next level." );
+	s_imageSourceInterval = Cvar_Get( "s_imageSourceInterval", "33", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_imageSourceInterval, "5", "500", CV_INTEGER );
+	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block." );
 	s_reflectionBounces = Cvar_Get( "s_reflectionBounces", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionBounces, "1", "64", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionBounces, "Spatial backend: bounces per ray (more = longer, more accurate reverb tails, slower)." );
@@ -3144,6 +3245,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 				SP_ReflDecodeInit();
 		}
 	}
+	// the image sources (#16), where their taps can go: hoa5's bus, or the
+	// reflections' order-3 early part decoded by MagLS
+	if ( dma.channels == 2 && ( sp_renderer == &sr_hoa5 || sp_reflEarlyDecoder.h ) )
+		SP_ImageInit( dma.speed, s_reflectionEarlyTime->value );
+	s_reflectionEarly->modified = qtrue;
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
 	SP_PathVoicesInit();

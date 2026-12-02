@@ -400,6 +400,9 @@ void		SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural );
 int			SPH_ReflectionsBus( float *const *bus, float *const *earlyBus, float *pathL, float *pathR );
 int			SPH_ReflectionsOrder( void );		// of SPH_ReflectionsBus's bus; -1 when reflections are off
 int			SPH_ReflectionsEarlyOrder( void );	// of its earlyBus; 0 when it has none
+// the image sources play the early part (#16): Steam Audio's early bus stays
+// silent and only the response after the early time plays. Render side.
+void		SPH_ReflectionsSetImageSources( qboolean on );
 // s_reflectionOrderTest (#12): the order-3 split against single effects, and
 // the response's energy in orders 2 and 3 per bin
 #define SPH_ORDERTEST_BINS	300

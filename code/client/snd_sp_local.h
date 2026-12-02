@@ -164,6 +164,8 @@ typedef struct {
 	float		pathingGain;		// s_pathingGain
 	qboolean	pathSource;			// s_pathingRender "source" (with s_spatialHRTF)
 	int			glide;				// s_spatialGlide
+	int			imageDest;			// s_reflectionEarly imagesource: where the taps go (SP_IMAGE_*), 0 = off
+	float		imageFade;			// s_imageSourceFade, ms
 } spSettings_t;
 
 // per-voice spatial state (render side)
@@ -191,6 +193,9 @@ typedef struct {
 	// pathing: what occlusion takes off the direct sound goes round the obstacles
 	float		pathTarget;			// send level into the path simulation
 	float		pathCurrent;
+	// image sources (#16): the image voice it sends to (snd_sp_image.c), 1-based, and that voice's id then
+	int			image;
+	int			imageId;
 	// glide (s_spatialGlide): each update's targets are reached over glideLen
 	// frames of output, from the values the voice had when the update came
 	float		from[SP_GAINS];		// gains when the update came (SP_GainCurrents order)

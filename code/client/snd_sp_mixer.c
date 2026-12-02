@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_sp_mixer.h"
+#include "snd_sp_image.h"
 #include "snd_noise.h"
 #include "snd_sinc.h"
 
@@ -318,7 +319,7 @@ This block's reflections and paths into l and r, through the decoder that
 s_reflectionDecoder picks; axis is the listener's (forward, left, up).
 ================
 */
-void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
+void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images ) {
 	float world[AMB_MAX_CHANNELS][SP_MAX_BLOCK], early[AMB_MAX_CHANNELS][SP_MAX_BLOCK];
 	float pl[SP_MAX_BLOCK], pr[SP_MAX_BLOCK], el[SP_MAX_BLOCK], er[SP_MAX_BLOCK];
 	float *w[AMB_MAX_CHANNELS], *we[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
@@ -339,6 +340,12 @@ void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) 
 		Com_Memset( l, 0, sp_block * sizeof( float ) );
 		Com_Memset( r, 0, sp_block * sizeof( float ) );
 		return;
+	}
+	if ( images && sp_imageEarlyFed && earlyChannels ) {
+		// the image sources' taps (#16), with Steam Audio's early part left out (SPH_ReflectionsSetImageSources)
+		for ( c = 0; c < earlyChannels && c < SND_SH_CHANNELS( 3 ); c++ )
+			for ( i = 0; i < sp_block; i++ )
+				we[c][i] += sp_imageEarly[c][i];
 	}
 	for ( i = 0; i < 3; i++ )
 		VectorCopy( axis[i], m[i] );
@@ -386,6 +393,7 @@ static void SP_MixReflections( float *out ) {
 
 	if ( sp_reflActive ) {
 		SPH_ReflectionsSetLive( sp_rs.reflBounces, sp_rs.reflInterval );
+		SPH_ReflectionsSetImageSources( sp_rs.imageDest != 0 );
 		SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
 	}
 	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
@@ -407,7 +415,7 @@ static void SP_MixReflections( float *out ) {
 	if ( !sp_reflActive )
 		return;		// the engine's pathing alone: the slots' paths are played by SP_MixPaths
 
-	SP_ReflectionsOut( &sp_reflDecode, sp_listener.axis, l, r );
+	SP_ReflectionsOut( &sp_reflDecode, sp_listener.axis, l, r, qtrue );
 	for ( i = 0; i < sp_block; i++ ) {
 		out[i * 2] += l[i];
 		out[i * 2 + 1] += r[i];
@@ -774,6 +782,8 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		const float g0 = sp->monoCurrent, dg = ( sp->end[2] - sp->monoCurrent ) * step;
 		n = SP_Read( sfx, phase, rate, loop, a, NULL );
 		SP_ReflSend( sp, a );
+		// the image sources take the reflection send without Steam Audio's normalisation
+		SP_ImageSendBlock( sp, a, sp->reflCurrent / sp_saGain, sp->end[3] / sp_saGain );
 		SP_Occlude( sp, a, NULL );
 		for ( i = 0; i < sp_block; i++ )
 			a[i] *= g0 + dg * i;
@@ -839,6 +849,7 @@ static void SP_ChannelFree( spChannel_t *ch ) {
 	// hand the filter over so its tail can play out
 	sp_chanTail[i].hrtf = ch->spatial.hrtf;
 	sp_chanTail[i].tail = ch->spatial.tail;
+	SP_ImageRelease( &ch->spatial );		// its reflections ring out
 	if ( ch->sfx )
 		Snd_AtomicSet( &sp_chanDone[i], ch->seq );		// the game side may use the slot again
 	Com_Memset( ch, 0, sizeof( *ch ) );
@@ -846,6 +857,7 @@ static void SP_ChannelFree( spChannel_t *ch ) {
 
 
 static void SP_LoopStopped( int entnum ) {
+	SP_ImageRelease( &sp_entities[entnum].spatial );
 	sp_entities[entnum].playing = NULL;
 	sp_entities[entnum].spatial.primed = qfalse;
 	Snd_AtomicSet( &sp_loopPlaying[entnum], 0 );
@@ -1183,6 +1195,7 @@ static void SP_MixBlock( float *out ) {
 
 	SP_Drain();
 	master = sp_rs.volume * 255.0f / 256.0f;
+	sp_imageSend = qtrue;		// a test may have turned it off
 
 	// pull rendering: the game has published nothing for a while (a hitch,
 	// a level loading); hold the last pose and fade the loops out, as they
@@ -1247,6 +1260,7 @@ static void SP_MixBlock( float *out ) {
 		}
 
 		SP_MixPaths( tmp );
+		SP_MixImages( sp_renderer == &sr_hoa5 ? sp_bus : NULL );
 		SP_MixBus( sp_bus, tmp );
 		SP_MixReflections( tmp );
 

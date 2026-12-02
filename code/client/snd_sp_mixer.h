@@ -79,7 +79,8 @@ void SP_NewReflDecode( spReflDecode_t *d );
 void SP_FreeReflDecode( spReflDecode_t *d );
 void SP_ReflDecodeInit( void );
 void SP_ReflDecodeShutdown( void );
-void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );
+// images: with the image sources' taps of the block (sp_imageEarly), when they go there
+void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images );
 void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, qboolean headLocked,
 	const spOccl_t *occl );
 void *SP_NewVoice( void *bus );

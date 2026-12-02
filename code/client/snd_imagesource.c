@@ -24,6 +24,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_local.h"
 #include "snd_imagesource.h"
+#include "snd_sp_bvh.h"
 
 #define IS_UNITS_PER_METRE	SND_UNITS_PER_METRE
 #define IS_SPEED			( SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE )	// units per second
@@ -48,6 +49,10 @@ struct isLevel_s {
 	float		(*edges)[4];		// u, v of two ends
 	int			*clusters;
 	spVis_t		vis;
+	bvhTree_t	*bvh;				// every triangle, for the legs
+	int			numTris;
+	int			buildMs;
+	char		desc[256];
 };
 
 
@@ -137,6 +142,15 @@ isLevel_t *IS_BuildLevel( const spGeometry_t *geom, float minArea ) {
 			level->clusters[numClusters++] = geom->faceClusters[f->firstCluster + j];
 	}
 	IS_CopyVis( &level->vis, &geom->vis );
+	{
+		const int start = Sys_Milliseconds();
+		level->bvh = BVH_Build( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->numTris );
+		level->numTris = geom->numTris;
+		level->buildMs = Sys_Milliseconds() - start;
+	}
+	Com_sprintf( level->desc, sizeof( level->desc ), "%i of %i faces reflect, %i triangles in a hierarchy of %i nodes (depth %i, built in %i ms), %s",
+		level->numFaces, geom->numFaces, level->numTris, BVH_NumNodes( level->bvh ), BVH_Depth( level->bvh ), level->buildMs,
+		level->vis.vis ? va( "%i visibility clusters", level->vis.numClusters ) : "no visibility data" );
 	return level;
 }
 
@@ -150,6 +164,7 @@ void IS_FreeLevel( isLevel_t **level ) {
 	free( l->edges );
 	free( l->clusters );
 	SP_FreeVis( &l->vis );
+	BVH_Free( &l->bvh );
 	free( l );
 	*level = NULL;
 }
@@ -157,6 +172,11 @@ void IS_FreeLevel( isLevel_t **level ) {
 
 int IS_NumReflectors( const isLevel_t *level ) {
 	return level ? level->numFaces : 0;
+}
+
+
+const char *IS_DescribeLevel( const isLevel_t *level ) {
+	return level ? level->desc : "no level";
 }
 
 
@@ -285,6 +305,142 @@ qboolean IS_TracePath( const isLevel_t *level, const int *faces, int order, cons
 	}
 	// the source must be in front of the first face (its image behind it, tested above)
 	return qtrue;
+}
+
+
+// =======================================================================
+// Validity
+// =======================================================================
+
+void IS_BeginQuery( const isLevel_t *level, isQuery_t *query, const vec3_t listener, qboolean vis ) {
+	int i, k;
+
+	if ( query->numSeen < level->numFaces ) {
+		free( query->seen );
+		query->seen = malloc( MAX( level->numFaces, 1 ) );
+		query->numSeen = level->numFaces;
+	}
+	VectorCopy( listener, query->listener );
+	query->cluster = vis ? SP_PointCluster( &level->vis, listener ) : -1;
+	for ( i = 0; i < level->numFaces; i++ ) {
+		const isFace_t *f = &level->faces[i];
+		query->seen[i] = ( query->cluster < 0 || !level->vis.vis || !f->numClusters );
+		for ( k = 0; k < f->numClusters && !query->seen[i]; k++ )
+			query->seen[i] = SP_ClusterSees( &level->vis, query->cluster, level->clusters[f->firstCluster + k] );
+	}
+}
+
+
+void IS_FreeQuery( isQuery_t *query ) {
+	free( query->seen );
+	Com_Memset( query, 0, sizeof( *query ) );
+}
+
+
+// whether a path over these faces was valid at the last update
+static qboolean IS_WasValid( const isValid_t *valid, const int *faces, int order ) {
+	int i, k;
+	for ( i = 0; i < valid->numPaths; i++ ) {
+		const isPath_t *p = &valid->paths[i];
+		if ( p->order != order )
+			continue;
+		for ( k = 0; k < order && p->face[k] == faces[k]; k++ )
+			;
+		if ( k == order )
+			return qtrue;
+	}
+	return qfalse;
+}
+
+
+/*
+================
+IS_Validate
+
+The source's paths of order 1 over the reflectors that pass the pruning:
+the source and the listener in front of the face, the face in a cluster
+both of theirs may see, and the path within the window. A path is valid
+when its reflection point lies inside the face (shrunk by the edge margin,
+grown by it for a path valid at the last update) and both legs are clear.
+The strongest maxPaths are kept (by their mid band at their length).
+================
+*/
+void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, const vec3_t source,
+	isValid_t *valid, isCounts_t *counts ) {
+	isValid_t out;
+	float strength[IS_MAX_PATHS];
+	const float direct = Distance( source, query->listener );
+	const float window = settings->window + ( settings->fromEmission ? 0.0f : direct );
+	const int maxPaths = MIN( MAX( settings->maxPaths, 0 ), IS_MAX_PATHS );
+	isCounts_t c;
+	int sourceCluster, i, k;
+
+	Com_Memset( &c, 0, sizeof( c ) );
+	c.sources = 1;
+	out.numPaths = 0;
+	sourceCluster = ( settings->vis && level->vis.vis ) ? SP_PointCluster( &level->vis, source ) : -1;
+	for ( i = 0; i < level->numFaces; i++ ) {
+		const isFace_t *f = &level->faces[i];
+		const float ds = DotProduct( f->plane, source ) - f->plane[3];
+		const float dl = DotProduct( f->plane, query->listener ) - f->plane[3];
+		isPath_t path;
+		vec3_t image, point;
+		float len, s;
+
+		if ( ds <= 0.0f || dl <= 0.0f || !query->seen[i] )
+			continue;
+		// the image is 2 ds behind the face; the path is as long as it is far from the listener
+		VectorMA( source, -2.0f * ds, f->plane, image );
+		len = Distance( image, query->listener );
+		if ( len > window )
+			continue;
+		if ( sourceCluster >= 0 && f->numClusters ) {
+			for ( k = 0; k < f->numClusters; k++ )
+				if ( SP_ClusterSees( &level->vis, sourceCluster, level->clusters[f->firstCluster + k] ) )
+					break;
+			if ( k == f->numClusters )
+				continue;
+		}
+		c.candidates++;
+
+		if ( !IS_TracePath( level, &i, 1, source, query->listener, IS_WasValid( valid, &i, 1 ) ? settings->edge : -settings->edge,
+			&path, &point ) )
+			continue;
+		c.inside++;
+		c.legs++;
+		if ( BVH_Blocked( level->bvh, source, point, IS_LEG_MARGIN ) )
+			continue;
+		c.legs++;
+		if ( BVH_Blocked( level->bvh, point, query->listener, IS_LEG_MARGIN ) )
+			continue;
+		c.valid++;
+
+		// keep the strongest, in order
+		s = path.gain[1] * IS_DistanceGain( len );
+		for ( k = out.numPaths; k > 0 && strength[k - 1] < s; k-- )
+			;
+		if ( k >= maxPaths ) {
+			c.dropped++;
+			continue;
+		}
+		if ( out.numPaths == maxPaths )
+			c.dropped++;
+		else
+			out.numPaths++;
+		memmove( &out.paths[k + 1], &out.paths[k], ( out.numPaths - 1 - k ) * sizeof( out.paths[0] ) );
+		memmove( &strength[k + 1], &strength[k], ( out.numPaths - 1 - k ) * sizeof( strength[0] ) );
+		out.paths[k] = path;
+		strength[k] = s;
+	}
+	*valid = out;
+	if ( counts ) {
+		counts->sources += c.sources;
+		counts->candidates += c.candidates;
+		counts->inside += c.inside;
+		counts->legs += c.legs;
+		counts->valid += c.valid;
+		counts->dropped += c.dropped;
+	}
 }
 
 

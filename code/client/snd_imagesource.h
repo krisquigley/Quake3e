@@ -37,6 +37,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // needs snd_local.h (spGeometry_t) included before it
 
 #define IS_MAX_ORDER		2			// reflections per path
+#define IS_MAX_PATHS		16			// per source (s_imageSourceMaxPaths at most this)
+#define IS_LEG_MARGIN		0.5f		// units left out at each end of a leg, so a leg doesn't meet its own face
 
 // a path, as the render side needs it: everything but validity
 typedef struct {
@@ -50,10 +52,12 @@ typedef struct {
 // validity needs (copied out of a spGeometry_t, which it doesn't keep)
 typedef struct isLevel_s isLevel_t;
 
-// minArea: square units below which a face doesn't reflect
+// minArea: square units below which a face doesn't reflect. Every triangle
+// of geom (patches too) goes into a bounding volume hierarchy for the legs.
 isLevel_t	*IS_BuildLevel( const spGeometry_t *geom, float minArea );
 void		IS_FreeLevel( isLevel_t **level );
 int			IS_NumReflectors( const isLevel_t *level );
+const char	*IS_DescribeLevel( const isLevel_t *level );
 
 // the source mirrored across the path's planes in turn
 void		IS_PathImage( const isPath_t *path, const vec3_t source, vec3_t image );
@@ -69,6 +73,49 @@ float		IS_DistanceGain( float units );
 // are not tested.
 qboolean	IS_TracePath( const isLevel_t *level, const int *faces, int order, const vec3_t source, const vec3_t listener,
 				float margin, isPath_t *path, vec3_t *points );
+
+// -----------------------------------------------------------------------
+// Validity (a worker thread, or the caller's for the tests)
+// -----------------------------------------------------------------------
+
+typedef struct {
+	int			order;				// highest order of the paths (1 for now)
+	float		window;				// units: a path may be at most this much longer than the direct path...
+	qboolean	fromEmission;		// ...or, with this, at most this long
+	float		edge;				// units: a path turns valid inside its faces shrunk by this, and invalid outside them grown by it
+	int			maxPaths;			// the strongest, at most IS_MAX_PATHS
+	qboolean	vis;				// prune with the potentially visible sets
+} isSettings_t;
+
+// a source's valid paths, kept between updates for the hysteresis
+typedef struct {
+	int			numPaths;
+	isPath_t	paths[IS_MAX_PATHS];
+} isValid_t;
+
+// what an update did, summed
+typedef struct {
+	int			sources;
+	int			candidates;			// faces through the pruning
+	int			inside;				// whose reflection points lie inside them
+	int			legs;				// legs tested
+	int			valid;				// paths kept
+	int			dropped;			// valid, but past maxPaths
+} isCounts_t;
+
+// one listener position's view of the level, for the sources of an update
+typedef struct {
+	vec3_t		listener;
+	int			cluster;
+	byte		*seen;				// per reflector: in a cluster the listener's may see
+	int			numSeen;
+} isQuery_t;
+
+void		IS_BeginQuery( const isLevel_t *level, isQuery_t *query, const vec3_t listener, qboolean vis );
+void		IS_FreeQuery( isQuery_t *query );
+// the source's valid paths now, from its previous ones (hysteresis); counts may be NULL
+void		IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, const vec3_t source,
+				isValid_t *valid, isCounts_t *counts );
 
 // s_imageSourceTest box: a shoebox room built in code, its paths of orders 1
 // and 2 against the image positions of Allen and Berkley (1979); prints the

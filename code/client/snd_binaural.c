@@ -56,10 +56,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SB_MAX_TAPS			1024
 #define SB_MAX_BLOCK		1024
 #define SB_MAX_DELAY_MS		10.0f		// a file with a longer per-ear delay is refused
-#define SB_DELAY_HALF		8			// delay kernel taps each side: its latency in samples
-#define SB_DELAY_PHASES		1024		// fractional positions of the kernel
-#define SB_DELAY_CUTOFF		0.94		// relative to Nyquist: 22.6 kHz at 48 kHz
-#define SB_DELAY_BETA		8.0			// Kaiser window shape, as the resampler's
+#define SB_DELAY_HALF		SND_DELAY_HALF		// delay kernel taps each side: its latency in samples
+#define SB_DELAY_PHASES		SND_DELAY_PHASES	// fractional positions of the kernel
+#define SB_DELAY_CUTOFF		SND_DELAY_CUTOFF	// relative to Nyquist: 22.6 kHz at 48 kHz
+#define SB_DELAY_BETA		SND_DELAY_BETA		// Kaiser window shape, as the resampler's
 
 typedef struct {
 	int			tri;			// last triangle, where the next walk starts; -1 none
@@ -267,48 +267,7 @@ d0 to d1 over the block, reaching d1 at the last sample.
 ================
 */
 static void SB_DelayRead( const float *in, float d0, float d1, int n, float *__restrict out ) {
-	const int taps = SB_DELAY_HALF * 2;
-	int i, j;
-
-	if ( d0 == d1 ) {
-		// one kernel for the block: taps outside, so the samples vectorise
-		const double pos = -SB_DELAY_HALF - (double)d1;
-		int c = (int)floor( pos );
-		int ph = (int)( ( pos - c ) * SB_DELAY_PHASES + 0.5 );
-		const float *k;
-		if ( ph >= SB_DELAY_PHASES ) {
-			ph -= SB_DELAY_PHASES;
-			c++;
-		}
-		k = sb.kernel + ph * taps;
-		for ( i = 0; i < n; i++ )
-			out[i] = 0.0f;
-		for ( j = 0; j < taps; j++ ) {
-			const float kj = k[j];
-			const float *x = in + c - SB_DELAY_HALF + 1 + j;
-			for ( i = 0; i < n; i++ )
-				out[i] += kj * x[i];
-		}
-		return;
-	}
-
-	for ( i = 0; i < n; i++ ) {
-		const float dl = d0 + ( d1 - d0 ) * (float)( i + 1 ) / n;
-		const double pos = i - SB_DELAY_HALF - (double)dl;
-		int c = (int)floor( pos );
-		int ph = (int)( ( pos - c ) * SB_DELAY_PHASES + 0.5 );
-		const float *k, *x;
-		float acc = 0.0f;
-		if ( ph >= SB_DELAY_PHASES ) {
-			ph -= SB_DELAY_PHASES;
-			c++;
-		}
-		k = sb.kernel + ph * taps;
-		x = in + c - SB_DELAY_HALF + 1 - i;
-		for ( j = 0; j < taps; j++ )
-			acc += k[j] * x[i + j];
-		out[i] = acc;
-	}
+	SND_DelayRead( sb.kernel, SB_DELAY_PHASES, SB_DELAY_HALF, in, d0, d1, n, out );
 }
 
 
