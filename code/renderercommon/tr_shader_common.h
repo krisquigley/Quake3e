@@ -19,13 +19,22 @@ along with Quake III Arena source code; if not, write to the Free Software
 Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
-#ifndef TR_SHADER_PARSE_H
-#define TR_SHADER_PARSE_H
+#ifndef TR_SHADER_COMMON_H
+#define TR_SHADER_COMMON_H
 
-// tr_shader_parse.h -- shared between renderercommon/tr_shader_parse.c (the shader script
-// parser) and each renderer's tr_shader.c; include after the renderer's tr_local.h
+// tr_shader_common.h -- shared between the shader code in renderercommon (tr_shader_parse.c,
+// the script parser, and tr_shader_registry.c, registration and lookup) and each renderer's
+// tr_shader.c (FinishShader); include after the renderer's tr_local.h
 
 #define generateHashValue Com_GenerateHashValue
+
+// colour generation (rgbGen, alphaGen, constantColor, ...) of a shader stage: Vulkan keeps it
+// per texture bundle, OpenGL per stage
+#ifdef USE_VULKAN
+#define STAGE_CGEN( stage ) ( (stage)->bundle[0] )
+#else
+#define STAGE_CGEN( stage ) ( *(stage) )
+#endif
 
 // the shader is parsed into these global variables, then copied into
 // dynamically allocated memory if it is valid.
@@ -33,8 +42,17 @@ extern shaderStage_t	stages[MAX_SHADER_STAGES];
 extern shader_t			shader;
 extern texModInfo_t		texMods[MAX_SHADER_STAGES][TR_MAX_TEXMODS+1];
 
+// tr_shader_parse.c
 qboolean ParseShader( const char **text );
 const char *FindShaderInShaderText( const char *shadername );
 void ScanAndLoadShaderFiles( void );
 
-#endif // TR_SHADER_PARSE_H
+// tr_shader_registry.c
+void ComputeStageIteratorFunc( void );
+void FindLightingStage( const int stage );
+shader_t *GeneratePermanentShader( void );
+
+// each renderer's tr_shader.c
+shader_t *FinishShader( void );
+
+#endif // TR_SHADER_COMMON_H

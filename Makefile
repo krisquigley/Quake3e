@@ -886,6 +886,7 @@ Q3REND1OBJ = \
   $(B)/rend1/tr_shade_calc.o \
   $(B)/rend1/tr_shader.o \
   $(B)/rend1/tr_shader_parse.o \
+  $(B)/rend1/tr_shader_registry.o \
   $(B)/rend1/tr_shadows.o \
   $(B)/rend1/tr_sky.o \
   $(B)/rend1/tr_surface.o \
@@ -925,6 +926,7 @@ Q3RENDVOBJ = \
   $(B)/rendv/tr_shade_calc.o \
   $(B)/rendv/tr_shader.o \
   $(B)/rendv/tr_shader_parse.o \
+  $(B)/rendv/tr_shader_registry.o \
   $(B)/rendv/tr_shadows.o \
   $(B)/rendv/tr_sky.o \
   $(B)/rendv/tr_surface.o \
