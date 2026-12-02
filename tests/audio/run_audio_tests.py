@@ -26,7 +26,10 @@ driver opens a 320x240 window for each run. Checks:
               randomised, so this compares measurements, not hashes; the other
               HRTF variants run with s_reflections 0 to stay bit-exact. The
               same at s_reflectionOrder 3 ("spatial-refl3-magls", with
-              --hrtf-data). Then s_reflectionOrderTest (#12) at order 3: the
+              --hrtf-data), and with the engine's own late tail and no Steam
+              Audio ("spatial-refl-engine", with --hrtf-data, #17), whose
+              coherence must follow the tables' diffuse field as MagLS's does.
+              Then s_reflectionOrderTest (#12) at order 3: the
               split (order 3 for s_reflectionEarlyTime, order 1 after) must
               equal single effects to float rounding (no early part: order 1;
               an early part the whole response: order 3; at the early time,
@@ -136,7 +139,8 @@ REFL_VARIANT = "spatial-refl"
 REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine's MagLS decoder (--hrtf-data)
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
 REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12), the reflection test only
-REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT)
+REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17), no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
+REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT, REFL_ENGINE_VARIANT)  # decoded by the tables' MagLS decoders
 REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
 PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
 PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no Steam Audio (#87, --hrtf-data)
@@ -1592,6 +1596,8 @@ def main():
                                  "+set", "s_hrtfRenderer", renderer, "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
         # Steam-free: the engine's renderer and its own pathing, deterministic, so it has goldens
         VARIANTS[PATHS_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_pathing", "1", "+set", "s_pathingEngine", "engine"]
+        # Steam-free reflections: the engine's late tail (#17)
+        VARIANTS[REFL_ENGINE_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
 
     golden_file, golden = load_golden(build)
     results = Results()
@@ -1600,8 +1606,9 @@ def main():
         check_golden(results, golden, "hrtf-data", tables_digest(args.hrtf_data), args.update_golden)
     # reflections don't change the direct path these test
     # spatial-paths differs from spatial-hoa5 only by its pathing, which the
-    # direct-sound tests don't run: it has the demo and the pathing test
-    direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT) + NOT_GOLDEN]
+    # direct-sound tests don't run: it has the demo and the pathing test;
+    # spatial-refl-engine likewise by its reflections: the demo and the reflection test
+    direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT, REFL_ENGINE_VARIANT) + NOT_GOLDEN]
     if args.only in (None, "positional"):
         for variant in direct_variants:
             test_positional(args, work, results, golden, variant)
@@ -1615,7 +1622,7 @@ def main():
         test_door(args, work, results, "spatial")
     refl_variants = [v for v in REFL_VARIANTS if v in VARIANTS]
     if args.only in (None, "reflection"):
-        for variant in refl_variants + [v for v in (REFL3_VARIANT,) if v in VARIANTS]:
+        for variant in refl_variants + [v for v in (REFL3_VARIANT, REFL_ENGINE_VARIANT) if v in VARIANTS]:
             test_reflections(args, work, results, variant)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
