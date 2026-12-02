@@ -871,7 +871,7 @@ def test_reflection_borrow(args, work, results):
     kept = re.search(r"after a reset with no simulation since: RMS (\S+)", out)
     if kept:
         results.add(f"[{REFL_VARIANT}] borrowing: a slot starting a new sound, before its simulation", "INFO",
-                    "impulse response RMS %s (0: Steam Audio's reset drops the effect's response)" % kept.group(1))
+                    "impulse response RMS %s" % kept.group(1))
 
 
 def test_reflection_order(args, work, results):

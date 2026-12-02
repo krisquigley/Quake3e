@@ -2062,9 +2062,11 @@ SPH_ReflectionsProcess
 Runs one block of a slot's mono input (NULL = silence, to let the reverb
 ring out) through its reflections into the shared Ambisonics mix, and
 pathMono (the part of its sound blocked on the direct path) along the paths
-around obstacles. Until the slot's own position has been simulated it
-borrows the reflections of the nearest slot that has been (but not its
-paths). Returns qfalse once a silent slot has rung out.
+around obstacles. Until the slot's position has been simulated it plays no
+reflections: SPH_ReflectionsReset leaves its effect with no response, and it
+doesn't borrow another slot's, as Steam Audio hands each new response to the
+first effect that runs with it, so a borrower that ran first would take it
+from its owner (#105). Returns qfalse once a silent slot has rung out.
 ================
 */
 qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono ) {
@@ -2092,21 +2094,6 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 			use = slot;
 			pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
 			info = sar.pathInfo[slot];
-		} else {
-			float best = 1e30f;
-			for ( i = 0; i < sar.numSlots; i++ ) {
-				float dx, dy, dz, d;
-				if ( i == slot || !sar.slotActive[i] || sar.slotDoneGen[i] != sar.slotGenRender[i] )
-					continue;
-				dx = sar.origins[i].x - sar.origins[slot].x;
-				dy = sar.origins[i].y - sar.origins[slot].y;
-				dz = sar.origins[i].z - sar.origins[slot].z;
-				d = dx * dx + dy * dy + dz * dz;
-				if ( d < best ) {
-					best = d;
-					use = i;
-				}
-			}
 		}
 		Snd_Unlock( &sar.dataLock );
 		sar.lastUse[slot] = use;
