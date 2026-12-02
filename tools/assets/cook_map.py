@@ -9,7 +9,8 @@ navigation file with the pinned q3map2 and bspc (#140, step 1 of #41).
 
 --content is a game-data root: <content>/baseq3/maps/<map>.map, with the
 shader scripts in <content>/baseq3/scripts (listed in shaderlist.txt). It is
-copied to <out>/work, so the source tree is never written to, and the tools
+copied to <out>/work, so the source tree is never written to (an existing <out>/maps
+is replaced only if a cook.json beside it shows a cook made it), and the tools
 see only that copy: HOME points into the work folder, so q3map2 doesn't also
 read ~/.q3a, and no retail data is on the search path.
 
@@ -20,7 +21,7 @@ q3map2 stamps the BSP with the time it was written, in bytes no lump uses;
 that stamp is replaced with a fixed one before bspc runs (normalise_bsp).
 
 Writes <out>/maps/<map>.bsp, <out>/maps/<map>.aas and <out>/cook.json (the
-tools' commits and the outputs' SHA-256), and each stage's log to
+tools' commits and compilers and the outputs' SHA-256), and each stage's log to
 <out>/logs. Exit status 0 cooked, 1 a stage failed, 2 setup missing.
 """
 
@@ -42,6 +43,19 @@ BSPC_ARGS = ["-forcesidesvisible", "-optimize"]
 
 class CookError(Exception):
     pass
+
+
+def compilers(tools_dir):
+    """The compiler each tool was built with, from build_maptools.py's stamps."""
+    bindir = os.path.join(os.path.abspath(os.path.expanduser(tools_dir)), "bin")
+    found = {}
+    for name in sorted(TOOLS):
+        try:
+            with open(os.path.join(bindir, name + ".compiler"), encoding="utf-8") as f:
+                found[name] = f.read().strip()
+        except FileNotFoundError:
+            found[name] = "unknown"
+    return found
 
 
 def sha256(path):
@@ -87,8 +101,10 @@ def normalise_bsp(path):
     start = 8 + 8 * BSP_HEADER_LUMPS
     if data[:4] != b"IBSP" or data[start:start + len(MARKER)] != MARKER:
         raise CookError(f"{path}: no q3map2 marker after the header")
-    end = data.index(b")\0", start)
-    on = data.rindex(b" on ", start, end) + 4
+    end = data.find(b")\0", start, start + 256)
+    on = data.rfind(b" on ", start, end) + 4 if end > 0 else 0
+    if end < 0 or on < 4:
+        raise CookError(f"{path}: unexpected q3map2 marker {bytes(data[start:start + 64])!r}")
     if end - on != len(FIXED_TIME):
         raise CookError(f"{path}: unexpected q3map2 marker {bytes(data[start:end])!r}")
     for i in range(BSP_HEADER_LUMPS):
@@ -100,16 +116,16 @@ def normalise_bsp(path):
         f.write(data)
 
 
-def stage(cmd, log, cwd, env, fail_on=()):
+def stage(cmd, label, log, cwd, env, fail_on=()):
     with open(log, "w", encoding="utf-8", errors="replace") as f:
         p = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            stdin=subprocess.DEVNULL, text=True, errors="replace")
         f.write(p.stdout)
     if p.returncode != 0:
-        raise CookError(f"{os.path.basename(cmd[0])} {' '.join(cmd[1:3])} failed with status {p.returncode}; see {log}")
+        raise CookError(f"{label} failed with status {p.returncode}; see {log}")
     for text in fail_on:
-        if text in p.stdout:
-            raise CookError(f"{os.path.basename(cmd[0])}: '{text.strip()}' in {log}")
+        if text in p.stdout.lower():
+            raise CookError(f"{label}: '{text}' in {log}")
     return p.stdout
 
 
@@ -125,6 +141,8 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS):
     work = os.path.join(out, "work")
     logs = os.path.join(out, "logs")
     maps_out = os.path.join(out, "maps")
+    if os.path.isdir(maps_out) and not os.path.isfile(os.path.join(out, "cook.json")):
+        raise CookError(f"{maps_out} exists and wasn't made by a cook (no cook.json beside it); not replacing it")
     for d in (work, logs, maps_out):
         shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(os.path.join(content, "baseq3"), os.path.join(work, "baseq3"))
@@ -140,11 +158,14 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS):
     aas = os.path.join(work_maps, mapname + ".aas")
     for i, extra in enumerate(Q3MAP2_STAGES):
         cmd = [tools["q3map2"], "-fs_basepath", work, "-game", "quake3", "-threads", "1", *extra, map_path]
-        stage(cmd, os.path.join(logs, f"{i + 1}-q3map2{extra[0]}.log"), work, env,
-              fail_on=("LEAKED", "************ ERROR"))
+        # a leak is printed as "******* leaked *******", and the exit status stays 0
+        stage(cmd, f"q3map2 {' '.join(extra)}", os.path.join(logs, f"{i + 1}-q3map2{extra[0]}.log"), work, env,
+              fail_on=("leaked",))
+        if i == 0 and not os.path.isfile(os.path.join(work_maps, mapname + ".prt")):
+            raise CookError(f"q3map2 {extra[0]} wrote no portal file; does the map leak?")
     normalise_bsp(bsp)
     cmd =[tools["bspc"], "-threads", "1", *BSPC_ARGS, "-output", work_maps, "-bsp2aas", bsp]
-    stage(cmd, os.path.join(logs, f"{len(Q3MAP2_STAGES) + 1}-bspc.log"), work, env)
+    stage(cmd, "bspc -bsp2aas", os.path.join(logs, f"{len(Q3MAP2_STAGES) + 1}-bspc.log"), work, env)
     for path in (bsp, aas):
         if not os.path.isfile(path):
             raise CookError(f"{path} was not written")
@@ -153,6 +174,7 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS):
     record = {
         "map": mapname,
         "tools": {name: TOOLS[name]["commit"] for name in sorted(TOOLS)},
+        "compilers": compilers(tools_dir),
         "q3map2_stages": Q3MAP2_STAGES,
         "bspc_args": BSPC_ARGS,
         "files": {os.path.basename(p): sha256(p) for p in (bsp, aas)},

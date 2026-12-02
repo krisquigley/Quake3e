@@ -53,15 +53,21 @@ def test_cook(args, work, results):
     """Two cooks are byte-identical and match the goldens."""
     first = cook_map.cook(CONTENT, MAP, os.path.join(work, "a"), args.tools)
     second = cook_map.cook(CONTENT, MAP, os.path.join(work, "b", "deeper", "still"), args.tools)
+    identical = True
     for name in sorted(first["files"]):
         same = first["files"][name] == second["files"][name]
+        identical = identical and same
         results.append({"case": f"cook/identical/{name}", "pass": same,
                         "detail": first["files"][name] if same else f"{first['files'][name]} vs {second['files'][name]}"})
 
     key = build_key()
     golden = load_golden()
     if args.update_golden:
-        golden.setdefault(key, {})[MAP] = {"tools": first["tools"], "files": first["files"]}
+        if not identical:
+            results.append({"case": "cook/golden", "pass": False, "detail": "two cooks differ; goldens not recorded"})
+            return
+        golden.setdefault(key, {})[MAP] = {"tools": first["tools"], "compilers": first["compilers"],
+                                           "files": first["files"]}
         with open(GOLDEN, "w", encoding="utf-8") as f:
             json.dump(golden, f, indent=2, sort_keys=True)
             f.write("\n")
@@ -76,10 +82,13 @@ def test_cook(args, work, results):
         results.append({"case": "cook/golden", "pass": False,
                         "detail": f"goldens were recorded with tools {want['tools']}, these are {first['tools']}"})
         return
+    hint = ""
+    if want.get("compilers") != first["compilers"]:
+        hint = f" (goldens built with {want.get('compilers')}, these tools with {first['compilers']})"
     for name, digest in sorted(first["files"].items()):
         ok = want["files"].get(name) == digest
         results.append({"case": f"cook/golden/{name}", "pass": ok,
-                        "detail": digest if ok else f"{digest}, golden {want['files'].get(name)}"})
+                        "detail": digest if ok else f"{digest}, golden {want['files'].get(name)}{hint}"})
 
 
 GROUPS = {"cook": test_cook}
@@ -107,7 +116,7 @@ def main():
         for name in [args.only] if args.only else sorted(GROUPS):
             try:
                 GROUPS[name](args, os.path.join(work, name), results)
-            except cook_map.CookError as e:
+            except (cook_map.CookError, OSError) as e:
                 results.append({"case": name, "pass": False, "detail": str(e)})
     finally:
         if args.keep:

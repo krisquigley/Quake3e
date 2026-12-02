@@ -7,7 +7,9 @@ Fetches q3map2 and bspc at pinned commits and builds them (#140, step 1 of #41).
     python3 tools/assets/build_maptools.py --prefix DIR
 
 Sources go to DIR/src/<tool>, binaries to DIR/bin/q3map2 and DIR/bin/bspc, each
-with a <tool>.commit stamp that tools/assets/cook_map.py checks.
+with a <tool>.commit stamp that tools/assets/cook_map.py checks, and a
+<tool>.compiler stamp (gcc's version), which the cook records: the output
+can change with the compiler as well as with the commit.
 An existing checkout is reused only when it is at the pinned commit and has no
 local changes; otherwise the build stops. The tools are GPL-2.0-or-later and
 stay outside this repository: the pipeline only runs them, it never links or
@@ -15,9 +17,10 @@ copies their code (see the licence notes on #41).
 
 The upstream Makefile and SCons builds are not used. Each tool is compiled
 straight from its own source list (the vcxproj ClCompile entries for q3map2,
-GAME_OBJS in bspc's Makefile) with the upstream optimisation flags, plus what
-current GCC needs: -std=gnu99 (bspc defines its own 'false' and 'true') and
--fpermissive (implicit declarations).
+GAME_OBJS in bspc's Makefile) with the upstream optimisation flags
+(q3map2 -O2 -fno-strict-aliasing; bspc -O3 -ffast-math -fno-common, without
+its -D_FORTIFY_SOURCE=2), plus what current GCC needs: -std=gnu99 (bspc
+defines its own 'false' and 'true') and -fpermissive (implicit declarations).
 
 Needs git, gcc and pkg-config, with glib-2.0, libxml-2.0, libpng and libjpeg
 for q3map2. Exit status 0 built, 1 failed, 2 setup missing.
@@ -82,6 +85,11 @@ def checkout(prefix, name):
     return src
 
 
+def compiler_version():
+    out = subprocess.run(["gcc", "-dumpfullversion"], check=True, capture_output=True, text=True).stdout.strip()
+    return f"gcc {out}"
+
+
 def pkg(flag, *packages):
     out = subprocess.run(["pkg-config", flag, *packages], check=True, capture_output=True, text=True).stdout
     return out.split()
@@ -143,6 +151,8 @@ def main():
             os.replace(tmp, out)
             with open(out + ".commit", "w", encoding="utf-8") as f:
                 f.write(TOOLS[name]["commit"] + "\n")
+            with open(out + ".compiler", "w", encoding="utf-8") as f:
+                f.write(compiler_version() + "\n")
             print(f"built {out} from {TOOLS[name]['url']} at {TOOLS[name]['commit']}")
     except subprocess.CalledProcessError as e:
         print(f"failed: {e}", file=sys.stderr)

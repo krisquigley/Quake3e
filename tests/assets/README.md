@@ -41,4 +41,4 @@ with a fixed time before bspc runs (the AAS stores a checksum of the whole BSP).
 
 The goldens are per build (`linux-x86_64` Kris, `darwin-aarch64` Matt). They depend on
 the compiler that built the tools as well as on the tools' commits: bspc is built with
-upstream's `-O3 -ffast-math`. Recorded with GCC 16.2 on Linux x86-64.
+upstream's `-O3 -ffast-math`. `build_maptools.py` stamps each tool with its gcc version, `golden.json` records it beside the hashes, and a mismatch names both versions. `linux-x86_64` was recorded with GCC 16.2.1.
