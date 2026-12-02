@@ -95,8 +95,7 @@ typedef struct {
 typedef struct {
 	int				respatSeq;		// the S_Respatialize the respatialize part is from
 	spListener_t	listener;
-	int				glideSpan;		// frames to reach its targets: the client time since the previous one
-	int				pubFrame;		// the render clock (sp_pubMixtime) when it was published
+	int				glideSpan;
 	spChanInput_t	chans[MAX_CHANNELS];
 	int				numLoops;		// loops and live below: entities past it have no loop
 	spLoopInput_t	loops[MAX_GENTITIES];

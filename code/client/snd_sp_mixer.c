@@ -35,7 +35,6 @@ spChannel_t	sp_channels[MAX_CHANNELS];
 spEntity_t	sp_entities[MAX_GENTITIES];
 spListener_t	sp_listener;
 int			sp_glideSpan;			// frames over which SP_Spatialize's targets are reached (0: one block)
-static int	sp_glideOffset;			// frames of the glide already gone when it is applied (pull rendering)
 spSettings_t	sp_rs;					// settings as last received
 int			sp_respatApplied;		// the last snapshot whose respatialize part was applied
 int			sp_mixtime;				// next frame to be mixed
@@ -573,7 +572,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 	}
 	SP_GainCurrents( sp, sp->from );
 	sp->glideLen = MAX( sp_glideSpan, sp_block );
-	sp->glidePos = sp_glideOffset;
+	sp->glidePos = 0;
 }
 
 
@@ -892,16 +891,6 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 	sp_respatApplied = snap->respatSeq;
 	sp_glideSpan = snap->glideSpan;
 	sp_listener = snap->listener;
-	// pull rendering (#6): the glide runs on the device's clock from when
-	// the pose was published, so each block gets the pose of its own time
-	// between this update and the next; with push rendering the mix runs
-	// ahead of the device and the glide starts where it is applied
-	sp_glideOffset = 0;
-	if ( sp_pullActive && sp_glideSpan > 0 ) {
-		sp_glideOffset = sp_mixtime - snap->pubFrame;
-		if ( sp_glideOffset < 0 || sp_glideOffset > sp_glideSpan )
-			sp_glideOffset = sp_glideOffset < 0 ? 0 : sp_glideSpan;
-	}
 
 	for ( i = 0, ch = sp_channels; i < MAX_CHANNELS; i++, ch++ ) {
 		const spChanInput_t *in = &snap->chans[i];
@@ -935,7 +924,6 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 			ent->spatial.pathTarget = 0.0f;
 		}
 	}
-	sp_glideOffset = 0;
 }
 
 
