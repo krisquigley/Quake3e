@@ -298,3 +298,55 @@ Armstrong, C., Thresh, L., Murphy, D. and Kearney, G. (2018). A perceptual
 evaluation of individual and non-individual HRTFs: a case study of the
 SADIE II database. Applied Sciences 8(11), 2029,
 https://doi.org/10.3390/app8112029.
+
+## Measuring key-to-sound latency (`s_latencyTest`, #7)
+
+This measures the whole chain, from pressing a key to the sound leaving the
+headphones: the input, the frame the command runs in, the mixer, the device
+period and everything the driver and the operating system buffer below it.
+`s_info`'s `output:` line shows what the engine knows of the last part: the
+device period, and the latency below the callback where the driver reports
+it (`not reported by the driver` with SDL, whose API has no way to ask).
+
+You need a microphone and anything that records it to a WAV file at 44.1 or
+48 kHz, such as Audacity. A phone's voice recorder will do if it saves
+uncompressed audio.
+
+1. Use the spatial backend (`s_backend spatial`, any `s_profile` except
+   `classic`; the command doesn't exist with the classic mixer). Use wired
+   headphones. Bluetooth adds 100–300 ms of its own, which is worth
+   measuring once but isn't the engine's.
+2. Load any map, for example `\map q3dm1`, and stand still somewhere quiet.
+3. In the console, bind a key with a clear mechanical click (a mechanical
+   keyboard is best): `\s_latencyTest k`. The console prints which mixer
+   path the click uses and the device period.
+4. Set the level with the click itself, before recording: press the key and
+   adjust the system or headphone volume. The click is a 2 ms burst fixed at
+   -6 dBFS in both ears, whatever `s_volume` is, so turning the game's volume
+   down doesn't make it quieter; start with the system volume low.
+5. Put the microphone a few centimetres from the key, and hold one
+   headphone cup against it as well, so both sounds reach the microphone
+   at the same distance (sound takes about 0.03 ms per centimetre, so a few
+   centimetres don't matter).
+6. Start recording, then press the key about 20 times, a second or so
+   apart. Stop recording.
+7. In the recording, each press shows two sharp onsets: the key's
+   mechanical click, then the headphone click. Zoom in and measure the
+   interval from the first to the second, onset to onset, for each press.
+   The key's onset is when it bottoms out; most keyboards send the press a
+   little before that, so the result is a slight underestimate.
+   Afterwards, `\unbind k` (the binding is saved with your config).
+8. Note the median and the range over the presses. The range is mostly the
+   frame the press lands in, plus the device period.
+9. Repeat with `\com_maxfps 125` and `\com_maxfps 250`, and on each
+   platform (Windows, Linux, macOS), with the mixer as it is by default
+   (`s_spatialDriver auto`) and with `\s_spatialDriver push` followed by
+   `\snd_restart` for comparison.
+
+Record each result with: the platform and audio driver (`s_info`'s
+`output:` line), the headphones, `com_maxfps`, the `s_profile`, the
+`mixer:` line from `s_info`, and the median and range in ms.
+
+For the harness, `s_latencyClick` also prints the capture frame when it runs
+during video capture. The `latency` test group checks that the click starts
+at the first sample of that block (`run_audio_tests.py --only latency`).

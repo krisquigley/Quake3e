@@ -87,6 +87,7 @@ static qboolean		sp_pullRunning;
 static qboolean		sp_pullSuspended;	// the device stopped (dma.stopped): mixing here until it plays again
 static int			sp_pullPeriod;		// the device period asked for pull rendering
 static qboolean		sp_capturing;		// video capture renders on the main thread
+static int			sp_captureFrame;	// the render clock where the capture's audio starts
 static int			sp_underrunsShown;
 static int			sp_statsResetsSent;
 static int			sp_clearRingAsked;
@@ -1387,6 +1388,7 @@ static void S_Spatial_Update( int msec ) {
 			SP_Push( &cmd );
 			SP_Flush();
 			sp_capturing = qtrue;
+			sp_captureFrame = Snd_AtomicGet( &sp_pubMixtime );
 		}
 		SPH_ReflectionsSetSync( qtrue );
 		SP_UpdateBackgroundTrack();
@@ -1533,6 +1535,7 @@ static void S_Spatial_SoundInfo( void ) {
 		Snd_AtomicSet( &sp_statsResets, ++sp_statsResetsSent );
 		if ( dma.driver )
 			Com_Printf( "Using %s subsystem\n", dma.driver );
+		S_PrintOutputLatency();
 		Com_Printf( sp_music ? "Background file: %s\n" : "No background file.\n", sp_musicLoop );
 	}
 	Com_Printf( "----------------------\n" );
@@ -1593,6 +1596,8 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
+	Cmd_RemoveCommand( "s_latencyTest" );
+	Cmd_RemoveCommand( "s_latencyClick" );
 
 	cls.soundRegistered = qfalse;
 }
@@ -1648,6 +1653,49 @@ static void SP_WriteWavHeader( fileHandle_t f, int frames, int rate ) {
 	Com_Memcpy( h + 36, "data", 4 );
 	SP_PutLE( h + 40, dataBytes, 4 );
 	FS_Write( h, sizeof( h ), f );
+}
+
+
+/*
+================
+s_latencyTest and s_latencyClick (#7)
+
+s_latencyTest <key> binds the key to s_latencyClick, which puts a click
+into the output at the next block the mixer renders: in pull mode the next
+device callback, in push mode the next block mixed ahead. A microphone that
+hears both the key and the headphones measures key press to sound; the
+procedure is in tools/audio/README.md.
+================
+*/
+static void S_Spatial_LatencyClick_f( void ) {
+	spCmd_t cmd;
+	int frame;
+
+	if ( !sp_started || sp_muted )
+		return;
+	cmd.type = SPC_CLICK;
+	frame = Snd_AtomicGet( &sp_pubMixtime );	// the next block to render
+	if ( !SP_Push( &cmd ) )
+		return;
+	SP_Flush();
+	// for the harness: where a capture has it (the block boundary at or after this)
+	if ( sp_capturing )
+		Com_Printf( "s_latencyClick: capture frame %i\n", frame - sp_captureFrame );
+	else if ( com_developer->integer )
+		Com_Printf( "s_latencyClick: frame %i or a block later (the mixer may be inside a block)\n", frame );
+}
+
+static void S_Spatial_LatencyTest_f( void ) {
+	if ( Cmd_Argc() != 2 ) {
+		Com_Printf( "usage: s_latencyTest <key>\n"
+			"Binds <key> to s_latencyClick: a 2 ms click in both ears at the next block the mixer renders.\n"
+			"Record the key and the headphones with one microphone; see tools/audio/README.md.\n" );
+		return;
+	}
+	Cbuf_AddText( va( "bind \"%s\" s_latencyClick\n", Cmd_Argv( 1 ) ) );
+	Com_Printf( "%s plays the latency click; mixer: %s, period %s at %i Hz\n", Cmd_Argv( 1 ),
+		sp_pullActive ? "the device callback" : sp_threadRunning ? "own thread, mixing ahead" : "main thread, mixing ahead",
+		dma.period > 0 ? va( "%i frames", dma.period ) : "unknown", dma.speed );
 }
 
 
@@ -2820,6 +2868,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	sp_respatApplied = 0;
 	sp_glideSpan = 0;
 	sp_mixtime = sp_loopEpoch = 0;
+	sp_clickLeft = 0;
 	sp_stageStart = sp_stageEnd = 0;
 	Com_Memset( &sp_stats, 0, sizeof( sp_stats ) );
 	sp_stats.limMin = 1.0f;
@@ -2894,6 +2943,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
 	Cmd_AddCommand( "s_pathingTest", S_Spatial_PathingTest_f );
+	Cmd_AddCommand( "s_latencyTest", S_Spatial_LatencyTest_f );
+	Cmd_AddCommand( "s_latencyClick", S_Spatial_LatencyClick_f );
 
 	si->Shutdown = S_Spatial_Shutdown;
 	si->StartSound = S_Spatial_StartSound;

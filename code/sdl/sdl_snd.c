@@ -201,6 +201,20 @@ static int SNDDMA_KHzToHz( int khz )
 
 /*
 ===============
+SNDDMA_GetOutputLatency
+
+SDL2 doesn't say how much is buffered below its callback (no call reports
+the device or server latency), so -1: s_latencyTest measures it.
+===============
+*/
+int SNDDMA_GetOutputLatency( void )
+{
+	return -1;
+}
+
+
+/*
+===============
 SNDDMA_Init
 ===============
 */
@@ -227,6 +241,16 @@ qboolean SNDDMA_Init( void )
 		Cvar_SetDescription( s_sdlDevSamps, "Number of audio samples to provide to the SDL audio output device. When set to 0 it picks a value based on s_sdlSpeed." );
 		s_sdlMixSamps = Cvar_Get( "s_sdlMixSamps", "0", CVAR_ARCHIVE_ND | CVAR_LATCH );
 		Cvar_SetDescription( s_sdlMixSamps, "Number of audio samples for Quake 3's audio mixer when using SDL audio output." );
+	}
+
+	// the output driver, as on Windows (win_snd.c); the native drivers of #7
+	// (Core Audio, WASAPI and PipeWire in SDL builds) add their names here
+	{
+		cvar_t *s_driver = Cvar_Get( "s_driver", "sdl", CVAR_LATCH | CVAR_ARCHIVE_ND );
+		Cvar_SetDescription( s_driver, "Sound output driver:\n"
+			" sdl - SDL2's audio (every platform)\n" );
+		if ( Q_stricmp( s_driver->string, "sdl" ) )
+			Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using sdl\n", s_driver->string );
 	}
 
 	Com_Printf( "SDL_Init( SDL_INIT_AUDIO )... " );

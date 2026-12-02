@@ -57,6 +57,10 @@ driver opens a 320x240 window for each run. Checks:
               period with a block no larger; and a demo captured with pull on
               must give the push golden, as capture renders on the main
               thread. Every other test pins s_spatialDriver push.
+  latency     s_latencyClick (#7): a demo is captured with two clicks, and
+              each must start at the first sample of the block the command
+              printed, in both ears, also with reflections on. s_info must
+              print the output line (driver, period, latency below it).
   lead        Only with --only lead, as it runs for about half an hour.
               Plays q3dm6 with 8 bots (addbot) at 125 fps for --lead-seconds per
               setting, at s_spatialMixAhead 0.01, 0.015, 0.02 and 0.04 with
@@ -1295,6 +1299,65 @@ def test_pull(args, work, results, golden):
         results.add(f"[pull] demo capture ({variant})", "FAIL", str(e))
 
 
+LATENCY_CLICK_HZ = 3000.0               # s_latencyClick's burst (SP_MixClick)
+LATENCY_CLICK_MS = 2.0
+LATENCY_WAITS = (100, 37)               # frames before each click, in the capture
+
+
+def latency_click_template(rate):
+    n = max(int(rate * LATENCY_CLICK_MS / 1000), 1)
+    k = np.arange(n)
+    return 0.5 * np.cos(2 * np.pi * LATENCY_CLICK_HZ * k / rate) * (1.0 - k / n)
+
+
+def test_latency(args, work, results, golden):
+    """s_latencyClick (#7): a demo is captured with clicks at known frames,
+    and each click must start at the first sample of the block the command
+    printed, in both ears: the block it was drained in, not one before or
+    after. With reflections on, the click must still be the bare burst (it
+    goes in after the limiter, with no voice or reflection). s_info must
+    print the output line with the driver's period and latency."""
+    variants = [v for v in ("spatial-hoa5", REFL_VARIANT) if v in VARIANTS] or ["spatial"]
+    for variant in variants:
+        label = f"[latency] {variant}"
+        print(f"latency test ({variant})")
+        home = os.path.join(work, f"latency-{variant}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        lines = [f"demo {DEMO}", "video"]
+        for w in LATENCY_WAITS:
+            lines += [f"wait {w}", "s_latencyClick"]
+        lines += ["wait 60", "s_info", "quit"]
+        out = run_engine(args, home, VARIANTS[variant] + ["+set", "cl_aviFrameRate", "50", "+set", "cl_aviMotionJpeg", "1"]
+                         + exec_script(home, "latency", lines))
+        line = re.search(r"output: (\S+), device period (.*), latency below the callback (.*)", out)
+        results.add(f"{label}: s_info output line", "PASS" if line else "FAIL",
+                    line.group(0) if line else "no output line; engine log:\n" + out[-1500:])
+        frames = [int(f) for f in re.findall(r"s_latencyClick: capture frame (\d+)", out)]
+        avi = os.path.join(home, "baseq3", "videos", "video0000.avi")
+        if len(frames) != len(LATENCY_WAITS) or not os.path.exists(avi):
+            results.add(f"{label}: clicks", "FAIL", f"{len(frames)} clicks printed; engine log:\n" + out[-1500:])
+            continue
+        audio, rate = extract_avi_audio(avi)
+        if not args.keep:
+            os.remove(avi)
+        t = latency_click_template(rate)
+        span = 2 * MIX_BLOCK
+        for i, f in enumerate(frames):
+            found = []
+            for ch in range(audio.shape[1]):
+                lo, hi = max(f - span, 0), min(f + span, len(audio) - len(t))
+                x = audio[:, ch]
+                score = [np.dot(x[o:o + len(t)], t) / (np.linalg.norm(x[o:o + len(t)]) * np.linalg.norm(t) + 1e-12)
+                         for o in range(lo, hi)]
+                best = int(np.argmax(score))
+                found.append((lo + best, score[best]))
+            ok = all(at == f and s > 0.5 for at, s in found) and f % MIX_BLOCK == 0   # the demo plays under it
+            results.add(f"{label}: click {i + 1} at its block", "PASS" if ok else "FAIL",
+                        "printed capture frame %d (block %d); found at %s" % (
+                            f, f // MIX_BLOCK, ", ".join("%d (match %.2f)" % fs for fs in found)))
+
+
 def test_demo(args, work, results, golden):
     captures = {}
     for backend in VARIANTS:
@@ -1363,7 +1426,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "cost", "demo", "pull", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "cost", "demo", "pull", "latency", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -1459,6 +1522,8 @@ def main():
         test_demo(args, work, results, golden)
     if args.only in (None, "pull"):
         test_pull(args, work, results, golden)
+    if args.only in (None, "latency"):
+        test_latency(args, work, results, golden)
     if args.only == "lead":
         test_lead(args, work, results)
 
