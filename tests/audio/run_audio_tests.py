@@ -59,7 +59,7 @@ driver opens a 320x240 window for each run. Checks:
               --steamaudio the load includes HRTF, reflections, occlusion and
               pathing, without it the stereo-pan backend only. After a
               20 s warm-up it reports the underruns, the lowest mix lead
-              before a fill, and the longest wait for the mixer lock. The
+              before a fill, and the longest fill on the mixer thread. The
               waits count frames, so a setting fails if its wall-clock time
               is over 2 minutes longer than the play it measures (sleep, or a
               lower frame rate); on macOS, caffeinate -i keeps the computer
@@ -151,7 +151,7 @@ ITD_MAX_LAG = 0.001                        # seconds
 ILD_BAND_RANGE = (250.0, 15000.0)          # Hz, one ERB per band
 TRACK_SMOOTH_HZ = 10.0                     # cutoff of the smoother that stands in for the movement
 ITD_DEVIATION_US = 20.0                    # windows further than this from the smoothed track are counted
-MIX_BLOCK = 256                            # SP_BLOCK in snd_spatial.c
+MIX_BLOCK = 256                            # s_spatialBlock, pinned for every run
 DEVICE_FRAMES = 512                        # SP_DEVICE_FRAMES in snd_spatial.c
 
 # name -> extra engine arguments. "spatial" is pinned to stereo panning with
@@ -275,6 +275,8 @@ def run_engine(args, home, extra, audio_device=False, timeout=None):
         "+set", "fs_homepath", home,
         "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240",
         "+set", "r_fullscreen", "0", "+set", "in_nograb", "1", "+set", "com_skipIdLogo", "1",
+        # the goldens and the block-boundary measurements are for 256-frame blocks
+        "+set", "s_spatialBlock", str(MIX_BLOCK),
     ] + extra
     p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        text=True, errors="replace", timeout=timeout or args.timeout)
@@ -1193,19 +1195,20 @@ def test_lead(args, work, results):
             underruns = int(re.search(r"(\d+) underruns", after).group(1)) - int(re.search(r"(\d+) underruns", before).group(1))
             lead = re.search(r"lowest before a fill (\d+) frames \(([0-9.]+) ms\), mean before (\d+), mean after (\d+), "
                              r"highest after a fill (\d+) frames \(([0-9.]+) ms\); (\d+) fills", after)
-            wait = re.search(r"longest wait for the lock (\d+) ms, longest fill (\d+) ms", after)
+            # older builds also report the longest wait for the mixer lock
+            wait = re.search(r"(?:longest wait for the lock (\d+) ms, )?longest fill (\d+) ms", after)
             row = dict(load=load, thread=thread, mix_ahead=ahead, seconds=args.lead_seconds, wall_seconds=round(wall),
                        underruns=underruns,
                        lead_min_frames=int(lead.group(1)) if lead else None,
                        lead_max_frames=int(lead.group(5)) if lead else None,
-                       lock_wait_max_ms=int(wait.group(1)) if wait else None,
+                       lock_wait_max_ms=int(wait.group(1)) if wait and wait.group(1) else None,
                        fill_max_ms=int(wait.group(2)) if wait else None)
             report.append(row)
             results.add(f"[lead] {label}", "INFO",
                         "%d underruns in %d s; last second: lowest lead before a fill %s, highest after %s frames; %s"
                         % (underruns, args.lead_seconds, row["lead_min_frames"], row["lead_max_frames"],
-                           "longest lock wait %d ms, longest fill %d ms" % (row["lock_wait_max_ms"], row["fill_max_ms"])
-                           if wait else "main thread"))
+                           ("longest lock wait %d ms, " % row["lock_wait_max_ms"] if row["lock_wait_max_ms"] is not None else "")
+                           + "longest fill %d ms" % row["fill_max_ms"] if wait else "main thread"))
     with open(os.path.join(work, "lead.json"), "w") as f:
         json.dump(report, f, indent=1)
 

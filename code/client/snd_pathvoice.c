@@ -47,6 +47,17 @@ void PTHV_Init( pthVoices_t *pv, const sndRenderer_t *renderer, void *bus, float
 }
 
 
+void PTHV_CreateVoices( pthVoices_t *pv ) {
+	int k;
+	if ( !pv->renderer )
+		return;
+	for ( k = 0; k < PTH_MAX_PATHS; k++ ) {
+		if ( !pv->v[k].voice )
+			pv->v[k].voice = pv->renderer->CreateVoice( pv->bus );
+	}
+}
+
+
 void PTHV_Free( pthVoices_t *pv ) {
 	int k;
 	for ( k = 0; k < PTH_MAX_PATHS; k++ ) {
@@ -97,8 +108,6 @@ void PTHV_SetPaths( pthVoices_t *pv, const pthPath_t *paths, int n ) {
 			continue;
 		matched[best] = qtrue;
 		v = &pv->v[best];
-		if ( pv->renderer && !v->voice )
-			v->voice = pv->renderer->CreateVoice( pv->bus );
 		if ( !v->playing ) {
 			// a new sound from this side: no glide from where an old one was
 			VectorCopy( p->arrival, v->dir );

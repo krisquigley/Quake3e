@@ -56,8 +56,15 @@ typedef struct {
 
 // renderer may be NULL (panned); bus is the mix's bus for renderers with buses
 void	PTHV_Init( pthVoices_t *pv, const sndRenderer_t *renderer, void *bus, float rate );
+// the renderer's voices for every path, made up front so that nothing is
+// allocated while mixing: call it on the game side with the render side
+// stopped (see the thread roles in snd_steamaudio.c); a voice that fails is
+// panned
+void	PTHV_CreateVoices( pthVoices_t *pv );
 void	PTHV_Free( pthVoices_t *pv );
-// the paths to play from now on (n may be 0: everything fades out)
+// the paths to play from now on (n may be 0: everything fades out); never
+// allocates
+
 void	PTHV_SetPaths( pthVoices_t *pv, const pthPath_t *paths, int n );
 // one block of n samples of the paths' input (NULL: silence) through the
 // paths, from the listener of axis (forward, left, up); adds to outL and outR
