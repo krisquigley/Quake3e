@@ -37,4 +37,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // be unit length: SND_SH_CHANNELS( order ) values into y
 void SND_RealSH( int order, const float *dir, float *y );
 
+// The gain of each degree n = 0..order for a source that fills a spherical
+// cap of half-angle width round its direction (#88): the mean of P_n(cos)
+// over the cap (Funk-Hecke), (P_(n-1)(cos w) - P_(n+1)(cos w)) / ((2n + 1)
+// (1 - cos w)). All 1 at width 0; only degree 0 is left at width M_PI.
+// g[1] = (1 + cos w) / 2 is the length of the cap's mean direction.
+// order + 1 values into g.
+void SND_CapGains( int order, float width, float *g );
+
 #endif
