@@ -139,6 +139,17 @@ struct qIAudioClient3_s {
 // {7ED4EE07-8E67-4CD4-8C1A-2B7A5987AD42}
 static const GUID qIID_IAudioClient3 = { 0x7ED4EE07, 0x8E67, 0x4CD4, { 0x8C, 0x1A, 0x2B, 0x7A, 0x59, 0x87, 0xAD, 0x42 } };
 
+// the AUDCLNT_E_* codes used here, for SDKs and MinGW headers that lack them
+// (values from Microsoft's audioclient.h)
+#ifndef FACILITY_AUDCLNT
+#define FACILITY_AUDCLNT	0x889
+#endif
+#ifndef AUDCLNT_E_DEVICE_IN_USE
+#define AUDCLNT_E_DEVICE_IN_USE				MAKE_HRESULT( SEVERITY_ERROR, FACILITY_AUDCLNT, 0x00a )
+#endif
+#ifndef AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED
+#define AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED	MAKE_HRESULT( SEVERITY_ERROR, FACILITY_AUDCLNT, 0x00e )
+#endif
 #ifndef AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED
 #define AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED	MAKE_HRESULT( SEVERITY_ERROR, FACILITY_AUDCLNT, 0x019 )
 #endif
@@ -152,11 +163,13 @@ typedef enum {
 	WASAPI_SHARED_LOWLATENCY,	// IAudioClient3::InitializeSharedAudioStream
 	WASAPI_EXCLUSIVE			// exclusive mode, event-driven
 } wasapiMode_t;
+#define WASAPI_RING_MS	170		// the ring's length at least, in ms
+
 static wasapiMode_t	wasapiMode;
 // the backend's hints, kept from SNDDMA_Init: a device restart
 // (SNDDMA_GetDMAPos) opens the device again after the hints are cleared
 static int			wasapiMinSpeed, wasapiDeviceSamples;
-static qboolean		wasapiRender;	// the backend can render in the thread (pull)
+static qboolean		wasapiPull;		// the backend will render in the thread (s_spatialDriver pull; auto doesn't on WASAPI)
 static int			wasapiSpeed;	// the rate the backend runs at, kept across restarts; 0 before the first
 static UINT32		wasapiPeriod;	// frames per event; 0 in plain shared mode, where it varies
 
@@ -528,6 +541,10 @@ static qboolean WASAPI_InitExclusive( DWORD rate, int channels, WAVEFORMATEXTENS
 		return qfalse;
 	}
 
+	// pull rendering's period when it is larger (Steam Audio's reflections need 256 frames)
+	if ( wasapiPull && wasapiDeviceSamples > 0 && WASAPI_FramesToHns( wasapiDeviceSamples, rate ) > minPeriod )
+		minPeriod = WASAPI_FramesToHns( wasapiDeviceSamples, rate );
+
 	// event-driven exclusive: the buffer duration equals the period
 	hr = iAudioClient->lpVtbl->Initialize( iAudioClient, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
 		minPeriod, minPeriod, (const WAVEFORMATEX *)format, NULL );
@@ -583,7 +600,7 @@ static qboolean WASAPI_InitLowLatency( const WAVEFORMATEX *format )
 
 	// a whole number of the engine's units, from its minimum to its maximum
 	period = minPeriod;
-	if ( wasapiRender && wasapiDeviceSamples > (int)period )
+	if ( wasapiPull && wasapiDeviceSamples > (int)period )
 		period = wasapiDeviceSamples;
 	period = ( period + unit - 1 ) / unit * unit;
 	if ( period > maxPeriod )
@@ -592,10 +609,22 @@ static qboolean WASAPI_InitLowLatency( const WAVEFORMATEX *format )
 		period = minPeriod;
 
 	hr = client3->lpVtbl->InitializeSharedAudioStream( client3, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period, format, NULL );
+	if ( hr == S_OK ) {
+		// the period the engine actually runs at: another application may
+		// have set it first, and then the stream takes that one
+		WAVEFORMATEX *current = NULL;
+		UINT32 currentPeriod = 0;
+		if ( client3->lpVtbl->GetCurrentSharedModeEnginePeriod( client3, &current, &currentPeriod ) == S_OK && currentPeriod ) {
+			if ( currentPeriod != period )
+				Com_Printf( "WASAPI: the audio engine already runs at %u frames (another application), not %u\n", currentPeriod, period );
+			period = currentPeriod;
+		}
+		if ( current )
+			CoTaskMemFree( current );
+	}
 	client3->lpVtbl->Release( client3 );
 	if ( hr != S_OK ) {
-		Com_Printf( S_COLOR_YELLOW "WASAPI: low-latency shared mode refused (0x%08x)%s, using the default period\n", (unsigned int)hr,
-			hr == AUDCLNT_E_ENGINE_PERIODICITY_LOCKED ? ": another application set the engine's period" : "" );
+		Com_Printf( S_COLOR_YELLOW "WASAPI: low-latency shared mode refused (0x%08x), using the default period\n", (unsigned int)hr );
 		WASAPI_Reactivate();
 		return qfalse;
 	}
@@ -608,7 +637,7 @@ static qboolean WASAPI_InitLowLatency( const WAVEFORMATEX *format )
 
 static qboolean SNDDMA_InitWASAPI( void )
 {
-	static byte				buffer[ 64 * 1024 ];
+	static byte				buffer[ 256 * 1024 ];	// the ring: WASAPI_RING_MS at 96 kHz, 32-bit float stereo
 	DWORD					dwStreamFlags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
 	WAVEFORMATEXTENSIBLE	desiredFormat;
 	WAVEFORMATEXTENSIBLE	*closest = NULL;
@@ -815,21 +844,20 @@ initialized:
 
 	Com_DPrintf( "WASAPI buffer frame count: %i\n", bufferFrameCount );
 
-	// below the thread: one period, which the thread fills at each event,
-	// and the audio engine's own latency (GetStreamLatency, in 100 ns
-	// units). The plain shared mode's period is the engine's default one
-	// (GetDevicePeriod, also 100 ns units).
+	// below the thread: what it keeps queued, and the audio engine's own
+	// latency (GetStreamLatency, in 100 ns units). In shared mode the thread
+	// tops the whole buffer up at each event (bufferFrameCount - padding),
+	// so that is the queue; in exclusive mode each event fills one period.
+	// An upper bound: the queue is full only just after each event.
 	{
 		const LONGLONG rate = desiredFormat.Format.nSamplesPerSec;
-		REFERENCE_TIME streamLatency, defPeriod, minPeriod;
-		LONGLONG period = wasapiPeriod;
+		const LONGLONG queued = wasapiMode == WASAPI_EXCLUSIVE ? wasapiPeriod : bufferFrameCount;
+		REFERENCE_TIME streamLatency;
 		wasapiLatency = -1;
-		if ( !period && iAudioClient->lpVtbl->GetDevicePeriod( iAudioClient, &defPeriod, &minPeriod ) == S_OK )
-			period = defPeriod * rate / 10000000;
-		if ( period > 0 && iAudioClient->lpVtbl->GetStreamLatency( iAudioClient, &streamLatency ) == S_OK && streamLatency >= 0 )
-			wasapiLatency = (int)( period + streamLatency * rate / 10000000 );
-		Com_Printf( "WASAPI: %s mode, %i Hz, %s%s\n", WASAPI_ModeName(), (int)rate,
-			wasapiPeriod ? va( "period %u frames", wasapiPeriod ) : "the engine's default period",
+		if ( iAudioClient->lpVtbl->GetStreamLatency( iAudioClient, &streamLatency ) == S_OK && streamLatency >= 0 )
+			wasapiLatency = (int)( queued + streamLatency * rate / 10000000 );
+		Com_Printf( "WASAPI: %s mode, %i Hz, %s, buffer %u frames%s\n", WASAPI_ModeName(), (int)rate,
+			wasapiPeriod ? va( "period %u frames", wasapiPeriod ) : "the engine's default period", bufferFrameCount,
 			wasapiLatency >= 0 ? va( ", %i frames below the thread", wasapiLatency ) : "" );
 	}
 	
@@ -847,7 +875,10 @@ initialized:
 	// the plain shared mode what the device takes varies from one to the next
 	dma.period = (int)wasapiPeriod;
 
-	dma.fullsamples = log2pad( bufferFrameCount * 8, 1 );
+	// the ring the mixer writes ahead into: a fixed duration rather than a
+	// multiple of the device buffer, which is small in low-latency and
+	// exclusive mode and would cap the mix-ahead
+	dma.fullsamples = log2pad( MAX( bufferFrameCount * 8, desiredFormat.Format.nSamplesPerSec * WASAPI_RING_MS / 1000 ), 1 );
 	while ( dma.fullsamples * desiredFormat.Format.nBlockAlign > sizeof( buffer ) )
 		dma.fullsamples >>= 1;
 	if ( dma.fullsamples < bufferFrameCount )
@@ -1104,7 +1135,7 @@ qboolean SNDDMA_Init( void ) {
 #if USE_WASAPI
 	wasapiMinSpeed = dmaHints.minSpeed;
 	wasapiDeviceSamples = dmaHints.deviceSamples;
-	wasapiRender = dmaHints.render != NULL;
+	wasapiPull = dmaHints.render != NULL && !Q_stricmp( Cvar_VariableString( "s_spatialDriver" ), "pull" );
 	wasapiSpeed = 0;
 	if ( Q_stricmp( s_driver->string, "wasapi" ) == 0 && SNDDMA_InitWASAPI() ) {
 		dma.driver = "WASAPI";
