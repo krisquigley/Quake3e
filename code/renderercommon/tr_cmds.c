@@ -166,11 +166,12 @@ R_GetCommandBuffer
 returns NULL if there is not enough space for important commands
 =============
 */
-#ifdef USE_VULKAN
+#ifndef USE_VULKAN
+static	// Vulkan's tr_scene.c needs it
+#endif
 void *R_GetCommandBuffer( int bytes ) {
+#ifdef USE_VULKAN
 	tr.lastRenderCommand = RC_END_OF_LIST;
-#else
-static void *R_GetCommandBuffer( int bytes ) {
 #endif
 	return R_GetCommandBufferReserved( bytes, PAD( sizeof( swapBuffersCommand_t ), sizeof(void *) ) );
 }
@@ -445,7 +446,7 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 			clrcmd->commandId = RC_CLEARCOLOR;
 		}
 	}
-#endif // USE_BUFFER_CLEAR
+#endif // !USE_BUFFER_CLEAR
 #else
 	if ( r_fastsky->integer ) {
 		if ( stereoFrame != STEREO_RIGHT ) {
