@@ -336,6 +336,7 @@ void SP_PullRender( byte *out, int frames ) {
 	static float fbuf[SP_PULL_CHUNK * 2];
 	const int bpf = dma.channels * dma.samplebits / 8;
 	const int64_t start = Sys_Microseconds();
+	const int testDelay = Snd_AtomicGet( &sp_pullTestDelay );
 	int done, us;
 
 	// where this period starts on the device clock
@@ -365,6 +366,12 @@ void SP_PullRender( byte *out, int frames ) {
 		}
 	}
 	sp_cursor = sp_clearedTo = sp_soundtime + frames;
+
+	// tests: a callback that runs late (s_spatialTestLateCallback)
+	if ( testDelay > 0 ) {
+		while ( Sys_Microseconds() - start < testDelay )
+			;
+	}
 
 	us = (int)( Sys_Microseconds() - start );
 	{

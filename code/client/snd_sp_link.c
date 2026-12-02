@@ -48,6 +48,7 @@ sndAtomic_t	sp_resets;			// render side: times it stopped everything itself (clo
 sndAtomic_t	sp_statsResets;		// game side: s_info asks for the "since the last s_info" values to restart
 sndAtomic_t	sp_mixAheadFrames;	// game side: SP_MixAhead() for the drive
 sndAtomic_t	sp_muteNow;			// game side: window unfocused or minimised
+sndAtomic_t	sp_pullTestDelay;	// game side: s_spatialTestLateCallback, microseconds each device callback waits (tests)
 sndAtomic_t	sp_idleNow;			// game side: sound disabled between levels (sp_muted)
 sndAtomic_t	sp_clearRingAsks;	// game side: times S_ClearSoundBuffer asked the drive to clear the device ring
 sndAtomic_t	sp_threadQuit;		// read by the mixer thread
