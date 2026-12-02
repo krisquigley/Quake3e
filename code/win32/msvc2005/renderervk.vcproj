@@ -460,6 +460,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\renderercommon\tr_local_common.h"
+				>
+			</File>
+			<File
 				RelativePath="..\..\renderercommon\tr_shader_common.h"
 				>
 			</File>

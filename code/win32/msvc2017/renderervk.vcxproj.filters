@@ -143,6 +143,9 @@
     <ClInclude Include="..\..\renderercommon\tr_image_load.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\renderercommon\tr_local_common.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\renderercommon\tr_shader_common.h">
       <Filter>Header Files</Filter>
     </ClInclude>
