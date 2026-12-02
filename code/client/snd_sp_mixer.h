@@ -89,6 +89,7 @@ int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, floa
 int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, float *out );
 void SP_LimiterReset( void );
 extern const spSnapshot_t	*sp_snapFront;
+extern int			sp_snapTime;
 void SP_Drain( void );
 void SP_RenderRestart( int t );
 void SP_PublishStats( void );

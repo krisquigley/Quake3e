@@ -861,6 +861,7 @@ static void SP_Limit( float *buf, int frames ) {
 // =======================================================================
 
 const spSnapshot_t	*sp_snapFront;	// the last snapshot taken
+int					sp_snapTime;	// sp_mixtime when it was taken
 
 static void SP_ApplyStart( const spStartCmd_t *c ) {
 	spChannel_t *ch = &sp_channels[c->slot];
@@ -958,6 +959,7 @@ static void SP_TakeSnapshot( qboolean respatialize ) {
 	const spSnapshot_t *snap = SP_TripleTake( &sp_snapLink );
 	if ( snap ) {
 		sp_snapFront = snap;
+		sp_snapTime = sp_mixtime;
 		SP_ApplyLive( snap );
 	}
 	if ( respatialize && sp_snapFront && sp_snapFront->respatSeq - sp_respatApplied > 0 )
@@ -1100,6 +1102,14 @@ static void SP_MixBlock( float *out ) {
 
 	SP_Drain();
 	master = sp_rs.volume * 255.0f / 256.0f;
+
+	// pull rendering: the game has published nothing for a while (a hitch,
+	// a level loading); hold the last pose and fade the loops out, as they
+	// would otherwise play on unchanged. The next snapshot brings them back.
+	if ( sp_pullActive && sp_mixtime - sp_snapTime > SP_STALE_MS * dma.speed / 1000 ) {
+		for ( i = 0; i < MAX_GENTITIES; i++ )
+			sp_entities[i].active = qfalse;
+	}
 	Com_Memset( out, 0, sp_block * 2 * sizeof( float ) );
 
 	// streamed audio is not scaled by s_volume (matches the classic mixer);

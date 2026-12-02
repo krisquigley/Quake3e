@@ -394,6 +394,7 @@ void SP_PullStart( void ) {
 	SNDDMA_BeginPainting();
 	sp_pullActive = qtrue;
 	sp_pullLastStart = 0;
+	sp_snapTime = sp_mixtime;		// the game side has been publishing: not stale
 	dma.pull = 1;
 	SNDDMA_Submit();
 }
