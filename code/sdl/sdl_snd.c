@@ -29,6 +29,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "../client/snd_local.h"
 #include "../client/client.h"
+#ifdef USE_PIPEWIRE
+#include "../unix/pipewire_snd.h"
+// PipeWire is the driver in use (s_driver auto or pipewire): every SNDDMA_
+// call goes to pipewire_snd.c, and SDL's audio isn't opened
+static qboolean pw_active;
+static qboolean pw_sdlAudio;		// SDL's audio subsystem is up for capture alongside PipeWire
+#endif
 
 qboolean snd_inited = qfalse;
 
@@ -209,7 +216,74 @@ the device or server latency), so -1: s_latencyTest measures it.
 */
 int SNDDMA_GetOutputLatency( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+		return PW_GetOutputLatency();
+#endif
 	return -1;
+}
+
+
+
+/*
+===============
+SNDDMA_OpenCapture / SNDDMA_CloseCapture
+
+VoIP's capture device, opened through SDL's audio subsystem whichever
+driver plays (SDL or PipeWire, #7): SDL's audio must be initialised.
+===============
+*/
+static void SNDDMA_OpenCapture( void )
+{
+#ifdef USE_SDL_AUDIO_CAPTURE
+	// !!! FIXME: some of these SDL_OpenAudioDevice() values should be cvars.
+	s_sdlCapture = Cvar_Get( "s_sdlCapture", "1", CVAR_ARCHIVE | CVAR_LATCH );
+	Cvar_SetDescription( s_sdlCapture, "Set to 1 to enable SDL audio capture." );
+	// !!! FIXME: pulseaudio capture records audio the entire time the program is running. https://bugzilla.libsdl.org/show_bug.cgi?id=4087
+	if (Q_stricmp(SDL_GetCurrentAudioDriver(), "pulseaudio") == 0)
+	{
+		Com_Printf("SDL audio capture support disabled for pulseaudio (https://bugzilla.libsdl.org/show_bug.cgi?id=4087)\n");
+	}
+	else if (!s_sdlCapture->integer)
+	{
+		Com_Printf("SDL audio capture support disabled by user ('+set s_sdlCapture 1' to enable)\n");
+	}
+#if USE_MUMBLE
+	else if (cl_useMumble->integer)
+	{
+		Com_Printf("SDL audio capture support disabled for Mumble support\n");
+	}
+#endif
+	else
+	{
+		/* !!! FIXME: list available devices and let cvar specify one, like OpenAL does */
+		SDL_AudioSpec spec;
+		SDL_zero(spec);
+		spec.freq = 48000;
+		spec.format = AUDIO_S16SYS;
+		spec.channels = 1;
+		spec.samples = VOIP_MAX_PACKET_SAMPLES * 4;
+		sdlCaptureDevice = SDL_OpenAudioDevice(NULL, SDL_TRUE, &spec, NULL, 0);
+		Com_Printf( "SDL capture device %s.\n",
+				    (sdlCaptureDevice == 0) ? "failed to open" : "opened");
+	}
+
+	sdlMasterGain = 1.0f;
+#endif
+}
+
+
+static void SNDDMA_CloseCapture( void )
+{
+#ifdef USE_SDL_AUDIO_CAPTURE
+	if (sdlCaptureDevice)
+	{
+		Com_Printf("Closing SDL audio capture device...\n");
+		SDL_CloseAudioDevice(sdlCaptureDevice);
+		Com_Printf("SDL audio capture device closed.\n");
+		sdlCaptureDevice = 0;
+	}
+#endif
 }
 
 
@@ -226,6 +300,10 @@ qboolean SNDDMA_Init( void )
 
 	if ( snd_inited )
 		return qtrue;
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+		return qtrue;
+#endif
 
 	//if ( !s_sdlBits )
 	{
@@ -244,13 +322,52 @@ qboolean SNDDMA_Init( void )
 	}
 
 	// the output driver, as on Windows (win_snd.c); the native drivers of #7
-	// (Core Audio, WASAPI and PipeWire in SDL builds) add their names here
+	// (Core Audio and WASAPI in SDL builds) add their names here
 	{
+#ifdef USE_PIPEWIRE
+		cvar_t *s_driver = Cvar_Get( "s_driver", "auto", CVAR_LATCH | CVAR_ARCHIVE_ND );
+		const char *sdlDriver = getenv( "SDL_AUDIODRIVER" );
+		qboolean usePw;
+		Cvar_SetDescription( s_driver, "Sound output driver:\n"
+			" auto - PipeWire where it runs, otherwise SDL; SDL when the SDL_AUDIODRIVER environment variable names another driver than pipewire\n"
+			" pipewire - a PipeWire stream (libpipewire-0.3, s_pipewireLib); SDL if it doesn't start\n"
+			" sdl - SDL2's audio (every platform)\n" );
+		if ( !Q_stricmp( s_driver->string, "pipewire" ) ) {
+			usePw = qtrue;
+		} else if ( !Q_stricmp( s_driver->string, "sdl" ) ) {
+			usePw = qfalse;
+		} else {
+			if ( Q_stricmp( s_driver->string, "auto" ) )
+				Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using auto\n", s_driver->string );
+			// a driver asked of SDL (the test scripts' "dummy", for one) is SDL's
+			// to open; asking for PipeWire gets the native driver
+			usePw = !sdlDriver || !sdlDriver[0] || !Q_stricmp( sdlDriver, "pipewire" );
+			if ( !usePw )
+				Com_Printf( "s_driver auto: SDL_AUDIODRIVER is %s, using sdl\n", sdlDriver );
+		}
+		if ( usePw ) {
+			if ( PW_Init() ) {
+				pw_active = qtrue;
+				// SDL's audio for VoIP's capture device only: PipeWire plays
+				if ( SDL_InitSubSystem( SDL_INIT_AUDIO ) == 0 ) {
+					pw_sdlAudio = qtrue;
+					Com_Printf( "SDL audio driver is \"%s\" (capture only).\n", SDL_GetCurrentAudioDriver() );
+					SNDDMA_OpenCapture();
+				} else {
+					Com_Printf( "SDL_InitSubSystem( SDL_INIT_AUDIO ) failed (%s): no capture\n", SDL_GetError() );
+				}
+				return qtrue;
+			}
+			if ( !Q_stricmp( s_driver->string, "pipewire" ) )
+				Com_Printf( S_COLOR_YELLOW "s_driver pipewire: PipeWire didn't start, using sdl\n" );
+		}
+#else
 		cvar_t *s_driver = Cvar_Get( "s_driver", "sdl", CVAR_LATCH | CVAR_ARCHIVE_ND );
 		Cvar_SetDescription( s_driver, "Sound output driver:\n"
 			" sdl - SDL2's audio (every platform)\n" );
 		if ( Q_stricmp( s_driver->string, "sdl" ) )
 			Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using sdl\n", s_driver->string );
+#endif
 	}
 
 	Com_Printf( "SDL_Init( SDL_INIT_AUDIO )... " );
@@ -347,41 +464,7 @@ qboolean SNDDMA_Init( void )
 	dmasize = (dma.samples * (dma.samplebits/8));
 	dma.buffer = calloc(1, dmasize);
 
-#ifdef USE_SDL_AUDIO_CAPTURE
-	// !!! FIXME: some of these SDL_OpenAudioDevice() values should be cvars.
-	s_sdlCapture = Cvar_Get( "s_sdlCapture", "1", CVAR_ARCHIVE | CVAR_LATCH );
-	Cvar_SetDescription( s_sdlCapture, "Set to 1 to enable SDL audio capture." );
-	// !!! FIXME: pulseaudio capture records audio the entire time the program is running. https://bugzilla.libsdl.org/show_bug.cgi?id=4087
-	if (Q_stricmp(SDL_GetCurrentAudioDriver(), "pulseaudio") == 0)
-	{
-		Com_Printf("SDL audio capture support disabled for pulseaudio (https://bugzilla.libsdl.org/show_bug.cgi?id=4087)\n");
-	}
-	else if (!s_sdlCapture->integer)
-	{
-		Com_Printf("SDL audio capture support disabled by user ('+set s_sdlCapture 1' to enable)\n");
-	}
-#if USE_MUMBLE
-	else if (cl_useMumble->integer)
-	{
-		Com_Printf("SDL audio capture support disabled for Mumble support\n");
-	}
-#endif
-	else
-	{
-		/* !!! FIXME: list available devices and let cvar specify one, like OpenAL does */
-		SDL_AudioSpec spec;
-		SDL_zero(spec);
-		spec.freq = 48000;
-		spec.format = AUDIO_S16SYS;
-		spec.channels = 1;
-		spec.samples = VOIP_MAX_PACKET_SAMPLES * 4;
-		sdlCaptureDevice = SDL_OpenAudioDevice(NULL, SDL_TRUE, &spec, NULL, 0);
-		Com_Printf( "SDL capture device %s.\n",
-				    (sdlCaptureDevice == 0) ? "failed to open" : "opened");
-	}
-
-	sdlMasterGain = 1.0f;
-#endif
+	SNDDMA_OpenCapture();
 
 	Com_Printf("Starting SDL audio callback...\n");
 	SDL_PauseAudioDevice(sdlPlaybackDevice, 0);  // start callback.
@@ -400,6 +483,10 @@ SNDDMA_GetDMAPos
 */
 int SNDDMA_GetDMAPos( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+		return PW_GetDMAPos();
+#endif
 	return dmapos;
 }
 
@@ -411,6 +498,18 @@ SNDDMA_Shutdown
 */
 void SNDDMA_Shutdown( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+	{
+		PW_Shutdown();
+		pw_active = qfalse;
+		SNDDMA_CloseCapture();
+		if ( pw_sdlAudio )
+			SDL_QuitSubSystem( SDL_INIT_AUDIO );
+		pw_sdlAudio = qfalse;
+		return;
+	}
+#endif
 	if (sdlPlaybackDevice != 0)
 	{
 		Com_Printf("Closing SDL audio playback device...\n");
@@ -419,15 +518,7 @@ void SNDDMA_Shutdown( void )
 		sdlPlaybackDevice = 0;
 	}
 
-#ifdef USE_SDL_AUDIO_CAPTURE
-	if (sdlCaptureDevice)
-	{
-		Com_Printf("Closing SDL audio capture device...\n");
-		SDL_CloseAudioDevice(sdlCaptureDevice);
-		Com_Printf("SDL audio capture device closed.\n");
-		sdlCaptureDevice = 0;
-	}
-#endif
+	SNDDMA_CloseCapture();
 
 	SDL_QuitSubSystem(SDL_INIT_AUDIO);
 	free(dma.buffer);
@@ -449,6 +540,13 @@ Send sound to device if buffer isn't really the dma buffer
 */
 void SNDDMA_Submit( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+	{
+		PW_Submit();
+		return;
+	}
+#endif
 	SDL_UnlockAudioDevice( sdlPlaybackDevice );
 }
 
@@ -460,6 +558,13 @@ SNDDMA_BeginPainting
 */
 void SNDDMA_BeginPainting( void )
 {
+#ifdef USE_PIPEWIRE
+	if ( pw_active )
+	{
+		PW_BeginPainting();
+		return;
+	}
+#endif
 	SDL_LockAudioDevice( sdlPlaybackDevice );
 }
 
@@ -517,6 +622,9 @@ void SNDDMA_MasterGain( float val )
 {
 #ifdef USE_SDL_AUDIO_CAPTURE
 	sdlMasterGain = val;
+#endif
+#ifdef USE_PIPEWIRE
+	PW_MasterGain( val );
 #endif
 }
 #endif
