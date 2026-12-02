@@ -299,6 +299,14 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\renderercommon\tr_image_load.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\renderercommon\tr_skin.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\renderercommon\tr_image_bmp.c"
 				>
 			</File>
@@ -441,6 +449,10 @@
 			</File>
 			<File
 				RelativePath="..\..\renderercommon\tr_public.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\renderercommon\tr_image_load.h"
 				>
 			</File>
 			<File

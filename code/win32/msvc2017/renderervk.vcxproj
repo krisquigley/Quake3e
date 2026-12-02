@@ -224,6 +224,8 @@
     <ClCompile Include="..\..\renderercommon\tr_cmds.c" />
     <ClCompile Include="..\..\renderercommon\tr_curve.c" />
     <ClCompile Include="..\..\renderervk\tr_image.c" />
+    <ClCompile Include="..\..\renderercommon\tr_image_load.c" />
+    <ClCompile Include="..\..\renderercommon\tr_skin.c" />
     <ClCompile Include="..\..\renderercommon\tr_font.c" />
     <ClCompile Include="..\..\renderercommon\tr_image_bmp.c" />
     <ClCompile Include="..\..\renderercommon\tr_image_jpg.c" />
@@ -256,6 +258,7 @@
     <ClInclude Include="..\..\renderervk\tr_common.h" />
     <ClInclude Include="..\..\renderervk\tr_local.h" />
     <ClInclude Include="..\..\renderercommon\tr_public.h" />
+    <ClInclude Include="..\..\renderercommon\tr_image_load.h" />
     <ClInclude Include="..\..\renderercommon\tr_shader_common.h" />
     <ClInclude Include="..\..\renderercommon\tr_types.h" />
     <ClInclude Include="..\..\renderervk\vk.h" />
