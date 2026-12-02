@@ -47,12 +47,11 @@ USE_SYSTEM_VORBIS = 0
 
 USE_VULKAN       = 1
 USE_OPENGL       = 1
-USE_OPENGL2      = 0
 USE_OPENGL_API   = 1
 USE_VULKAN_API   = 1
 USE_RENDERER_DLOPEN = 1
 
-# valid options: opengl, vulkan, opengl2
+# valid options: opengl, vulkan
 RENDERER_DEFAULT = opengl
 
 CNAME            = quake3e
@@ -193,24 +192,19 @@ ifndef USE_SYSTEM_VORBIS
   USE_SYSTEM_VORBIS=1
 endif
 
+ifeq ($(filter opengl vulkan,$(RENDERER_DEFAULT)),)
+  $(error RENDERER_DEFAULT must be opengl or vulkan (renderer2 is no longer built, see code/renderer2/README.md))
+endif
+
 ifeq ($(USE_RENDERER_DLOPEN),0)
   ifeq ($(RENDERER_DEFAULT),opengl)
     USE_OPENGL=1
-    USE_OPENGL2=0
-    USE_VULKAN=0
-    USE_OPENGL_API=1
-    USE_VULKAN_API=0
-  endif
-  ifeq ($(RENDERER_DEFAULT),opengl2)
-    USE_OPENGL=0
-    USE_OPENGL2=1
     USE_VULKAN=0
     USE_OPENGL_API=1
     USE_VULKAN_API=0
   endif
   ifeq ($(RENDERER_DEFAULT),vulkan)
     USE_OPENGL=0
-    USE_OPENGL2=0
     USE_VULKAN=1
     USE_OPENGL_API=0
   endif
@@ -230,7 +224,6 @@ CDIR=$(MOUNT_DIR)/client
 SDIR=$(MOUNT_DIR)/server
 RCDIR=$(MOUNT_DIR)/renderercommon
 R1DIR=$(MOUNT_DIR)/renderer
-R2DIR=$(MOUNT_DIR)/renderer2
 RVDIR=$(MOUNT_DIR)/renderervk
 SDLDIR=$(MOUNT_DIR)/sdl
 SDLHDIR=$(MOUNT_DIR)/libsdl/include/SDL2
@@ -400,7 +393,8 @@ ifeq ($(USE_OPENGL_API),1)
 endif
 
 ifeq ($(GENERATE_DEPENDENCIES),1)
-  BASE_CFLAGS += -MMD
+  # -MP: a header that moves or goes away doesn't break incremental builds
+  BASE_CFLAGS += -MMD -MP
 endif
 
 ifeq ($(USE_JOLT),1)
@@ -587,6 +581,15 @@ ifeq ($(COMPILE_PLATFORM),darwin)
     CLIENT_LDFLAGS += $(OGG_LIBS) $(VORBIS_LIBS)
   endif
 
+  # Core Audio output (#7, code/unix/coreaudio_snd.c) in SDL builds;
+  # USE_COREAUDIO=0 leaves it out
+  ifneq ($(USE_SDL),0)
+    ifneq ($(USE_COREAUDIO),0)
+      USE_COREAUDIO = 1
+      CLIENT_LDFLAGS += -framework AudioToolbox -framework CoreAudio -framework CoreFoundation
+    endif
+  endif
+
   DEBUG_CFLAGS = $(BASE_CFLAGS) -DDEBUG -D_DEBUG -g -O0
   RELEASE_CFLAGS = $(BASE_CFLAGS) -DNDEBUG $(OPTIMIZE)
 
@@ -689,12 +692,9 @@ endif # !MINGW
 TARGET_CLIENT = $(CNAME)$(ARCHEXT)$(BINEXT)
 
 TARGET_REND1 = $(RENDERER_PREFIX)_opengl_$(SHLIBNAME)
-TARGET_REND2 = $(RENDERER_PREFIX)_opengl2_$(SHLIBNAME)
 TARGET_RENDV = $(RENDERER_PREFIX)_vulkan_$(SHLIBNAME)
 
 TARGET_SERVER = $(DNAME)$(ARCHEXT)$(BINEXT)
-
-STRINGIFY = $(B)/rend2/stringify$(BINEXT)
 
 TARGETS =
 
@@ -707,9 +707,6 @@ ifneq ($(BUILD_CLIENT),0)
   ifneq ($(USE_RENDERER_DLOPEN),0)
     ifeq ($(USE_OPENGL),1)
       TARGETS += $(B)/$(TARGET_REND1)
-    endif
-    ifeq ($(USE_OPENGL2),1)
-      TARGETS += $(B)/$(TARGET_REND2)
     endif
     ifeq ($(USE_VULKAN),1)
       TARGETS += $(B)/$(TARGET_RENDV)
@@ -746,10 +743,11 @@ $(echo_cmd) "REND_CC $<"
 $(Q)$(CC) $(CFLAGS) $(RENDCFLAGS) -o $@ -c $<
 endef
 
-define DO_REF_STR
-$(echo_cmd) "REF_STR $<"
-$(Q)rm -f $@
-$(Q)$(STRINGIFY) $< $@
+# a renderercommon file built into one renderer: $(1) is that renderer's folder,
+# where the shared frontend finds its tr_local.h
+define DO_REND_CC_INC
+$(echo_cmd) "REND_CC $<"
+$(Q)$(CC) $(CFLAGS) $(RENDCFLAGS) -I$(1) -o $@ -c $<
 endef
 
 define DO_BOT_CC
@@ -860,8 +858,6 @@ ifeq ($(USE_SYSTEM_VORBIS),0)
 	@if [ ! -d $(B)/client/vorbis ];then $(MKDIR) $(B)/client/vorbis;fi
 endif
 	@if [ ! -d $(B)/rend1 ];then $(MKDIR) $(B)/rend1;fi
-	@if [ ! -d $(B)/rend2 ];then $(MKDIR) $(B)/rend2;fi
-	@if [ ! -d $(B)/rend2/glsl ];then $(MKDIR) $(B)/rend2/glsl;fi
 	@if [ ! -d $(B)/rendv ];then $(MKDIR) $(B)/rendv;fi
 ifneq ($(BUILD_SERVER),0)
 	@if [ ! -d $(B)/ded ];then $(MKDIR) $(B)/ded/qvm;fi
@@ -881,12 +877,15 @@ Q3REND1OBJ = \
   $(B)/rend1/tr_flares.o \
   $(B)/rend1/tr_font.o \
   $(B)/rend1/tr_image.o \
+  $(B)/rend1/tr_image_load.o \
+  $(B)/rend1/tr_skin.o \
   $(B)/rend1/tr_image_png.o \
   $(B)/rend1/tr_image_jpg.o \
   $(B)/rend1/tr_image_bmp.o \
   $(B)/rend1/tr_image_tga.o \
   $(B)/rend1/tr_image_pcx.o \
   $(B)/rend1/tr_init.o \
+  $(B)/rend1/tr_screenshot.o \
   $(B)/rend1/tr_light.o \
   $(B)/rend1/tr_main.o \
   $(B)/rend1/tr_marks.o \
@@ -898,6 +897,8 @@ Q3REND1OBJ = \
   $(B)/rend1/tr_shade.o \
   $(B)/rend1/tr_shade_calc.o \
   $(B)/rend1/tr_shader.o \
+  $(B)/rend1/tr_shader_parse.o \
+  $(B)/rend1/tr_shader_registry.o \
   $(B)/rend1/tr_shadows.o \
   $(B)/rend1/tr_sky.o \
   $(B)/rend1/tr_surface.o \
@@ -911,82 +912,6 @@ ifneq ($(USE_RENDERER_DLOPEN), 0)
     $(B)/rend1/q_math.o
 endif
 
-Q3REND2OBJ = \
-  $(B)/rend2/tr_animation.o \
-  $(B)/rend2/tr_backend.o \
-  $(B)/rend2/tr_bsp.o \
-  $(B)/rend2/tr_cmds.o \
-  $(B)/rend2/tr_curve.o \
-  $(B)/rend2/tr_dsa.o \
-  $(B)/rend2/tr_extramath.o \
-  $(B)/rend2/tr_extensions.o \
-  $(B)/rend2/tr_fbo.o \
-  $(B)/rend2/tr_flares.o \
-  $(B)/rend2/tr_font.o \
-  $(B)/rend2/tr_glsl.o \
-  $(B)/rend2/tr_image.o \
-  $(B)/rend2/tr_image_bmp.o \
-  $(B)/rend2/tr_image_jpg.o \
-  $(B)/rend2/tr_image_pcx.o \
-  $(B)/rend2/tr_image_png.o \
-  $(B)/rend2/tr_image_tga.o \
-  $(B)/rend2/tr_image_dds.o \
-  $(B)/rend2/tr_init.o \
-  $(B)/rend2/tr_light.o \
-  $(B)/rend2/tr_main.o \
-  $(B)/rend2/tr_marks.o \
-  $(B)/rend2/tr_mesh.o \
-  $(B)/rend2/tr_model.o \
-  $(B)/rend2/tr_model_iqm.o \
-  $(B)/rend2/tr_noise.o \
-  $(B)/rend2/tr_postprocess.o \
-  $(B)/rend2/tr_scene.o \
-  $(B)/rend2/tr_shade.o \
-  $(B)/rend2/tr_shade_calc.o \
-  $(B)/rend2/tr_shader.o \
-  $(B)/rend2/tr_shadows.o \
-  $(B)/rend2/tr_sky.o \
-  $(B)/rend2/tr_surface.o \
-  $(B)/rend2/tr_vbo.o \
-  $(B)/rend2/tr_world.o
-
-ifneq ($(USE_RENDERER_DLOPEN), 0)
-  Q3REND2OBJ += \
-    $(B)/rend2/q_shared.o \
-    $(B)/rend2/puff.o \
-    $(B)/rend2/q_math.o
-endif
-
-Q3REND2STROBJ = \
-  $(B)/rend2/glsl/bokeh_fp.o \
-  $(B)/rend2/glsl/bokeh_vp.o \
-  $(B)/rend2/glsl/calclevels4x_fp.o \
-  $(B)/rend2/glsl/calclevels4x_vp.o \
-  $(B)/rend2/glsl/depthblur_fp.o \
-  $(B)/rend2/glsl/depthblur_vp.o \
-  $(B)/rend2/glsl/dlight_fp.o \
-  $(B)/rend2/glsl/dlight_vp.o \
-  $(B)/rend2/glsl/down4x_fp.o \
-  $(B)/rend2/glsl/down4x_vp.o \
-  $(B)/rend2/glsl/fogpass_fp.o \
-  $(B)/rend2/glsl/fogpass_vp.o \
-  $(B)/rend2/glsl/generic_fp.o \
-  $(B)/rend2/glsl/generic_vp.o \
-  $(B)/rend2/glsl/lightall_fp.o \
-  $(B)/rend2/glsl/lightall_vp.o \
-  $(B)/rend2/glsl/pshadow_fp.o \
-  $(B)/rend2/glsl/pshadow_vp.o \
-  $(B)/rend2/glsl/shadowfill_fp.o \
-  $(B)/rend2/glsl/shadowfill_vp.o \
-  $(B)/rend2/glsl/shadowmask_fp.o \
-  $(B)/rend2/glsl/shadowmask_vp.o \
-  $(B)/rend2/glsl/ssao_fp.o \
-  $(B)/rend2/glsl/ssao_vp.o \
-  $(B)/rend2/glsl/texturecolor_fp.o \
-  $(B)/rend2/glsl/texturecolor_vp.o \
-  $(B)/rend2/glsl/tonemap_fp.o \
-  $(B)/rend2/glsl/tonemap_vp.o
-
 Q3RENDVOBJ = \
   $(B)/rendv/tr_animation.o \
   $(B)/rendv/tr_backend.o \
@@ -995,12 +920,15 @@ Q3RENDVOBJ = \
   $(B)/rendv/tr_curve.o \
   $(B)/rendv/tr_font.o \
   $(B)/rendv/tr_image.o \
+  $(B)/rendv/tr_image_load.o \
+  $(B)/rendv/tr_skin.o \
   $(B)/rendv/tr_image_png.o \
   $(B)/rendv/tr_image_jpg.o \
   $(B)/rendv/tr_image_bmp.o \
   $(B)/rendv/tr_image_tga.o \
   $(B)/rendv/tr_image_pcx.o \
   $(B)/rendv/tr_init.o \
+  $(B)/rendv/tr_screenshot.o \
   $(B)/rendv/tr_light.o \
   $(B)/rendv/tr_main.o \
   $(B)/rendv/tr_marks.o \
@@ -1012,6 +940,8 @@ Q3RENDVOBJ = \
   $(B)/rendv/tr_shade.o \
   $(B)/rendv/tr_shade_calc.o \
   $(B)/rendv/tr_shader.o \
+  $(B)/rendv/tr_shader_parse.o \
+  $(B)/rendv/tr_shader_registry.o \
   $(B)/rendv/tr_shadows.o \
   $(B)/rendv/tr_sky.o \
   $(B)/rendv/tr_surface.o \
@@ -1167,10 +1097,13 @@ Q3OBJ = \
   $(B)/client/snd_sh.o \
   $(B)/client/snd_ambisonics.o \
   $(B)/client/snd_binaural.o \
+  $(B)/client/snd_nearfield.o \
+  $(B)/client/snd_air.o \
   $(B)/client/snd_hoa.o \
   $(B)/client/snd_pathing.o \
   $(B)/client/snd_pathvoice.o \
   $(B)/client/snd_room.o \
+  $(B)/client/snd_sp_room.o \
   $(B)/client/snd_reverb.o \
   $(B)/client/snd_codec.o \
   $(B)/client/snd_codec_wav.o \
@@ -1234,12 +1167,7 @@ ifneq ($(USE_RENDERER_DLOPEN),1)
   ifeq ($(USE_VULKAN),1)
     Q3OBJ += $(Q3RENDVOBJ)
   else
-    ifeq ($(USE_OPENGL2),1)
-      Q3OBJ += $(Q3REND2OBJ)
-      Q3OBJ += $(Q3REND2STROBJ)
-    else
-      Q3OBJ += $(Q3REND1OBJ)
-    endif
+    Q3OBJ += $(Q3REND1OBJ)
   endif
 endif
 
@@ -1339,6 +1267,13 @@ ifeq ($(PLATFORM),linux)
     $(B)/client/pipewire_snd.o: override CFLAGS += -DUSE_PIPEWIRE $(PIPEWIRE_CFLAGS)
 endif
 endif
+ifeq ($(USE_COREAUDIO),1)
+ifeq ($(PLATFORM),darwin)
+    Q3OBJ += $(B)/client/coreaudio_snd.o
+    $(B)/client/sdl_snd.o: override CFLAGS += -DUSE_COREAUDIO
+    $(B)/client/coreaudio_snd.o: override CFLAGS += -DUSE_COREAUDIO
+endif
+endif
 else # !USE_SDL
     Q3OBJ += \
         $(B)/client/linux_glimp.o \
@@ -1399,14 +1334,6 @@ $(B)/$(TARGET_CLIENT): $(Q3OBJ) $(PHYS_LIBS)
 $(B)/$(TARGET_REND1): $(Q3REND1OBJ)
 	$(echo_cmd) "LD $@"
 	$(Q)$(CC) -o $@ $(Q3REND1OBJ) $(SHLIBCFLAGS) $(SHLIBLDFLAGS)
-
-$(STRINGIFY): $(MOUNT_DIR)/renderer2/stringify.c
-	$(echo_cmd) "LD $@"
-	$(Q)$(CC) -o $@ $(MOUNT_DIR)/renderer2/stringify.c $(LDFLAGS)
-
-$(B)/$(TARGET_REND2): $(Q3REND2OBJ) $(Q3REND2STROBJ)
-	$(echo_cmd) "LD $@"
-	$(Q)$(CC) -o $@ $(Q3REND2OBJ) $(Q3REND2STROBJ) $(SHLIBCFLAGS) $(SHLIBLDFLAGS)
 
 $(B)/$(TARGET_RENDV): $(Q3RENDVOBJ)
 	$(echo_cmd) "LD $@"
@@ -1570,32 +1497,19 @@ $(B)/client/%.o: $(SDLDIR)/%.c
 $(B)/rend1/%.o: $(R1DIR)/%.c
 	$(DO_REND_CC)
 
+# The frontend shared by renderer and renderervk lives in renderercommon and
+# includes "tr_local.h": the backend's include path picks which one.
 $(B)/rend1/%.o: $(RCDIR)/%.c
-	$(DO_REND_CC)
+	$(call DO_REND_CC_INC,$(R1DIR))
 
 $(B)/rend1/%.o: $(CMDIR)/%.c
-	$(DO_REND_CC)
-
-$(B)/rend2/glsl/%.c: $(R2DIR)/glsl/%.glsl $(STRINGIFY)
-	$(DO_REF_STR)
-
-$(B)/rend2/glsl/%.o: $(B)/renderer2/glsl/%.c
-	$(DO_REND_CC)
-
-$(B)/rend2/%.o: $(R2DIR)/%.c
-	$(DO_REND_CC)
-
-$(B)/rend2/%.o: $(RCDIR)/%.c
-	$(DO_REND_CC)
-
-$(B)/rend2/%.o: $(CMDIR)/%.c
 	$(DO_REND_CC)
 
 $(B)/rendv/%.o: $(RVDIR)/%.c
 	$(DO_REND_CC)
 
 $(B)/rendv/%.o: $(RCDIR)/%.c
-	$(DO_REND_CC)
+	$(call DO_REND_CC_INC,$(RVDIR))
 
 $(B)/rendv/%.o: $(CMDIR)/%.c
 	$(DO_REND_CC)

@@ -46,12 +46,21 @@ typedef struct {
 	int			lastPathFed;		// sp_mixtime of the last block with pathing input
 	// the engine's pathing (#87): the paths' voices (searched on the game side, played here)
 	pthVoices_t	paths;
+	// the engine's late tail (#17): made at init, with the room it plays
+	rvbTail_t	*tail;
+	qboolean	roomKnown;
+	vec3_t		roomAt;				// where the room was estimated
+	rvbParams_t	room;				// as estimated (SP_TailRoom makes the tail's)
+	float		coupling;			// the gain at which the listener hears it (SP_TailHeard of SPC_ROOM's share)
+	float		couplingNow;		// gliding to it
 } spReflSlot_t;
 
 // a decode state of the reflections (SP_ReflectionsOut)
 typedef struct {
 	ambBus_t	*bus;
 	float		R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];	// the last block's rotation
+	ambBus_t	*earlyBus;			// the early part at its own order (SPH_ReflectionsEarlyOrder)
+	float		earlyR[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];
 	qboolean	primed;
 } spReflDecode_t;
 
@@ -59,6 +68,8 @@ extern spChannel_t	sp_channels[MAX_CHANNELS];
 extern spEntity_t	sp_entities[MAX_GENTITIES];
 extern spListener_t	sp_listener;
 extern int			sp_glideSpan;
+extern int			sp_updateSpan;
+extern const float	*sp_fdKernel;
 extern spSettings_t	sp_rs;
 extern int			sp_respatApplied;
 extern int			sp_mixtime;
@@ -71,10 +82,17 @@ extern spStats_t	sp_stats;
 extern int			sp_statsResetsSeen;
 extern spReflSlot_t	sp_refl[SP_REFL_SLOTS];
 extern ambDecoder_t		sp_reflDecoder;
+extern ambDecoder_t		sp_reflEarlyDecoder;
 extern spReflDecode_t	sp_reflDecode;
 void SP_NewReflDecode( spReflDecode_t *d );
 void SP_FreeReflDecode( spReflDecode_t *d );
-void SP_ReflDecodeInit( void );
+void SP_ReflDecodeInit( qboolean tail );
+void SP_TailsInit( void );
+void SP_TailsFree( void );
+void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r );
+void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail );
+float SP_TailHeard( float share );
+void SP_TailsRetune( void );
 void SP_ReflDecodeShutdown( void );
 void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );
 float SP_Width( float radius, float dist );

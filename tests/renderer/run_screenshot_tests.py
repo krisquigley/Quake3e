@@ -52,7 +52,7 @@ import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_GOLDEN = os.path.join(os.path.expanduser("~"), ".cache", "quake3e-tests", "golden")
-RENDERERS = ("opengl", "vulkan", "opengl2")
+RENDERERS = ("opengl", "vulkan")
 
 
 # ---------------------------------------------------------------------------
@@ -213,8 +213,8 @@ def main():
     ap.add_argument("--engine", help="client binary (default: build/release-*/quake3e.*)")
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", "~/Downloads/q3a"),
                     help="game data folder containing baseq3/ (env Q3_BASEPATH)")
-    ap.add_argument("--renderers", help="comma-separated, from opengl, vulkan, opengl2 "
-                                        "(default: every renderer library next to the engine except opengl2)")
+    ap.add_argument("--renderers", help="comma-separated, from opengl, vulkan "
+                                        "(default: every renderer library next to the engine)")
     ap.add_argument("--demo", default="four", help="demo name in baseq3/demos (default four, 1260 frames)")
     ap.add_argument("--frames", default="30,130,330,630,930", help="comma-separated demo frames to capture (>= 2)")
     ap.add_argument("--width", type=int, default=1280)
@@ -252,7 +252,7 @@ def main():
               file=sys.stderr)
         return 2
     have = available_renderers(args.engine)
-    renderers = args.renderers.split(",") if args.renderers else [r for r in have if r != "opengl2"]
+    renderers = args.renderers.split(",") if args.renderers else list(have)
     missing = [r for r in renderers if r not in have]
     if missing or not renderers:
         print(f"Renderer library not found next to the engine: {', '.join(missing) or 'none'}", file=sys.stderr)

@@ -48,6 +48,10 @@ CHUNKS = {
     "DEC5": (1, (36, 2, "dtaps"), "order-5 decoder, as DEC1"),
     "DLAT": (2, (1,), "samples the decoders add: a plane wave from a measured direction comes out DLAY + DLAT late"),
     "COHR": (1, ("b", 3), "diffuse-field interaural coherence per ERB band: low edge Hz, high edge Hz, coherence"),
+    "NFRD": (1, ("nr",), "near field (#13, nearfield.py): source distances in m from the head's centre; the last is the set's own"),
+    "NFTH": (1, ("nt",), "near field: angles in degrees between the source and the ear's axis, seen from the head's centre"),
+    "NFLD": (1, ("nr", "nt", 3), "near field: each ear's first-order shelf for a source at that distance and angle, against the set's "
+             "distance: gain at low frequencies (dB), at high frequencies (dB), corner (Hz) where the dB gain is half way"),
 }
 
 
