@@ -326,6 +326,88 @@ The decoders' settings come from the report, for D1:
   and level in a diffuse field, which the reflections' tail depends on, are
   within 0.11 and 0.6 dB.
 
+### Sparse and dense sets (`--upsample`, `--decimate`)
+
+`hrtf_sparse.py` gives the cooker two options for `.hrtf` tables, one at a
+time:
+
+```sh
+python3 tools/audio/hrtf_cook.py sparse.sofa sparse.hrtf --upsample 2000   # add the directions of a 2,000-point grid
+python3 tools/audio/hrtf_cook.py D1_48K_24bit_256tap_FIR_SOFA.sofa D1-thin.hrtf --decimate 1,10   # dB, us
+```
+
+`--upsample N` is for sets measured at few directions. The tables keep the
+measured directions and add those of an N-point near-uniform grid
+(spherical Fibonacci) further than half its spacing from any of them. A new
+direction's HRIRs blend the measured ones round it, as the voice renderer
+would. Every direction's ITD comes from a spherical-harmonic (SH) fit of the
+measured ITDs, at the highest order the set supports (1.5 directions per
+term, order 15 at most). Onset-based time alignment interpolates the arrival
+times in SH in the same way (Arend, Brinkmann and Pörschmann 2021, JAES
+69(1/2), section 2.1).
+
+That paper's method SH-interpolates the time-aligned spectra too. Here the
+HRIRs are minimum phase, so already time-aligned, and SH interpolation of
+their spectra did worse than the blend. This was measured with a one-off
+script on SADIE II D1, thinned to the directions nearest a Fibonacci grid
+and scored at 1,000 held-out measured directions. Each was compared with
+the cooked HRIRs (spectral distortion, SD, as in the report) and the
+measured ITD:
+
+| Directions (SH order) | Blend: SD mean / 95% | SH, complex | SH, log magnitude | SH, magnitude-corrected (MCA) | Blend: ITD RMS | SH ITD: RMS |
+|---|---|---|---|---|---|---|
+| 26 (3) | 1.53 / 2.87 dB | 2.00 / 3.56 | 1.74 / 2.91 | 1.73 / 2.90 | 34.7 µs | 14.6 µs |
+| 54 (5) | 1.31 / 3.23 dB | 1.58 / 3.44 | 1.42 / 2.85 | 1.40 / 2.85 | 17.5 µs | 10.4 µs |
+| 96 (7) | 0.97 / 2.24 dB | 1.16 / 2.37 | 1.05 / 2.07 | 1.03 / 2.04 | 10.5 µs | 6.7 µs |
+| 150 (9) | 0.76 / 1.86 dB | 0.94 / 2.06 | 0.93 / 1.97 | 0.89 / 1.90 | 7.3 µs | 4.9 µs |
+| 216 (11) | 0.66 / 1.84 dB | 0.79 / 1.94 | 0.79 / 1.86 | 0.76 / 1.78 | 5.5 µs | 4.4 µs |
+| 383 (15) | 0.50 / 1.68 dB | 0.58 / 1.54 | 0.61 / 1.61 | 0.58 / 1.58 | 3.8 µs | 3.7 µs |
+
+- **MCA** is the magnitude correction of Arend, Pörschmann, Weinzierl and
+  Brinkmann 2023 (IEEE/ACM TASLP 31): ERB band levels interpolated, applied
+  above the aliasing frequency N c / (2π r), with r = 9.19 cm.
+- **SH below that frequency with the blend above** came within 0.05 dB of
+  the blend alone.
+
+So the option gains on the ITD, not the spectra. The decoders gain too. They
+are designed from the set's directions, and an order-5 decoder has 36
+channels to fit. Order 5, at the same 1,000 held-out directions:
+
+| Directions | Decoder from the set as it is | From the set upsampled to 2,000 |
+|---|---|---|
+| 21 | 4.70 dB SD mean, 183 µs ITD RMS | 2.14 dB, 25.2 µs |
+| 49 | 2.11 dB, 12.1 µs | 1.60 dB, 11.3 µs |
+| 83 | 1.72 dB, 10.5 µs | 1.50 dB, 11.6 µs |
+| 134 | 1.42 dB, 8.7 µs | 1.25 dB, 8.8 µs |
+| 8,802 (all of D1) | 1.23 dB, 8.3 µs | |
+
+The report (`sparse`) holds out every 10th measured direction and renders it
+from the rest, as they are and upsampled. It also gives the decoders' errors
+at the measured directions.
+
+`--decimate DB,US` is for dense sets. It drops directions while every one
+dropped, rendered from those kept as the voice renderer does, stays within
+DB dB of its own spectrum (SD) and US µs of its own ITD:
+- Rounds remove directions no two of which share a triangle, and keep those
+  over a limit.
+- When no round removes any more, every dropped direction is checked
+  against the final set, and the worst over a limit come back until none
+  is.
+- The decoders and the coherence they keep are designed from the whole
+  set; those designed from the thinned set measured 0.2 dB worse.
+- The thinned set's delays are the whole set's, so its smallest may be a
+  little above 0.
+
+SADIE II D1 (8,802 directions):
+
+| Limits | Kept | Every dropped direction: SD mean / 95% | ITD error RMS / max | Tables |
+|---|---|---|---|---|
+| 1 dB, 10 µs | 426 | 0.47 / 0.84 dB | 3.1 / 7.8 µs | 0.8 MB (10.6 MB whole) |
+| 1.5 dB, 20 µs | 212 | 0.74 / 1.22 dB | 5.9 / 18.2 µs | |
+
+The harness's placement checks pass with both kinds of table, in both
+renderers.
+
 ### Licence
 
 SADIE II is copyright the University of York under the Apache License 2.0,
