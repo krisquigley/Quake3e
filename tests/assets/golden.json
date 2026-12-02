@@ -13,6 +13,20 @@
         "bspc": "10d23c5ebd042ddc5d03e17de0f560f5076649dc",
         "q3map2": "270af88f3c2471f6773bded0b5760a3115b52965"
       }
+    },
+    "kqcook1+engine-bspc": {
+      "compilers": {
+        "bspc": "cc (GCC) 16.2.1 20260810",
+        "q3map2": "gcc 16.2.1"
+      },
+      "files": {
+        "kqcook1.aas": "640eefa06e86caad312fbb518998524b39581f491ffdf8f29f03630e42bd5efc",
+        "kqcook1.bsp": "8c3bd730e382633e47bf33b5de8a72539a7cad7fae9e3c7eb35451615bb71dd8"
+      },
+      "tools": {
+        "bspc": "engine",
+        "q3map2": "270af88f3c2471f6773bded0b5760a3115b52965"
+      }
     }
   }
 }

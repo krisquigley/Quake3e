@@ -12,7 +12,11 @@ Groups:
   cook   (#140) cooks tests/assets/content's kqcook1 twice, into two folders
          at different depths, and checks that the BSP and AAS are
          byte-identical, and that their SHA-256 match this build's goldens in
-         tests/assets/golden.json (key: <os>-<arch>, e.g. linux-x86_64).
+         tests/assets/golden.json (key: <os>-<arch>, e.g. linux-x86_64; with
+         --bspc engine, the entry kqcook1+engine-bspc).
+
+--bspc engine (#143) runs every group on an AAS from the engine repo's bspc
+(make bspc) instead of the pinned upstream one.
   load   (#141) the client loads the cooked map with each renderer, headless
          (SDL_VIDEODRIVER=offscreen, no sound), checks that the renderer
          asked for is the one that started and that sound is off, and takes a
@@ -74,10 +78,15 @@ def load_golden():
     return {}
 
 
+def golden_name(args):
+    """The goldens' entry: the map, and for the engine's bspc (#143) a separate one."""
+    return MAP if args.bspc == "upstream" else f"{MAP}+{args.bspc}-bspc"
+
+
 def test_cook(args, work, results):
     """Two cooks are byte-identical and match the goldens."""
-    first = cook_map.cook(CONTENT, MAP, os.path.join(work, "a"), args.tools)
-    second = cook_map.cook(CONTENT, MAP, os.path.join(work, "b", "deeper", "still"), args.tools)
+    first = cook_map.cook(CONTENT, MAP, os.path.join(work, "a"), args.tools, args.bspc)
+    second = cook_map.cook(CONTENT, MAP, os.path.join(work, "b", "deeper", "still"), args.tools, args.bspc)
     identical = True
     for name in sorted(first["files"]):
         same = first["files"][name] == second["files"][name]
@@ -91,17 +100,17 @@ def test_cook(args, work, results):
         if not identical:
             results.append({"case": "cook/golden", "pass": False, "detail": "two cooks differ; goldens not recorded"})
             return
-        golden.setdefault(key, {})[MAP] = {"tools": first["tools"], "compilers": first["compilers"],
+        golden.setdefault(key, {})[golden_name(args)] = {"tools": first["tools"], "compilers": first["compilers"],
                                            "files": first["files"]}
         with open(GOLDEN, "w", encoding="utf-8") as f:
             json.dump(golden, f, indent=2, sort_keys=True)
             f.write("\n")
         results.append({"case": "cook/golden", "pass": True, "detail": f"recorded {key}"})
         return
-    want = golden.get(key, {}).get(MAP)
+    want = golden.get(key, {}).get(golden_name(args))
     if want is None:
         results.append({"case": "cook/golden", "pass": False,
-                        "detail": f"no golden for {key}; record it with --update-golden"})
+                        "detail": f"no golden {golden_name(args)} for {key}; record it with --update-golden"})
         return
     if want["tools"] != first["tools"]:
         results.append({"case": "cook/golden", "pass": False,
@@ -120,7 +129,7 @@ def cooked_map(args, work):
     """Cooks kqcook1 once per run, for the groups that play it."""
     if not getattr(args, "cooked", None):
         cooked = os.path.join(os.path.dirname(work), "cooked")
-        cook_map.cook(CONTENT, MAP, cooked, args.tools)
+        cook_map.cook(CONTENT, MAP, cooked, args.tools, args.bspc)
         args.cooked = cooked
     return args.cooked
 
@@ -394,6 +403,8 @@ GROUPS = {"cook": test_cook, "load": test_load, "bots": test_bots, "stale": test
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tools", default=cook_map.DEFAULT_TOOLS, help="the --prefix given to build_maptools.py")
+    ap.add_argument("--bspc", choices=cook_map.BSPC_CHOICES, default="upstream",
+                    help="cook the AAS with the pinned upstream bspc or the engine repo's (make bspc, #143)")
     ap.add_argument("--only", choices=sorted(GROUPS), help="run one group")
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", "~/Downloads/q3a"),
                     help="retail data, for the game code, bots and items (load, bots, stale)")
@@ -411,6 +422,8 @@ def main():
 
     try:
         cook_map.tool_paths(args.tools)
+        if args.bspc == "engine":
+            cook_map.engine_bspc()
     except (FileNotFoundError, cook_map.CookError) as e:
         print(e, file=sys.stderr)
         return 2
