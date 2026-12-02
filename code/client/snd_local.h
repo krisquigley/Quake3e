@@ -303,6 +303,10 @@ void		SPH_ReflectionsSetSync( qboolean sync );
 void		SPH_ReflectionsSimulate( void );
 void		SPH_ReflectionsUpdate( const vec3_t listener, vec3_t axis[3], const vec3_t *origins, const qboolean *active );
 void		SPH_ReflectionsReset( int slot );
+// pull rendering (#6): the render side runs on the device callback, so it
+// doesn't wait for the simulation's lock: it skips an update, or reuses the
+// slot's last simulation result, when the lock is held. Render side.
+void		SPH_SetRealtime( qboolean realtime );
 qboolean	SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono );
 qboolean	SPH_PathingReady( void );
 qboolean	SPH_PathingTakeCache( char *name, int nameSize, byte **data, int *size );	// a new bake to save

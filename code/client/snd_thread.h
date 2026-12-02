@@ -30,6 +30,7 @@ static ID_INLINE void Snd_MutexInit( sndMutex_t *m ) { InitializeCriticalSection
 static ID_INLINE void Snd_MutexDestroy( sndMutex_t *m ) { DeleteCriticalSection( m ); }
 static ID_INLINE void Snd_Lock( sndMutex_t *m ) { EnterCriticalSection( m ); }
 static ID_INLINE void Snd_Unlock( sndMutex_t *m ) { LeaveCriticalSection( m ); }
+static ID_INLINE qboolean Snd_TryLock( sndMutex_t *m ) { return TryEnterCriticalSection( m ) ? qtrue : qfalse; }
 static ID_INLINE void Snd_SleepMs( int ms ) { Sleep( ms ); }
 static ID_INLINE int Snd_AtomicGet( sndAtomic_t *v ) { return InterlockedCompareExchange( v, 0, 0 ); }
 static ID_INLINE void Snd_AtomicSet( sndAtomic_t *v, int x ) { InterlockedExchange( v, x ); }
@@ -60,6 +61,7 @@ static ID_INLINE void Snd_MutexInit( sndMutex_t *m ) { pthread_mutex_init( m, NU
 static ID_INLINE void Snd_MutexDestroy( sndMutex_t *m ) { pthread_mutex_destroy( m ); }
 static ID_INLINE void Snd_Lock( sndMutex_t *m ) { pthread_mutex_lock( m ); }
 static ID_INLINE void Snd_Unlock( sndMutex_t *m ) { pthread_mutex_unlock( m ); }
+static ID_INLINE qboolean Snd_TryLock( sndMutex_t *m ) { return pthread_mutex_trylock( m ) == 0 ? qtrue : qfalse; }
 static ID_INLINE void Snd_SleepMs( int ms ) {
 	struct timespec ts;
 	ts.tv_sec = ms / 1000;

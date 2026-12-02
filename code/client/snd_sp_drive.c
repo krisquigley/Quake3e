@@ -395,6 +395,7 @@ void SP_PullStart( void ) {
 	sp_pullActive = qtrue;
 	sp_pullLastStart = 0;
 	sp_snapTime = sp_mixtime;		// the game side has been publishing: not stale
+	SPH_SetRealtime( qtrue );
 	dma.pull = 1;
 	SNDDMA_Submit();
 }
@@ -404,6 +405,7 @@ void SP_PullStop( void ) {
 	SNDDMA_BeginPainting();
 	dma.pull = 0;
 	sp_pullActive = qfalse;
+	SPH_SetRealtime( qfalse );
 	// the ring wasn't written while the callback rendered: push rendering
 	// starts from silence at the device's position
 	SP_ClearRing();
