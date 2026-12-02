@@ -84,6 +84,7 @@ static pthread_mutex_t		pw_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int			pw_state;			// enum pw_stream_state, from the loop's thread
 static int					pw_dmapos;			// in mono samples, as SDL's dmapos; written by the data thread
 static int					pw_dmasize;			// bytes
+static int					pw_gain = 65536;		// SNDDMA_MasterGain, 16.16 fixed point; 65536 is unity
 static char					pw_error[128];		// from the loop's thread, read once streaming has failed
 
 
@@ -151,6 +152,16 @@ static void PW_OnProcess( void *data ) {
 		}
 		// read without the lock by the game side or the mixer thread
 		__atomic_store_n( &pw_dmapos, dmapos, __ATOMIC_RELAXED );
+		// VoIP ducks the output while it captures, as SDL's callback does
+		{
+			const int gain = __atomic_load_n( &pw_gain, __ATOMIC_RELAXED );
+			if ( gain != 65536 ) {
+				short *p = (short *)dst;
+				int i, n = len / 2;
+				for ( i = 0; i < n; i++ )
+					p[i] = (short)( ( p[i] * gain ) >> 16 );
+			}
+		}
 	}
 	pthread_mutex_unlock( &pw_lock );
 
@@ -369,6 +380,11 @@ void PW_Shutdown( void ) {
 	dma.stopped = NULL;
 	pw_dmapos = pw_dmasize = 0;
 	Com_Printf( "PipeWire: stream closed\n" );
+}
+
+
+void PW_MasterGain( float val ) {
+	__atomic_store_n( &pw_gain, (int)( Com_Clamp( 0.0f, 1.0f, val ) * 65536.0f ), __ATOMIC_RELAXED );
 }
 
 

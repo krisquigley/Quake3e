@@ -36,5 +36,7 @@ int			PW_GetDMAPos( void );
 void		PW_BeginPainting( void );
 void		PW_Submit( void );
 int			PW_GetOutputLatency( void );
+// VoIP's ducking of the output while capturing (SNDDMA_MasterGain)
+void		PW_MasterGain( float val );
 
 #endif
