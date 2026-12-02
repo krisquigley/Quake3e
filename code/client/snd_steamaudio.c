@@ -2423,8 +2423,12 @@ qboolean SPH_ReflectionsOrderTest( int slot, sphOrderTest_t *t ) {
 	int k, b, c, i, pos;
 
 	Com_Memset( t, 0, sizeof( *t ) );
-	if ( !sar.active || sar.order < 3 || sar.earlyIrSize <= 0 || !sar.scene || slot < 0 || slot >= sar.numSlots )
+	if ( !sar.active || sar.order < 3 || sar.earlyIrSize <= 0 || slot < 0 || slot >= sar.numSlots )
 		return qfalse;
+	if ( !sar.scene ) {
+		Com_Printf( "s_reflectionOrderTest: the level's geometry isn't loaded\n" );
+		return qfalse;
+	}
 	Snd_Lock( &sar.dataLock );
 	listener = sar.listener;
 	origin = sar.origins[slot];
