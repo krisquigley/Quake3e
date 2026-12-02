@@ -3046,7 +3046,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" 1 - over the time to the next update, reaching each update's values one update later\n"
 		" 2 - as 1, with the direction aimed where it will be at the next update if it keeps turning\n"
 		"Gaps over 100 ms are not glided across." );
-	s_ambientRadius = Cvar_Get( "s_ambientRadius", "0", CVAR_ARCHIVE_ND );
+	s_ambientRadius = Cvar_Get( "s_ambientRadius", "192", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_ambientRadius, "0", "1024", CV_FLOAT );
 	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. 0 plays them as point sources. Takes effect at once." );
 	s_widthDiffuse = Cvar_Get( "s_widthDiffuse", "1", CVAR_ARCHIVE_ND );

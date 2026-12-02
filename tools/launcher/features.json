@@ -99,7 +99,7 @@
           "set": "s_reflectionDecoder", "probe": "s_reflectionDecoder", "modes": ["play", "menu", "connect"],
           "when": { "sound_profile": ["reflections-low", "reflections", "reflections-high"] },
           "help": "What turns the reflections into the two ears. steamaudio: Steam Audio's decoder. magls (default): the engine's MagLS decoder from the tables cooked from the HRTF file, rotated to the listener every block; its reverb tail is as diffuse as the HRTF's. Switchable in game (s_reflectionDecoder)." },
-        { "id": "ambient_radius", "label": "Ambient sound size (units)", "type": "number", "default": 0, "min": 0, "max": 512, "step": 16,
+        { "id": "ambient_radius", "label": "Ambient sound size (units)", "type": "number", "default": 192, "min": 0, "max": 512, "step": 16,
           "set": "s_ambientRadius", "probe": "s_ambientRadius", "modes": ["play", "menu", "connect"],
           "when": { "sound_profile": ["pan", "hrtf", "reflections-low", "reflections", "reflections-high"] },
           "help": "Size of the looping sounds that maps place (fire, wind, lava, machinery): they fill the directions a sphere of this radius covers, wider as the listener comes closer and all round inside it (#88). 0 plays them as points. With 'Wide sounds decorrelated' on, every renderer plays the width; off, only hoa5. Switchable in game (s_ambientRadius)." },
