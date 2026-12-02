@@ -1721,6 +1721,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialTest" );
 	Cmd_RemoveCommand( "s_pathingCompare" );
 	Cmd_RemoveCommand( "s_spatialCostTest" );
+	Cmd_RemoveCommand( "s_spatialWidthTest" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
@@ -2735,6 +2736,45 @@ static void S_Spatial_PathingTest_f( void ) {
 
 /*
 ================
+S_Spatial_WidthTest_f
+
+s_spatialWidthTest [step]: for widths (half-angles) from 0 to 180 degrees in
+steps of step degrees (default 15), the HRTF renderer's level for pink
+noise from sources all over the sphere, in dB relative to point sources,
+and the interaural cross-correlation of one source straight ahead
+(SR_WidthResponse, #88).
+================
+*/
+static void S_Spatial_WidthTest_f( void ) {
+	const int step = Cmd_Argc() > 1 ? atoi( Cmd_Argv( 1 ) ) : 15;
+	float level0 = 0.0f;
+	int deg;
+
+	if ( !sp_started || !sp_renderer ) {
+		Com_Printf( "s_spatialWidthTest: no HRTF renderer\n" );
+		return;
+	}
+	if ( step < 1 || step > 180 ) {
+		Com_Printf( "usage: s_spatialWidthTest [step in degrees, 1 to 180]\n" );
+		return;
+	}
+	SP_TestBegin();
+	for ( deg = 0; deg <= 180; deg += step ) {
+		float level, iacc;
+		if ( !SR_WidthResponse( sp_renderer, dma.speed, sp_block, DEG2RAD( deg ), &level, &iacc ) ) {
+			Com_Printf( "s_spatialWidthTest: the renderer made no voices\n" );
+			return;
+		}
+		if ( deg == 0 )
+			level0 = level;
+		Com_Printf( "widthtest: %s renderer, width %i: level %+.2f dB, iacc %.3f\n", sp_renderer->name, deg,
+			( level0 > 0.0f && level > 0.0f ) ? 20.0f * log10f( level / level0 ) : 0.0f, iacc );
+	}
+}
+
+
+/*
+================
 S_Spatial_CostTest_f
 
 s_spatialCostTest <voices> [seconds]: the HRTF renderer's time for that many
@@ -3265,6 +3305,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_spatialTest", S_Spatial_Test_f );
 	Cmd_AddCommand( "s_pathingCompare", S_Spatial_PathingCompare_f );
 	Cmd_AddCommand( "s_spatialCostTest", S_Spatial_CostTest_f );
+	Cmd_AddCommand( "s_spatialWidthTest", S_Spatial_WidthTest_f );
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
