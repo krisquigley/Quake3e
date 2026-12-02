@@ -218,7 +218,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\renderercommon\tr_noise.c" />
-    <ClCompile Include="..\..\renderervk\tr_animation.c" />
+    <ClCompile Include="..\..\renderercommon\tr_animation.c" />
     <ClCompile Include="..\..\renderervk\tr_backend.c" />
     <ClCompile Include="..\..\renderervk\tr_bsp.c" />
     <ClCompile Include="..\..\renderervk\tr_cmds.c" />
@@ -234,17 +234,17 @@
     <ClCompile Include="..\..\renderervk\tr_light.c" />
     <ClCompile Include="..\..\renderervk\tr_main.c" />
     <ClCompile Include="..\..\renderercommon\tr_marks.c" />
-    <ClCompile Include="..\..\renderervk\tr_mesh.c" />
-    <ClCompile Include="..\..\renderervk\tr_model.c" />
-    <ClCompile Include="..\..\renderervk\tr_model_iqm.c" />
+    <ClCompile Include="..\..\renderercommon\tr_mesh.c" />
+    <ClCompile Include="..\..\renderercommon\tr_model.c" />
+    <ClCompile Include="..\..\renderercommon\tr_model_iqm.c" />
     <ClCompile Include="..\..\renderervk\tr_scene.c" />
     <ClCompile Include="..\..\renderervk\tr_shade.c" />
     <ClCompile Include="..\..\renderervk\tr_shader.c" />
-    <ClCompile Include="..\..\renderervk\tr_shade_calc.c" />
+    <ClCompile Include="..\..\renderercommon\tr_shade_calc.c" />
     <ClCompile Include="..\..\renderervk\tr_shadows.c" />
     <ClCompile Include="..\..\renderervk\tr_sky.c" />
     <ClCompile Include="..\..\renderervk\tr_surface.c" />
-    <ClCompile Include="..\..\renderervk\tr_world.c" />
+    <ClCompile Include="..\..\renderercommon\tr_world.c" />
     <ClCompile Include="..\..\renderervk\vk.c" />
     <ClCompile Include="..\..\renderervk\vk_flares.c" />
     <ClCompile Include="..\..\renderervk\vk_vbo.c" />

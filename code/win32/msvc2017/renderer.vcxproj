@@ -208,7 +208,7 @@
     </Lib>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\renderer\tr_animation.c" />
+    <ClCompile Include="..\..\renderercommon\tr_animation.c" />
     <ClCompile Include="..\..\renderer\tr_arb.c" />
     <ClCompile Include="..\..\renderer\tr_backend.c" />
     <ClCompile Include="..\..\renderer\tr_bsp.c" />
@@ -226,19 +226,19 @@
     <ClCompile Include="..\..\renderer\tr_light.c" />
     <ClCompile Include="..\..\renderer\tr_main.c" />
     <ClCompile Include="..\..\renderercommon\tr_marks.c" />
-    <ClCompile Include="..\..\renderer\tr_mesh.c" />
-    <ClCompile Include="..\..\renderer\tr_model.c" />
-    <ClCompile Include="..\..\renderer\tr_model_iqm.c" />
+    <ClCompile Include="..\..\renderercommon\tr_mesh.c" />
+    <ClCompile Include="..\..\renderercommon\tr_model.c" />
+    <ClCompile Include="..\..\renderercommon\tr_model_iqm.c" />
     <ClCompile Include="..\..\renderercommon\tr_noise.c" />
     <ClCompile Include="..\..\renderer\tr_scene.c" />
     <ClCompile Include="..\..\renderer\tr_shade.c" />
     <ClCompile Include="..\..\renderer\tr_shader.c" />
-    <ClCompile Include="..\..\renderer\tr_shade_calc.c" />
+    <ClCompile Include="..\..\renderercommon\tr_shade_calc.c" />
     <ClCompile Include="..\..\renderer\tr_shadows.c" />
     <ClCompile Include="..\..\renderer\tr_sky.c" />
     <ClCompile Include="..\..\renderer\tr_surface.c" />
     <ClCompile Include="..\..\renderer\tr_vbo.c" />
-    <ClCompile Include="..\..\renderer\tr_world.c" />
+    <ClCompile Include="..\..\renderercommon\tr_world.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\qcommon\qcommon.h" />

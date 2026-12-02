@@ -1160,7 +1160,9 @@ void R_AddIQMSurfaces( trRefEntity_t *ent ) {
 
 		if ( !personalModel ) {
 			R_AddDrawSurf( (void *)surface, shader, fogNum, 0 );
+#ifdef USE_VULKAN
 			tr.needScreenMap |= shader->hasScreenMap;
+#endif
 		}
 
 		surface++;
