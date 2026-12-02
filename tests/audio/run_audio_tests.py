@@ -52,7 +52,12 @@ driver opens a 320x240 window for each run. Checks:
               point sources (coherent: for the renderers with a width of
               their own, hoa5); with the diffuse share, the interaural
               cross-correlation of a source ahead must fall by WIDTH_IACC_DROP
-              from width 0 to 180 degrees.
+              from width 0 to 180 degrees. Then s_spatialSweepTest passes a
+              source of radius WIDTH_MOTION_RADIUS 32 units from the listener,
+              into its sphere and out again, against a point source: the
+              renderer's pose may not jump between blocks, the level may not
+              step or stray from the point's, the ILD may step no more than
+              the point's, and the block boundaries may add no clicks.
   speakers    s_mapSpeakers on q3tourney1 and q3dm7 (#92): the engine's list of
               the map's looping target_speakers must match the map's
               entities, every loop that baseq3's cgame adds with
@@ -1009,6 +1014,14 @@ def ild_track(audio, rate):
     return np.mean(ilds, axis=0)
 
 
+def level_track(audio, rate):
+    """Level per window in dB, the power of both ears together."""
+    size, hop = int(ITD_WINDOW * rate), int(TRACK_HOP * rate)
+    win = np.hanning(size)
+    power = sum(((frames(audio[:, ch], size, hop) * win) ** 2).sum(axis=1) for ch in range(2))
+    return 10 * np.log10(power + 1e-20)
+
+
 def smooth_track(y, hop):
     """Whittaker smoother (the discrete smoothing spline): minimises
     |y - z|^2 + lam |D2 z|^2, with lam set for a half-power cutoff at
@@ -1066,6 +1079,16 @@ def track_stats(track, hop):
     t = track[trim:-trim] if len(track) > 2 * trim + 5 else track
     dev = t - smooth_track(t, hop)
     return float(np.abs(np.diff(t)).max()), float(np.sqrt((dev ** 2).mean())), dev
+
+
+def track_step(track, hop, span):
+    """The largest change between the mean of a track over span seconds before
+    a point and over span seconds after it: a step shows at its full size,
+    while the window-to-window noise of the estimate averages down."""
+    k = max(1, int(round(span / hop)))
+    c = np.concatenate([[0.0], np.cumsum(track)])
+    i = np.arange(k, len(track) - k + 1)
+    return float(np.abs((c[i + k] - 2 * c[i] + c[i - k]) / k).max())
 
 
 def track_lag(track, reference, hop):
@@ -1145,6 +1168,17 @@ def test_motion(args, work, results, variant):
 WIDTH_STEP_DEG = 15                 # s_spatialWidthTest: widths from 0 to 180 degrees (#88)
 WIDTH_LEVEL_TOL_DB = 0.5            # level of a wide source against point sources
 WIDTH_RENDERERS = ("hoa5",)         # renderers that render a width themselves (s_widthDiffuse 0)
+WIDTH_MOTION = ("pass", 320, 125)   # s_spatialSweepTest: the source passes 32 units away at 320 u/s, 125 updates/s
+WIDTH_MOTION_RADIUS = 96            # game units: the pass goes into the source's sphere and out again
+WIDTH_MOTION_WIDTH_STEP_DEG = 30.0  # largest change in width between blocks: 17 at the sphere's surface, where
+                                    # asin(R/d) is steepest; a jump from 90 to 180 there measures 67
+WIDTH_MOTION_DIR_TOL_DEG = 1.0      # how much more the wide source's direction may change per block than a point's
+WIDTH_MOTION_LEVEL_SPAN = 0.025     # seconds each side of a point for the level's steps (track_step)
+WIDTH_MOTION_LEVEL_STEP_DB = 1.5    # largest step in the wide source's level less the point's
+WIDTH_MOTION_LEVEL_TOL_DB = 1.5     # the wide source's level against the point's, over 100 ms
+WIDTH_MOTION_ILD_SPAN = 0.05        # seconds each side of a point for the ILD's steps
+WIDTH_MOTION_ILD_TOL_DB = 0.5       # how much larger the wide source's ILD steps may be than the point's
+WIDTH_MOTION_FLUX_TOL_DB = 0.5      # the same for the spectral change at mix block boundaries
 WIDTH_IACC_DROP = 0.2               # diffuse share: IACC ahead at width 0 minus at 180 degrees, at least
 
 
@@ -1155,8 +1189,12 @@ def test_width(args, work, results):
         home = os.path.join(work, f"width-{variant}")
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
-        out = run_engine(args, home, VARIANTS[variant] + exec_script(
-            home, "width", [f"s_spatialWidthTest {WIDTH_STEP_DEG}"]) + ["+quit"])
+        mode, speed, hz = WIDTH_MOTION
+        out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"] + exec_script(
+            home, "width", [f"s_spatialWidthTest {WIDTH_STEP_DEG}"] +
+            [f"s_spatialSweepTest width-{kind}.wav {mode} {speed} {hz} {DEVICE_FRAMES} frame {radius}"
+             for kind, radius in (("point", 0), ("wide", WIDTH_MOTION_RADIUS))]) + ["+quit"])
+        test_width_motion(variant, home, out, results, report)
         rows = re.findall(r"widthtest: (\w+) renderer, (coherent|diffuse), width (\d+): level ([+-][\d.]+) dB, iacc ([\d.]+)", out)
         widths = list(range(0, 181, WIDTH_STEP_DEG))
         modes = {}
@@ -1230,6 +1268,56 @@ def test_speakers(args, work, results):
                     "PASS" if real > 0 and real_matched == real else "FAIL", f"{real_matched} of {real}")
         results.add(f"[{mapname}] map speakers: no other loop is matched",
                     "PASS" if other_matched == 0 else "FAIL", f"{other_matched} of {other}")
+def test_width_motion(variant, home, out, results, report):
+    """A source of radius WIDTH_MOTION_RADIUS passing the listener, who walks
+    into its sphere and out again (#88), against a point source on the same
+    path. The pose the renderer gets may not jump between blocks, in width or
+    direction. Both play the same noise, so the wide source's level less the
+    point's leaves what the width does: it may not step, nor stray far. The
+    wide source's ILD may step no more than the point's, and the mix block
+    boundaries may add no more spectral change."""
+    wide = re.search(r"sweeptest: wrote width-wide\.wav \(.*, radius \d+ ([^,]+), glide", out)
+    poses = {kind: tuple(float(v) for v in m) for kind, *m in re.findall(
+        r"sweeptest: width-(point|wide)\.wav: largest change per block: direction ([\d.]+) deg, width ([\d.]+) deg", out)}
+    tracks = {}
+    for kind in ("point", "wide"):
+        path = os.path.join(home, "baseq3", f"width-{kind}.wav")
+        if not os.path.exists(path) or not wide or kind not in poses:
+            results.add(f"[{variant}] width in motion", "FAIL", "missing s_spatialSweepTest output; engine log:\n" + out[-2000:])
+            return
+        audio, rate = read_wav(path)
+        tracks[kind] = (level_track(audio, rate), ild_track(audio, rate), boundary_flux_db(audio, rate))
+    (level_p, ild_p, flux_p), (level_w, ild_w, flux_w) = tracks["point"], tracks["wide"]
+    diff = level_w - level_p
+    k = int(round(0.05 / TRACK_HOP))
+    stray = float(np.abs(np.convolve(diff, np.ones(2 * k) / (2 * k), mode="valid")).max())
+    m = dict(level_step_db=track_step(diff, TRACK_HOP, WIDTH_MOTION_LEVEL_SPAN), level_stray_db=stray,
+             ild_step_wide_db=track_step(ild_w, TRACK_HOP, WIDTH_MOTION_ILD_SPAN),
+             ild_step_point_db=track_step(ild_p, TRACK_HOP, WIDTH_MOTION_ILD_SPAN),
+             flux_wide_db=flux_w, flux_point_db=flux_p)
+
+    def check(name, ok, detail):
+        results.add(f"[{variant}] width in motion: {name}", "PASS" if ok else "FAIL", detail)
+
+    m.update(width_step_deg=poses["wide"][1], dir_step_wide_deg=poses["wide"][0], dir_step_point_deg=poses["point"][0])
+    check("the width doesn't jump", poses["wide"][1] <= WIDTH_MOTION_WIDTH_STEP_DEG,
+          "largest change per block %.1f deg (limit %.0f deg)" % (poses["wide"][1], WIDTH_MOTION_WIDTH_STEP_DEG))
+    check("the direction doesn't jump", poses["wide"][0] <= poses["point"][0] + WIDTH_MOTION_DIR_TOL_DEG,
+          "largest change per block %.2f deg wide, %.2f deg point (limit point + %.0f deg)"
+          % (poses["wide"][0], poses["point"][0], WIDTH_MOTION_DIR_TOL_DEG))
+    check("the level doesn't step", m["level_step_db"] <= WIDTH_MOTION_LEVEL_STEP_DB,
+          "largest step in the level less a point's %.2f dB over %g ms (limit %.1f dB)"
+          % (m["level_step_db"], WIDTH_MOTION_LEVEL_SPAN * 1e3, WIDTH_MOTION_LEVEL_STEP_DB))
+    check("the level stays near a point's", stray <= WIDTH_MOTION_LEVEL_TOL_DB,
+          "furthest %.2f dB over 100 ms (limit %.1f dB)" % (stray, WIDTH_MOTION_LEVEL_TOL_DB))
+    check("the ILD doesn't step", m["ild_step_wide_db"] <= m["ild_step_point_db"] + WIDTH_MOTION_ILD_TOL_DB,
+          "largest step over %g ms %.2f dB wide, %.2f dB point (limit point + %.1f dB)"
+          % (WIDTH_MOTION_ILD_SPAN * 1e3, m["ild_step_wide_db"], m["ild_step_point_db"], WIDTH_MOTION_ILD_TOL_DB))
+    check("no clicks at block boundaries", flux_w <= flux_p + WIDTH_MOTION_FLUX_TOL_DB,
+          "block-boundary flux %+.2f dB wide, %+.2f dB point (limit point + %.1f dB)" % (flux_w, flux_p, WIDTH_MOTION_FLUX_TOL_DB))
+    results.add(f"[{variant}] width in motion", "INFO", "radius %d %s, passing 32 units away at %g u/s"
+                % (WIDTH_MOTION_RADIUS, wide.group(1), WIDTH_MOTION[1]))
+    report.append(dict(variant=variant, motion=dict(radius=WIDTH_MOTION_RADIUS, mode=wide.group(1), **m)))
 
 
 COST_VOICES = (8, 32, 96)   # s_spatialCostTest: voices at once (#10)

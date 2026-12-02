@@ -1747,10 +1747,12 @@ static int SP_TestBegin( void ) {
 }
 
 
-// SP_Spatialize, with occlusion traced on the game side's schedule as for a live voice
-static void SP_TestSpatialize( spSpatial_t *sp, spOcclState_t *os, const spListener_t *listener, const vec3_t origin, float masterVol ) {
+// SP_Spatialize, with occlusion traced on the game side's schedule as for a live voice;
+// radius: the source's size, 0 for a point source (#88)
+static void SP_TestSpatialize( spSpatial_t *sp, spOcclState_t *os, const spListener_t *listener, const vec3_t origin, float masterVol,
+	float radius ) {
 	SP_OcclUpdate( os, !sp->primed, qfalse, listener->origin, origin );
-	SP_Spatialize( sp, listener, origin, masterVol, 0.0f, qfalse, &os->occl );
+	SP_Spatialize( sp, listener, origin, masterVol, radius, qfalse, &os->occl );
 }
 
 typedef struct {
@@ -1904,7 +1906,7 @@ static void S_Spatial_Test_f( void ) {
 		Com_Memset( &os, 0, sizeof( os ) );
 		sp.hrtf = hrtf;
 		SP_ClearVoice( hrtf );
-		SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL );
+		SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, 0.0f );
 
 		// keep processing after the sound ends so the filter tail is included
 		for ( b = 0; b < segment; b += sp_block ) {
@@ -1967,7 +1969,7 @@ static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t
 ================
 S_Spatial_SweepTest_f
 
-s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device]
+s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius]
 
 Renders pink noise through SP_Spatialize and SP_MixVoice with the timing of
 live play, so the harness can measure how the interaural cues follow
@@ -1980,9 +1982,14 @@ The voice's parameters are set <updateHz> times per second from the pose at
 that time. The device position advances <chunk> frames at a time (default
 SP_DEVICE_FRAMES), and blocks are mixed up to SP_MixAhead() past it:
 after each update with "frame" (mixing on the game thread, the default), or
-at each device step with "device" (the mixer thread). The WAV starts at mix
-position 0. Independent of live sound state: the same arguments write the
-same file.
+at each device step with "device" (the mixer thread). With a radius (game
+units, #88) the source is that size: its width grows as it comes closer, and
+with s_widthDiffuse 1 its diffuse share plays through a spread bus of the
+test's own, so the harness can check that the width brings no steps. Reports
+the largest change from one block to the next in the pose the renderer gets,
+its direction and its width. The WAV
+starts at mix position 0. Independent of live sound state: the same
+arguments write the same file.
 ================
 */
 static void S_Spatial_SweepTest_f( void ) {
@@ -1991,17 +1998,20 @@ static void S_Spatial_SweepTest_f( void ) {
 	spOcclState_t os;
 	spSfx_t noise;
 	void *bus;
+	sprBus_t *spread = NULL;
 	sndPinkNoise_t pink;
 	fileHandle_t f;
 	vec3_t origin;
-	qboolean yaw, deviceMix;
-	float rate, updateHz, seconds, tmp[SP_MAX_BLOCK], *buf;
+	qboolean yaw, deviceMix, diffuse;
+	srPose_t prev;
+	float dirStep = 0.0f, widthStep = 0.0f;
+	float rate, updateHz, radius, seconds, tmp[SP_MAX_BLOCK], *buf;
 	double updateStep, phase = 0.0;
 	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, i, j;
 	short *pcm;
 
 	if ( Cmd_Argc() < 5 ) {
-		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device]\n" );
+		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius]\n" );
 		return;
 	}
 	if ( !sp_started ) {
@@ -2017,11 +2027,12 @@ static void S_Spatial_SweepTest_f( void ) {
 	updateHz = atof( Cmd_Argv( 4 ) );
 	chunk = ( Cmd_Argc() > 5 ) ? atoi( Cmd_Argv( 5 ) ) : SP_DEVICE_FRAMES;
 	deviceMix = ( Cmd_Argc() > 6 && !Q_stricmp( Cmd_Argv( 6 ), "device" ) );
+	radius = ( Cmd_Argc() > 7 ) ? atof( Cmd_Argv( 7 ) ) : 0.0f;
 	// a "set s_hrtfInterpolation" in the same frame has not reached S_Spatial_Update yet
 	if ( s_hrtfInterpolation->modified )
 		SP_ApplyHRTFInterpolation();
-	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 ) {
-		Com_Printf( "s_spatialSweepTest: rate, updateHz and chunk must be positive\n" );
+	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 || radius < 0.0f ) {
+		Com_Printf( "s_spatialSweepTest: rate, updateHz and chunk must be positive, and radius not negative\n" );
 		return;
 	}
 
@@ -2053,6 +2064,10 @@ static void S_Spatial_SweepTest_f( void ) {
 	Com_Memset( &os, 0, sizeof( os ) );
 	bus = SP_NewBus();
 	sp.hrtf = SP_NewVoice( bus );
+	// a wide source's diffuse share, as the main mix plays it
+	if ( radius > 0.0f && sp_rs.widthDiffuse && sp_renderer )
+		spread = SPR_CreateBus( sp_renderer );
+	diffuse = spread != NULL;
 
 	cursor = 0;
 	soundtime = 0;
@@ -2066,7 +2081,7 @@ static void S_Spatial_SweepTest_f( void ) {
 			// update made before then has set the voice's targets
 			while ( update * updateStep <= soundtime ) {
 				SP_SweepPose( yaw, rate, update * updateStep / dma.speed, &listener, origin );
-				SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL );
+				SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, radius );
 				update++;
 			}
 		} else {
@@ -2074,13 +2089,20 @@ static void S_Spatial_SweepTest_f( void ) {
 			// past the last device position
 			const double t = update * updateStep;
 			SP_SweepPose( yaw, rate, t / dma.speed, &listener, origin );
-			SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL );
+			SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, radius );
 			soundtime = (int)( t / chunk ) * chunk;
 			update++;
 		}
 		while ( cursor < total && cursor < soundtime + lead ) {
-			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, NULL, buf + cursor * 2 );
+			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, spread, buf + cursor * 2 );
 			SP_MixBus( bus, buf + cursor * 2 );
+			SP_MixSpread( spread, buf + cursor * 2 );
+			// the pose's largest change between blocks, after the first
+			if ( cursor > 0 ) {
+				dirStep = MAX( dirStep, RAD2DEG( acosf( Com_Clamp( -1.0f, 1.0f, DotProduct( prev.dir, sp.endPose.dir ) ) ) ) );
+				widthStep = MAX( widthStep, RAD2DEG( fabsf( sp.endPose.width - prev.width ) ) );
+			}
+			prev = sp.endPose;
 			cursor += sp_block;
 		}
 		if ( deviceMix )
@@ -2090,6 +2112,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	sp_glideSpan = savedGlideSpan;
 	SP_FreeVoice( &sp.hrtf );
 	SP_FreeBus( &bus );
+	SPR_FreeBus( &spread );
 
 	for ( i = 0; i < total * 2; i++ ) {
 		float s = buf[i];
@@ -2105,9 +2128,11 @@ static void S_Spatial_SweepTest_f( void ) {
 		SP_WriteWavHeader( f, total, dma.speed );
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
-		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i, glide %i, %i frames at %i Hz, %s)\n",
-			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead, s_spatialGlide->integer, total, dma.speed,
-			SP_HRTFMode() );
+		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i%s, glide %i, %i frames at %i Hz, %s)\n",
+			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead,
+			radius > 0.0f ? va( ", radius %g %s", radius, diffuse ? "with the spread bus" : "through the renderer alone" ) : "",
+			s_spatialGlide->integer, total, dma.speed, SP_HRTFMode() );
+		Com_Printf( "sweeptest: %s: largest change per block: direction %.2f deg, width %.2f deg\n", Cmd_Argv( 1 ), dirStep, widthStep );
 	}
 
 	free( pcm );
@@ -2197,7 +2222,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 		Com_Memset( &os, 0, sizeof( os ) );
 		sp.hrtf = hrtf;
 		SP_ClearVoice( hrtf );
-		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL );
+		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL, 0.0f );
 		if ( p ) {
 			occl = sp.occlAmount;
 			VectorCopy( sp.occlTarget, loss );
@@ -2326,7 +2351,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		SP_ClearVoice( hrtf );
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();		// also picks up the level if it is new
-		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL );
+		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL, 0.0f );
 		if ( p == 2 )
 			sp.monoTarget = sp.monoCurrent = sp.target[0] = sp.target[1] = sp.current[0] = sp.current[1] = 0.0f;
 
@@ -2485,7 +2510,7 @@ static void S_Spatial_PathingTest_f( void ) {
 			SPH_ReflectionsReset( slot );
 			SPH_ReflectionsSimulate();
 		}
-		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL );
+		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL, 0.0f );
 		if ( engine ) {
 			// each run from silence, as Steam Audio's slot is reset above
 			PTHV_Init( &pathVoices, sp_renderer, bus, (float)dma.speed );
