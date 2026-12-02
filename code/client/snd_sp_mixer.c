@@ -1065,6 +1065,7 @@ void SP_PublishStats( void ) {
 		sp_statsResetsSeen = asked;
 		sp_stats.limMin = 1.0f;
 		sp_stats.fillMax = 0;
+		sp_stats.pullUsMax = 0;
 	}
 	*(spStats_t *)SP_TripleBack( &sp_statsLink ) = sp_stats;
 	SP_TriplePublish( &sp_statsLink );

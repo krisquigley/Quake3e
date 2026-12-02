@@ -41,6 +41,8 @@ qboolean		sp_clockValid;
 int			sp_clearRingDone;
 spLeadStats_t	sp_lead;		// the window in progress
 sndThread_t	sp_thread;
+qboolean	sp_pullActive;		// the device callback renders (pull rendering, #6); render side
+static int64_t	sp_pullLastStart;	// when the last callback started (Sys_Microseconds)
 
 
 // =======================================================================
@@ -300,6 +302,112 @@ void SP_Pump( void ) {
 	SNDDMA_Submit();
 	SP_LeadSample( before, sp_cursor - sp_soundtime );
 	SP_PublishStats();
+}
+
+
+// =======================================================================
+// Pull rendering (the drive, #6)
+//
+// The device asks for each period from its own callback, and the render
+// side mixes it there: no mix-ahead and no staged audio beyond the period.
+// The callback holds the driver's lock (SNDDMA_BeginPainting) while it
+// runs, so the game side starts and stops it under that lock, as the mixer
+// thread is started and stopped: video capture and the test commands render
+// on the main thread meanwhile. The callback must not allocate, wait on a
+// lock, print or touch files.
+// =======================================================================
+
+#define SP_PULL_CHUNK	1024		// frames converted at a time
+
+static void SP_Silence( byte *out, int frames ) {
+	Com_Memset( out, ( dma.samplebits == 8 ) ? 0x80 : 0, frames * dma.channels * dma.samplebits / 8 );
+}
+
+
+/*
+================
+SP_PullRender
+
+dma.render: fills out with frames frames for the device. The device's
+callback, while dma.pull is set.
+================
+*/
+void SP_PullRender( byte *out, int frames ) {
+	static float fbuf[SP_PULL_CHUNK * 2];
+	const int bpf = dma.channels * dma.samplebits / 8;
+	const int64_t start = Sys_Microseconds();
+	int done, us;
+
+	// where this period starts on the device clock
+	SP_GetSoundtime();
+
+	if ( CL_VideoRecording() ) {
+		// capture renders on the main thread from the next S_Update, which
+		// can be long after the recorder starts (a level loading): nothing
+		// is mixed meanwhile, so capture starts from the same point
+		SP_Silence( out, frames );
+	} else if ( Snd_AtomicGet( &sp_idleNow ) ) {
+		// between levels: the game side's commands, and silence
+		SP_Drain();
+		SP_Silence( out, frames );
+	} else {
+		const qboolean mute = Snd_AtomicGet( &sp_muteNow ) != 0;
+		for ( done = 0; done < frames; ) {
+			int k = frames - done;
+			if ( k > SP_PULL_CHUNK )
+				k = SP_PULL_CHUNK;
+			SP_Render( fbuf, k );
+			SP_Convert( fbuf, k, out + done * bpf, mute );
+			done += k;
+		}
+	}
+	sp_cursor = sp_clearedTo = sp_soundtime + frames;
+
+	us = (int)( Sys_Microseconds() - start );
+	if ( sp_stats.pullCalls && start - sp_pullLastStart > (int64_t)2 * frames * 1000000 / dma.speed )
+		sp_stats.pullGaps++;
+	sp_pullLastStart = start;
+	sp_stats.pullCalls++;
+	sp_stats.pullFrames = frames;
+	sp_stats.pullUs += us;
+	sp_stats.pullUsMax = MAX( sp_stats.pullUsMax, us );
+	sp_stats.fillMax = MAX( sp_stats.fillMax, us / 1000 );
+	if ( (int64_t)us * dma.speed > (int64_t)frames * 1000000 ) {
+		sp_stats.pullLate++;
+		sp_stats.underruns++;
+		sp_stats.underrunLate = (int)( ( (int64_t)us * dma.speed / 1000000 ) - frames );
+	}
+	SP_PublishStats();
+}
+
+
+/*
+================
+SP_PullStart / SP_PullStop
+
+Hand rendering to the device callback and back. Game side, with the
+render side idle on this thread: the driver's lock keeps the callback out
+while the render side's state changes hands.
+================
+*/
+void SP_PullStart( void ) {
+	SNDDMA_BeginPainting();
+	sp_pullActive = qtrue;
+	sp_pullLastStart = 0;
+	dma.pull = 1;
+	SNDDMA_Submit();
+}
+
+
+void SP_PullStop( void ) {
+	SNDDMA_BeginPainting();
+	dma.pull = 0;
+	sp_pullActive = qfalse;
+	// the ring wasn't written while the callback rendered: push rendering
+	// starts from silence at the device's position
+	SP_ClearRing();
+	sp_clockValid = qfalse;
+	SNDDMA_Submit();
 }
 
 

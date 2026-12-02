@@ -69,6 +69,15 @@ static void SNDDMA_AudioCallback(void *userdata, Uint8 *stream, int len)
 		memset(stream, '\0', len);
 		return;
 	}
+	else if (dma.pull && dma.render)
+	{
+		/* pull rendering (#6): the backend renders the period itself. The
+		   ring position moves on as if it had been read, so the device clock
+		   (SNDDMA_GetDMAPos) runs on for push rendering afterwards. */
+		dma.render(stream, len / (dma.channels * (dma.samplebits/8)));
+		dmapos += len / (dma.samplebits/8);
+		dmapos %= dmasize / (dma.samplebits/8);
+	}
 	else
 	{
 		int tobufend = dmasize - pos;  /* bytes to buffer's end. */

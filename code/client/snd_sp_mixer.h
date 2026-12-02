@@ -111,5 +111,9 @@ void SP_DriveClearRing( void );
 void SP_WriteVideoFrame( void );
 void SP_Pump( void );
 void SP_MixerThread( void );
+extern qboolean		sp_pullActive;
+void SP_PullRender( byte *out, int frames );
+void SP_PullStart( void );
+void SP_PullStop( void );
 
 #endif // SND_SP_MIXER_H

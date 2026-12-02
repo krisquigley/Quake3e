@@ -80,8 +80,11 @@ static qboolean		sp_settingsValid;
 static int			sp_resetsSeen;
 static qboolean		sp_pathReady;		// pathing probes are in place for this level
 static char			sp_reflMap[MAX_QPATH];
-static qboolean		sp_threadRunning;
+static qboolean		sp_threadRunning;	// the render side runs off the main thread: the mixer thread, or the device callback
 static qboolean		sp_threadWanted;	// s_spatialThread, with a driver that allows it; cleared if the thread can't start
+static qboolean		sp_pullWanted;		// s_spatialDriver: the device callback renders (#6)
+static qboolean		sp_pullRunning;
+static int			sp_pullPeriod;		// the device period asked for pull rendering
 static qboolean		sp_capturing;		// video capture renders on the main thread
 static int			sp_underrunsShown;
 static int			sp_statsResetsSent;
@@ -107,6 +110,8 @@ cvar_t		*s_occlusionStrength;
 cvar_t		*s_occlusionMaxLoss;
 cvar_t		*s_occlusionMovers;
 static cvar_t		*s_spatialThread;
+static cvar_t		*s_spatialDriver;
+static cvar_t		*s_spatialPeriod;
 static cvar_t		*s_pathing;
 static cvar_t		*s_pathingGain;
 static cvar_t		*s_pathingRender;
@@ -1265,7 +1270,14 @@ static int SP_MixAhead( void ) {
 
 
 static void SP_StartThread( void ) {
-	if ( sp_threadRunning || !sp_threadWanted )
+	if ( sp_threadRunning )
+		return;
+	if ( sp_pullWanted ) {
+		SP_PullStart();
+		sp_pullRunning = sp_threadRunning = qtrue;
+		return;
+	}
+	if ( !sp_threadWanted )
 		return;
 	Snd_AtomicSet( &sp_threadQuit, 0 );
 	sp_threadRunning = Snd_ThreadStart( &sp_thread, SP_MixerThread );
@@ -1280,6 +1292,11 @@ static void SP_StartThread( void ) {
 static void SP_StopThread( void ) {
 	if ( !sp_threadRunning )
 		return;
+	if ( sp_pullRunning ) {
+		SP_PullStop();
+		sp_pullRunning = sp_threadRunning = qfalse;
+		return;
+	}
 	Snd_AtomicSet( &sp_threadQuit, 1 );
 	Snd_ThreadJoin( &sp_thread );
 	sp_threadRunning = qfalse;
@@ -1478,7 +1495,15 @@ static void S_Spatial_SoundInfo( void ) {
 		} else {
 			Com_Printf( "limiter: off\n" );
 		}
-		if ( sp_threadRunning ) {
+		if ( sp_pullRunning ) {
+			const double periodUs = st->pullFrames ? st->pullFrames * 1e6 / dma.speed : 0.0;
+			const double meanUs = st->pullCalls ? (double)st->pullUs / st->pullCalls : 0.0;
+			Com_Printf( "mixer: the device callback, period %i frames (%.2f ms), block %i\n", st->pullFrames, periodUs / 1000.0, sp_block );
+			Com_Printf( "callback: %i calls, mean %.0f us (%.1f%% of the period); since the last s_info, longest %i us (%.1f%%); "
+				"%i took longer than their period, %i started over two periods after the one before\n",
+				st->pullCalls, meanUs, periodUs > 0.0 ? 100.0 * meanUs / periodUs : 0.0,
+				st->pullUsMax, periodUs > 0.0 ? 100.0 * st->pullUsMax / periodUs : 0.0, st->pullLate, st->pullGaps );
+		} else if ( sp_threadRunning ) {
 			Com_Printf( "mixer: own thread; since the last s_info, longest fill %i ms\n", st->fillMax );
 		} else {
 			Com_Printf( "mixer: main thread\n" );
@@ -2566,6 +2591,28 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		Com_Printf( S_COLOR_YELLOW "s_spatialBlock: %i is not 64, 128 or 256, using 256\n", sp_block );
 		sp_block = 256;
 	}
+	s_spatialDriver = Cvar_Get( "s_spatialDriver", "push", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_SetDescription( s_spatialDriver, "Spatial backend: how audio reaches the device.\n"
+		" auto - rendered in the device's callback where that is measured to work (the SDL driver), otherwise push\n"
+		" pull - rendered in the device's callback with any driver that can (SDL, WASAPI)\n"
+		" push - mixed ahead into the device's buffer, on the mixer thread (s_spatialThread) or the main thread\n"
+		"Requires snd_restart." );
+	s_spatialPeriod = Cvar_Get( "s_spatialPeriod", "0", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_SetDescription( s_spatialPeriod, "Spatial backend: the device period in frames when rendering in the device's callback (s_spatialDriver), 64 to 1024, a power of two; 0 picks 256. The mix block is made no larger. Requires snd_restart." );
+	sp_pullWanted = Q_stricmp( s_spatialDriver->string, "push" ) != 0;
+	if ( sp_pullWanted && Q_stricmp( s_spatialDriver->string, "auto" ) && Q_stricmp( s_spatialDriver->string, "pull" ) ) {
+		Com_Printf( S_COLOR_YELLOW "s_spatialDriver: \"%s\" is not auto, pull or push, using push\n", s_spatialDriver->string );
+		sp_pullWanted = qfalse;
+	}
+	sp_pullRunning = qfalse;
+	sp_pullPeriod = s_spatialPeriod->integer ? s_spatialPeriod->integer : SP_PULL_PERIOD;
+	if ( sp_pullPeriod < 64 || sp_pullPeriod > 1024 || ( sp_pullPeriod & ( sp_pullPeriod - 1 ) ) ) {
+		Com_Printf( S_COLOR_YELLOW "s_spatialPeriod: %i is not a power of two from 64 to 1024, using %i\n", sp_pullPeriod, SP_PULL_PERIOD );
+		sp_pullPeriod = SP_PULL_PERIOD;
+	}
+	// a period renders whole blocks, so it holds no partial block between callbacks
+	if ( sp_pullWanted && sp_block > sp_pullPeriod )
+		sp_block = sp_pullPeriod;
 	s_spatialShow = Cvar_Get( "s_spatialShow", "0", 0 );
 	Cvar_SetDescription( s_spatialShow, "Spatial backend: print underruns as they happen." );
 	s_spatialHRTF = Cvar_Get( "s_spatialHRTF", "1", CVAR_ARCHIVE_ND );
@@ -2662,7 +2709,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 
 	// ask the device for a high rate and a small buffer; ignored by drivers that can't
 	dmaHints.minSpeed = 48000;
-	dmaHints.deviceSamples = SP_DEVICE_FRAMES;
+	dmaHints.deviceSamples = sp_pullWanted ? sp_pullPeriod : SP_DEVICE_FRAMES;
+	dmaHints.render = sp_pullWanted ? SP_PullRender : NULL;
 
 	if ( !SNDDMA_Init() ) {
 		Com_Memset( &dmaHints, 0, sizeof( dmaHints ) );
@@ -2789,6 +2837,20 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	if ( sp_threadWanted && ( !dma.driver || strcmp( dma.driver, "SDL" ) ) ) {
 		Com_Printf( "spatial: mixer thread needs the SDL sound driver, mixing on the main thread\n" );
 		sp_threadWanted = qfalse;
+	}
+	// pull rendering where the driver took the render hint; auto only where
+	// it is measured (SDL)
+	if ( sp_pullWanted ) {
+		const qboolean sdl = dma.driver && !strcmp( dma.driver, "SDL" );
+		if ( !dma.render ) {
+			Com_Printf( "spatial: the %s sound driver can't render in its callback, mixing ahead\n", dma.driver ? dma.driver : "current" );
+			sp_pullWanted = qfalse;
+		} else if ( !sdl && Q_stricmp( s_spatialDriver->string, "pull" ) ) {
+			Com_Printf( "spatial: s_spatialDriver auto renders in the callback with SDL only (s_spatialDriver pull for %s), mixing ahead\n", dma.driver );
+			sp_pullWanted = qfalse;
+		} else {
+			Com_Printf( "spatial: rendering in the device callback, period %i frames, block %i\n", sp_pullPeriod, sp_block );
+		}
 	}
 	Snd_AtomicSet( &sp_mixAheadFrames, SP_MixAhead() );
 
