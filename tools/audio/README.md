@@ -225,6 +225,47 @@ version. Version 1 has (n directions, t triangles, b bands):
 | `DEC5` | float32 | 36 × 2 × dtaps | order-5 decoder, as `DEC1` |
 | `DLAT` | int32 | 1 | samples the decoders add: a plane wave from a measured direction comes out `DLAY` + `DLAT` late |
 | `COHR` | float32 | b × 3 | diffuse-field interaural coherence per ERB band from 50 Hz to 20 kHz: low edge (Hz), high edge (Hz), coherence |
+| `NFRD` | float32 | nr | near field (#13): source distances in m from the head's centre, from 0.2 m to the set's own measurement distance (the last) |
+| `NFTH` | float32 | nt | near field: angles in degrees between the source and the ear's axis, 0 to 180 |
+| `NFLD` | float32 | nr × nt × 3 | near field: each ear's first-order shelf against the set's distance: gain at low frequencies (dB), at high frequencies (dB), corner (Hz) where the dB gain is half way |
+
+### Near field (`nearfield.py`)
+
+A source closer than the set's measurement distance (1.2 m for SADIE II)
+changes each ear differently: the near ear gains level, most at low
+frequencies, and the far ear loses it, most at high ones. `nearfield.py`
+models this as a rigid sphere (Duda and Martens 1998), whose ratio near over
+far for each ear (the distance variation function of Kan, Jin and van
+Schaik 2009) is applied to the set's far-field HRIR. Each ratio is fitted with
+a first-order shelf, within 1.1 dB from 0.2 m at every angle, and the cooker
+writes the shelves for the set's own distance (`NFRD`, `NFTH`, `NFLD`). The
+engine designs each ear's filter from them every block
+(`code/client/snd_nearfield.c`).
+
+Checked against a measured set: the TH Köln near-field compilation of the
+KU100, the head SADIE II's D1 is (Arend, Neidhardt and Pörschmann 2016;
+Pörschmann, Arend and Neidhardt 2017; [Zenodo 4297951](https://zenodo.org/records/4297951),
+CC BY 4.0, used here for the check only). Its horizontal circle, made from its
+1.5 m set, every 5 degrees, interaural level difference RMS over third
+octaves from 200 Hz to 16 kHz:
+
+| Distance | far-field HRIR | with the shelves |
+|---|---|---|
+| 0.25 m | 7.2 dB (5.9 below 1.5 kHz) | 2.9 dB (1.0) |
+| 0.5 m | 2.8 dB | 1.2 dB |
+| 0.75 m | 1.4 dB | 0.7 dB |
+| 1 m | 0.7 dB | 0.4 dB |
+
+Over the full sphere (300 directions) at 0.5 m: 2.8 dB to 1.8 dB. Each ear's
+spectrum comes closer too (2.2 dB RMS at 0.25 m, from 4.1 dB). Choosing each
+ear's HRIR from its own direction to the source (parallax) did worse than the
+shelves, and worse still with them; the interaural time difference changed by
+none of the corrections tried, so the engine leaves it alone. To run the
+check (`HRIR_CIRC360_SOFA.zip` from the record, unpacked):
+
+```sh
+python3 tools/audio/nearfield.py --check NFHRIR_CIRC360_SOFA
+```
 
 The cooker reads the file back before it ends, and refuses to keep one that
 does not read back identically. It reports (`hrtf_report.py`):
