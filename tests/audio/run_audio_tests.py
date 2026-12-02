@@ -24,7 +24,20 @@ driver opens a 320x240 window for each run. Checks:
               that the tail is diffuse (ears decorrelated above 1 kHz) and that
               a second run measures the same. Steam Audio's ray tracing is
               randomised, so this compares measurements, not hashes; the other
-              HRTF variants run with s_reflections 0 to stay bit-exact.
+              HRTF variants run with s_reflections 0 to stay bit-exact. The
+              same at s_reflectionOrder 3 ("spatial-refl3-magls", with
+              --hrtf-data), and with the engine's own late tail and no Steam
+              Audio ("spatial-refl-engine", with --hrtf-data, #17), whose
+              coherence must follow the tables' diffuse field as MagLS's does.
+              Then s_reflectionOrderTest (#12) at order 3: the
+              split (order 3 for s_reflectionEarlyTime, order 1 after) must
+              equal single effects to float rounding (no early part: order 1;
+              an early part the whole response: order 3; at the early time,
+              orders 0-1 against order 1 and orders 2-3 against order 3 for
+              that time), and the share of the energy in orders 2 and 3
+              after 0.05, 0.1 and 0.2 s, and how far the early simulation's
+              orders 0-1 are from the main one's, are reported. It simulates
+              on simulators of its own, so it leaves the live ones alone.
   pathing     With Steam Audio, in q3dm1: a sound behind walls must also come
               round them (Steam Audio pathing, baked for the level on first
               use), a sound in the open must get nothing extra, and the saved
@@ -44,6 +57,17 @@ driver opens a 320x240 window for each run. Checks:
               10 ms windows, the deviation from a smoothed track, and the
               spectral change at mix block boundaries. Reported, not checked,
               apart from the renders being repeatable.
+  distance    The distance cues of #15, off by default. Air absorption: a
+              footstep at 500 and 1,000 units, with s_airAbsorption 0 and 1;
+              each band's loss must be ISO 9613-1's (20 C, 50% humidity) on
+              the same render. One-shot Doppler: s_spatialSweepTest's pass,
+              with s_dopplerOneShot 0 and 1; the delay of one against the
+              other, tracked in windows, gives the pitch, which must follow
+              1 - v/c of the pass's distance, glided as the engine glides it
+              (SP_DOPPLER_GLIDE) and behind by a lag of its updates; with
+              stereo panning ("spatial") only, as an HRTF's delays between
+              the ears change with direction and the track would take them
+              for Doppler.
   width       s_spatialWidthTest: each HRTF variant's renderer with sources of
               half-angle 0 to 180 degrees (#88). The renderers that have a
               width (hoa5) must keep the level of point sources within
@@ -122,6 +146,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "tools", "audio"))
 from erb import erb_bands  # noqa: E402  (tools/audio, shared with the HRTF cooker)
+from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine's air absorption filter)
 GOLDEN = os.path.join(HERE, "golden.json")
 
 POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
@@ -130,10 +155,14 @@ OCCLUSION_MAP = "q3dm1"
 REFL_VARIANT = "spatial-refl"
 REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine's MagLS decoder (--hrtf-data)
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
+REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12), the reflection test only
+REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17), no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
+REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT, REFL_ENGINE_VARIANT)  # decoded by the tables' MagLS decoders
+REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
 PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
 PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no Steam Audio (#87, --hrtf-data)
 ENGINE_PATH_VARIANTS = (PATH_ENGINE_VARIANT, PATHS_VARIANT)
-NOT_GOLDEN = REFL_VARIANTS + (PATH_ENGINE_VARIANT,)  # ray tracing is randomised
+NOT_GOLDEN = REFL_VARIANTS + (REFL3_VARIANT, PATH_ENGINE_VARIANT)  # ray tracing is randomised
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
 REFL_T60 = (0.2, 3.0)                # seconds
@@ -768,16 +797,53 @@ def test_reflections(args, work, results, variant):
             detail = "largest difference %+.2f at %.0f Hz, RMS %.2f over %d ERB bands from %.0f Hz to %.0f kHz" % (
                 dev[worst], np.sqrt(cohr[worst, 0] * cohr[worst, 1]), np.sqrt(np.nanmean(dev ** 2)), len(dev),
                 REFL_COHERENCE_RANGE[0], REFL_COHERENCE_RANGE[1] / 1000)
-            if variant == REFL_MAGLS_VARIANT:
+            if variant in REFL_MAGLS_VARIANTS:
                 ok(f"{where}: tail coherence follows the HRTF's diffuse field", np.sqrt(np.nanmean(dev ** 2)) <= REFL_COHERENCE_RMS,
                    detail + " (RMS at most %.2f)" % REFL_COHERENCE_RMS)
             else:
                 results.add(f"[{variant}] {where}: tail coherence against the tables' diffuse field", "INFO", detail)
-        if variant != REFL_MAGLS_VARIANT:
+        if variant not in REFL_MAGLS_VARIANTS:
             ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR,
                "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
         ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+
+
+def test_reflection_order(args, work, results):
+    """s_reflectionOrderTest (#12) at order 3 at the reflection test's places:
+    the order-3 split against single effects, each on a response of its own
+    simulated at the same place, the early simulation against the main one,
+    and the energy in orders 2 and 3."""
+    print("reflection order test")
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    home = os.path.join(work, "reflection-order")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    cmds = []
+    for i in REFL_SPAWNS:
+        x, y, z = spawns[i]
+        cmds.append("+s_reflectionOrderTest " + " ".join("%g" % v for v in (x, y, z + EYE_HEIGHT, x + 128, y, z + EYE_HEIGHT)))
+    out = run_engine(args, home, VARIANTS[REFL_VARIANT] + ["+set", "s_reflectionOrder", "3", "+map", OCCLUSION_MAP] + cmds + ["+quit"])
+    diffs = re.findall(r"reflectionordertest: early ([\d.]+) s; largest differences relative to the order-3 peak ([\d.e+-]+): "
+                       r"split at the early time, orders 0-1, against order 1 (\S+), orders 2-3 against order 3 for the early time (\S+); "
+                       r"no early part against order 1 (\S+); early part the whole response against order 3 (\S+)", out)
+    sims = re.findall(r"reflectionordertest: the early simulation's orders 0-1 against the main one's over the early time: "
+                      r"largest difference (\S+) of their peak", out)
+    shares = re.findall(r"reflectionordertest: after ([\d.]+) s: ([\d.]+)% of the orders 2-3 energy, which is ([\d.]+)%", out)
+    if len(diffs) != len(REFL_SPAWNS) or len(sims) != len(REFL_SPAWNS) or len(shares) != 3 * len(REFL_SPAWNS):
+        results.add("reflection order test", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    names = ("early time, orders 0-1 = order 1", "early time, orders 2-3 = order 3 for that time",
+             "no early part = order 1", "early part the whole response = order 3")
+    for n, (spawn, d) in enumerate(zip(REFL_SPAWNS, diffs)):
+        vals = [float(v) for v in d[2:]]
+        for name, v in zip(names, vals):
+            results.add(f"spawn {spawn}: order-3 split, {name}", "PASS" if float(d[1]) > 0 and v <= REFL_ORDER_TOLERANCE else "FAIL",
+                        "largest difference %.3g of the peak (at most %g)" % (v, REFL_ORDER_TOLERANCE))
+        results.add(f"spawn {spawn}: early simulation against the main one, orders 0-1 over the early time", "INFO",
+                    "largest difference %.3g of their peak (separate rays; SA_Reflect plays orders 0-1 from the main one only)" % float(sims[n]))
+        results.add(f"spawn {spawn}: energy in orders 2-3 after the early time", "INFO", "; ".join(
+            "after %s s %s%% of it (%s%% of the energy there)" % s for s in shares[3 * n:3 * n + 3]))
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
@@ -1131,6 +1197,158 @@ def test_motion(args, work, results, variant):
                            ild_rms_dev_db=ild_rms, boundary_flux_db=flux))
     with open(os.path.join(work, f"motion-{variant}.json"), "w") as f:
         json.dump(report, f, indent=1)
+
+
+# the distance cues (#15): air absorption and one-shot Doppler
+UNITS_PER_METRE = 32.0                     # SND_UNITS_PER_METRE (snd_acoustics.h)
+SPEED_OF_SOUND = 340.0                     # SND_SPEED_OF_SOUND, m/s
+AIR_DISTANCES = (500, 1000)                # units; the game's distance law reaches silence at 1,330
+AIR_BANDS = ((707, 1414), (1414, 2828), (2828, 5657), (5657, 10000))   # Hz: octaves at 1, 2 and 4 kHz, then to 10 kHz
+AIR_TOLERANCE_DB = 0.5                     # each band's loss against ISO 9613-1's on the same render; the filters are within 0.42 dB of it to 11 kHz at 32 m (tools/audio/air.py)
+DOPPLER_RUNS = ((320, 125, "frame"), (320, 125, "device"), (320, 60, "frame"), (1000, 125, "frame"))  # pass: u/s, updates/s, schedule
+DOPPLER_WINDOW = 512                       # frames per window of the delay track
+DOPPLER_HOP = 256
+DOPPLER_SEARCH = 32                        # frames searched round the predicted delay
+DOPPLER_MAX_FREQ = 8000.0                  # GCC-PHAT band of the delay track
+DOPPLER_SLOPE = 0.05                       # seconds over which the pitch is taken from the delay track
+DOPPLER_TRIM = 0.1                         # seconds left out at each end
+DOPPLER_GLIDE = 0.025                      # SP_DOPPLER_GLIDE (snd_sp_local.h): the engine glides the speed over it
+DOPPLER_MAX_LAG = 0.05                     # seconds searched for the pitch's lag, past the glide
+DOPPLER_CENTS = 1.0                        # RMS pitch error against the pass's, glided and behind by the lag, cents
+DOPPLER_LAG_MS = 40.0                      # the most that lag may be: the speed comes from the last two updates and reaches blocks mixed ahead
+DOPPLER_VARIANT = "spatial"                # stereo panning: an HRTF's delays between the ears change with direction, which the delay track would take for Doppler
+
+
+def delay_track(dop, ref, rate):
+    """How far dop is delayed against ref, in frames, at the centres of
+    windows DOPPLER_HOP apart: dop(t) = ref(t - delay). Tracked from 0 at
+    the start: each window of ref is read along the delay predicted from the
+    last ones (so the window's own change of pitch doesn't smear it), and
+    GCC-PHAT below DOPPLER_MAX_FREQ gives what is left, parabolically
+    interpolated."""
+    w, hop, search = DOPPLER_WINDOW, DOPPLER_HOP, DOPPLER_SEARCH
+    nfft = 4 * w
+    win = np.hanning(w)
+    high = np.fft.rfftfreq(nfft, 1 / rate) > DOPPLER_MAX_FREQ
+    offs = np.arange(w) - w / 2
+    grid = np.arange(len(ref))
+    centres, delays = [], []
+    d, slope = 0.0, 0.0
+    for start in range(0, len(dop) - w, hop):
+        pos = start + np.arange(w) - (d + slope * offs)
+        if pos[0] < 0 or pos[-1] > len(ref) - 1:
+            break
+        b = np.interp(pos, grid, ref)
+        x = np.fft.rfft(dop[start:start + w] * win, nfft) * np.conj(np.fft.rfft(b * win, nfft))
+        x /= np.abs(x) + 1e-20
+        x[high] = 0
+        cc = np.fft.irfft(x, nfft)
+        cc = np.concatenate([cc[-search:], cc[:search + 1]])
+        k = int(np.clip(np.argmax(cc), 1, 2 * search - 1))
+        den = cc[k - 1] - 2 * cc[k] + cc[k + 1]
+        r = k - search + (float(np.clip(0.5 * (cc[k - 1] - cc[k + 1]) / den, -0.5, 0.5)) if abs(den) > 1e-12 else 0.0)
+        centres.append(start + w / 2)
+        delays.append(d + r)
+        if len(delays) >= 3:
+            slope = (delays[-1] - delays[-3]) / (2 * hop)
+        d = delays[-1] + slope * hop
+    return np.array(centres), np.array(delays)
+
+
+def test_distance(args, work, results, variant):
+    """The distance cues of #15: air absorption's loss per band against ISO
+    9613-1, and one-shot Doppler's pitch through a pass against 1 - v/c."""
+    print(f"distance test ({variant})")
+    home = os.path.join(work, f"distance-{variant}")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    sweep = lambda on, r: "dop%d-%g-%g-%s" % ((on,) + r)
+    runs = DOPPLER_RUNS if variant == DOPPLER_VARIANT else ()
+    cmds = []
+    for on in (0, 1):
+        cmds += [f"set s_airAbsorption {on}"] + [f"s_spatialTest {POSITIONAL_SOUND} air{on}-{d}.wav {d}" for d in AIR_DISTANCES]
+    cmds.append("set s_airAbsorption 0")
+    for on in (0, 1) if runs else ():
+        cmds += [f"set s_dopplerOneShot {on}"] + [f"s_spatialSweepTest {sweep(on, r)}.wav pass {r[0]} {r[1]} {DEVICE_FRAMES} {r[2]}"
+                                                  for r in runs]
+    if runs:
+        cmds.append(f"s_spatialSweepTest {sweep(1, runs[0])}-repeat.wav pass {runs[0][0]} {runs[0][1]} {DEVICE_FRAMES} {runs[0][2]}")
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"] + exec_script(home, "distance", cmds) + ["+quit"])
+    wav = lambda stem: os.path.join(home, "baseq3", stem + ".wav")
+    stems = [f"air{on}-{d}" for on in (0, 1) for d in AIR_DISTANCES] + [sweep(on, r) for on in (0, 1) for r in runs]
+    if not all(os.path.exists(wav(s)) for s in stems + [sweep(1, r) + "-repeat" for r in runs[:1]]):
+        results.add(f"[{variant}] distance renders", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+
+    def ok(name, cond, detail):
+        results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
+
+    # air absorption: the front placement, both ears, with it against without;
+    # ISO's loss weighted by the render's own spectrum in each band
+    worst, rows = 0.0, []
+    for d in AIR_DISTANCES:
+        dry, rate = read_wav(wav(f"air0-{d}"))
+        wet, _ = read_wav(wav(f"air1-{d}"))
+        seg = len(dry) // len(PLACEMENT_DIRS)
+        p0 = (np.abs(np.fft.rfft(dry[:seg], axis=0)) ** 2).sum(axis=1)
+        p1 = (np.abs(np.fft.rfft(wet[:seg], axis=0)) ** 2).sum(axis=1)
+        f = np.fft.rfftfreq(seg, 1 / rate)
+        iso = 10 ** (-iso9613_db_per_m(f) * d / UNITS_PER_METRE / 10)
+        row = []
+        for lo, hi in AIR_BANDS:
+            sel = (f >= lo) & (f < hi)
+            got = 10 * np.log10(p1[sel].sum() / p0[sel].sum())
+            want = 10 * np.log10((p0[sel] * iso[sel]).sum() / p0[sel].sum())
+            worst = max(worst, abs(got - want))
+            row.append("%.1f-%.1f kHz %+.2f dB (ISO %+.2f)" % (lo / 1000, hi / 1000, got, want))
+        rows.append("%d units (%.0f m): %s" % (d, d / UNITS_PER_METRE, ", ".join(row)))
+    ok("air absorption: the loss per band follows ISO 9613-1", worst <= AIR_TOLERANCE_DB,
+       "largest difference %.2f dB (at most %.1f); %s" % (worst, AIR_TOLERANCE_DB, "; ".join(rows)))
+
+    # one-shot Doppler: the pass with it against without; it is applied as the
+    # sound is read (SP_Read), ahead of any renderer, so stereo panning has it alone
+    if runs:
+        first = sweep(1, runs[0])
+        ok("Doppler: the same arguments render the same file", md5(wav(first)) == md5(wav(first + "-repeat")), "")
+    for r in runs:
+        speed, hz, sched = r
+        ref, rate = read_wav(wav(sweep(0, r)))
+        dop, _ = read_wav(wav(sweep(1, r)))
+        centres, delays = delay_track(dop.sum(axis=1), ref.sum(axis=1), rate)
+        # the pitch per hop, and as measured: its mean over DOPPLER_SLOPE
+        span = max(1, int(round(DOPPLER_SLOPE * rate / DOPPLER_HOP)))
+        box = np.ones(span) / span
+        mean = lambda y: np.convolve(y, box, mode="valid")
+        hop = DOPPLER_HOP / rate
+        t = mean(centres[:-1] + DOPPLER_HOP / 2) / rate
+        pitch = mean(1 - np.diff(delays) / DOPPLER_HOP)
+        # the pass's: 1 - v/c of the rate at which the distance changes, glided
+        # as the engine glides it (a one-pole per block of DOPPLER_HOP frames),
+        # behind by a lag (the update's and the mix's), measured the same way
+        def model(lag):
+            tt = centres[:-1] / rate + hop / 2 - lag
+            x = -640.0 + speed * tt
+            target = 1 - speed * x / np.hypot(x, 32.0) / (SPEED_OF_SOUND * UNITS_PER_METRE)
+            k = 1 - math.exp(-hop / DOPPLER_GLIDE)
+            glided = np.empty_like(target)
+            g = target[0]
+            for i, v in enumerate(target):
+                g += k * (v - g)
+                glided[i] = g
+            return mean(glided)
+        keep = (t >= DOPPLER_TRIM) & (t <= t[-1] - DOPPLER_TRIM)
+        lags = np.arange(0.0, DOPPLER_MAX_LAG + 1e-9, 0.0005)
+        errs = [np.sqrt(np.mean((1200 * np.log2(pitch[keep] / model(l)[keep])) ** 2)) for l in lags]
+        lag = float(lags[int(np.argmin(errs))])
+        cents = float(min(errs))
+        swing = 1200 * np.log2(pitch[keep].max() / pitch[keep].min()) / 2
+        top = speed * 640.0 / np.hypot(640.0, 32.0) / (SPEED_OF_SOUND * UNITS_PER_METRE)
+        ok("Doppler: pass at %g u/s, %g updates/s, %s: the pitch follows 1 - v/c" % r,
+           cents <= DOPPLER_CENTS and lag * 1000 <= DOPPLER_LAG_MS,
+           "RMS %.2f cents (at most %.1f) from 1 - v/c glided over %.0f ms and %.1f ms behind (at most %.0f); "
+           "swing +-%.1f cents, 1 - v/c's +-%.1f; delay %+.1f to %+.1f ms"
+           % (cents, DOPPLER_CENTS, DOPPLER_GLIDE * 1000, lag * 1000, DOPPLER_LAG_MS, swing,
+              1200 * np.log2((1 + top) / (1 - top)) / 2, delays.min() / rate * 1000, delays.max() / rate * 1000))
 
 
 WIDTH_STEP_DEG = 15                 # s_spatialWidthTest: widths from 0 to 180 degrees (#88)
@@ -1518,7 +1736,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "occlusion", "reflection", "pathing", "width", "cost", "demo", "pull", "latency", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "distance", "occlusion", "reflection", "pathing", "width", "cost", "demo", "pull", "latency", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -1566,6 +1784,7 @@ def main():
         if args.hrtf_data:
             VARIANTS[REFL_MAGLS_VARIANT] = VARIANTS[REFL_VARIANT] + [
                 "+set", "s_reflectionDecoder", "magls", "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
+            VARIANTS[REFL3_VARIANT] = VARIANTS[REFL_MAGLS_VARIANT] + ["+set", "s_reflectionOrder", "3"]
     else:
         print("note: no --steamaudio given, Steam Audio's HRTF not tested")
     if args.hrtf_data:
@@ -1578,6 +1797,8 @@ def main():
                                  "+set", "s_hrtfRenderer", renderer, "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
         # Steam-free: the engine's renderer and its own pathing, deterministic, so it has goldens
         VARIANTS[PATHS_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_pathing", "1", "+set", "s_pathingEngine", "engine"]
+        # Steam-free reflections: the engine's late tail (#17)
+        VARIANTS[REFL_ENGINE_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
 
     golden_file, golden = load_golden(build)
     results = Results()
@@ -1586,8 +1807,9 @@ def main():
         check_golden(results, golden, "hrtf-data", tables_digest(args.hrtf_data), args.update_golden)
     # reflections don't change the direct path these test
     # spatial-paths differs from spatial-hoa5 only by its pathing, which the
-    # direct-sound tests don't run: it has the demo and the pathing test
-    direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT) + NOT_GOLDEN]
+    # direct-sound tests don't run: it has the demo and the pathing test;
+    # spatial-refl-engine likewise by its reflections: the demo and the reflection test
+    direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT, REFL_ENGINE_VARIANT) + NOT_GOLDEN]
     if args.only in (None, "positional"):
         for variant in direct_variants:
             test_positional(args, work, results, golden, variant)
@@ -1595,14 +1817,19 @@ def main():
         # stereo panning has no interaural delay to follow
         for variant in [v for v in direct_variants if v != "spatial"]:
             test_motion(args, work, results, variant)
+    if args.only in (None, "distance"):
+        for variant in direct_variants:
+            test_distance(args, work, results, variant)
     if args.only in (None, "occlusion"):
         for variant in direct_variants:
             test_occlusion(args, work, results, golden, variant)
         test_door(args, work, results, "spatial")
     refl_variants = [v for v in REFL_VARIANTS if v in VARIANTS]
     if args.only in (None, "reflection"):
-        for variant in refl_variants:
+        for variant in refl_variants + [v for v in (REFL3_VARIANT, REFL_ENGINE_VARIANT) if v in VARIANTS]:
             test_reflections(args, work, results, variant)
+        if REFL_VARIANT in VARIANTS:
+            test_reflection_order(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)

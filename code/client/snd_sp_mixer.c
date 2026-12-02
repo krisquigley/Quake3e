@@ -36,6 +36,8 @@ spChannel_t	sp_channels[MAX_CHANNELS];
 spEntity_t	sp_entities[MAX_GENTITIES];
 spListener_t	sp_listener;
 int			sp_glideSpan;			// frames over which SP_Spatialize's targets are reached (0: one block)
+int			sp_updateSpan;			// frames of game time between the last two updates; 0: none (one-shot Doppler, #15)
+const float	*sp_fdKernel;			// SND_FracDelayKernel, for one-shots read between samples (#15); set at init
 spSettings_t	sp_rs;					// settings as last received
 int			sp_respatApplied;		// the last snapshot whose respatialize part was applied
 int			sp_mixtime;				// next frame to be mixed
@@ -129,6 +131,29 @@ static void SP_Occlude( spSpatial_t *sp, float *a, float *b ) {
 
 /*
 ================
+SP_AirAbsorb
+
+Air absorption (#15, s_airAbsorption): one block of a voice (a, and b when
+stereo) through the filters of snd_air.c for its distance, their pole
+moving from the last block's to the target across the block.
+Voices without it are left untouched.
+================
+*/
+static void SP_AirAbsorb( spSpatial_t *sp, float *a, float *b ) {
+	if ( sp->airCurrent == 0.0f && sp->airTarget == 0.0f ) {
+		sp->airEngaged = qfalse;
+		return;
+	}
+	AIR_Process( sp->airState[0], !sp->airEngaged, sp->airCurrent, sp->airTarget, a, sp_block );
+	if ( b )
+		AIR_Process( sp->airState[1], !sp->airEngaged, sp->airCurrent, sp->airTarget, b, sp_block );
+	sp->airCurrent = sp->airTarget;
+	sp->airEngaged = qtrue;
+}
+
+
+/*
+================
 Reflection slots
 
 Each slot is one sound position in the reflection simulation and the
@@ -142,6 +167,30 @@ out.
 ================
 */
 spReflSlot_t	sp_refl[SP_REFL_SLOTS];		// render side
+
+
+/*
+A slot opening at a new place (#17): its tail plays the room of whichever is
+nearer, its own last estimate or the nearest slot's, until the game side's
+estimate for the place arrives (SP_RoomUpdate, SPC_ROOM); none, silent.
+*/
+static void SP_TailOpen( spReflSlot_t *slot, const spReflSlot_t *nearest ) {
+	if ( RVB_Ringing( slot->tail ) )
+		RVB_Reset( slot->tail );
+	if ( nearest && nearest->roomKnown && ( !slot->roomKnown
+			|| DistanceSquared( nearest->roomAt, slot->origin ) < DistanceSquared( slot->roomAt, slot->origin ) ) ) {
+		slot->room = nearest->room;
+		VectorCopy( nearest->roomAt, slot->roomAt );
+		slot->coupling = nearest->coupling;
+		slot->roomKnown = qtrue;
+	}
+	slot->couplingNow = slot->coupling;
+	if ( slot->roomKnown ) {
+		rvbParams_t p;
+		SP_TailRoom( &slot->room, &p );
+		RVB_Set( slot->tail, &p );		// at once: the tail isn't ringing
+	}
+}
 
 
 static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
@@ -175,6 +224,8 @@ static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
 	free->lastFed = sp_mixtime;
 	VectorCopy( origin, free->origin );
 	SPH_ReflectionsReset( free - sp_refl );
+	if ( free->tail )
+		SP_TailOpen( free, nearest );
 	return free;
 }
 
@@ -191,7 +242,7 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 	slot = SP_ReflSlot( sp->origin );
 	if ( !slot )
 		return;
-	if ( sp_reflActive ) {
+	if ( sp_reflActive || sp_rs.reflTail ) {
 		if ( !slot->fed ) {
 			Com_Memset( slot->in, 0, sizeof( slot->in ) );
 			slot->fed = qtrue;
@@ -233,10 +284,16 @@ to out (interleaved stereo), then tells the simulation where everything is.
 // for D1), and would lift every reflection by the difference. The sends
 // carry Steam Audio's normalisation (sp_saGain), so the decoded sound is
 // scaled by the ratio of the two.
+//
+// At s_reflectionOrder 3 with s_reflectionEarlyTime (#12), the early part
+// comes on a bus of its own at order 3 and is decoded by the tables'
+// order-3 decoder, and the rest at order 1 by the order-1 decoder.
 // =======================================================================
 
 ambDecoder_t		sp_reflDecoder;		// loaded when there are reflections and tables
+ambDecoder_t		sp_reflEarlyDecoder;	// and when there's an early part
 static ambRotator_t		sp_reflRotator;
+static ambRotator_t		sp_reflEarlyRotator;
 static float			sp_reflDecodeGain;
 spReflDecode_t	sp_reflDecode;		// the main mix's
 
@@ -245,14 +302,21 @@ void SP_NewReflDecode( spReflDecode_t *d ) {
 	Com_Memset( d, 0, sizeof( *d ) );
 	if ( sp_reflDecoder.h )
 		d->bus = AMB_CreateBus( &sp_reflDecoder, sp_block );
+	if ( sp_reflEarlyDecoder.h )
+		d->earlyBus = AMB_CreateBus( &sp_reflEarlyDecoder, sp_block );
 }
 
 void SP_FreeReflDecode( spReflDecode_t *d ) {
 	AMB_FreeBus( &d->bus );
+	AMB_FreeBus( &d->earlyBus );
 }
 
-void SP_ReflDecodeInit( void ) {
-	const int order = SPH_ReflectionsOrder();
+// tail: for the engine's late tail (#17), at order 1, and with sends that
+// don't carry Steam Audio's normalisation
+void SP_ReflDecodeInit( qboolean tail ) {
+	const int order = tail ? 1 : SPH_ReflectionsOrder();
+	const int earlyOrder = tail ? 0 : SPH_ReflectionsEarlyOrder();
+	const float norm = tail ? 1.0f : sp_saGain;
 	const char *path = HD_Path();
 	const char *error;
 	ambDecoder_t reference;
@@ -265,6 +329,16 @@ void SP_ReflDecodeInit( void ) {
 		Com_Printf( S_COLOR_YELLOW "reflections: no MagLS decoder (%s: %s); s_reflectionDecoder magls plays Steam Audio's\n", path, error );
 		return;
 	}
+	if ( earlyOrder > 0 ) {
+		error = AMB_LoadDecoder( &sp_reflEarlyDecoder, path, dma.speed, earlyOrder );
+		if ( error ) {
+			Com_Printf( S_COLOR_YELLOW "reflections: no order-%i MagLS decoder (%s: %s); s_reflectionDecoder magls plays Steam Audio's\n",
+				earlyOrder, path, error );
+			AMB_FreeDecoder( &sp_reflDecoder );
+			return;
+		}
+		AMB_InitRotator( &sp_reflEarlyRotator, earlyOrder );
+	}
 	AMB_InitRotator( &sp_reflRotator, order );
 	// the level reference: the tables' highest-order decoder, else this one
 	if ( !AMB_LoadDecoder( &reference, path, dma.speed, SND_SH_MAX_ORDER ) ) {
@@ -273,20 +347,22 @@ void SP_ReflDecodeInit( void ) {
 	} else {
 		response = AMB_FrontResponse( &sp_reflDecoder, sp_block );
 	}
-	sp_reflDecodeGain = ( response > 1e-6f && sp_saGain > 0.0f ) ? SP_HRTF_FRONT_LEVEL / response / sp_saGain : 0.0f;
+	sp_reflDecodeGain = ( response > 1e-6f && norm > 0.0f ) ? SP_HRTF_FRONT_LEVEL / response / norm : 0.0f;
 	SP_NewReflDecode( &sp_reflDecode );
-	Com_Printf( "reflections: MagLS decoder of %s, order %i, %i taps, level from a front response of %.3f\n",
-		COM_SkipPath( (char *)path ), order, sp_reflDecoder.taps, response );
+	Com_Printf( "reflections: MagLS decoder of %s, order %i%s, %i taps, level from a front response of %.3f\n",
+		COM_SkipPath( (char *)path ), order, earlyOrder > 0 ? va( " (the early part at order %i)", earlyOrder ) : "",
+		sp_reflDecoder.taps, response );
 }
 
 void SP_ReflDecodeShutdown( void ) {
 	SP_FreeReflDecode( &sp_reflDecode );
 	AMB_FreeDecoder( &sp_reflDecoder );
+	AMB_FreeDecoder( &sp_reflEarlyDecoder );
 }
 
 // render side, from the settings
 static qboolean SP_ReflDecodeMagLS( const spReflDecode_t *d ) {
-	return d->bus && sp_rs.hrtf && sp_rs.reflMagLS;
+	return d->bus && ( d->earlyBus || !sp_reflEarlyDecoder.h ) && sp_rs.hrtf && sp_rs.reflMagLS;
 }
 
 /*
@@ -298,10 +374,12 @@ s_reflectionDecoder picks; axis is the listener's (forward, left, up).
 ================
 */
 void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
-	float world[AMB_MAX_CHANNELS][SP_MAX_BLOCK], pl[SP_MAX_BLOCK], pr[SP_MAX_BLOCK];
-	float *w[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
-	float R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
+	float world[AMB_MAX_CHANNELS][SP_MAX_BLOCK], early[AMB_MAX_CHANNELS][SP_MAX_BLOCK];
+	float pl[SP_MAX_BLOCK], pr[SP_MAX_BLOCK], el[SP_MAX_BLOCK], er[SP_MAX_BLOCK];
+	float *w[AMB_MAX_CHANNELS], *we[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
+	float R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], Re[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
 	const int channels = sp_reflDecoder.channels;
+	const int earlyChannels = d->earlyBus ? sp_reflEarlyDecoder.channels : 0;
 	int c, i;
 
 	if ( !SP_ReflDecodeMagLS( d ) ) {
@@ -310,7 +388,9 @@ void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) 
 	}
 	for ( c = 0; c < channels; c++ )
 		w[c] = world[c];
-	if ( SPH_ReflectionsBus( w, pl, pr ) < 0 ) {
+	for ( c = 0; c < earlyChannels; c++ )
+		we[c] = early[c];
+	if ( SPH_ReflectionsBus( w, we, pl, pr ) < 0 ) {
 		Com_Memset( l, 0, sp_block * sizeof( float ) );
 		Com_Memset( r, 0, sp_block * sizeof( float ) );
 		return;
@@ -318,8 +398,12 @@ void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) 
 	for ( i = 0; i < 3; i++ )
 		VectorCopy( axis[i], m[i] );
 	AMB_Rotation( &sp_reflRotator, (const float (*)[3])m, R );
+	if ( earlyChannels )
+		AMB_Rotation( &sp_reflEarlyRotator, (const float (*)[3])m, Re );
 	if ( !d->primed ) {
 		Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
+		if ( earlyChannels )
+			Com_Memcpy( d->earlyR, Re, sizeof( float ) * earlyChannels * earlyChannels );
 		d->primed = qtrue;
 	}
 	for ( c = 0; c < channels; c++ )
@@ -327,30 +411,179 @@ void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) 
 	AMB_Rotate( channels, d->R, R, (const float *const *)w, in, sp_block );
 	Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
 	AMB_Decode( d->bus, l, r );
+	if ( earlyChannels ) {
+		for ( c = 0; c < earlyChannels; c++ )
+			in[c] = AMB_BusInput( d->earlyBus, c );
+		AMB_Rotate( earlyChannels, d->earlyR, Re, (const float *const *)we, in, sp_block );
+		Com_Memcpy( d->earlyR, Re, sizeof( float ) * earlyChannels * earlyChannels );
+		AMB_Decode( d->earlyBus, el, er );
+		for ( i = 0; i < sp_block; i++ ) {
+			l[i] += el[i];
+			r[i] += er[i];
+		}
+	}
 	for ( i = 0; i < sp_block; i++ ) {
 		l[i] = l[i] * sp_reflDecodeGain + pl[i];
 		r[i] = r[i] * sp_reflDecodeGain + pr[i];
 	}
 }
 
+/*
+================
+The engine's late tail (#17, s_reflectionEngine engine)
+
+Each slot has a tail (snd_reverb.c), made at init, fed by the slot's send
+and playing the slot's room (SPC_ROOM). The tails' outputs add up to one
+isotropic order-1 field, which needs no rotation: it is decoded by the
+order-1 MagLS decoder (DEC1 of s_hrtfData), whose diffuse-field constraint
+gives the ears the HRTF's diffuse coherence, at the level of the
+reflections' decoder (SP_ReflDecodeInit). Without the tables or an HRTF, W
+and Y play as wide stereo, at the level of a sound panned ahead.
+================
+*/
+#define SP_TAIL_STEREO		0.35355339f		// 0.5 / sqrt(2): W + Y at a centred pan's power per ear
+#define SP_TAIL_GLIDE		0.1f			// s for a slot's coupling to move most of the way to a new value
+// calibration against Steam Audio's reflections on q3dm1 (#17, quake3e-engine-plan.md)
+#define SP_TAIL_LEVEL		1.2f			// the tail's level over the room's, past the decay's scale
+#define SP_TAIL_NEAR		64.0f			// game units: past this, the send falls 3 dB each doubling of distance
+
+/*
+The tail's parameters for a room as estimated. Its decay times are scaled
+by s_reflectionDecayScale and its level by the scale's inverse, so the
+reverb keeps its energy: a shorter one starts louder. That is how Steam
+Audio's late reverb compares with the room's (about 1 s in q3dm1's halls
+against the 3 to 5 s their stone gives, and 7.7 dB above the room's level
+at a fifth of its decay), and SP_TAIL_LEVEL is what is left over.
+*/
+void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail ) {
+	const float scale = MAX( sp_rs.tailDecay, 0.05f );
+	int b;
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		tail->decay[b] = room->decay[b] * scale;
+		tail->level[b] = room->level[b] * SP_TAIL_LEVEL / scale;
+	}
+}
+
+// the tail's gain for the share of its room's surfaces the listener sees:
+// the share of the reverb's energy that reaches it
+float SP_TailHeard( float share ) {
+	return sqrtf( Com_Clamp( 0.0f, 1.0f, share ) );
+}
+
+// the slots' tails to s_reflectionDecayScale, after a change
+void SP_TailsRetune( void ) {
+	int i;
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		rvbParams_t p;
+		if ( !sp_refl[i].tail || !sp_refl[i].roomKnown )
+			continue;
+		SP_TailRoom( &sp_refl[i].room, &p );
+		RVB_Set( sp_refl[i].tail, &p );
+	}
+}
+
+void SP_TailsInit( void ) {
+	int i;
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		sp_refl[i].tail = RVB_Create( (float)dma.speed );
+		sp_refl[i].roomKnown = qfalse;
+	}
+}
+
+void SP_TailsFree( void ) {
+	int i;
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		RVB_Free( &sp_refl[i].tail );
+}
+
+// field: the tails' W, X, Y, Z (any order: they are alike) for this block
+void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r ) {
+	int c, i;
+	if ( d->bus && sp_rs.hrtf && sp_reflDecoder.channels == RVB_OUTPUTS ) {
+		for ( c = 0; c < RVB_OUTPUTS; c++ )
+			Com_Memcpy( AMB_BusInput( d->bus, c ), field[c], sp_block * sizeof( float ) );
+		AMB_Decode( d->bus, l, r );
+		for ( i = 0; i < sp_block; i++ ) {
+			l[i] *= sp_reflDecodeGain;
+			r[i] *= sp_reflDecodeGain;
+		}
+		return;
+	}
+	for ( i = 0; i < sp_block; i++ ) {
+		l[i] = SP_TAIL_STEREO * ( field[0][i] + field[1][i] );
+		r[i] = SP_TAIL_STEREO * ( field[0][i] - field[1][i] );
+	}
+}
+
+// a slot's tail into the field, at its coupling, gliding there over SP_TAIL_GLIDE
+static void SP_TailMix( spReflSlot_t *slot, float *const *field ) {
+	float own[RVB_OUTPUTS][SP_MAX_BLOCK], *ownp[RVB_OUTPUTS];
+	const float g0 = slot->couplingNow;
+	const float g1 = g0 + ( slot->coupling - g0 ) * MIN( 1.0f, sp_block / ( SP_TAIL_GLIDE * dma.speed ) );
+	const float dg = ( g1 - g0 ) / sp_block;
+	int c, i;
+	for ( c = 0; c < RVB_OUTPUTS; c++ ) {
+		Com_Memset( own[c], 0, sp_block * sizeof( float ) );
+		ownp[c] = own[c];
+	}
+	RVB_Process( slot->tail, slot->fed ? slot->in : NULL, sp_block, ownp );
+	for ( c = 0; c < RVB_OUTPUTS; c++ ) {
+		for ( i = 0; i < sp_block; i++ )
+			field[c][i] += own[c][i] * ( g0 + dg * i );
+	}
+	slot->couplingNow = g1;
+}
+
+// a slot's room from the game side (SP_RoomUpdate); a playing tail glides to it
+static void SP_ApplyRoom( const spRoomCmd_t *c ) {
+	spReflSlot_t *slot;
+	if ( c->slot < 0 || c->slot >= SP_REFL_SLOTS )
+		return;
+	slot = &sp_refl[c->slot];
+	slot->coupling = SP_TailHeard( c->coupling );
+	if ( slot->tail && !RVB_Ringing( slot->tail ) )
+		slot->couplingNow = slot->coupling;
+	if ( c->room ) {
+		rvbParams_t p;
+		slot->room = c->params;
+		VectorCopy( c->at, slot->roomAt );
+		slot->roomKnown = qtrue;
+		SP_TailRoom( &slot->room, &p );
+		if ( slot->tail )
+			RVB_Set( slot->tail, &p );
+	}
+}
+
+
 static void SP_MixReflections( float *out ) {
 	const int hold = (int)( SP_REFL_HOLD * dma.speed );
 	vec3_t origins[SP_REFL_SLOTS];
 	qboolean active[SP_REFL_SLOTS];
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
+	float field[RVB_OUTPUTS][SP_MAX_BLOCK], *fieldp[RVB_OUTPUTS];
+	qboolean tails = qfalse;
 	spReflSlot_t *slot;
 	int i;
 
 	if ( !sp_rs.slotsActive )
 		return;
 
+	if ( sp_rs.reflTail ) {
+		for ( i = 0; i < RVB_OUTPUTS; i++ ) {
+			Com_Memset( field[i], 0, sp_block * sizeof( float ) );
+			fieldp[i] = field[i];
+		}
+	}
+
 	if ( sp_reflActive ) {
 		SPH_ReflectionsSetLive( sp_rs.reflBounces, sp_rs.reflInterval );
 		SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
 	}
 	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
-		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold )
-			slot->used = qfalse;		// rung out
+		// rung out (the engine's tail rings out first, if longer)
+		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold
+			&& !( sp_rs.reflTail && slot->tail && RVB_Ringing( slot->tail ) ) )
+			slot->used = qfalse;
 		if ( slot->sumWeight > 0.0f ) {
 			VectorScale( slot->sumPos, 1.0f / slot->sumWeight, slot->origin );
 			VectorClear( slot->sumPos );
@@ -361,8 +594,24 @@ static void SP_MixReflections( float *out ) {
 		if ( slot->used && sp_reflActive
 			&& !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL, slot->pathFed && !sp_rs.enginePathing ? slot->pathIn : NULL ) )
 			slot->used = qfalse;		// rung out
+		if ( slot->used && sp_rs.reflTail && slot->tail ) {
+			tails = qtrue;
+			if ( slot->fed || RVB_Ringing( slot->tail ) )
+				SP_TailMix( slot, fieldp );
+		}
 		slot->fed = qfalse;
 		slot->pathFed = qfalse;
+	}
+	if ( sp_rs.reflTail ) {
+		// decoded while any slot runs, so the decoder's own filters ring out too
+		if ( tails ) {
+			SP_TailsOut( &sp_reflDecode, fieldp, l, r );
+			for ( i = 0; i < sp_block; i++ ) {
+				out[i * 2] += l[i];
+				out[i * 2 + 1] += r[i];
+			}
+		}
+		return;
 	}
 	if ( !sp_reflActive )
 		return;		// the engine's pathing alone: the slots' paths are played by SP_MixPaths
@@ -478,6 +727,47 @@ static void SP_GlideBlock( spSpatial_t *sp ) {
 
 /*
 ================
+SP_DistanceCues
+
+The distance cues of #15, from an update's distance in game units: air
+absorption's pole, and for one-shot Doppler the speed at which the
+distance changes, over the game time since the previous update. The speed
+comes from the updates after a voice's START, from the second on: the
+START's position can be from the same frame as the first update's. A
+distance changing faster than SP_DOPPLER_MAX of the speed of sound has
+jumped (a teleport): the speed is kept.
+================
+*/
+static void SP_DistanceCues( spSpatial_t *sp, float dist ) {
+	sp->airTarget = sp_rs.airAbsorption ? AIR_Pole( dist / SP_UNITS_PER_METRE, dma.speed ) : 0.0f;
+	if ( !sp->primed ) {
+		sp->airCurrent = sp->airTarget;
+		sp->airEngaged = qfalse;
+		sp->dopplerDist = -1.0f;
+		sp->dopplerSpeed = sp->dopplerNow = 0.0f;
+		return;
+	}
+	if ( !sp->doppler )
+		return;
+	if ( sp->dopplerDist >= 0.0f && sp_updateSpan > 0 ) {
+		const float speed = ( dist - sp->dopplerDist ) * dma.speed / sp_updateSpan;
+		if ( fabsf( speed ) <= SP_DOPPLER_MAX * SP_SOUND_SPEED )
+			sp->dopplerSpeed = speed;
+	}
+	sp->dopplerDist = dist;
+}
+
+
+// one-shot Doppler (#15): the read rate of the next block, its speed glided on
+static double SP_DopplerRate( spSpatial_t *sp ) {
+	const float k = 1.0f - expf( -(float)sp_block / ( SP_DOPPLER_GLIDE * dma.speed ) );
+	sp->dopplerNow += k * ( sp->dopplerSpeed - sp->dopplerNow );
+	return 1.0 - (double)sp->dopplerNow / SP_SOUND_SPEED;
+}
+
+
+/*
+================
 SP_Width
 
 The half-angle of the cone that a sphere of the given radius fills, seen
@@ -512,7 +802,8 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 	sp->headLocked = headLocked;
 	sp->width = 0.0f;
 	VectorCopy( headLocked ? listener->origin : origin, sp->origin );
-	// reflections handle their own distance falloff
+	// Steam Audio's reflections handle their own distance falloff and carry
+	// its normalisation; the engine's tail's send is set below
 	sp->reflTarget = masterVol * sp_rs.reflGain * sp_saGain / 256.0f;
 
 	if ( headLocked ) {
@@ -562,6 +853,14 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 
 	sp->occlAmount = occl->amount;
 	VectorCopy( occl->loss, sp->occlTarget );
+	SP_DistanceCues( sp, straight );
+
+	// the engine's tail (#17) plays the room round the sound at the room's
+	// level against the sound 1 m away. Its send falls 3 dB each doubling of
+	// distance past SP_TAIL_NEAR, as Steam Audio's late reverb does on q3dm1;
+	// the slot's coupling takes care of rooms the listener isn't in
+	if ( sp_rs.reflTail )
+		sp->reflTarget = masterVol * sp_rs.reflGain / 256.0f * ( straight > SP_TAIL_NEAR ? sqrtf( SP_TAIL_NEAR / straight ) : 1.0f );
 
 	// pathing carries what occlusion takes off the direct sound (judged by
 	// the mid band) round the obstacles, so a sound behind a wall is heard
@@ -668,12 +967,76 @@ static qboolean SP_UseHRTF( const spSpatial_t *sp ) {
 
 /*
 ================
+SP_ReadBetween
+
+SP_Read for a one-shot read between its samples (one-shot Doppler, #15):
+frame i is at *phase + rate i, from the fractional-delay kernel over the
+samples round it (none before the sound's start or past its end).
+================
+*/
+static int SP_ReadBetween( const spSfx_t *sfx, double *phase, double rate, float *left, float *right ) {
+	const short *data = sfx->data;
+	const int taps = SND_FD_HALF * 2, frames = sfx->frames;
+	const float scale = 1.0f / 32768.0f;
+	int i, j, n = 0;
+
+	for ( i = 0; i < sp_block; i++ ) {
+		const double pos = *phase + rate * i;
+		const float *k;
+		float l = 0.0f, r = 0.0f;
+		int c, ph, first, j0, j1;
+
+		if ( pos >= frames )
+			break;
+		c = (int)floor( pos );
+		ph = (int)( ( pos - c ) * SND_FD_PHASES + 0.5 );
+		if ( ph >= SND_FD_PHASES ) {
+			ph -= SND_FD_PHASES;
+			c++;
+		}
+		k = sp_fdKernel + ph * taps;
+		first = c - SND_FD_HALF + 1;		// the sample that tap 0 weights
+		j0 = MAX( 0, -first );
+		j1 = MIN( taps, frames - first );
+		if ( sfx->channels == 2 ) {
+			for ( j = j0; j < j1; j++ ) {
+				l += k[j] * data[( first + j ) * 2];
+				r += k[j] * data[( first + j ) * 2 + 1];
+			}
+		} else {
+			for ( j = j0; j < j1; j++ )
+				l += k[j] * data[first + j];
+			r = l;
+		}
+		if ( right ) {
+			left[i] = l * scale;
+			right[i] = r * scale;
+		} else {
+			left[i] = 0.5f * ( l + r ) * scale;
+		}
+		n++;
+	}
+	for ( i = n; i < sp_block; i++ ) {
+		left[i] = 0.0f;
+		if ( right )
+			right[i] = 0.0f;
+	}
+	*phase += rate * sp_block;
+	return n;
+}
+
+
+/*
+================
 SP_Read
 
 Reads up to sp_block frames of a voice from *phase, advancing by rate per
 frame, into left/right (or mono when right is NULL, stereo sounds are
 averaged). Unread frames are zeroed. Returns the frames read (less than
-sp_block only for a one-shot that ended).
+sp_block only for a one-shot that ended). A one-shot off its samples (one-
+shot Doppler) is read with the fractional-delay kernel (SP_ReadBetween);
+loops resampled for the game's Doppler interpolate linearly, as the
+classic mixer does.
 ================
 */
 int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, float *left, float *right ) {
@@ -682,6 +1045,8 @@ int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, floa
 	const float scale = 1.0f / 32768.0f;
 	int i, n = 0;
 
+	if ( data && frames > 0 && !loop && ( rate != 1.0 || *phase != floor( *phase ) ) )
+		return SP_ReadBetween( sfx, phase, rate, left, right );
 	if ( data && frames > 0 && rate == 1.0 && !loop ) {
 		// one-shot at native rate: integer stepping
 		const int p = (int)*phase;
@@ -764,6 +1129,8 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 	const srPose_t start = sp->endPose;
 
 	SP_GlideBlock( sp );
+	if ( sp->doppler )
+		rate *= SP_DopplerRate( sp );
 
 	if ( SP_UseHRTF( sp ) ) {
 		float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
@@ -771,6 +1138,7 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		n = SP_Read( sfx, phase, rate, loop, a, NULL );
 		SP_ReflSend( sp, a );
 		SP_Occlude( sp, a, NULL );
+		SP_AirAbsorb( sp, a, NULL );
 		for ( i = 0; i < sp_block; i++ )
 			a[i] *= g0 + dg * i;
 		{
@@ -795,6 +1163,7 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 			SP_ReflSend( sp, m );
 		}
 		SP_Occlude( sp, a, b );
+		SP_AirAbsorb( sp, a, b );
 		for ( i = 0; i < sp_block; i++ ) {
 			out[i * 2] += a[i] * ( l0 + dl * i );
 			out[i * 2 + 1] += b[i] * ( r0 + dr * i );
@@ -912,6 +1281,7 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	ch->spatial.hrtf = sp_chanHRTF[c->slot];
 	sp_chanTail[c->slot].tail = qfalse;
 	SP_ClearVoice( ch->spatial.hrtf );
+	ch->spatial.doppler = sp_rs.dopplerOneShot && !c->headLocked;
 
 	// reflections are shared per entity, or per channel for sounds at a fixed spot
 	ch->spatial.reflKey = 1 + ( c->fixedOrigin ? MAX_GENTITIES + c->slot : c->entnum );
@@ -928,6 +1298,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 
 	sp_respatApplied = snap->respatSeq;
 	sp_glideSpan = snap->glideSpan;
+	sp_updateSpan = snap->updateSpan;
 	sp_listener = snap->listener;
 
 	for ( i = 0, ch = sp_channels; i < MAX_CHANNELS; i++, ch++ ) {
@@ -1083,9 +1454,13 @@ void SP_Drain( void ) {
 			if ( sp_snapFront )
 				sp_respatApplied = sp_snapFront->respatSeq - 1;
 			break;
-		case SPC_SETTINGS:
+		case SPC_SETTINGS: {
+			const float decay = sp_rs.tailDecay;
 			sp_rs = c->u.settings;
+			if ( sp_rs.tailDecay != decay )
+				SP_TailsRetune();
 			break;
+		}
 		case SPC_CAPTURE_START:
 			// how much of the current block was played before depends on
 			// timing (more so with the mixer thread): start on a boundary
@@ -1095,6 +1470,9 @@ void SP_Drain( void ) {
 			break;
 		case SPC_PATHS:
 			SP_ApplyPaths( &c->u.paths );
+			break;
+		case SPC_ROOM:
+			SP_ApplyRoom( &c->u.room );
 			break;
 		case SPC_CLICK:
 			sp_clickLeft = SP_ClickFrames();
@@ -1220,7 +1598,7 @@ static void SP_MixBlock( float *out ) {
 			}
 			phase = ch->pos;
 			SP_MixVoice( ch->sfx, &phase, 1.0, qfalse, &ch->spatial, tmp );
-			ch->pos = (int)phase;
+			ch->pos = phase;
 			if ( ch->pos >= ch->sfx->frames )
 				SP_ChannelFree( ch );
 		}

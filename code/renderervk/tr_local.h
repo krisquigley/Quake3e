@@ -51,7 +51,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/qcommon.h"
 #include "../renderercommon/tr_public.h"
 #include "tr_common.h"
-#include "iqm.h"
+#include "../renderercommon/iqm.h"
 
 
 #ifdef USE_VULKAN
@@ -1324,6 +1324,15 @@ extern cvar_t	*r_dlightMode;			// 0 - vq3, 1 - pmlight
 extern cvar_t	*r_dlightScale;			// 0.1 - 1.0
 extern cvar_t	*r_dlightIntensity;		// 0.1 - 1.0
 #endif
+
+// The dynamic light method, for the frontend shared with the OpenGL renderer
+// (renderercommon). OpenGL falls back to 0 without ARB programs; Vulkan
+// always has per-pixel lighting, so the cvar decides.
+#ifdef USE_PMLIGHT
+#define R_GetDlightMode() ( r_dlightMode->integer )
+#else
+#define R_GetDlightMode() 0
+#endif
 extern cvar_t	*r_dlightSaturation;	// 0.0 - 1.0
 #ifdef USE_VULKAN
 extern cvar_t	*r_device;
@@ -1413,6 +1422,7 @@ extern	cvar_t	*r_debugSort;
 extern	cvar_t	*r_printShaders;
 
 extern cvar_t	*r_marksOnTriangleMeshes;
+extern cvar_t	*r_screenshotJpegQuality;
 
 //====================================================================
 
@@ -1971,6 +1981,8 @@ void RB_ExecuteRenderCommands( const void *data );
 void RB_TakeScreenshot( int x, int y, int width, int height, const char *fileName );
 void RB_TakeScreenshotJPEG( int x, int y, int width, int height, const char *fileName );
 void RB_TakeScreenshotBMP( int x, int y, int width, int height, const char *fileName, int clipboard );
+byte *RB_ReadPixels( int x, int y, int width, int height, size_t *offset, int *padlen, int lineAlign );
+void R_ScreenShot_f( void );
 
 void R_AddDrawSurfCmd( drawSurf_t *drawSurfs, int numDrawSurfs );
 
