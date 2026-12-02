@@ -24,7 +24,15 @@ driver opens a 320x240 window for each run. Checks:
               that the tail is diffuse (ears decorrelated above 1 kHz) and that
               a second run measures the same. Steam Audio's ray tracing is
               randomised, so this compares measurements, not hashes; the other
-              HRTF variants run with s_reflections 0 to stay bit-exact.
+              HRTF variants run with s_reflections 0 to stay bit-exact. The
+              same at s_reflectionOrder 3 ("spatial-refl3-magls", with
+              --hrtf-data). Then s_reflectionOrderTest (#12) at order 3: the
+              split (order 3 for s_reflectionEarlyTime, order 1 after) must
+              equal single effects to float rounding (no early part: order 1;
+              an early part the whole response: order 3; at the early time,
+              orders 0-1 against order 1 and orders 2-3 against order 3 for
+              that time), and the share of the energy in orders 2 and 3
+              after 0.05, 0.1 and 0.2 s is reported.
   pathing     With Steam Audio, in q3dm1: a sound behind walls must also come
               round them (Steam Audio pathing, baked for the level on first
               use), a sound in the open must get nothing extra, and the saved
@@ -125,6 +133,9 @@ OCCLUSION_MAP = "q3dm1"
 REFL_VARIANT = "spatial-refl"
 REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine's MagLS decoder (--hrtf-data)
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
+REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12), the reflection test only
+REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT)
+REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
 PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
 PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no Steam Audio (#87, --hrtf-data)
 ENGINE_PATH_VARIANTS = (PATH_ENGINE_VARIANT, PATHS_VARIANT)
@@ -763,16 +774,48 @@ def test_reflections(args, work, results, variant):
             detail = "largest difference %+.2f at %.0f Hz, RMS %.2f over %d ERB bands from %.0f Hz to %.0f kHz" % (
                 dev[worst], np.sqrt(cohr[worst, 0] * cohr[worst, 1]), np.sqrt(np.nanmean(dev ** 2)), len(dev),
                 REFL_COHERENCE_RANGE[0], REFL_COHERENCE_RANGE[1] / 1000)
-            if variant == REFL_MAGLS_VARIANT:
+            if variant in REFL_MAGLS_VARIANTS:
                 ok(f"{where}: tail coherence follows the HRTF's diffuse field", np.sqrt(np.nanmean(dev ** 2)) <= REFL_COHERENCE_RMS,
                    detail + " (RMS at most %.2f)" % REFL_COHERENCE_RMS)
             else:
                 results.add(f"[{variant}] {where}: tail coherence against the tables' diffuse field", "INFO", detail)
-        if variant != REFL_MAGLS_VARIANT:
+        if variant not in REFL_MAGLS_VARIANTS:
             ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR,
                "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
         ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+
+
+def test_reflection_order(args, work, results):
+    """s_reflectionOrderTest (#12) at order 3 at the reflection test's places:
+    the order-3 split against single effects, each on a response of its own
+    simulated at the same place, and the energy in orders 2 and 3."""
+    print("reflection order test")
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    home = os.path.join(work, "reflection-order")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    cmds = []
+    for i in REFL_SPAWNS:
+        x, y, z = spawns[i]
+        cmds.append("+s_reflectionOrderTest " + " ".join("%g" % v for v in (x, y, z + EYE_HEIGHT, x + 128, y, z + EYE_HEIGHT)))
+    out = run_engine(args, home, VARIANTS[REFL_VARIANT] + ["+set", "s_reflectionOrder", "3", "+map", OCCLUSION_MAP] + cmds + ["+quit"])
+    diffs = re.findall(r"reflectionordertest: early ([\d.]+) s; largest differences relative to the order-3 peak ([\d.e+-]+): "
+                       r"split at the early time, orders 0-1, against order 1 (\S+), orders 2-3 against order 3 for the early time (\S+); "
+                       r"no early part against order 1 (\S+); early part the whole response against order 3 (\S+)", out)
+    shares = re.findall(r"reflectionordertest: after ([\d.]+) s: ([\d.]+)% of the orders 2-3 energy, which is ([\d.]+)%", out)
+    if len(diffs) != len(REFL_SPAWNS) or len(shares) != 3 * len(REFL_SPAWNS):
+        results.add("reflection order test", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    names = ("early time, orders 0-1 = order 1", "early time, orders 2-3 = order 3 for that time",
+             "no early part = order 1", "early part the whole response = order 3")
+    for n, (spawn, d) in enumerate(zip(REFL_SPAWNS, diffs)):
+        vals = [float(v) for v in d[2:]]
+        for name, v in zip(names, vals):
+            results.add(f"spawn {spawn}: order-3 split, {name}", "PASS" if float(d[1]) > 0 and v <= REFL_ORDER_TOLERANCE else "FAIL",
+                        "largest difference %.3g of the peak (at most %g)" % (v, REFL_ORDER_TOLERANCE))
+        results.add(f"spawn {spawn}: energy in orders 2-3 after the early time", "INFO", "; ".join(
+            "after %s s %s%% of it (%s%% of the energy there)" % s for s in shares[3 * n:3 * n + 3]))
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
@@ -1474,6 +1517,7 @@ def main():
         if args.hrtf_data:
             VARIANTS[REFL_MAGLS_VARIANT] = VARIANTS[REFL_VARIANT] + [
                 "+set", "s_reflectionDecoder", "magls", "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
+            VARIANTS[REFL3_VARIANT] = VARIANTS[REFL_MAGLS_VARIANT] + ["+set", "s_reflectionOrder", "3"]
     else:
         print("note: no --steamaudio given, Steam Audio's HRTF not tested")
     if args.hrtf_data:
@@ -1509,8 +1553,10 @@ def main():
         test_door(args, work, results, "spatial")
     refl_variants = [v for v in REFL_VARIANTS if v in VARIANTS]
     if args.only in (None, "reflection"):
-        for variant in refl_variants:
+        for variant in refl_variants + [v for v in (REFL3_VARIANT,) if v in VARIANTS]:
             test_reflections(args, work, results, variant)
+        if REFL_VARIANT in VARIANTS:
+            test_reflection_order(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)
