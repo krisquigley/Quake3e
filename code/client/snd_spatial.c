@@ -644,8 +644,8 @@ static void SP_ReflUpdateLevel( const char *override ) {
 		}
 		sp_pathReady = qfalse;
 		if ( geom )
-			Com_Printf( "reflections: %s, %i triangles, %i pathing probes%s\n", want, geom->numTris, geom->numProbes,
-				geom->pathCache ? "" : geom->numProbes ? " (baking)" : "" );
+			Com_Printf( "reflections: %s, %i triangles, %i faces, %i visibility clusters, %i pathing probes%s\n", want, geom->numTris,
+				geom->numFaces, geom->vis.numClusters, geom->numProbes, geom->pathCache ? "" : geom->numProbes ? " (baking)" : "" );
 		else
 			Com_Printf( S_COLOR_YELLOW "reflections: no usable geometry in %s\n", want );
 		SPH_ReflectionsSetGeometry( geom );
