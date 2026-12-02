@@ -1842,6 +1842,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
 	Cmd_RemoveCommand( "s_reflectionOrderTest" );
+	Cmd_RemoveCommand( "s_reflectionBorrowTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
 	Cmd_RemoveCommand( "s_imageSourceTest" );
 	Cmd_RemoveCommand( "s_latencyTest" );
@@ -2675,6 +2676,137 @@ static void S_Spatial_ReflectionOrderTest_f( void ) {
 		Q_strcat( line, sizeof( line ), va( " %.0f/%.0f", t.total[b] > 0.0f && totalMax > 0.0f ? 10.0f * log10f( t.total[b] / totalMax ) : -999.0f,
 			t.total[b] > 0.0f ? 100.0f * t.high[b] / t.total[b] : 0.0f ) );
 	Com_Printf( "reflectionordertest: per %.0f ms, dB/%%orders 2-3:%s\n", t.binSeconds * 1000.0f, line );
+}
+
+/*
+================
+S_Spatial_ReflectionBorrowTest_f
+
+s_reflectionBorrowTest <lx> <ly> <lz> <sx> <sy> <sz> [rounds]
+
+Needs a loaded map and Steam Audio's reflections (#105). A response from
+the simulation reaches only the first effect that runs with it: Steam
+Audio's convolution effect swaps it in, and effects that run with it later
+see nothing new. Slot A plays at s, heard from l (facing +x), and slot B
+SP_BORROW_DIST units further along x. Each round, one simulation gives both
+a new response; then B starts a new sound (SPH_ReflectionsReset), whose
+position isn't simulated yet, and runs a block before A; then A's effect is
+probed with an impulse. A received the round's response if its impulse
+response changed. Prints how many rounds' responses A received, and how
+loud B plays an impulse after a last reset with no simulation since: a slot
+starting a new sound has only what its effect kept. Simulates
+synchronously.
+================
+*/
+#define SP_BORROW_DIST		64.0f		// units between the two slots
+#define SP_BORROW_BLOCKS	4			// blocks of the impulse response compared
+#define SP_BORROW_MAX		32			// rounds
+
+// the reflections' response to an impulse into slot, after its history has rung out
+static void SP_BorrowProbe( int slot, spReflDecode_t *refl, vec3_t axis[3], int flush, float *sig ) {
+	float in[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
+	int b, i;
+
+	for ( b = 0; b < flush; b++ ) {
+		SPH_ReflectionsProcess( slot, NULL, NULL );
+		SP_ReflectionsOut( refl, axis, l, r, qfalse );
+	}
+	for ( b = 0; b < SP_BORROW_BLOCKS; b++ ) {
+		Com_Memset( in, 0, sizeof( in ) );
+		in[0] = ( b == 0 ) ? 1.0f : 0.0f;
+		SPH_ReflectionsProcess( slot, in, NULL );
+		SP_ReflectionsOut( refl, axis, l, r, qfalse );
+		for ( i = 0; i < sp_block; i++ ) {
+			sig[( b * sp_block + i ) * 2] = l[i];
+			sig[( b * sp_block + i ) * 2 + 1] = r[i];
+		}
+	}
+}
+
+
+static void S_Spatial_ReflectionBorrowTest_f( void ) {
+	const int a = SP_REFL_SLOTS - 1, b = SP_REFL_SLOTS - 2;
+	spListener_t listener;
+	vec3_t origins[SP_REFL_SLOTS];
+	qboolean active[SP_REFL_SLOTS];
+	spReflDecode_t refl;
+	float in[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK], *prev, *cur, *swap;
+	double kept = 0.0;
+	int rounds, received = 0, flush, size, k, i;
+
+	if ( Cmd_Argc() < 7 ) {
+		Com_Printf( "usage: s_reflectionBorrowTest <lx> <ly> <lz> <sx> <sy> <sz> [rounds]\n" );
+		return;
+	}
+	if ( !sp_started || !sp_reflActive ) {
+		Com_Printf( "s_reflectionBorrowTest: Steam Audio's reflections not active\n" );
+		return;
+	}
+	// the client may not have the map yet when run straight after +map
+	SP_ReflUpdateLevel( cl.mapname[0] ? cl.mapname
+		: Cvar_VariableString( "mapname" )[0] ? va( "maps/%s.bsp", Cvar_VariableString( "mapname" ) ) : NULL );
+	if ( !sp_reflMap[0] ) {
+		Com_Printf( "s_reflectionBorrowTest: no map loaded\n" );
+		return;
+	}
+	rounds = ( Cmd_Argc() > 7 ) ? atoi( Cmd_Argv( 7 ) ) : 4;
+	rounds = MAX( 1, MIN( SP_BORROW_MAX, rounds ) );
+
+	Com_Memset( &listener, 0, sizeof( listener ) );
+	listener.entnum = ENTITYNUM_NONE;
+	listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
+	Com_Memset( active, 0, sizeof( active ) );
+	Com_Memset( origins, 0, sizeof( origins ) );
+	for ( i = 0; i < 3; i++ ) {
+		listener.origin[i] = atof( Cmd_Argv( 1 + i ) );
+		origins[a][i] = origins[b][i] = atof( Cmd_Argv( 4 + i ) );
+	}
+	origins[b][0] += SP_BORROW_DIST;
+	active[a] = active[b] = qtrue;
+	// the response rings for s_reflectionDuration, the diffusion a little longer
+	flush = (int)( ( s_reflectionDuration->value + 0.5f ) * dma.speed / sp_block ) + 2;
+	size = SP_BORROW_BLOCKS * sp_block * 2;
+
+	SP_TestBegin();
+	SPH_ReflectionsSetSync( qtrue );
+	SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
+	SPH_ReflectionsReset( a );
+	SPH_ReflectionsReset( b );
+	SP_NewReflDecode( &refl );
+	prev = calloc( size, sizeof( float ) );
+	cur = calloc( size, sizeof( float ) );
+
+	SPH_ReflectionsSimulate();
+	SP_BorrowProbe( a, &refl, listener.axis, flush, prev );
+	for ( k = 0; k < rounds; k++ ) {
+		SPH_ReflectionsSimulate();		// new responses for both, waiting for their effects
+		SPH_ReflectionsReset( b );		// a new sound at B: its position isn't simulated yet
+		Com_Memset( in, 0, sizeof( in ) );
+		in[0] = 1.0f;
+		SPH_ReflectionsProcess( b, in, NULL );
+		SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
+		SP_BorrowProbe( a, &refl, listener.axis, flush, cur );
+		if ( memcmp( cur, prev, size * sizeof( float ) ) )
+			received++;
+		swap = prev;
+		prev = cur;
+		cur = swap;
+	}
+	// a new sound at B with no simulation since: what B's effect kept
+	SPH_ReflectionsReset( b );
+	SP_BorrowProbe( b, &refl, listener.axis, flush, cur );
+	for ( i = 0; i < size; i++ )
+		kept += (double)cur[i] * cur[i];
+	kept = sqrt( kept / size );
+
+	SPH_ReflectionsReset( a );
+	SPH_ReflectionsReset( b );
+	SP_FreeReflDecode( &refl );
+	free( prev );
+	free( cur );
+	Com_Printf( "borrowtest: slot A received %i of %i responses while slot B started new sounds beside it; "
+		"B's impulse response after a reset with no simulation since: RMS %.3g (%s)\n",
+		received, rounds, kept, SPH_ReflectionsDescribe() );
 }
 
 /*
@@ -3531,6 +3663,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
 	Cmd_AddCommand( "s_reflectionOrderTest", S_Spatial_ReflectionOrderTest_f );
+	Cmd_AddCommand( "s_reflectionBorrowTest", S_Spatial_ReflectionBorrowTest_f );
 	Cmd_AddCommand( "s_pathingTest", S_Spatial_PathingTest_f );
 	Cmd_AddCommand( "s_imageSourceTest", S_Spatial_ImageSourceTest_f );
 	Cmd_AddCommand( "s_latencyTest", S_Spatial_LatencyTest_f );

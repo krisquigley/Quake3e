@@ -38,6 +38,9 @@ driver opens a 320x240 window for each run. Checks:
               after 0.05, 0.1 and 0.2 s, and how far the early simulation's
               orders 0-1 are from the main one's, are reported. It simulates
               on simulators of its own, so it leaves the live ones alone.
+              Then s_reflectionBorrowTest (#105): a slot must receive every
+              new response from the simulation while the slot beside it
+              starts new sounds whose positions aren't simulated yet.
   pathing     With Steam Audio, in q3dm1: a sound behind walls must also come
               round them (Steam Audio pathing, baked for the level on first
               use), a sound in the open must get nothing extra, and the saved
@@ -176,6 +179,7 @@ PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no 
 ENGINE_PATH_VARIANTS = (PATH_ENGINE_VARIANT, PATHS_VARIANT)
 NOT_GOLDEN = REFL_VARIANTS + (REFL3_VARIANT, PATH_ENGINE_VARIANT)  # ray tracing is randomised
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
+REFL_BORROW_ROUNDS = 4               # s_reflectionBorrowTest's simulations (#105)
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
 REFL_T60 = (0.2, 3.0)                # seconds
 REFL_MAX_HF_CORR = 0.75              # ear correlation of the tail above 1 kHz (diffuse field)
@@ -842,6 +846,32 @@ def test_reflections(args, work, results, variant):
                "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
         ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+
+
+def test_reflection_borrow(args, work, results):
+    """s_reflectionBorrowTest (#105) at the first reflection test place: a
+    new response from the simulation reaches only the first effect that
+    runs with it, so a slot must get every one of its own while the slot
+    beside it starts new sounds, whose positions aren't simulated yet."""
+    print("reflection borrow test")
+    x, y, z = spawn_points(args.basepath, OCCLUSION_MAP)[REFL_SPAWNS[0]]
+    home = os.path.join(work, "reflection-borrow")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    place = " ".join("%g" % v for v in (x, y, z + EYE_HEIGHT, x + 128, y, z + EYE_HEIGHT))
+    out = run_engine(args, home, VARIANTS[REFL_VARIANT] + ["+map", OCCLUSION_MAP,
+                     f"+s_reflectionBorrowTest {place} {REFL_BORROW_ROUNDS}", "+quit"])
+    m = re.search(r"borrowtest: slot A received (\d+) of (\d+) responses", out)
+    if not m:
+        results.add(f"[{REFL_VARIANT}] borrowing", "FAIL", "missing s_reflectionBorrowTest output; engine log:\n" + out[-2000:])
+        return
+    got, rounds = int(m.group(1)), int(m.group(2))
+    results.add(f"[{REFL_VARIANT}] borrowing: a slot gets every response of its own while new sounds start beside it",
+                "PASS" if got == rounds else "FAIL", f"{got} of {rounds}")
+    kept = re.search(r"after a reset with no simulation since: RMS (\S+)", out)
+    if kept:
+        results.add(f"[{REFL_VARIANT}] borrowing: a slot starting a new sound, before its simulation", "INFO",
+                    "impulse response RMS %s (0: Steam Audio's reset drops the effect's response)" % kept.group(1))
 
 
 def test_reflection_order(args, work, results):
@@ -1991,6 +2021,7 @@ def main():
             test_reflections(args, work, results, variant)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
+            test_reflection_borrow(args, work, results)
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
         test_imagesource_ab(args, work, results)
