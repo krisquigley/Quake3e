@@ -640,6 +640,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_sp_room.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_sp_drive.c"
 				>
 			</File>

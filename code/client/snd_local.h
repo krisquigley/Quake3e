@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "../qcommon/qcommon.h"
 #include "snd_public.h"
+#include "snd_acoustics.h"
 
 #define	PAINTBUFFER_SIZE		4096					// this is in samples
 
@@ -288,6 +289,18 @@ typedef enum {
 	SP_MAT_FABRIC,
 	SP_NUM_MATERIALS
 } spMaterial_t;
+
+// a material's acoustic values, per band (SND_BANDS): Steam Audio's presets,
+// for its scene and for the engine's own room estimate (#17)
+typedef struct {
+	float	absorption[SND_BANDS];
+	float	scattering;
+	float	transmission[SND_BANDS];
+} spAcoustics_t;
+
+extern const spAcoustics_t	spg_acoustics[SP_NUM_MATERIALS];
+// a material from a surface's shader name ("" when unknown) and flags
+spMaterial_t	SPG_Material( const char *shader, int surfaceFlags );
 
 typedef struct {
 	char	name[MAX_QPATH];
