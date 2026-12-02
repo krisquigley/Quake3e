@@ -98,11 +98,12 @@ def by_region(values, names, kind):
 
 
 def measured(src, bare, delay):
-    """Error of the cooked set at the measured directions."""
+    """Error of the cooked set at its directions: the ITD as played against
+    the set's, and smoothing's change where the HRIRs are measured ones."""
     itd = (played_itd(bare, delay, src.rate) - src.itd) / src.rate * 1e6
     names = regions(grid.unit_vectors(src.pos))
     return {"itd_error_us": by_region(itd, names, "error"),
-            "smoothing_sd_db": by_region(spectral_distortion(bare, src.ir, src.rate), names, "level")}
+            "smoothing_sd_db": None if src.ir is None else by_region(spectral_distortion(bare, src.ir, src.rate), names, "level")}
 
 
 def leave_out(src, dirs, bare, delay, groups):
@@ -189,6 +190,18 @@ def decoders(src, dirs, w, bare, delay, periods, transition, taps, latency):
     return out
 
 
+def decoders_at(src, dirs, bare, periods, taps):
+    """Each order's decoder (periods, made from a resampled set) against the
+    measured set it was resampled from: src, at its unit vectors dirs,
+    with its minimum-phase HRIRs bare."""
+    check = DecoderCheck(src, dirs, magls.quadrature(dirs), bare, dsp.ear_delays(src.itd, bare, src.rate, 0.0))
+    out = {}
+    for n, p in periods.items():
+        m = check.measure(n, p, taps)
+        out[n] = {"sd_db": m["sd_db"]["all"], "itd_error_us": m["itd_error_us"]["all"]}
+    return out
+
+
 def coherence(src, w, edges, cooked):
     """The cooked set's diffuse-field coherence per band (cooked), against the measured set's."""
     raw = magls.band_coherence(magls.cooked_covariance(src.ir, np.zeros(src.ir.shape[:2]), w, src.rate, dsp.NFFT),
@@ -261,16 +274,41 @@ def print_table(title, lo):
                  t["sd_db"][r]["mean"], t["sd_db"][r]["p95"], n["sd_db"][r]["mean"], n["sd_db"][r]["p95"]))
 
 
+def print_sparse(s):
+    """hrtf_sparse.py's part of the report."""
+    if "added" in s:
+        print("upsampled: %d measured directions and %d of a %d-point grid; ITD fitted at SH order %d (RMS %.1f us from the measured)"
+              % (s["measured"], s["added"], s["grid"], s["itd_sh_order"], s["itd_fit_at_measured_us"]["all"]["rms"]))
+        h = s["held_out"]
+        print("  every %dth measured direction held out (%d), from the rest: SD mean / 95%% dB, ITD error RMS / max us"
+              % (HOLD_EVERY, h["held"]))
+        for name, v in (("triangle from the rest", h["triangle"]), ("upsampled from the rest", h["upsampled"])):
+            print("  %-24s %.2f / %.2f, %.1f / %.0f" % (name, v["sd_db"]["all"]["mean"], v["sd_db"]["all"]["p95"],
+                                                      v["itd_error_us"]["all"]["rms"], v["itd_error_us"]["all"]["max"]))
+    else:
+        print("decimated: %d of %d directions kept (%d rounds, %d brought back at the end); every removed one, from those kept: "
+              "SD mean %.2f, 95%% %.2f dB (limit %g); ITD error RMS %.1f, max %.1f us (limit %g)"
+              % (s["kept"], s["measured"], s["rounds"], s["restored_at_the_end"], s["removed_sd_db"]["all"]["mean"],
+                 s["removed_sd_db"]["all"]["p95"], s["limits"]["sd_db"], s["removed_itd_error_us"]["all"]["rms"],
+                 s["removed_itd_error_us"]["all"]["max"], s["limits"]["itd_us"]))
+    if "decoders_at_measured" in s:
+        print("  decoders at the measured directions: " + "; ".join(
+            "order %d: SD mean %.2f dB, ITD RMS %.1f us" % (n, v["sd_db"]["mean"], v["itd_error_us"]["rms"])
+            for n, v in s["decoders_at_measured"].items()))
+
+
 def print_summary(rep):
     """The report's main figures on stdout."""
     m = rep["measured"]
-    print("at the measured directions: ITD error RMS %.1f us, max %.1f us; smoothing changes the spectrum by %.2f dB (mean SD)"
-          % (m["itd_error_us"]["all"]["rms"], m["itd_error_us"]["all"]["max"], m["smoothing_sd_db"]["all"]["mean"]))
+    print("at the set's directions: ITD error RMS %.1f us, max %.1f us%s"
+          % (m["itd_error_us"]["all"]["rms"], m["itd_error_us"]["all"]["max"],
+             "; smoothing changes the spectrum by %.2f dB (mean SD)" % m["smoothing_sd_db"]["all"]["mean"] if m["smoothing_sd_db"] else ""))
     o = rep["itd_outliers"]
     print("ITD outliers (over %.0f us from their neighbours' median): %d%s" % (o["limit_us"], o["count"], "".join(
         "\n  az %.1f el %.1f: %+.0f us, neighbours %+.0f us" % (w["azimuth"], w["elevation"], w["itd_us"], w["neighbours_median_us"])
         for w in o["worst"][:5])))
-    print_table("leave-one-out", rep["leave_one_out"])
+    if rep["leave_one_out"]:
+        print_table("leave-one-out", rep["leave_one_out"])
     if rep["leave_ring_out"]:
         print_table("leave-one-ring-out", rep["leave_ring_out"])
     d = rep["decoders"]
@@ -286,6 +324,8 @@ def print_summary(rep):
     for n, t in d["transitions"].items():
         print("  %-5d %s" % (n, "  ".join("%4.0f Hz %.2f / %.1f / %.3f" % (f, v["sd_mean_db"], v["itd_rms_us"], v["coherence_error_max"])
                                          for f, v in t.items())))
+    if "sparse" in rep:
+        print_sparse(rep["sparse"])
     c = rep["coherence"]
     print("diffuse-field coherence, %d ERB bands (cooked; measured): %s; largest change from smoothing %.3f"
           % (c["bands"], ", ".join("%g Hz %.2f; %.2f" % (f, v["cooked"], v["measured"]) for f, v in c["at_hz"].items()),

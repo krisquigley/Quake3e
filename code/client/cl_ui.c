@@ -1189,7 +1189,7 @@ static intptr_t CL_UISystemCalls( intptr_t *args ) {
 
 	// engine extensions
 	case UI_R_ADDLINEARLIGHTTOSCENE:
-		if ( re.AddLinearLightToScene )	// renderer2 doesn't have it (the key isn't advertised then)
+		if ( re.AddLinearLightToScene )	// a renderer without it doesn't advertise the key
 			re.AddLinearLightToScene( VMA(1), VMA(2), VMF(3), VMF(4), VMF(5), VMF(6) );
 		return 0;
 

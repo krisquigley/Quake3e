@@ -117,7 +117,7 @@ Performance is usually greater or equal to other opengl1 renderers
 
 ## OpenGL2 renderer
 
-Original ioquake3 renderer, performance is very poor on non-nvidia systems, unmaintained
+The original ioquake3 renderer (`code/renderer2`) is no longer built: it did not compile, and nothing used it. Its source stays in the tree as a reference for physically based materials and shadows in the Vulkan renderer, and will be deleted after that; see [`code/renderer2/README.md`](code/renderer2/README.md).
 
 ## [Build Instructions](BUILD.md)
 

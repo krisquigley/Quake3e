@@ -2,7 +2,7 @@
 
 - Header: `code/cgame/cg_public.h` (`cgameImport_t`, `cgameExport_t`), version constant `CGAME_IMPORT_API_VERSION 4` (not checked at run time).
 - Handler: `CL_CgameSystemCalls` in `code/client/cl_cgame.c`. Native modules enter through `CL_DllSyscall` (10 slots).
-- Renderer calls go through the `re` function table (`code/renderercommon/tr_public.h`), so their exact behaviour depends on the loaded renderer (`renderer`, `renderervk` or `renderer2`). Sound calls go through `S_*` in `code/client/snd_main.c` to the active sound backend.
+- Renderer calls go through the `re` function table (`code/renderercommon/tr_public.h`), so their exact behaviour depends on the loaded renderer (`renderer` or `renderervk`). Sound calls go through `S_*` in `code/client/snd_main.c` to the active sound backend.
 
 Notation is explained in [README.md](README.md#argument-conventions-in-the-handlers). "Checked" means the handler bounds-checks that buffer. Errors are `ERR_DROP` (disconnect to the menu) unless marked `ERR_FATAL`.
 

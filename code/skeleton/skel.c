@@ -3,7 +3,7 @@
 Skeletons and animation poses (#47); see skel_public.h.
 
 IQM reading follows the format's reference (iqm.h in the IQM SDK, and
-code/renderer/iqm.h here): little-endian, offsets from the start of the
+code/renderercommon/iqm.h here): little-endian, offsets from the start of the
 file. Every field is read byte by byte, so the code has no alignment or
 byte-order assumptions.
 ===========================================================================
