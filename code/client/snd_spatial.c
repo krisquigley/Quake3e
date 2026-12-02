@@ -1303,12 +1303,12 @@ static void SP_ApplyHRTFInterpolation( void ) {
 
 
 // the render side's statistics as last published
+static spStats_t sp_statsLatest;	// cleared at init: no last session's underruns
 static const spStats_t *SP_Stats( void ) {
-	static spStats_t latest;
 	const spStats_t *s = SP_TripleTake( &sp_statsLink );
 	if ( s )
-		latest = *s;
-	return &latest;
+		sp_statsLatest = *s;
+	return &sp_statsLatest;
 }
 
 
@@ -2685,6 +2685,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	SP_TripleInit( &sp_snapLink, &sp_snapBufs[0], &sp_snapBufs[1], &sp_snapBufs[2] );
 	SP_TripleInit( &sp_statsLink, &sp_statsBufs[0], &sp_statsBufs[1], &sp_statsBufs[2] );
 	SP_TripleInit( &sp_slotLink, &sp_slotBufs[0], &sp_slotBufs[1], &sp_slotBufs[2] );
+	Com_Memset( &sp_statsLatest, 0, sizeof( sp_statsLatest ) );
+	SP_SlotViewReset();
 	Snd_AtomicSet( &sp_pubMixtime, 0 );
 	Snd_AtomicSet( &sp_pubSoundtime, 0 );
 	Snd_AtomicSet( &sp_rawEnd, 0 );

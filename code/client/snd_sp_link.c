@@ -110,10 +110,15 @@ int SP_MixTimeNow( void ) {
 }
 
 // the reflection slots as the render side last published them
+static spSlotView_t sp_slotLatest;
 const spSlotView_t *SP_SlotView( void ) {
-	static spSlotView_t latest;
 	const spSlotView_t *v = SP_TripleTake( &sp_slotLink );
 	if ( v )
-		latest = *v;
-	return &latest;
+		sp_slotLatest = *v;
+	return &sp_slotLatest;
+}
+
+// forget the last session's view (with the render side stopped)
+void SP_SlotViewReset( void ) {
+	Com_Memset( &sp_slotLatest, 0, sizeof( sp_slotLatest ) );
 }

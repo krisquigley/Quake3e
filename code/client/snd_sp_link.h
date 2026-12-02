@@ -188,5 +188,6 @@ const void *SP_TripleTake( spTriple_t *t );
 qboolean SP_Push( const spCmd_t *cmd );
 int SP_MixTimeNow( void );
 const spSlotView_t *SP_SlotView( void );
+void SP_SlotViewReset( void );
 
 #endif // SND_SP_LINK_H
