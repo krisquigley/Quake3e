@@ -129,8 +129,12 @@ def bot_match(args, engine, work, name, mapname, bsp, aas):
 
     cmd = harness.server_cmd(args, engine, home, args.bots.split(",")[:])
     cmd[cmd.index("+map") + 1] = mapname
-    text, _, _ = harness.run_engine(cmd, os.path.join(home, "console.log"), args.timeout, stop=stop)
+    text, timed_out, _ = harness.run_engine(cmd, os.path.join(home, "console.log"), args.timeout, stop=stop)
     errors = harness.engine_errors(text)
+    if f"loaded maps/{mapname}.aas" not in text or "AAS initialized." not in text:
+        errors.append("the AAS didn't load")
+    if timed_out and len(reports) < args.speed_reports:
+        errors.append(f"timed out with {len(reports)} reports")
     if not reports:
         return None, None, 0, errors
     return (sum(r[0] for r in reports) / len(reports), sum(r[2] for r in reports) / len(reports), len(reports),
@@ -171,7 +175,12 @@ def main():
     os.makedirs(retail)
     maps = extract_retail(args.basepath, retail)
     if args.maps:
-        maps = [m for m in args.maps.split(",") if m in maps]
+        wanted = [m for m in args.maps.split(",") if m]
+        unknown = [m for m in wanted if m not in maps]
+        if unknown:
+            print(f"Not in the retail paks: {', '.join(unknown)}", file=sys.stderr)
+            return 2
+        maps = wanted
     results = {}
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -179,7 +188,12 @@ def main():
                                         os.path.join(work, o, m), opts)
                     for m in maps for o, opts in OPTION_SETS.items()
                     if os.path.isfile(os.path.join(retail, m + ".aas"))}
-            ours = {k: f.result() for k, f in jobs.items()}
+            ours = {}
+            for (m, o), f in jobs.items():
+                try:
+                    ours[(m, o)] = f.result()
+                except RuntimeError as e:
+                    results.setdefault(m, {})[o] = {"error": str(e)}
         for (m, o), aas in sorted(ours.items()):
             mine, theirs = aas_info(aas), aas_info(os.path.join(retail, m + ".aas"))
             with open(aas, "rb") as a, open(os.path.join(retail, m + ".aas"), "rb") as b:
@@ -213,7 +227,9 @@ def main():
             r = results[m].get(o)
             if r is None:
                 continue
-            if r["identical"]:
+            if "error" in r:
+                verdict = f"bspc failed: {r['error']}"
+            elif r["identical"]:
                 verdict = "identical"
             elif not r["differs"]:
                 verdict = "same header and counts, different bytes"
@@ -229,9 +245,10 @@ def main():
         if bots:
             def fmt(s):
                 b = bots.get(s, {})
+                errors = f" {b['errors']}" if b.get("errors") else ""
                 if b.get("average_ups") is None:
-                    return f"{s}: no reports {b.get('errors')}"
-                return f"{s} {b['average_ups']:.0f} ups, {b['stopped_percent']:.0f}% stopped"
+                    return f"{s}: no reports{errors}"
+                return f"{s} {b['average_ups']:.0f} ups, {b['stopped_percent']:.0f}% stopped{errors}"
             print(f"{m:14} {'bots (retail vs optimize)':27} {fmt('retail')}; {fmt('ours')}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:

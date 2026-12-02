@@ -119,8 +119,9 @@ def test_cook(args, work, results):
 def cooked_map(args, work):
     """Cooks kqcook1 once per run, for the groups that play it."""
     if not getattr(args, "cooked", None):
-        args.cooked = os.path.join(os.path.dirname(work), "cooked")
-        cook_map.cook(CONTENT, MAP, args.cooked, args.tools)
+        cooked = os.path.join(os.path.dirname(work), "cooked")
+        cook_map.cook(CONTENT, MAP, cooked, args.tools)
+        args.cooked = cooked
     return args.cooked
 
 
@@ -153,9 +154,10 @@ def engine_cmd(args, engine, home):
             "+set", "sv_pure", "0", "+set", "net_enabled", "0", "+set", "s_initsound", "0"]
 
 
-def run_engine(cmd, log_path, timeout, env=None, stop=None):
+def run_engine(cmd, log_path, timeout, env=None, stop=None, deadline=None):
     """Runs the engine, logging its output; stops it once stop(line) is true or after timeout seconds.
 
+    deadline: a threading.Timer that stop() may start; the run ends when it fires.
     Returns (log text, timed out, exit status)."""
     lines = []
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -168,6 +170,9 @@ def run_engine(cmd, log_path, timeout, env=None, stop=None):
 
     timer = threading.Timer(timeout, expire)
     timer.start()
+    if deadline is not None:
+        inner = deadline.function
+        deadline.function = lambda *a, **k: (inner(*a, **k), proc.terminate())
     try:
         for line in proc.stdout:
             lines.append(line)
@@ -175,6 +180,8 @@ def run_engine(cmd, log_path, timeout, env=None, stop=None):
                 break
     finally:
         timer.cancel()
+        if deadline is not None:
+            deadline.cancel()
         if proc.poll() is None:
             proc.terminate()
             try:
@@ -337,10 +344,19 @@ def test_bots(args, work, results):
         results.append({"case": "bots", "pass": False, "detail": "no dedicated server build; run make release"})
         return
     cooked = cooked_map(args, work)
-    bots = [b for b in args.bots.split(",") if b]
+    from compare_retail_aas import aas_info  # here: that module imports this one
+    travel = aas_info(os.path.join(cooked, "maps", MAP + ".aas"))["travel"]
+    ok = travel.get("jumppad", 0) >= 1 and travel.get("walk", 0) >= 1
+    results.append({"case": "bots/aas", "pass": ok, "detail": ", ".join(f"{k} {v}" for k, v in travel.items())
+                    + ("" if ok else "; no jump-pad or walk reachability")})
+    bots = list(dict.fromkeys(b for b in args.bots.split(",") if b))
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(bots)) as pool:
-        rows = list(pool.map(lambda b: bot_alone(args, engine, work, cooked, b), bots))
-    results.extend(rows)
+        jobs = {b: pool.submit(bot_alone, args, engine, work, cooked, b) for b in bots}
+        for b, job in jobs.items():
+            try:
+                results.append(job.result())
+            except (OSError, ValueError, cook_map.CookError) as e:
+                results.append({"case": f"bots/{b}", "pass": False, "detail": str(e)})
 
 
 def test_stale(args, work, results):
@@ -357,15 +373,15 @@ def test_stale(args, work, results):
         at = data.index(cook_map.FIXED_TIME)
         f.seek(at)
         f.write(b"X")
-    seen = []
+    def stop(line):  # run on for 5 s after the refusal, to see whether the AAS loads anyway
+        if "out of date" in line and not stopper.is_alive() and not stopper.finished.is_set():
+            stopper.start()
+        return "AAS initialized." in line or stopper.finished.is_set()
 
-    def stop(line):  # run on for a few seconds after the refusal, to see whether the AAS loads anyway
-        if "out of date" in line and not seen:
-            seen.append(time.time())
-        return bool(seen) and time.time() - seen[0] > 5 or "AAS initialized." in line
-
+    # the server goes quiet after the refusal, so the 5 s are timed, not counted in lines
+    stopper = threading.Timer(5, lambda: None)
     text, _, _ = run_engine(server_cmd(args, engine, home, ["sarge"]), os.path.join(home, "console.log"),
-                            min(args.timeout, 60), stop=stop)
+                            min(args.timeout, 60), stop=stop, deadline=stopper)
     ok = "is out of date" in text and "AAS initialized." not in text and f"loaded maps/{MAP}.aas" not in text
     results.append({"case": "stale", "pass": ok,
                     "detail": "botlib refused the AAS as out of date" if ok else "the stale AAS was accepted",
