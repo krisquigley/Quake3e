@@ -46,6 +46,13 @@ typedef struct {
 	int			lastPathFed;		// sp_mixtime of the last block with pathing input
 	// the engine's pathing (#87): the paths' voices (searched on the game side, played here)
 	pthVoices_t	paths;
+	// the engine's late tail (#17): made at init, with the room it plays
+	rvbTail_t	*tail;
+	qboolean	roomKnown;
+	vec3_t		roomAt;				// where the room was estimated
+	rvbParams_t	room;				// as estimated (SP_TailRoom makes the tail's)
+	float		coupling;			// the gain at which the listener hears it (SP_TailHeard of SPC_ROOM's share)
+	float		couplingNow;		// gliding to it
 } spReflSlot_t;
 
 // a decode state of the reflections (SP_ReflectionsOut)
@@ -77,7 +84,13 @@ extern ambDecoder_t		sp_reflEarlyDecoder;
 extern spReflDecode_t	sp_reflDecode;
 void SP_NewReflDecode( spReflDecode_t *d );
 void SP_FreeReflDecode( spReflDecode_t *d );
-void SP_ReflDecodeInit( void );
+void SP_ReflDecodeInit( qboolean tail );
+void SP_TailsInit( void );
+void SP_TailsFree( void );
+void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r );
+void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail );
+float SP_TailHeard( float share );
+void SP_TailsRetune( void );
 void SP_ReflDecodeShutdown( void );
 void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );
 void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, qboolean headLocked,
