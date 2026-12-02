@@ -420,6 +420,7 @@ qboolean PW_Init( void ) {
 	dma.pull = 0;
 	dma.stopped = PW_Stopped;
 	dma.period = pw_period;			// asked for: the graph may run another quantum
+	dma.threadSafe = 1;				// reconnects only from the thread that opened it
 	pw_dmasize = dma.samples * ( dma.samplebits / 8 );
 	__atomic_store_n( &pw_dmapos, 0, __ATOMIC_RELAXED );
 	__atomic_store_n( &pw_busy, 0, __ATOMIC_RELAXED );

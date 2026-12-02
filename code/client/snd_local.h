@@ -86,6 +86,13 @@ typedef struct {
 	qboolean	(*stopped)( void );
 	// frames per device callback, when the driver knows it; 0 otherwise
 	int			period;
+	// set by a driver whose buffer calls (SNDDMA_GetDMAPos, SNDDMA_BeginPainting,
+	// SNDDMA_Submit) can come from the spatial backend's mixer thread, as it
+	// never restarts the device or shuts sound down from another thread than
+	// the one that opened it, and whose callback rendering has been measured
+	// (#6, #7): SDL, PipeWire and Core Audio. The backend's mixer thread and
+	// s_spatialDriver auto use only these.
+	int			threadSafe;
 } dma_t;
 
 extern byte *dma_buffer2;

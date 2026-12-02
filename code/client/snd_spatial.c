@@ -2714,9 +2714,10 @@ static void S_Spatial_PathingCompare_f( void ) {
 
 // the drivers whose buffer calls never restart the device or shut sound
 // down (other drivers' must stay on the main thread), and whose callback
-// rendering is measured (#6, #7): the mixer thread and s_spatialDriver auto
+// rendering is measured (#6, #7; dma.threadSafe): the mixer thread and
+// s_spatialDriver auto
 static qboolean SP_DriverMeasured( void ) {
-	return dma.driver && ( !strcmp( dma.driver, "SDL" ) || !strcmp( dma.driver, "PipeWire" ) );
+	return dma.threadSafe != 0;
 }
 
 
@@ -2890,7 +2891,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 			Com_Printf( "spatial: the %s sound driver can't render in its callback, mixing ahead\n", dma.driver ? dma.driver : "current" );
 			sp_pullWanted = qfalse;
 		} else if ( !sdl && Q_stricmp( s_spatialDriver->string, "pull" ) ) {
-			Com_Printf( "spatial: s_spatialDriver auto renders in the callback with SDL and PipeWire only (s_spatialDriver pull for %s), mixing ahead\n", dma.driver );
+			Com_Printf( "spatial: s_spatialDriver auto renders in the callback with SDL, PipeWire and Core Audio only (s_spatialDriver pull for %s), mixing ahead\n", dma.driver );
 			sp_pullWanted = qfalse;
 		} else if ( Q_stricmp( s_spatialDriver->string, "pull" ) && SP_ReflectionsHeavy() ) {
 			// reflections heavier than the reflections profile mix ahead (#90);

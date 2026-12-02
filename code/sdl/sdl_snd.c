@@ -468,6 +468,7 @@ qboolean SNDDMA_Init( void )
 	dma.render = dmaHints.render;
 	dma.pull = 0;
 	dma.period = obtained.samples;
+	dma.threadSafe = 1;
 	dmasize = (dma.samples * (dma.samplebits/8));
 	dma.buffer = calloc(1, dmasize);
 
