@@ -32,7 +32,8 @@ extern	image_t		*hashTable[FILE_HASH_SIZE];
 // return a hash value for the filename
 #define generateHashValue(fname) Com_GenerateHashValue((fname),FILE_HASH_SIZE)
 
-// set by R_SetColorMappings, used when preparing images
+// set by R_SetColorMappings in each tr_image.c, which also uses them for hardware gamma
+// (R_GammaCorrect, GLimp_SetGamma); R_LightScaleTexture uses them when preparing images
 extern	byte	s_intensitytable[256];
 extern	byte	s_gammatable[256];
 
