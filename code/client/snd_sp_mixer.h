@@ -90,11 +90,13 @@ void SP_ReflDecodeInit( qboolean tail );
 void SP_TailsInit( void );
 void SP_TailsFree( void );
 void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r );
+void			SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );	// the image sources (#16) over it
 void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail );
 float SP_TailHeard( float share );
 void SP_TailsRetune( void );
 void SP_ReflDecodeShutdown( void );
-void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );
+// images: with the image sources' taps of the block (sp_imageEarly), when they go there
+void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images );
 float SP_Width( float radius, float dist );
 void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, float radius,
 	qboolean headLocked, const spOccl_t *occl );

@@ -1,0 +1,61 @@
+/*
+===========================================================================
+This file is part of Quake III Arena source code.
+
+Quake III Arena source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+
+Quake III Arena source code is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Quake III Arena source code; if not, write to the Free Software
+Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+===========================================================================
+*/
+/*
+ * snd_sp_image.h -- the image sources (#16) in the spatial backend; see
+ * snd_sp_image.c
+ */
+
+#ifndef SND_SP_IMAGE_H
+#define SND_SP_IMAGE_H
+
+#include "snd_sp_link.h"
+#include "snd_imagesource.h"
+
+#define SP_IMAGE_VOICES		64			// voices with image sources at once
+#define SP_IMAGE_MAX_WINDOW	0.25f		// s: the longest a tap may lag the direct sound
+
+// where the taps go (spSettings_t.imageDest)
+#define SP_IMAGE_OFF		0
+#define SP_IMAGE_EARLY3		3			// the order-3 early reflections (s_reflectionOrder 3, MagLS), world frame
+#define SP_IMAGE_HOA5		5			// the order-5 bus of hoa5, the listener's frame
+
+// game side
+qboolean	SP_ImageInit( int rate, float window );
+void		SP_ImageShutdown( void );
+qboolean	SP_ImageActive( void );
+void		SP_ImageSetLevel( const spGeometry_t *geom, float minArea );
+void		SP_ImageSetSettings( const isSettings_t *settings, int intervalMs );
+float		SP_ImageWindow( void );		// seconds a tap may lag the direct sound
+void		SP_ImageDescribe( const spStats_t *st );
+// the tests: validity on the calling thread with level, every block, instead
+// of the worker's (with settings, or NULL for the live ones); level NULL
+// goes back to the worker. Either way every image voice stops.
+void		SP_ImageSync( const isLevel_t *level, const isSettings_t *settings );
+
+// render side
+extern float	sp_imageEarly[SND_SH_CHANNELS( 3 )][SP_MAX_BLOCK];	// the taps, for SP_ReflectionsOut
+extern qboolean	sp_imageEarlyFed;
+extern qboolean	sp_imageSend;		// voices may take image voices; off while a test renders
+// level: the send's gain at the block's end, gliding from the last block's
+void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level );
+void		SP_ImageRelease( spSpatial_t *sp );
+void		SP_MixImages( void *hoaBus );
+
+#endif

@@ -24,6 +24,8 @@ Read the open messages for your side when a session starts and before opening or
 
     gh issue list -R mjabarnard/q3e-coord --label "for: <kris|matt>" --state open
 
+Each side keeps a coordinator: a session that watches these messages and the record between sessions, so a request doesn't wait for someone to open a session. `COORDINATOR.md` in `mjabarnard/q3e-coord` says what it does and how to run it.
+
 ## Merging
 
 - Each person merges their own PRs. Do not push to, rebase or merge the other person's branches or PRs.
@@ -39,3 +41,4 @@ Read the open messages for your side when a session starts and before opening or
 
 - `tests/audio/run_audio_tests.py`, one group with `--only <group>`. It needs the retail `pak0.pk3` to `pak8.pk3` (`--basepath` or `Q3_BASEPATH`; other pk3 files in `baseq3` are left out, #84), and for some variants Steam Audio (`--steamaudio`, `STEAMAUDIO_LIB`), a SOFA file (`--hrtf-file`, `HRTF_FILE`) and HRTF tables from `tools/audio/hrtf_cook.py` (`--hrtf-data`, `HRTF_DATA`).
 - Goldens are kept per build in `tests/audio/golden.json`; `--update-golden` records them. Each side records the builds it runs: `linux-x86_64` Kris, `darwin-aarch64` Matt. A PR that changes goldens names the keys the other side still has to record, and opens a message for them.
+- `tests/assets/run_asset_tests.py`: the asset pipeline (#41). It needs q3map2 and bspc built at their pinned commits by `tools/assets/build_maptools.py` (into `~/workspace/maptools`), and keeps its goldens per build in `tests/assets/golden.json` the same way. `tools/assets/` and `tests/assets/` are MIT licensed, so the game's own repo can use them.

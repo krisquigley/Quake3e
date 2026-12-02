@@ -137,6 +137,7 @@ typedef enum {
 	SPS_RENDER,			// the gains and the HRTF renderer's Process, or the pan
 	SPS_TAIL,			// renderers' tails after a sound ended (SP_MixTail)
 	SPS_PATHS,			// the pathed voices (SP_MixPaths)
+	SPS_IMAGES,			// the image sources' early reflections (SP_MixImages, #16)
 	SPS_BUS,			// the renderer's bus (SP_MixBus)
 	SPS_REFL_SLOTS,		// each reflection slot: Steam Audio's effects, or the engine's tail
 	SPS_REFL_OUT,		// their decode, and the slots' places to the simulation
@@ -169,6 +170,14 @@ typedef struct {
 	int64_t			blockUs;		// whole blocks
 	int				blockMax;
 	int				stageBlocks;
+	// image sources (#16): SP_MixImages
+	int64_t			imageUs;
+	int				imageBlocks;
+	int64_t			imageVoices;	// image voices playing, summed over the blocks
+	int64_t			imageTaps;
+	int				imageAsked;		// voices that asked for an image voice, since the start
+	int				imageRefused;	// of those, the ones that found none free
+	int				imageFull;		// blocks with every image voice in use
 } spStats_t;
 
 // the reflection slots as the render side last left them, for the game

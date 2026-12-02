@@ -1088,6 +1088,9 @@ Q3OBJ = \
   $(B)/client/snd_sp_occlusion.o \
   $(B)/client/snd_sp_drive.o \
   $(B)/client/snd_geometry.o \
+  $(B)/client/snd_imagesource.o \
+  $(B)/client/snd_sp_bvh.o \
+  $(B)/client/snd_sp_image.o \
   $(B)/client/snd_steamaudio.o \
   $(B)/client/snd_noise.o \
   $(B)/client/snd_sinc.o \
