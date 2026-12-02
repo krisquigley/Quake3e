@@ -330,7 +330,10 @@ void RB_MDRSurfaceAnim( mdrSurface_t *surface )
 	VBO_Flush();
 #endif
 
+// OpenGL always has surfType; Vulkan only with USE_VBO
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_MDR;
+#endif
 
 	// don't lerp if lerping off, or this is the only frame, or the last frame...
 	//

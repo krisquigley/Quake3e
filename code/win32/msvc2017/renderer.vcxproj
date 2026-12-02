@@ -234,9 +234,9 @@
     <ClCompile Include="..\..\renderer\tr_shade.c" />
     <ClCompile Include="..\..\renderer\tr_shader.c" />
     <ClCompile Include="..\..\renderercommon\tr_shade_calc.c" />
-    <ClCompile Include="..\..\renderer\tr_shadows.c" />
-    <ClCompile Include="..\..\renderer\tr_sky.c" />
-    <ClCompile Include="..\..\renderer\tr_surface.c" />
+    <ClCompile Include="..\..\renderercommon\tr_shadows.c" />
+    <ClCompile Include="..\..\renderercommon\tr_sky.c" />
+    <ClCompile Include="..\..\renderercommon\tr_surface.c" />
     <ClCompile Include="..\..\renderer\tr_vbo.c" />
     <ClCompile Include="..\..\renderercommon\tr_world.c" />
   </ItemGroup>

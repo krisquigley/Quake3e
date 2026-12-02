@@ -80,7 +80,9 @@ void RB_AddQuadStampExt( const vec3_t origin, const vec3_t left, const vec3_t up
 
 	RB_CHECKOVERFLOW( 4, 6 );
 
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_TRIANGLES;
+#endif
 
 	ndx = tess.numVertexes;
 
@@ -151,7 +153,9 @@ void RB_AddQuadStamp2( float x, float y, float w, float h, float s1, float t1, f
 
 	RB_CHECKOVERFLOW( 4, 6 );
 
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_TRIANGLES;
+#endif
 
 	numIndexes = tess.numIndexes;
 	numVerts = tess.numVertexes;
@@ -260,7 +264,9 @@ static void RB_SurfacePolychain( const srfPoly_t *p ) {
 
 	RB_CHECKOVERFLOW( p->numVerts, 3*(p->numVerts - 2) );
 
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_POLY;
+#endif
 
 	// fan triangles into the tess array
 	numv = tess.numVertexes;
@@ -332,7 +338,9 @@ static void RB_SurfaceTriangles( const srfTriangles_t *srf ) {
 	tess.dlightBits |= dlightBits;
 #endif
 
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_TRIANGLES;
+#endif
 
 	for ( i = 0 ; i < srf->numIndexes ; i += 3 ) {
 		tess.indexes[ tess.numIndexes + i + 0 ] = tess.numVertexes + srf->indexes[ i + 0 ];
@@ -427,6 +435,29 @@ static void RB_SurfaceBeam( void )
 		VectorAdd( points[i][0], direction, points[i][1] );
 	}
 
+#ifdef USE_VULKAN
+	tess.numIndexes = 0;
+	tess.numVertexes = 0;
+
+	GL_Bind( tr.whiteImage );
+
+	for ( i = 0; i < (NUM_BEAM_SEGS+1)*2; i++ ) {
+		Vector4Set( tess.svars.colors[0][i].rgba, 255, 0, 0, 255 );
+	}
+
+	for ( i = 0; i <= NUM_BEAM_SEGS; i++ ) {
+		VectorCopy( points[i][0], tess.xyz[ i * 2 + 0 ] );
+		VectorCopy( points[i][1], tess.xyz[ i * 2 + 1 ] );
+	}
+	tess.numVertexes = (NUM_BEAM_SEGS + 1) * 2;
+
+	vk_bind_pipeline( vk.surface_beam_pipeline );
+	vk_bind_geometry( TESS_XYZ | TESS_RGBA0 );
+	vk_draw_geometry( DEPTH_RANGE_NORMAL, qfalse );
+
+	tess.numIndexes = 0;
+	tess.numVertexes = 0;
+#else
 	qglDisable( GL_TEXTURE_2D );
 
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
@@ -439,6 +470,7 @@ static void RB_SurfaceBeam( void )
 	qglDrawArrays( GL_TRIANGLE_STRIP, 0, (NUM_BEAM_SEGS+1)*2 );
 
 	qglEnable( GL_TEXTURE_2D );
+#endif
 }
 
 //================================================================================
@@ -806,7 +838,9 @@ static void RB_SurfaceMesh(md3Surface_t *surface) {
 
 	RB_CHECKOVERFLOW( surface->numVerts, surface->numTriangles * 3 );
 
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_MD3;
+#endif
 
 	if (  backEnd.currentEntity->e.oldframe == backEnd.currentEntity->e.frame ) {
 		backlerp = 0;
@@ -883,7 +917,9 @@ static void RB_SurfaceFace( const srfSurfaceFace_t *surf ) {
 
 	RB_CHECKOVERFLOW( surf->numPoints, surf->numIndices );
 
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_FACE;
+#endif
 
 #ifdef USE_LEGACY_DLIGHTS
 	dlightBits = surf->dlightBits;
@@ -1094,6 +1130,8 @@ static void RB_SurfaceGrid( srfGridMesh_t *cv ) {
 	tess.dlightBits |= dlightBits;
 #endif
 
+// OpenGL always sets these; Vulkan only with USE_VBO_GRID
+#if !defined (USE_VULKAN) || defined (USE_VBO_GRID)
 	tess.surfType = SF_GRID;
 
 	// determine the allowable discrepance
@@ -1104,6 +1142,7 @@ static void RB_SurfaceGrid( srfGridMesh_t *cv ) {
 #endif
 		lodError = r_lodCurveError->value; // fixed quality for VBO
 	else
+#endif // !USE_VULKAN || USE_VBO_GRID
 		lodError = LodErrorForVolume( cv->lodOrigin, cv->lodRadius );
 
 	// determine which rows and columns of the subdivision
@@ -1143,15 +1182,15 @@ static void RB_SurfaceGrid( srfGridMesh_t *cv ) {
 			// if we don't have enough space for at least one strip, flush the buffer
 			if ( vrows < 2 || irows < 1 ) {
 				if ( tr.mapLoading ) {
-#ifdef USE_VBO_GRID
 					// estimate and flush
+#ifdef USE_VBO_GRID
 					if ( cv->vboItemIndex ) {
 						VBO_PushData( cv->vboItemIndex, &tess );
 						tess.numIndexes = 0;
 						tess.numVertexes = 0;
 					} else
-#endif
-					ri.Error( ERR_DROP, "Unexpected grid flush during map loading!\n" );
+#endif // USE_VBO_GRID
+						ri.Error( ERR_DROP, "Unexpected grid flush during map loading!\n" );
 				} else {
 					RB_EndSurface();
 					RB_BeginSurface( tess.shader, tess.fogNum );
@@ -1271,6 +1310,37 @@ Draws x/y/z lines from the origin for orientation debugging
 ===================
 */
 static void RB_SurfaceAxis( void ) {
+#ifdef USE_VULKAN
+	int i;
+
+	RB_EndSurface();
+
+	GL_Bind( tr.whiteImage );
+	Com_Memset( tess.xyz, 0, 6 * sizeof( tess.xyz[0] ) );
+	tess.xyz[1][0] = 16.0;
+	tess.xyz[3][1] = 16.0;
+	tess.xyz[5][2] = 16.0;
+
+	Com_Memset( tess.svars.colors[0], 0, 6 * sizeof( color4ub_t ) );
+	for ( i = 0; i < 6; i++ )
+		tess.svars.colors[0][i].rgba[3] = 255;
+
+	tess.svars.colors[0][0].rgba[0] = 255;
+	tess.svars.colors[0][1].rgba[0] = 255;
+	tess.svars.colors[0][2].rgba[1] = 255;
+	tess.svars.colors[0][3].rgba[1] = 255;
+	tess.svars.colors[0][4].rgba[2] = 255;
+	tess.svars.colors[0][5].rgba[2] = 255;
+
+	tess.numVertexes = 6;
+
+	vk_bind_pipeline( vk.surface_axis_pipeline );
+	// TODO: use common layout and avoid ST0 binding?
+	vk_bind_geometry( TESS_XYZ | TESS_RGBA0 | TESS_ST0 );
+	vk_draw_geometry( DEPTH_RANGE_NORMAL, qfalse );
+
+	tess.numVertexes = 0;
+#else
 	vec3_t xyz[6];
 	color4ub_t colors[6];
 	int i;
@@ -1307,6 +1377,7 @@ static void RB_SurfaceAxis( void ) {
 	qglLineWidth( 1 );
 
 	qglEnable( GL_TEXTURE_2D );
+#endif
 }
 
 //===========================================================================
@@ -1342,7 +1413,9 @@ static void RB_SurfaceEntity( const surfaceType_t *surfType ) {
 		RB_SurfaceAxis();
 		break;
 	}
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 	tess.surfType = SF_ENTITY;
+#endif
 }
 
 
@@ -1356,7 +1429,9 @@ static void RB_SurfaceFlare( srfFlare_t *surf ) {
 #ifdef USE_VBO
 		VBO_Flush();
 #endif
+#if !defined (USE_VULKAN) || defined (USE_VBO)
 		tess.surfType = SF_FLARE;
+#endif
 		RB_AddFlare( surf, tess.fogNum, surf->origin, surf->color, surf->normal );
 	}
 }
