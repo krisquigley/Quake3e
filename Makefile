@@ -868,6 +868,8 @@ Q3REND1OBJ = \
   $(B)/rend1/tr_flares.o \
   $(B)/rend1/tr_font.o \
   $(B)/rend1/tr_image.o \
+  $(B)/rend1/tr_image_load.o \
+  $(B)/rend1/tr_skin.o \
   $(B)/rend1/tr_image_png.o \
   $(B)/rend1/tr_image_jpg.o \
   $(B)/rend1/tr_image_bmp.o \
@@ -908,6 +910,8 @@ Q3RENDVOBJ = \
   $(B)/rendv/tr_curve.o \
   $(B)/rendv/tr_font.o \
   $(B)/rendv/tr_image.o \
+  $(B)/rendv/tr_image_load.o \
+  $(B)/rendv/tr_skin.o \
   $(B)/rendv/tr_image_png.o \
   $(B)/rendv/tr_image_jpg.o \
   $(B)/rendv/tr_image_bmp.o \
