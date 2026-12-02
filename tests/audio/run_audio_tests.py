@@ -45,10 +45,14 @@ driver opens a 320x240 window for each run. Checks:
               spectral change at mix block boundaries. Reported, not checked,
               apart from the renders being repeatable.
   width       s_spatialWidthTest: each HRTF variant's renderer with sources of
-              half-angle 0 to 180 degrees (#88). The renderers that have a
-              width (hoa5) must keep the level of point sources within
-              WIDTH_LEVEL_TOL_DB, averaged over sources all over the sphere;
-              the interaural cross-correlation of a source ahead is reported.
+              half-angle 0 to 180 degrees (#88), through the renderer alone
+              ("coherent") and with the spread bus's decorrelated share
+              ("diffuse", with --hrtf-data). Averaged over sources all over
+              the sphere, the level must stay within WIDTH_LEVEL_TOL_DB of
+              point sources (coherent: for the renderers with a width of
+              their own, hoa5); with the diffuse share, the interaural
+              cross-correlation of a source ahead must fall by WIDTH_IACC_DROP
+              from width 0 to 180 degrees.
   cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
@@ -1135,7 +1139,8 @@ def test_motion(args, work, results, variant):
 
 WIDTH_STEP_DEG = 15                 # s_spatialWidthTest: widths from 0 to 180 degrees (#88)
 WIDTH_LEVEL_TOL_DB = 0.5            # level of a wide source against point sources
-WIDTH_RENDERERS = ("hoa5",)         # renderers that render a width
+WIDTH_RENDERERS = ("hoa5",)         # renderers that render a width themselves (s_widthDiffuse 0)
+WIDTH_IACC_DROP = 0.2               # diffuse share: IACC ahead at width 0 minus at 180 degrees, at least
 
 
 def test_width(args, work, results):
@@ -1147,20 +1152,29 @@ def test_width(args, work, results):
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + exec_script(
             home, "width", [f"s_spatialWidthTest {WIDTH_STEP_DEG}"]) + ["+quit"])
-        rows = re.findall(r"widthtest: (\w+) renderer, width (\d+): level ([+-][\d.]+) dB, iacc ([\d.]+)", out)
-        if [int(r[1]) for r in rows] != list(range(0, 181, WIDTH_STEP_DEG)):
+        rows = re.findall(r"widthtest: (\w+) renderer, (coherent|diffuse), width (\d+): level ([+-][\d.]+) dB, iacc ([\d.]+)", out)
+        widths = list(range(0, 181, WIDTH_STEP_DEG))
+        modes = {}
+        for renderer, mode, width, level, iacc in rows:
+            modes.setdefault(mode, []).append((int(width), float(level), float(iacc)))
+        if [w for w, _, _ in modes.get("coherent", [])] != widths:
             results.add(f"[{variant}] width", "FAIL", "missing s_spatialWidthTest output; engine log:\n" + out[-2000:])
             continue
         renderer = rows[0][0]
-        levels = [float(r[2]) for r in rows]
-        table = ", ".join(f"{r[1]}: {float(r[2]):+.2f} dB / {float(r[3]):.3f}" for r in rows)
-        if renderer in WIDTH_RENDERERS:
-            worst = max(abs(x) for x in levels)
-            results.add(f"[{variant}] width keeps the level", "PASS" if worst <= WIDTH_LEVEL_TOL_DB else "FAIL",
-                        f"{renderer} renderer, largest change {worst:.2f} dB (limit {WIDTH_LEVEL_TOL_DB} dB)")
-        results.add(f"[{variant}] width: level and IACC ahead", "INFO", f"{renderer} renderer, width (deg): {table}")
-        report.append(dict(variant=variant, renderer=renderer,
-                           widths=[dict(width_deg=int(r[1]), level_db=float(r[2]), iacc=float(r[3])) for r in rows]))
+        for mode, table in sorted(modes.items()):
+            text = ", ".join(f"{w}: {level:+.2f} dB / {iacc:.3f}" for w, level, iacc in table)
+            if mode == "diffuse" or renderer in WIDTH_RENDERERS:
+                worst = max(abs(level) for _, level, _ in table)
+                results.add(f"[{variant}] width, {mode}: keeps the level", "PASS" if worst <= WIDTH_LEVEL_TOL_DB else "FAIL",
+                            f"{renderer} renderer, largest change {worst:.2f} dB (limit {WIDTH_LEVEL_TOL_DB} dB)")
+            if mode == "diffuse":
+                drop = table[0][2] - table[-1][2]
+                results.add(f"[{variant}] width, diffuse: the ears decorrelate", "PASS" if drop >= WIDTH_IACC_DROP else "FAIL",
+                            f"{renderer} renderer, IACC ahead {table[0][2]:.3f} at width 0, {table[-1][2]:.3f} at 180 "
+                            f"(drop {drop:.3f}, at least {WIDTH_IACC_DROP})")
+            results.add(f"[{variant}] width, {mode}: level and IACC ahead", "INFO", f"{renderer} renderer, width (deg): {text}")
+            report.append(dict(variant=variant, renderer=renderer, mode=mode,
+                               widths=[dict(width_deg=w, level_db=level, iacc=iacc) for w, level, iacc in table]))
     with open(os.path.join(work, "width.json"), "w") as f:
         json.dump(report, f, indent=1)
 

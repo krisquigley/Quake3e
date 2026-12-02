@@ -58,6 +58,7 @@ float		sp_hrtfGain = SP_HRTF_FRONT_LEVEL;	// direct sound, through sp_renderer
 float		sp_saGain = SP_HRTF_FRONT_LEVEL;	// reflections and paths, through Steam Audio's HRTF
 const sndRenderer_t	*sp_renderer;		// HRTF of the direct sound; NULL: stereo pan
 void			*sp_bus;				// the main mix's bus, for a renderer with buses
+sprBus_t		*sp_spread;				// the main mix's spread bus: the diffuse share of wide sources (#88)
 qboolean		sp_reflActive;
 spSfx_t		sp_sfx[SP_MAX_SFX];		// appended by the game side; entries never move
 
@@ -112,6 +113,7 @@ static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_spatialGlide;
 static cvar_t		*s_ambientRadius;
+static cvar_t		*s_widthDiffuse;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
 static cvar_t		*s_hrtfInterpolation;
@@ -899,6 +901,7 @@ static void SP_SyncSettings( void ) {
 	s.pathSource = s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" );
 	s.glide = s_spatialGlide->integer;
 	s.ambientRadius = s_ambientRadius->value;
+	s.widthDiffuse = s_widthDiffuse->integer != 0;
 
 	if ( sp_settingsValid && !memcmp( &s, &sp_settingsSent, sizeof( s ) ) )
 		return;
@@ -1667,6 +1670,8 @@ static void S_Spatial_Shutdown( void ) {
 		}
 		SP_PathVoicesFree();
 		SP_FreeBus( &sp_bus );
+		SPR_FreeBus( &sp_spread );
+		SPR_Shutdown();
 	}
 	if ( sp_renderer )
 		sp_renderer->Shutdown();
@@ -1875,7 +1880,7 @@ static void S_Spatial_Test_f( void ) {
 
 		// keep processing after the sound ends so the filter tail is included
 		for ( b = 0; b < segment; b += sp_block ) {
-			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, seg + b * 2 );
+			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, NULL, seg + b * 2 );
 			SP_MixBus( bus, seg + b * 2 );
 		}
 		for ( i = 0; i < segment; i++ ) {
@@ -2046,7 +2051,7 @@ static void S_Spatial_SweepTest_f( void ) {
 			update++;
 		}
 		while ( cursor < total && cursor < soundtime + lead ) {
-			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, buf + cursor * 2 );
+			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, NULL, buf + cursor * 2 );
 			SP_MixBus( bus, buf + cursor * 2 );
 			cursor += sp_block;
 		}
@@ -2170,7 +2175,7 @@ static void S_Spatial_OcclusionTest_f( void ) {
 			VectorCopy( sp.occlTarget, loss );
 		}
 		for ( b = 0; b < segment; b += sp_block ) {
-			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, buf + ( p * segment + b ) * 2 );
+			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, NULL, buf + ( p * segment + b ) * 2 );
 			SP_MixBus( bus, buf + ( p * segment + b ) * 2 );
 		}
 	}
@@ -2299,7 +2304,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 
 		for ( b = 0; b < segment; b += sp_block ) {
 			out = buf + ( p * segment + b ) * 2;
-			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
+			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, NULL, out );
 			SP_MixBus( bus, out );
 			if ( p > 0 ) {
 				float mono[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
@@ -2490,7 +2495,7 @@ static void S_Spatial_PathingTest_f( void ) {
 			float mono[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 			int n = 0;
 			out = buf + ( p * segment + b ) * 2;
-			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
+			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, NULL, out );
 			if ( p > 0 ) {
 				n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
 				for ( i = 0; i < sp_block; i++ )
@@ -2568,16 +2573,17 @@ static void S_Spatial_PathingTest_f( void ) {
 S_Spatial_WidthTest_f
 
 s_spatialWidthTest [step]: for widths (half-angles) from 0 to 180 degrees in
-steps of step degrees (default 15), the HRTF renderer's level for pink
-noise from sources all over the sphere, in dB relative to point sources,
-and the interaural cross-correlation of one source straight ahead
-(SR_WidthResponse, #88).
+steps of step degrees (default 15), the level for pink noise from sources
+all over the sphere, in dB relative to point sources, and the interaural
+cross-correlation of one source straight ahead (SPR_WidthResponse, #88):
+"coherent" through the HRTF renderer alone (s_widthDiffuse 0), "diffuse"
+with the spread bus (s_widthDiffuse 1), when there is one.
 ================
 */
 static void S_Spatial_WidthTest_f( void ) {
+	static const char *const modeNames[2] = { "coherent", "diffuse" };
 	const int step = Cmd_Argc() > 1 ? atoi( Cmd_Argv( 1 ) ) : 15;
-	float level0 = 0.0f;
-	int deg;
+	int mode, deg;
 
 	if ( !sp_started || !sp_renderer ) {
 		Com_Printf( "s_spatialWidthTest: no HRTF renderer\n" );
@@ -2588,16 +2594,23 @@ static void S_Spatial_WidthTest_f( void ) {
 		return;
 	}
 	SP_TestBegin();
-	for ( deg = 0; deg <= 180; deg += step ) {
-		float level, iacc;
-		if ( !SR_WidthResponse( sp_renderer, dma.speed, sp_block, DEG2RAD( deg ), &level, &iacc ) ) {
-			Com_Printf( "s_spatialWidthTest: the renderer made no voices\n" );
-			return;
+	for ( mode = 0; mode < 2; mode++ ) {
+		float level0 = 0.0f;
+		if ( mode == 1 && !sp_spread ) {
+			Com_Printf( "widthtest: no spread bus (%s)\n", SPR_Describe() );
+			break;
 		}
-		if ( deg == 0 )
-			level0 = level;
-		Com_Printf( "widthtest: %s renderer, width %i: level %+.2f dB, iacc %.3f\n", sp_renderer->name, deg,
-			( level0 > 0.0f && level > 0.0f ) ? 20.0f * log10f( level / level0 ) : 0.0f, iacc );
+		for ( deg = 0; deg <= 180; deg += step ) {
+			float level, iacc;
+			if ( !SPR_WidthResponse( sp_renderer, dma.speed, sp_block, DEG2RAD( deg ), mode == 1, &level, &iacc ) ) {
+				Com_Printf( "s_spatialWidthTest: the renderer made no voices\n" );
+				return;
+			}
+			if ( deg == 0 )
+				level0 = level;
+			Com_Printf( "widthtest: %s renderer, %s, width %i: level %+.2f dB, iacc %.3f\n", sp_renderer->name, modeNames[mode], deg,
+				( level0 > 0.0f && level > 0.0f ) ? 20.0f * log10f( level / level0 ) : 0.0f, iacc );
+		}
 	}
 }
 
@@ -2606,11 +2619,13 @@ static void S_Spatial_WidthTest_f( void ) {
 ================
 S_Spatial_CostTest_f
 
-s_spatialCostTest <voices> [seconds]: the HRTF renderer's time for that many
-voices at once (#10 compares the renderers at 8, 32 and 96). Each voice plays
-its own pink noise and circles the listener at its own speed (60 to 360
-degrees per second) and elevation, so every voice moves in every block. Only
-the renderer is timed: every voice's Process, then its bus if it has one.
+s_spatialCostTest <voices> [seconds] [width]: the HRTF renderer's time for
+that many voices at once (#10 compares the renderers at 8, 32 and 96). Each
+voice plays its own pink noise and circles the listener at its own speed (60
+to 360 degrees per second) and elevation, so every voice moves in every
+block. Only the renderer is timed: every voice's Process, then its bus if it
+has one. With a width in degrees (#88), every voice is that wide and the
+spread bus's split and mix are timed with it (s_widthDiffuse 1).
 ================
 */
 #define SP_COST_MAX_VOICES	256
@@ -2620,13 +2635,17 @@ static void S_Spatial_CostTest_f( void ) {
 	static sndPinkNoise_t pink[SP_COST_MAX_VOICES];
 	void *voices[SP_COST_MAX_VOICES];
 	srPose_t poses[SP_COST_MAX_VOICES];
+	static sprVoice_t split[SP_COST_MAX_VOICES];
+	float direct[SP_MAX_BLOCK];
+	sprBus_t *spread = NULL;
+	float width = 0.0f;
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	void *bus;
 	int numVoices, blocks, timed = 0, b, v;
 	int64_t us = 0;
 
 	if ( Cmd_Argc() < 2 ) {
-		Com_Printf( "usage: s_spatialCostTest <voices> [seconds]\n" );
+		Com_Printf( "usage: s_spatialCostTest <voices> [seconds] [width in degrees]\n" );
 		return;
 	}
 	if ( !sp_started || !sp_renderer ) {
@@ -2643,6 +2662,15 @@ static void S_Spatial_CostTest_f( void ) {
 		blocks = 8;
 
 	SP_TestBegin();
+	if ( Cmd_Argc() > 3 ) {
+		width = DEG2RAD( Com_Clamp( 0.0f, 180.0f, atof( Cmd_Argv( 3 ) ) ) );
+		if ( width > 0.0f && !( spread = SPR_CreateBus( sp_renderer ) ) ) {
+			Com_Printf( "s_spatialCostTest: no spread bus (%s)\n", SPR_Describe() );
+			return;
+		}
+		Com_Memset( split, 0, sizeof( split ) );
+	}
+
 	bus = SP_NewBus();
 	for ( v = 0; v < numVoices; v++ ) {
 		voices[v] = SP_NewVoice( bus );
@@ -2653,7 +2681,7 @@ static void S_Spatial_CostTest_f( void ) {
 		}
 		SND_PinkNoiseInit( &pink[v], 1000 + v );
 		VectorSet( poses[v].dir, 1.0f, 0.0f, 0.0f );
-		poses[v].width = 0.0f;
+		poses[v].width = width;
 	}
 
 	for ( b = 0; b < blocks && numVoices; b++ ) {
@@ -2666,13 +2694,22 @@ static void S_Spatial_CostTest_f( void ) {
 			const double el = DEG2RAD( -60.0 + 120.0 * ( ( v * 7 ) % numVoices ) / numVoices );
 			SND_PinkNoiseFill( &pink[v], in[v], sp_block );
 			VectorSet( ends[v].dir, (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
-			ends[v].width = 0.0f;
+			ends[v].width = width;
 		}
 		t0 = Sys_Microseconds();
-		for ( v = 0; v < numVoices; v++ )
-			sp_renderer->Process( voices[v], in[v], &poses[v], &ends[v], l, r );
+		for ( v = 0; v < numVoices; v++ ) {
+			if ( spread ) {
+				srPose_t from, to;
+				SPR_Split( spread, &split[v], in[v], &poses[v], &ends[v], direct, &from, &to );
+				sp_renderer->Process( voices[v], direct, &from, &to, l, r );
+			} else {
+				sp_renderer->Process( voices[v], in[v], &poses[v], &ends[v], l, r );
+			}
+		}
 		if ( bus )
 			sp_renderer->MixBus( bus, l, r );
+		if ( spread )
+			SPR_Mix( spread, l, r );
 		if ( b >= 4 ) {		// after the caches warm up
 			us += Sys_Microseconds() - t0;
 			timed++;
@@ -2682,12 +2719,13 @@ static void S_Spatial_CostTest_f( void ) {
 	}
 
 	if ( timed )
-		Com_Printf( "costtest: %s renderer, %i voices, %i blocks of %i frames: %.1f us per block (%.2f us per voice), %.2f%% of a core\n",
+		Com_Printf( "costtest: %s renderer, %i voices, %i blocks of %i frames: %.1f us per block (%.2f us per voice), %.2f%% of a core%s\n",
 			sp_renderer->name, numVoices, timed, sp_block, (double)us / timed, (double)us / timed / numVoices,
-			(double)us / timed * dma.speed / sp_block * 1e-4 );
+			(double)us / timed * dma.speed / sp_block * 1e-4, spread ? va( ", width %.0f with the spread bus", RAD2DEG( width ) ) : "" );
 	for ( v = 0; v < numVoices; v++ )
 		SP_FreeVoice( &voices[v] );
 	SP_FreeBus( &bus );
+	SPR_FreeBus( &spread );
 }
 
 /*
@@ -2919,6 +2957,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_ambientRadius = Cvar_Get( "s_ambientRadius", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_ambientRadius, "0", "1024", CV_FLOAT );
 	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. 0 plays them as point sources. Takes effect at once." );
+	s_widthDiffuse = Cvar_Get( "s_widthDiffuse", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_widthDiffuse, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_widthDiffuse, "Spatial backend: how a wide source (s_ambientRadius) plays.\n"
+		" 0 - through the HRTF renderer alone: hoa5 blurs its direction over the width (and takes treble out at large widths), voice and steamaudio play a point\n"
+		" 1 - below 500 Hz and for the share ((1 + cos w) / 2)^2 of the power above, a point at the source's direction; the rest decorrelated over the directions the width covers (snd_spread.c, needs s_hrtfData)\n"
+		"Takes effect at once." );
 
 	// the device period for pull rendering: from the four demo's callbacks
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128
@@ -3064,6 +3108,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		sp_bus = SP_NewBus();
 		for ( i = 0; i < MAX_CHANNELS; i++ )
 			sp_chanHRTF[i] = SP_NewVoice( sp_bus );
+		// the diffuse share of wide sources, at the renderer's level (#88)
+		if ( sp_renderer && SPR_Init( dma.speed, sp_block ) )
+			sp_spread = SPR_CreateBus( sp_renderer );
 	}
 	if ( SPH_Active() ) {
 		if ( s_reflections->integer ) {
