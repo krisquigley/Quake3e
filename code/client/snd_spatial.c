@@ -84,13 +84,15 @@ static qboolean		sp_threadRunning;	// the render side runs off the main thread: 
 static qboolean		sp_threadWanted;	// s_spatialThread, with a driver that allows it; cleared if the thread can't start
 static qboolean		sp_pullWanted;		// s_spatialDriver: the device callback renders (#6)
 static qboolean		sp_pullRunning;
-static qboolean		sp_pullSuspended;	// the device stopped (dma.stopped): mixing here until it plays again
+static qboolean		sp_pullSuspended;	// the device stopped (dma.stopped): mixing on the main thread until it plays again, instead of its callback or the mixer thread
 static int			sp_pullPeriod;		// the device period asked for pull rendering
 // s_spatialDriver auto mixing ahead instead of rendering in the callback (#90)
 typedef enum { SP_AUTO_PULL, SP_AUTO_HEAVY, SP_AUTO_LATE } spAutoPush_t;
 static spAutoPush_t	sp_autoPush;
-static int			sp_lateWindowStart;	// Sys_Milliseconds of the current window (SP_CheckPullLate)
-static int			sp_lateWindowGaps;	// stats->pullGaps at its start
+#define SP_LATE_GAPS		5
+static int			sp_lateTimes[SP_LATE_GAPS];	// Sys_Milliseconds of the last late callback starts seen (SP_CheckPullLate)
+static int			sp_lateCount;		// of sp_lateTimes filled, up to SP_LATE_GAPS
+static int			sp_lateGapsSeen;	// stats->pullGaps at the last check
 static void			SP_CheckPullLate( const spStats_t *stats );
 static qboolean		sp_capturing;		// video capture renders on the main thread
 static int			sp_captureFrame;	// the render clock where the capture's audio starts
@@ -1296,20 +1298,21 @@ static int SP_MixAhead( void ) {
 
 
 static void SP_StartThread( void ) {
-	if ( sp_threadRunning )
+	if ( sp_threadRunning || ( !sp_pullWanted && !sp_threadWanted ) )
 		return;
+	if ( dma.stopped && dma.stopped() ) {
+		// the device went away or is to be restarted: the driver does that
+		// on this thread (PipeWire reconnects only from the thread that
+		// opened the stream), with the render side here meanwhile (SP_Pump)
+		if ( !sp_pullSuspended )
+			Com_Printf( "spatial: the sound device stopped, mixing on the main thread until it plays again\n" );
+		sp_pullSuspended = qtrue;
+		return;
+	}
+	if ( sp_pullSuspended )
+		Com_Printf( "spatial: the sound device plays again, %s\n", sp_pullWanted ? "rendering in its callback" : "mixing on the mixer thread" );
+	sp_pullSuspended = qfalse;
 	if ( sp_pullWanted ) {
-		if ( dma.stopped && dma.stopped() ) {
-			// the device went away or is to be restarted: the driver does that
-			// on this thread, with the render side here meanwhile (SP_Pump)
-			if ( !sp_pullSuspended )
-				Com_Printf( "spatial: the sound device stopped, mixing on the main thread until it plays again\n" );
-			sp_pullSuspended = qtrue;
-			return;
-		}
-		if ( sp_pullSuspended )
-			Com_Printf( "spatial: the sound device plays again, rendering in its callback\n" );
-		sp_pullSuspended = qfalse;
 		SP_PullStart();
 		sp_pullRunning = sp_threadRunning = qtrue;
 		return;
@@ -1421,10 +1424,11 @@ static void S_Spatial_Update( int msec ) {
 	}
 	sp_capturing = qfalse;
 	SPH_ReflectionsSetSync( qfalse );
-	// a callback that stopped, or a device asking to be restarted (WASAPI):
+	// a callback that stopped, a device asking to be restarted (WASAPI), or
+	// a stream to reconnect (PipeWire) with the mixer thread or the callback:
 	// the render side comes back here, and SP_Pump's device position lets
 	// the driver restart it
-	if ( sp_pullRunning && dma.stopped && dma.stopped() )
+	if ( sp_threadRunning && dma.stopped && dma.stopped() )
 		SP_StopThread();
 	// after a capture, or a test command that stopped it
 	SP_StartThread();
@@ -1450,29 +1454,41 @@ static void S_Spatial_Update( int msec ) {
 
 /*
 s_spatialDriver auto: the device callback starting a period or more late
-(stats->pullGaps) SP_LATE_GAPS times within SP_LATE_WINDOW ms hands
+(stats->pullGaps) SP_LATE_GAPS times within any SP_LATE_WINDOW ms hands
 rendering to the mix-ahead (the mixer thread, or this thread) until
 snd_restart. Rendering that fits has none: the reflections profile had 0
 over the four and bots demos (#6, #90), reflections-high about 1 to 10 a
-second. Main thread; never with s_spatialDriver pull.
+second. Main thread; never with s_spatialDriver pull. The late starts are
+timed when this sees them, once a frame.
 */
-#define SP_LATE_GAPS		5
 #define SP_LATE_WINDOW		10000
 
 static void SP_CheckPullLate( const spStats_t *stats ) {
 	const int now = Sys_Milliseconds();
-	if ( !sp_pullRunning || Q_stricmp( s_spatialDriver->string, "auto" ) )
-		return;
-	// s_info restarts the counts: a new window
-	if ( !sp_lateWindowStart || stats->pullGaps < sp_lateWindowGaps || now - sp_lateWindowStart > SP_LATE_WINDOW ) {
-		sp_lateWindowStart = now;
-		sp_lateWindowGaps = stats->pullGaps;
+	int n, i;
+
+	if ( !sp_pullRunning || Q_stricmp( s_spatialDriver->string, "auto" ) ) {
+		sp_lateCount = 0;
+		sp_lateGapsSeen = stats->pullGaps;
 		return;
 	}
-	if ( stats->pullGaps - sp_lateWindowGaps < SP_LATE_GAPS )
+	n = stats->pullGaps - sp_lateGapsSeen;
+	sp_lateGapsSeen = stats->pullGaps;
+	if ( n <= 0 )
+		return;		// none, or s_info restarted the counts
+	// the last SP_LATE_GAPS, newest at the end
+	for ( ; n > 0; n-- ) {
+		if ( sp_lateCount == SP_LATE_GAPS ) {
+			for ( i = 1; i < SP_LATE_GAPS; i++ )
+				sp_lateTimes[i - 1] = sp_lateTimes[i];
+			sp_lateCount--;
+		}
+		sp_lateTimes[sp_lateCount++] = now;
+	}
+	if ( sp_lateCount < SP_LATE_GAPS || now - sp_lateTimes[0] > SP_LATE_WINDOW )
 		return;
 	Com_Printf( S_COLOR_YELLOW "spatial: the device callback ran late %i times in %i s, mixing ahead instead until snd_restart (s_spatialDriver)\n",
-		stats->pullGaps - sp_lateWindowGaps, ( now - sp_lateWindowStart + 999 ) / 1000 );
+		SP_LATE_GAPS, ( now - sp_lateTimes[0] + 999 ) / 1000 );
 	SP_StopThread();
 	sp_pullWanted = qfalse;
 	sp_autoPush = SP_AUTO_LATE;
@@ -1584,7 +1600,8 @@ static void S_Spatial_SoundInfo( void ) {
 				st->pullCalls, meanUs, periodUs > 0.0 ? 100.0 * meanUs / periodUs : 0.0,
 				st->pullUsMax, periodUs > 0.0 ? 100.0 * st->pullUsMax / periodUs : 0.0, st->pullLate, st->pullGaps );
 		} else if ( sp_pullSuspended ) {
-			Com_Printf( "mixer: main thread while the sound device is stopped; back to its callback when it plays again\n" );
+			Com_Printf( "mixer: main thread while the sound device is stopped; back to %s when it plays again\n",
+				sp_pullWanted ? "its callback" : "the mixer thread" );
 		} else if ( sp_threadRunning ) {
 			Com_Printf( "mixer: own thread; since the last s_info, longest fill %i ms\n", st->fillMax );
 		} else {
@@ -2738,7 +2755,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" pull - rendered in the device's callback with any driver that can (SDL; WASAPI, experimental: not yet tested on Windows)\n"
 		" push - mixed ahead into the device's buffer, on the mixer thread (s_spatialThread) or the main thread\n"
 		"Requires snd_restart." );
-	s_spatialTestLateCallback = Cvar_Get( "s_spatialTestLateCallback", "0", CVAR_TEMP );
+	s_spatialTestLateCallback = Cvar_Get( "s_spatialTestLateCallback", "0", CVAR_CHEAT );
 	Cvar_SetDescription( s_spatialTestLateCallback, "Spatial backend, tests only: microseconds each device callback busy-waits, to make it run late." );
 	s_spatialPeriod = Cvar_Get( "s_spatialPeriod", "0", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_spatialPeriod, "Spatial backend: the device period in frames when rendering in the device's callback (s_spatialDriver), 64 to 1024, a power of two; 0 picks 128, or 256 with Steam Audio's reflections (s_reflections). The mix block is made no larger. Requires snd_restart." );
@@ -2750,7 +2767,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	sp_pullRunning = qfalse;
 	sp_pullSuspended = qfalse;
 	sp_autoPush = SP_AUTO_PULL;
-	sp_lateWindowStart = 0;
+	sp_lateCount = sp_lateGapsSeen = 0;
 	s_spatialShow = Cvar_Get( "s_spatialShow", "0", 0 );
 	Cvar_SetDescription( s_spatialShow, "Spatial backend: print underruns as they happen." );
 	s_spatialHRTF = Cvar_Get( "s_spatialHRTF", "1", CVAR_ARCHIVE_ND );
@@ -2845,13 +2862,6 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" 2 - as 1, with the direction aimed where it will be at the next update if it keeps turning\n"
 		"Gaps over 100 ms are not glided across." );
 
-	// auto: reflections heavier than the reflections profile mix ahead (#90)
-	if ( sp_pullWanted && !Q_stricmp( s_spatialDriver->string, "auto" ) && SP_ReflectionsHeavy() ) {
-		Com_Printf( "spatial: s_spatialDriver auto mixes ahead with reflections heavier than s_profile reflections "
-			"(their fills can outlast a device period); s_spatialDriver pull to render in the callback anyway\n" );
-		sp_pullWanted = qfalse;
-		sp_autoPush = SP_AUTO_HEAVY;
-	}
 	// the device period for pull rendering: from the four demo's callbacks
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128
 	sp_pullPeriod = s_spatialPeriod->integer;
@@ -2882,6 +2892,13 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		} else if ( !sdl && Q_stricmp( s_spatialDriver->string, "pull" ) ) {
 			Com_Printf( "spatial: s_spatialDriver auto renders in the callback with SDL and PipeWire only (s_spatialDriver pull for %s), mixing ahead\n", dma.driver );
 			sp_pullWanted = qfalse;
+		} else if ( Q_stricmp( s_spatialDriver->string, "pull" ) && SP_ReflectionsHeavy() ) {
+			// reflections heavier than the reflections profile mix ahead (#90);
+			// the device is open for the callback, and its ring holds the lead
+			Com_Printf( "spatial: s_spatialDriver auto mixes ahead with reflections heavier than s_profile reflections "
+				"(their fills can outlast a device period); s_spatialDriver pull to render in the callback anyway\n" );
+			sp_pullWanted = qfalse;
+			sp_autoPush = SP_AUTO_HEAVY;
 		} else {
 			// a period renders whole blocks, so it holds no partial block
 			// between callbacks: the block is made no larger than the period
