@@ -309,6 +309,8 @@ typedef struct {
 	qboolean	convolution;		// convolve the whole response, or only the start (hybrid)
 	int			rays;
 	qboolean	embree;				// Intel Embree ray tracer instead of Steam Audio's own
+	int			order;				// Ambisonics order: 1, or 3 for the early part (#12)
+	float		earlyTime;			// seconds of the response at that order; the rest at order 1
 } sphReflSettings_t;
 
 qboolean	SPH_ReflectionsInit( const sphReflSettings_t *settings );
@@ -336,8 +338,26 @@ void		SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural );
 // frame (snd_ambisonics.h), for its own decoder, and the paths rendered as
 // point sources; instead of SPH_ReflectionsOutput. Returns the order, or -1
 // when reflections are off.
-int			SPH_ReflectionsBus( float *const *bus, float *pathL, float *pathR );
-int			SPH_ReflectionsOrder( void );		// of SPH_ReflectionsBus; -1 when reflections are off
+int			SPH_ReflectionsBus( float *const *bus, float *const *earlyBus, float *pathL, float *pathR );
+int			SPH_ReflectionsOrder( void );		// of SPH_ReflectionsBus's bus; -1 when reflections are off
+int			SPH_ReflectionsEarlyOrder( void );	// of its earlyBus; 0 when it has none
+// s_reflectionOrderTest (#12): the order-3 split against single effects, and
+// the response's energy in orders 2 and 3 per bin
+#define SPH_ORDERTEST_BINS	300
+typedef struct {
+	float	earlySeconds;			// s_reflectionEarlyTime as used
+	float	peak;					// largest sample of the order-3 reference
+	float	diffLow;				// split at earlySeconds, orders 0-1, against order 1 throughout
+	float	diffHigh;				// split at earlySeconds, orders 2-3, against order 3 for earlySeconds
+	float	diffZero;				// split with no early part against order 1 throughout
+	float	diffFull;				// split with an early part the whole response against order 3 throughout
+	int		bins;
+	float	binSeconds;
+	float	high[SPH_ORDERTEST_BINS];	// energy in orders 2 and 3, from an impulse
+	float	total[SPH_ORDERTEST_BINS];	// in all orders
+} sphOrderTest_t;
+#define SPH_ORDERTEST_SLOTS	8		// sound positions it uses, all at the source
+qboolean	SPH_ReflectionsOrderTest( const int *slots, sphOrderTest_t *t );
 
 // Optional requests from the active backend to the device layer, read by
 // SNDDMA_Init. Zero means "no preference". Drivers may ignore them.

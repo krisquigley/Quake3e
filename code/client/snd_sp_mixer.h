@@ -52,6 +52,8 @@ typedef struct {
 typedef struct {
 	ambBus_t	*bus;
 	float		R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];	// the last block's rotation
+	ambBus_t	*earlyBus;			// the early part at its own order (SPH_ReflectionsEarlyOrder)
+	float		earlyR[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];
 	qboolean	primed;
 } spReflDecode_t;
 
@@ -71,6 +73,7 @@ extern spStats_t	sp_stats;
 extern int			sp_statsResetsSeen;
 extern spReflSlot_t	sp_refl[SP_REFL_SLOTS];
 extern ambDecoder_t		sp_reflDecoder;
+extern ambDecoder_t		sp_reflEarlyDecoder;
 extern spReflDecode_t	sp_reflDecode;
 void SP_NewReflDecode( spReflDecode_t *d );
 void SP_FreeReflDecode( spReflDecode_t *d );

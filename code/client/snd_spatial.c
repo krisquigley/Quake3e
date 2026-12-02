@@ -126,6 +126,8 @@ static cvar_t		*s_pathingEngine;
 static cvar_t		*s_reflectionType;
 static cvar_t		*s_reflectionRays;
 static cvar_t		*s_reflectionDuration;
+static cvar_t		*s_reflectionOrder;
+static cvar_t		*s_reflectionEarlyTime;
 static cvar_t		*s_reflectionBounces;
 static cvar_t		*s_reflectionInterval;
 static cvar_t		*s_reflectionEmbree;
@@ -1595,6 +1597,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
+	Cmd_RemoveCommand( "s_reflectionOrderTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
 	Cmd_RemoveCommand( "s_latencyTest" );
 	Cmd_RemoveCommand( "s_latencyClick" );
@@ -2250,6 +2253,96 @@ static void S_Spatial_ReflectionTest_f( void ) {
 
 /*
 ================
+S_Spatial_ReflectionOrderTest_f
+
+s_reflectionOrderTest <lx> <ly> <lz> <sx> <sy> <sz>
+
+Needs a loaded map and reflections at s_reflectionOrder 3 (#12). Simulates
+the response from source s to listener l, then checks the order-3 split
+(order 3 for s_reflectionEarlyTime, order 1 after) against single effects,
+and prints how much of the response's energy is in orders 2 and 3, per
+10 ms and after early times of 0.05, 0.1 and 0.2 s.
+================
+*/
+static void S_Spatial_ReflectionOrderTest_f( void ) {
+	static const float earlyTimes[] = { 0.05f, 0.1f, 0.2f };
+	static sphOrderTest_t t;
+	int slots[SPH_ORDERTEST_SLOTS];
+	vec3_t listenerOrigin, source, origins[SP_REFL_SLOTS], axis[3];
+	qboolean active[SP_REFL_SLOTS];
+	float highSum = 0.0f, totalMax = 0.0f;
+	char line[1024];
+	int i, b;
+
+	if ( Cmd_Argc() < 7 ) {
+		Com_Printf( "usage: s_reflectionOrderTest <lx> <ly> <lz> <sx> <sy> <sz>\n" );
+		return;
+	}
+	if ( !sp_started || !sp_reflActive || SPH_ReflectionsEarlyOrder() != 3 ) {
+		Com_Printf( "s_reflectionOrderTest: needs reflections at s_reflectionOrder 3, with s_reflectionEarlyTime between 0 and s_reflectionDuration\n" );
+		return;
+	}
+	SP_ReflUpdateLevel( cl.mapname[0] ? cl.mapname
+		: Cvar_VariableString( "mapname" )[0] ? va( "maps/%s.bsp", Cvar_VariableString( "mapname" ) ) : NULL );
+	if ( !sp_reflMap[0] ) {
+		Com_Printf( "s_reflectionOrderTest: no map loaded\n" );
+		return;
+	}
+	for ( i = 0; i < 3; i++ ) {
+		listenerOrigin[i] = atof( Cmd_Argv( 1 + i ) );
+		source[i] = atof( Cmd_Argv( 4 + i ) );
+	}
+	AxisClear( axis );
+
+	SP_TestBegin();
+	Com_Memset( active, 0, sizeof( active ) );
+	Com_Memset( origins, 0, sizeof( origins ) );
+	for ( i = 0; i < SPH_ORDERTEST_SLOTS; i++ ) {
+		slots[i] = SP_REFL_SLOTS - 1 - i;
+		active[slots[i]] = qtrue;
+		VectorCopy( source, origins[slots[i]] );
+	}
+	SPH_ReflectionsSetSync( qtrue );
+	SPH_ReflectionsUpdate( listenerOrigin, axis, (const vec3_t *)origins, active );
+	for ( i = 0; i < SPH_ORDERTEST_SLOTS; i++ )
+		SPH_ReflectionsReset( slots[i] );
+	SPH_ReflectionsSimulate();
+	b = SPH_ReflectionsOrderTest( slots, &t );
+	for ( i = 0; i < SPH_ORDERTEST_SLOTS; i++ )
+		SPH_ReflectionsReset( slots[i] );
+	if ( !b ) {
+		Com_Printf( "s_reflectionOrderTest: no response for that position\n" );
+		return;
+	}
+
+	Com_Printf( "reflectionordertest: early %.3f s; largest differences relative to the order-3 peak %g: "
+		"split at the early time, orders 0-1, against order 1 %.3g, orders 2-3 against order 3 for the early time %.3g; "
+		"no early part against order 1 %.3g; early part the whole response against order 3 %.3g\n",
+		t.earlySeconds, t.peak, t.diffLow / t.peak, t.diffHigh / t.peak, t.diffZero / t.peak, t.diffFull / t.peak );
+	for ( b = 0; b < t.bins; b++ ) {
+		highSum += t.high[b];
+		totalMax = MAX( totalMax, t.total[b] );
+	}
+	for ( i = 0; i < ARRAY_LEN( earlyTimes ); i++ ) {
+		const int first = (int)( earlyTimes[i] / t.binSeconds + 0.5f );
+		float high = 0.0f, total = 0.0f;
+		for ( b = first; b < t.bins; b++ ) {
+			high += t.high[b];
+			total += t.total[b];
+		}
+		Com_Printf( "reflectionordertest: after %.2f s: %.1f%% of the orders 2-3 energy, which is %.1f%% of the energy there\n",
+			earlyTimes[i], highSum > 0.0f ? 100.0f * high / highSum : 0.0f, total > 0.0f ? 100.0f * high / total : 0.0f );
+	}
+	// per bin: the level in dB against the loudest bin, and the share in orders 2 and 3
+	line[0] = '\0';
+	for ( b = 0; b < t.bins && b < 50; b++ )
+		Q_strcat( line, sizeof( line ), va( " %.0f/%.0f", t.total[b] > 0.0f && totalMax > 0.0f ? 10.0f * log10f( t.total[b] / totalMax ) : -999.0f,
+			t.total[b] > 0.0f ? 100.0f * t.high[b] / t.total[b] : 0.0f ) );
+	Com_Printf( "reflectionordertest: per %.0f ms, dB/%%orders 2-3:%s\n", t.binSeconds * 1000.0f, line );
+}
+
+/*
+================
 S_Spatial_PathingTest_f
 
 s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>
@@ -2742,6 +2835,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionDuration = Cvar_Get( "s_reflectionDuration", "1.0", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionDuration, "0.2", "3", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionDuration, "Spatial backend: seconds of each reflection response simulated. Requires snd_restart." );
+	s_reflectionOrder = Cvar_Get( "s_reflectionOrder", "1", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_CheckRange( s_reflectionOrder, "1", "3", CV_INTEGER );
+	Cvar_SetDescription( s_reflectionOrder, "Spatial backend: Ambisonics order of the early reflections, 1 or 3 (2 counts as 1). At 3, the first s_reflectionEarlyTime seconds of each response are rendered at order 3 (sharper directions) and the rest at order 1; costs about half as much again. Needs s_reflectionType convolution. Requires snd_restart." );
+	s_reflectionEarlyTime = Cvar_Get( "s_reflectionEarlyTime", "0.1", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_CheckRange( s_reflectionEarlyTime, "0", "3", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3; 0 renders it all at order 1, s_reflectionDuration or more all at order 3. Requires snd_restart." );
 	s_reflectionBounces = Cvar_Get( "s_reflectionBounces", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionBounces, "1", "64", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionBounces, "Spatial backend: bounces per ray (more = longer, more accurate reverb tails, slower)." );
@@ -2923,6 +3022,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 			rs.convolution = !Q_stricmp( s_reflectionType->string, "convolution" );
 			rs.rays = s_reflectionRays->integer;
 			rs.embree = s_reflectionEmbree->integer != 0;
+			rs.order = s_reflectionOrder->integer;
+			rs.earlyTime = s_reflectionEarlyTime->value;
 			sp_reflActive = SPH_ReflectionsInit( &rs );
 			if ( sp_reflActive )
 				SP_ReflDecodeInit();
@@ -2950,6 +3051,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
+	Cmd_AddCommand( "s_reflectionOrderTest", S_Spatial_ReflectionOrderTest_f );
 	Cmd_AddCommand( "s_pathingTest", S_Spatial_PathingTest_f );
 	Cmd_AddCommand( "s_latencyTest", S_Spatial_LatencyTest_f );
 	Cmd_AddCommand( "s_latencyClick", S_Spatial_LatencyClick_f );
