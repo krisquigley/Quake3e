@@ -201,7 +201,7 @@ static qboolean CollapseMultitexture( shaderStage_t *st0, shaderStage_t *st1, in
 
 /*
 ====================
-FindLightingStage
+FindLightingBundle
 
 Set shader.lightingStage and shader.lightingBundle depending from marked .dlight field
 ====================

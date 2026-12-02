@@ -296,7 +296,7 @@ static int CollapseMultitexture( unsigned int st0bits, shaderStage_t *st0, shade
 
 /*
 ====================
-FindLightingStage
+FindLightingBundle
 
 Set shader.lightingStage and shader.lightingBundle depending from marked .dlight field
 ====================

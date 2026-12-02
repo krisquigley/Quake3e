@@ -18,11 +18,13 @@ You should have received a copy of the GNU General Public License
 along with Quake III Arena source code; if not, write to the Free Software
 Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
-*/#include "tr_local.h"
+*/
+#include "tr_local.h"
 #include "../renderercommon/tr_shader_common.h"
 
-// tr_shader_registry.c -- registering, looking up and listing shaders, shared by the OpenGL and
-// Vulkan renderers. Parsing is in tr_shader_parse.c; optimizing a parsed shader for the backend
+// tr_shader_registry.c -- registering, looking up and listing shaders, and the backend-independent
+// parts of FinishShader (lighting stage, sorting, making a shader permanent); shared by the OpenGL
+// and Vulkan renderers. Parsing is in tr_shader_parse.c; optimizing a parsed shader for the backend
 // (FinishShader) is in each renderer's tr_shader.c.
 
 #define FILE_HASH_SIZE		1024
@@ -100,6 +102,7 @@ void ComputeStageIteratorFunc( void )
 }
 
 
+#ifdef USE_PMLIGHT
 static int tcmodWeight2( const shaderStage_t* st )
 {
 	int i;
@@ -237,6 +240,7 @@ void FindLightingStage( const int stage ) {
 		stages[selected].bundle[0].dlight = 1;
 	}
 }
+#endif // USE_PMLIGHT
 
 
 /*
