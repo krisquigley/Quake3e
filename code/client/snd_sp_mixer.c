@@ -1088,10 +1088,12 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 	const float step = 1.0f / sp_block;
 	int i, n;
 
-	vec3_t startDir;
+	srPose_t start, end;
 
-	VectorCopy( sp->endDir, startDir );
+	VectorCopy( sp->endDir, start.dir );
 	SP_GlideBlock( sp );
+	VectorCopy( sp->endDir, end.dir );
+	start.width = end.width = 0.0f;
 	if ( sp->doppler )
 		rate *= SP_DopplerRate( sp );
 
@@ -1106,7 +1108,7 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 			a[i] *= g0 + dg * i;
 		{
 			const int64_t t0 = Sys_Microseconds();
-			sp_renderer->Process( sp->hrtf, a, startDir, sp->endDir, l, r );
+			sp_renderer->Process( sp->hrtf, a, &start, &end, l, r );
 			sp_stats.hrtfUs += Sys_Microseconds() - t0;
 			sp_stats.hrtfBlocks++;
 		}

@@ -62,8 +62,9 @@ static struct {
 // Voices: encoding
 // =======================================================================
 
-static void HOA_Process( void *voice, const float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR ) {
+static void HOA_Process( void *voice, const float *mono, const srPose_t *start, const srPose_t *end, float *outL, float *outR ) {
 	hoaVoice_t *v = voice;
+	const float *dirStart = start->dir, *dirEnd = end->dir;
 	const int n = hoa.block;
 	const float step = 1.0f / n;
 	float g0[HOA_CHANNELS], g1[HOA_CHANNELS];

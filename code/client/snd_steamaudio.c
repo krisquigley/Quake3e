@@ -423,14 +423,14 @@ static void SA_ResetVoice( void *voice ) {
 ================
 SA_Process
 
-Spatializes one block of mono audio. dirStart and dirEnd are the directions
-to the source at the block's start and end, in the listener's frame
-(forward, left, up), unit length. Steam Audio's binaural effect takes one
-direction per block, so this uses dirEnd. Writes (not adds) frameSize
-samples to outL and outR.
+Spatializes one block of mono audio. start and end are the poses at the
+block's start and end (snd_renderer.h). Steam Audio's binaural effect takes
+one direction per block, so this uses end's, and it has no width. Writes
+(not adds) frameSize samples to outL and outR.
 ================
 */
-static void SA_Process( void *voice, const float *mono, const vec3_t dirStart, const vec3_t dirEnd, float *outL, float *outR ) {
+static void SA_Process( void *voice, const float *mono, const srPose_t *start, const srPose_t *end, float *outL, float *outR ) {
+	const float *dirEnd = end->dir;
 	IPLBinauralEffectParams params;
 	IPLAudioBuffer in, out;
 	float *inData[1], *outData[2];
@@ -447,7 +447,7 @@ static void SA_Process( void *voice, const float *mono, const vec3_t dirStart, c
 
 	// Steam Audio: right-handed, +x right, +y up, -z ahead
 	Com_Memset( &params, 0, sizeof( params ) );
-	(void)dirStart;
+	(void)start;
 	params.direction.x = -dirEnd[1];
 	params.direction.y = dirEnd[2];
 	params.direction.z = -dirEnd[0];

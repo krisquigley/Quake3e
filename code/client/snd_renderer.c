@@ -121,8 +121,8 @@ typedef struct {
 
 static void SR_FrontBlock( void *ctx, const float *in, float *outL, float *outR ) {
 	const srFront_t *f = ctx;
-	const vec3_t front = { 1.0f, 0.0f, 0.0f };
-	f->r->Process( f->voice, in, front, front, outL, outR );
+	const srPose_t front = { { 1.0f, 0.0f, 0.0f }, 0.0f };
+	f->r->Process( f->voice, in, &front, &front, outL, outR );
 	if ( f->bus )
 		f->r->MixBus( f->bus, outL, outR );
 }

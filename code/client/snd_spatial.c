@@ -2737,7 +2737,7 @@ static void S_Spatial_CostTest_f( void ) {
 	static float in[SP_COST_MAX_VOICES][SP_MAX_BLOCK];
 	static sndPinkNoise_t pink[SP_COST_MAX_VOICES];
 	void *voices[SP_COST_MAX_VOICES];
-	vec3_t dirs[SP_COST_MAX_VOICES];
+	srPose_t poses[SP_COST_MAX_VOICES];
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	void *bus;
 	int numVoices, blocks, timed = 0, b, v;
@@ -2770,23 +2770,25 @@ static void S_Spatial_CostTest_f( void ) {
 			break;
 		}
 		SND_PinkNoiseInit( &pink[v], 1000 + v );
-		VectorSet( dirs[v], 1.0f, 0.0f, 0.0f );
+		VectorSet( poses[v].dir, 1.0f, 0.0f, 0.0f );
+		poses[v].width = 0.0f;
 	}
 
 	for ( b = 0; b < blocks && numVoices; b++ ) {
 		const double t = (double)( b + 1 ) * sp_block / dma.speed;
-		vec3_t ends[SP_COST_MAX_VOICES];
+		srPose_t ends[SP_COST_MAX_VOICES];
 		int64_t t0;
 		for ( v = 0; v < numVoices; v++ ) {
 			const double speed = 60.0 + 300.0 * v / MAX( numVoices - 1, 1 );
 			const double az = DEG2RAD( 360.0 * v / numVoices + speed * t );
 			const double el = DEG2RAD( -60.0 + 120.0 * ( ( v * 7 ) % numVoices ) / numVoices );
 			SND_PinkNoiseFill( &pink[v], in[v], sp_block );
-			VectorSet( ends[v], (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
+			VectorSet( ends[v].dir, (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
+			ends[v].width = 0.0f;
 		}
 		t0 = Sys_Microseconds();
 		for ( v = 0; v < numVoices; v++ )
-			sp_renderer->Process( voices[v], in[v], dirs[v], ends[v], l, r );
+			sp_renderer->Process( voices[v], in[v], &poses[v], &ends[v], l, r );
 		if ( bus )
 			sp_renderer->MixBus( bus, l, r );
 		if ( b >= 4 ) {		// after the caches warm up
@@ -2794,7 +2796,7 @@ static void S_Spatial_CostTest_f( void ) {
 			timed++;
 		}
 		for ( v = 0; v < numVoices; v++ )
-			VectorCopy( ends[v], dirs[v] );
+			poses[v] = ends[v];
 	}
 
 	if ( timed )
