@@ -88,6 +88,8 @@ void SP_ClearVoice( void *voice );
 int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, float *left, float *right );
 int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, float *out );
 void SP_LimiterReset( void );
+extern int			sp_clickLeft;		// frames of s_latencyClick's click still to play; 0: none
+int SP_ClickFrames( void );
 extern const spSnapshot_t	*sp_snapFront;
 extern int			sp_snapTime;
 void SP_Drain( void );

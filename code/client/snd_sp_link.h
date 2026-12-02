@@ -35,7 +35,8 @@ typedef enum {
 	SPC_STOP_ALL,			// every sound stops
 	SPC_SETTINGS,			// the cvars the render side uses changed
 	SPC_CAPTURE_START,		// video capture starts: on a block boundary, loops on a fresh cycle, limiter reset
-	SPC_PATHS				// the engine's paths for a reflection slot (#87)
+	SPC_PATHS,				// the engine's paths for a reflection slot (#87)
+	SPC_CLICK				// s_latencyClick: a click into the output at the next block (#7)
 } spCmdType_t;
 
 typedef struct {

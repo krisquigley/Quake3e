@@ -177,12 +177,22 @@ qboolean SNDDMA_Init(void);
 // gets the current DMA position
 int		SNDDMA_GetDMAPos(void);
 
+// the output latency below the device callback, in frames at dma.speed:
+// from the moment the callback (or the driver's thread) hands audio over
+// to the moment it leaves the device; -1 when the driver can't report it
+// (#7). Main thread.
+int		SNDDMA_GetOutputLatency(void);
+
 // shutdown the DMA xfer.
 void	SNDDMA_Shutdown(void);
 
 void	SNDDMA_BeginPainting (void);
 
 void	SNDDMA_Submit(void);
+
+// s_info's line for the output below the mixer: the driver, its period and
+// SNDDMA_GetOutputLatency (snd_main.c)
+void	S_PrintOutputLatency( void );
 
 //====================================================================
 

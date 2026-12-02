@@ -118,6 +118,7 @@ static void S_Base_SoundInfo( void ) {
 		if ( dma.driver ) {
 			Com_Printf( "Using %s subsystem\n", dma.driver );
 		}
+		S_PrintOutputLatency();
 		if ( s_backgroundStream ) {
 			Com_Printf("Background file: %s\n", s_backgroundLoop );
 		} else {

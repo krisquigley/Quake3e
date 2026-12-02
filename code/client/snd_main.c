@@ -302,6 +302,34 @@ void S_ClearSoundBuffer( void )
 
 /*
 =================
+S_PrintOutputLatency
+
+The output path below the mixer, for s_info: the driver, the frames it asks
+for per callback and the latency it reports below that (#7). Drivers that
+can't report it print "not reported"; s_latencyTest measures it end to end.
+=================
+*/
+void S_PrintOutputLatency( void )
+{
+	const int latency = SNDDMA_GetOutputLatency();
+	const double ms = dma.speed > 0 ? 1000.0 / dma.speed : 0.0;
+	char period[64], below[64];
+
+	if ( dma.period > 0 )
+		Com_sprintf( period, sizeof( period ), "%i frames (%.2f ms)", dma.period, dma.period * ms );
+	else
+		Q_strncpyz( period, "unknown", sizeof( period ) );
+	if ( latency >= 0 )
+		Com_sprintf( below, sizeof( below ), "%i frames (%.2f ms)", latency, latency * ms );
+	else
+		Q_strncpyz( below, "not reported by the driver", sizeof( below ) );
+	Com_Printf( "output: %s, device period %s, latency below the callback %s\n",
+		dma.driver ? dma.driver : "no driver", period, below );
+}
+
+
+/*
+=================
 S_SoundInfo
 =================
 */

@@ -636,8 +636,32 @@ __fail:
 }
 
 
+/*
+==================
+S_CheckDriver / SNDDMA_GetOutputLatency
+
+s_driver names the output driver, as on Windows (win_snd.c); this build has
+one. The latency below the driver isn't reported here (#7): -1.
+==================
+*/
+static void S_CheckDriver( const char *name )
+{
+	cvar_t *s_driver = Cvar_Get( "s_driver", name, CVAR_LATCH | CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_driver, va( "Sound output driver; this build has %s only.", name ) );
+	if ( Q_stricmp( s_driver->string, name ) )
+		Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using %s\n", s_driver->string, name );
+}
+
+
+int SNDDMA_GetOutputLatency( void )
+{
+	return -1;
+}
+
+
 qboolean SNDDMA_Init( void )
 {
+	S_CheckDriver( "alsa" );
 	//Com_Printf( "...trying ASYNC mode\n" );
 	//if ( !setup_ALSA( SND_MODE_ASYNC ) )
 	{
@@ -1128,8 +1152,32 @@ void Snd_Memset( void* dest, const int val, const size_t count )
 	Com_Memset( dest, val, count );
 }
 
+/*
+==================
+S_CheckDriver / SNDDMA_GetOutputLatency
+
+s_driver names the output driver, as on Windows (win_snd.c); this build has
+one. The latency below the driver isn't reported here (#7): -1.
+==================
+*/
+static void S_CheckDriver( const char *name )
+{
+	cvar_t *s_driver = Cvar_Get( "s_driver", name, CVAR_LATCH | CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_driver, va( "Sound output driver; this build has %s only.", name ) );
+	if ( Q_stricmp( s_driver->string, name ) )
+		Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using %s\n", s_driver->string, name );
+}
+
+
+int SNDDMA_GetOutputLatency( void )
+{
+	return -1;
+}
+
+
 qboolean SNDDMA_Init( void )
 {
+	S_CheckDriver( "oss" );
 	cvar_t *sndbits;
 	cvar_t *sndspeed;
 	cvar_t *sndchannels;

@@ -38,6 +38,7 @@ int			sp_glideSpan;			// frames over which SP_Spatialize's targets are reached (
 spSettings_t	sp_rs;					// settings as last received
 int			sp_respatApplied;		// the last snapshot whose respatialize part was applied
 int			sp_mixtime;				// next frame to be mixed
+int			sp_clickLeft;
 int			sp_loopEpoch;			// loops start on a cycle counted from here (reset when capture starts)
 // one binaural state per channel slot, kept across sounds so tails can finish
 spSpatial_t	sp_chanTail[MAX_CHANNELS];
@@ -1057,6 +1058,9 @@ void SP_Drain( void ) {
 		case SPC_PATHS:
 			SP_ApplyPaths( &c->u.paths );
 			break;
+		case SPC_CLICK:
+			sp_clickLeft = SP_ClickFrames();
+			break;
 		}
 		tail = ( tail + 1 ) & ( 2 * SP_CMD_QUEUE - 1 );
 	}
@@ -1069,6 +1073,7 @@ void SP_Drain( void ) {
 // the clocks wrapped (SP_GetSoundtime): everything stops, mixing restarts at t
 void SP_RenderRestart( int t ) {
 	SP_StopAllVoices();
+	sp_clickLeft = 0;
 	sp_mixtime = t;
 	sp_stageStart = sp_stageEnd = 0;
 	Snd_AtomicSet( &sp_pubMixtime, sp_mixtime );
@@ -1088,6 +1093,36 @@ void SP_PublishStats( void ) {
 	}
 	*(spStats_t *)SP_TripleBack( &sp_statsLink ) = sp_stats;
 	SP_TriplePublish( &sp_statsLink );
+}
+
+
+/*
+================
+s_latencyClick's click (#7)
+
+A 3 kHz burst of 2 ms that starts at its peak, so its first sample is a
+step a microphone and the harness can place to the sample, at -6 dBFS and
+both ears alike. Added to the output after the limiter: no voice,
+reflection or bus is involved, and it starts at the first sample of the
+block it is drained in.
+================
+*/
+#define SP_CLICK_HZ			3000.0
+#define SP_CLICK_LEVEL		0.5f
+
+int SP_ClickFrames( void ) {
+	return MAX( dma.speed / 500, 1 );		// 2 ms
+}
+
+static void SP_MixClick( float *out ) {
+	const int len = SP_ClickFrames();
+	int i;
+	for ( i = 0; i < sp_block && sp_clickLeft > 0; i++, sp_clickLeft-- ) {
+		const int k = len - sp_clickLeft;
+		const float v = SP_CLICK_LEVEL * (float)cos( 2.0 * M_PI * SP_CLICK_HZ * k / dma.speed ) * ( 1.0f - (float)k / len );
+		out[i * 2] += v;
+		out[i * 2 + 1] += v;
+	}
 }
 
 
@@ -1185,6 +1220,10 @@ static void SP_MixBlock( float *out ) {
 
 	if ( sp_rs.limiter )
 		SP_Limit( out, sp_block );
+
+	// s_latencyClick (#7): after the limiter, so nothing ducks or delays it
+	if ( sp_clickLeft > 0 )
+		SP_MixClick( out );
 
 	sp_mixtime += sp_block;
 	Snd_AtomicSet( &sp_pubMixtime, sp_mixtime );

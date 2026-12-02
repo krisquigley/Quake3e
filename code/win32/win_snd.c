@@ -94,6 +94,7 @@ const GUID FloatSubformatGuid = { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00
 static LPWSTR DeviceID = NULL;
 static qboolean doSndRestart = qfalse;
 static int inPlay;
+static int wasapiLatency = -1;	// SNDDMA_GetOutputLatency, set at init
 
 // dma.stopped (pull rendering, #6): the mixer thread has ended (the device
 // went away) or the device asks to be restarted. The thread never restarts
@@ -567,6 +568,17 @@ static qboolean SNDDMA_InitWASAPI( void )
 	}
 
 	Com_DPrintf( "WASAPI buffer frame count: %i\n", bufferFrameCount );
+
+	// below the thread: the buffer it keeps full, and the audio engine's own
+	// latency (GetStreamLatency, in 100 ns units). An upper bound: the buffer
+	// is full only just after each event.
+	{
+		REFERENCE_TIME streamLatency;
+		wasapiLatency = -1;
+		if ( iAudioClient->lpVtbl->GetStreamLatency( iAudioClient, &streamLatency ) == S_OK && streamLatency >= 0 )
+			wasapiLatency = (int)bufferFrameCount
+				+ (int)( streamLatency * (LONGLONG)desiredFormat.Format.nSamplesPerSec / 10000000 );
+	}
 	
 	dma.submission_chunk = 1;
 	dma.buffer = buffer;
@@ -996,6 +1008,15 @@ inside the recirculating dma buffer, so the mixing code will know
 how many sample are required to fill it up.
 ===============
 */
+int SNDDMA_GetOutputLatency( void ) {
+#if USE_WASAPI
+	if ( wasapi_init )
+		return wasapiLatency;
+#endif
+	return -1;	// DirectSound doesn't report it
+}
+
+
 int SNDDMA_GetDMAPos( void ) {
 #if USE_WASAPI
 	if ( wasapi_init ) {
