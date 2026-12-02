@@ -1282,7 +1282,9 @@ def test_pull(args, work, results, golden):
                                                                      c.group(4), c.group(5), c.group(6)))
     print(f"pull test: demo capture ({variant})")
     try:
-        _, _, digest, _ = capture_demo(args, work, variant, "pull", ["+set", "s_spatialDriver", "pull"])
+        # the period caps the block, and the golden is for MIX_BLOCK-frame blocks
+        _, _, digest, _ = capture_demo(args, work, variant, "pull", ["+set", "s_spatialDriver", "pull",
+                                                                     "+set", "s_spatialPeriod", str(MIX_BLOCK)])
         want = golden.get(f"demo/{variant}")
         if want:
             results.add(f"[pull] demo capture with pull on is the push golden ({variant})",
