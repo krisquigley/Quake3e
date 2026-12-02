@@ -255,6 +255,7 @@
     <ClInclude Include="..\..\renderer\tr_local.h" />
     <ClInclude Include="..\..\renderercommon\tr_public.h" />
     <ClInclude Include="..\..\renderercommon\tr_image_load.h" />
+    <ClInclude Include="..\..\renderercommon\tr_local_common.h" />
     <ClInclude Include="..\..\renderercommon\tr_shader_common.h" />
     <ClInclude Include="..\..\renderercommon\tr_types.h" />
   </ItemGroup>
