@@ -62,6 +62,9 @@
     <ClCompile Include="..\..\renderer\tr_init.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\renderercommon\tr_screenshot.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\renderercommon\tr_light.c">
       <Filter>Source Files</Filter>
     </ClCompile>
