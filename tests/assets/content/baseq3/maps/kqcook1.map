@@ -194,8 +194,12 @@
 "angle" "90"
 }
 {
-"classname" "weapon_rocketlauncher"
+"classname" "item_armor_body"
 "origin" "416 -384 216"
+}
+{
+"classname" "weapon_rocketlauncher"
+"origin" "128 448 24"
 }
 {
 "classname" "item_armor_combat"
