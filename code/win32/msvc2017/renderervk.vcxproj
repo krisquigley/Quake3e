@@ -240,6 +240,7 @@
     <ClCompile Include="..\..\renderercommon\tr_scene.c" />
     <ClCompile Include="..\..\renderervk\tr_shade.c" />
     <ClCompile Include="..\..\renderervk\tr_shader.c" />
+    <ClCompile Include="..\..\renderercommon\tr_shader_parse.c" />
     <ClCompile Include="..\..\renderercommon\tr_shade_calc.c" />
     <ClCompile Include="..\..\renderercommon\tr_shadows.c" />
     <ClCompile Include="..\..\renderercommon\tr_sky.c" />
@@ -254,6 +255,7 @@
     <ClInclude Include="..\..\renderervk\tr_common.h" />
     <ClInclude Include="..\..\renderervk\tr_local.h" />
     <ClInclude Include="..\..\renderercommon\tr_public.h" />
+    <ClInclude Include="..\..\renderercommon\tr_shader_parse.h" />
     <ClInclude Include="..\..\renderercommon\tr_types.h" />
     <ClInclude Include="..\..\renderervk\vk.h" />
   </ItemGroup>
