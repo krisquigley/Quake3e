@@ -367,15 +367,15 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderervk\tr_shadows.c"
+				RelativePath="..\..\renderercommon\tr_shadows.c"
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderervk\tr_sky.c"
+				RelativePath="..\..\renderercommon\tr_sky.c"
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderervk\tr_surface.c"
+				RelativePath="..\..\renderercommon\tr_surface.c"
 				>
 			</File>
 			<File

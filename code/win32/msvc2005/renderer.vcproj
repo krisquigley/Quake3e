@@ -375,15 +375,15 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_shadows.c"
+				RelativePath="..\..\renderercommon\tr_shadows.c"
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_sky.c"
+				RelativePath="..\..\renderercommon\tr_sky.c"
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_surface.c"
+				RelativePath="..\..\renderercommon\tr_surface.c"
 				>
 			</File>
 			<File

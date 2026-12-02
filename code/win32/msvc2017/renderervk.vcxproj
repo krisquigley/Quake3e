@@ -241,9 +241,9 @@
     <ClCompile Include="..\..\renderervk\tr_shade.c" />
     <ClCompile Include="..\..\renderervk\tr_shader.c" />
     <ClCompile Include="..\..\renderercommon\tr_shade_calc.c" />
-    <ClCompile Include="..\..\renderervk\tr_shadows.c" />
-    <ClCompile Include="..\..\renderervk\tr_sky.c" />
-    <ClCompile Include="..\..\renderervk\tr_surface.c" />
+    <ClCompile Include="..\..\renderercommon\tr_shadows.c" />
+    <ClCompile Include="..\..\renderercommon\tr_sky.c" />
+    <ClCompile Include="..\..\renderercommon\tr_surface.c" />
     <ClCompile Include="..\..\renderercommon\tr_world.c" />
     <ClCompile Include="..\..\renderervk\vk.c" />
     <ClCompile Include="..\..\renderervk\vk_flares.c" />

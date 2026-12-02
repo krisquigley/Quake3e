@@ -89,13 +89,13 @@
     <ClCompile Include="..\..\renderer\tr_shader.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderer\tr_shadows.c">
+    <ClCompile Include="..\..\renderercommon\tr_shadows.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderer\tr_sky.c">
+    <ClCompile Include="..\..\renderercommon\tr_sky.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderer\tr_surface.c">
+    <ClCompile Include="..\..\renderercommon\tr_surface.c">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\renderer\tr_vbo.c">
