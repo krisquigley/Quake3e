@@ -89,6 +89,9 @@
     <ClCompile Include="..\..\renderer\tr_shader.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\renderercommon\tr_shader_parse.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\renderercommon\tr_shadows.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -128,6 +131,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\renderercommon\tr_public.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\renderercommon\tr_shader_parse.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\renderercommon\tr_types.h">

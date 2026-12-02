@@ -233,6 +233,7 @@
     <ClCompile Include="..\..\renderercommon\tr_scene.c" />
     <ClCompile Include="..\..\renderer\tr_shade.c" />
     <ClCompile Include="..\..\renderer\tr_shader.c" />
+    <ClCompile Include="..\..\renderercommon\tr_shader_parse.c" />
     <ClCompile Include="..\..\renderercommon\tr_shade_calc.c" />
     <ClCompile Include="..\..\renderercommon\tr_shadows.c" />
     <ClCompile Include="..\..\renderercommon\tr_sky.c" />
@@ -249,6 +250,7 @@
     <ClInclude Include="..\..\renderer\tr_common.h" />
     <ClInclude Include="..\..\renderer\tr_local.h" />
     <ClInclude Include="..\..\renderercommon\tr_public.h" />
+    <ClInclude Include="..\..\renderercommon\tr_shader_parse.h" />
     <ClInclude Include="..\..\renderercommon\tr_types.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
