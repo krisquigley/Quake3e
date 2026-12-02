@@ -339,6 +339,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\renderercommon\tr_screenshot.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\renderercommon\tr_light.c"
 				>
 			</File>

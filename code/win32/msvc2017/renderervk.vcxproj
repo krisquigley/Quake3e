@@ -233,6 +233,7 @@
     <ClCompile Include="..\..\renderercommon\tr_image_png.c" />
     <ClCompile Include="..\..\renderercommon\tr_image_tga.c" />
     <ClCompile Include="..\..\renderervk\tr_init.c" />
+    <ClCompile Include="..\..\renderercommon\tr_screenshot.c" />
     <ClCompile Include="..\..\renderercommon\tr_light.c" />
     <ClCompile Include="..\..\renderercommon\tr_main.c" />
     <ClCompile Include="..\..\renderercommon\tr_marks.c" />
