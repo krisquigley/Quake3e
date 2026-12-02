@@ -226,6 +226,33 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     | Steam Audio's mean arrival against the engine's nearest path: median, 90th percentile | 5.2°, 16.2° | 6.7°, 40.0° |
 
     Second step, `s_pathingEngine engine` (default `steamaudio`): each path's gain per band is 1 / its length in metres and a loss from the angle it turns through, (1.4 dB + 10 log10(f / 400 Hz)) over the first 15° and 0.48 dB per radian: diffraction's frequency slope, with the level and the turn's slope fitted to Steam Audio's pathing (36 one-path cases on q3dm1, q3dm6, q3dm7 and q3dm17, residual RMS 2.1, 3.0 and 4.0 dB per band). Maekawa's screen attenuation from each corner's detour lost 15 to 32 dB more than Steam Audio, as the probes stand off the edges. Each path plays through the HRTF renderer from its own arrival (`snd_pathvoice.c`); the graph bakes a slice per frame in play. Against Steam Audio's level, per band below 800 Hz, to 8 kHz and above (median over 99 blocked pairs on q3dm1, q3dm6, q3dm7 and q3dm17): shortest path alone +1.9, +1.5, −0.4 dB; all paths' powers summed +3.4, +2.9, +1.0 dB. On the `four` demo with reflections: 3,621 searches in 63 s at 41 µs each on the main thread, 5,312 paths found. Third step: the slots run without Steam Audio, so `s_pathingEngine engine` gives sound round corners with the hrtf profile and no Steam Audio library (`spatial-paths`: the pathing checks pass, and the demo repeats exactly, 3,751 searches at 32 µs). Compared by ear against Steam Audio's pathing, `engine` became the default of `s_pathingEngine`.
+  - **Late tail without Steam Audio (#17, option B), first step: the room and the tail, not yet in the mixer.** New files, built on every platform but not yet called. `snd_acoustics.h` is the one home of the engine's scale (32 units a metre), speed of sound (340 m/s, Steam Audio's) and bands (800 Hz and 8 kHz), which pathing and the mixer (`snd_sp_local.h`) now read; `snd_steamaudio.c` moves to it after #104.
+    - `snd_room.c` estimates the room round a point from 64 rays spread over the sphere and 4 diffuse (Lambertian) reflections from each first hit: the volume seen from the point, the mean free path and the mean absorption from the reflections (an opening to the sky absorbs everything), then Eyring's decay time and the reverberant level against the direct sound at 1 m, 16π/R. The caller traces and gives each surface's absorption, so the estimate runs on any scene and keeps no material table of its own. Against exact figures for rooms made of boxes (one-off test program):
+
+      | Room, stone (0.05, 0.07, 0.08); listener at | Volume | Mean free path | Decay time | Level |
+      |---|---|---|---|---|
+      | 10 × 8 × 4 m, centre | +1% | +3% | +3% | +0.1 dB |
+      | the same, 1 m from two walls, 0.7 m up | +7% | 0% | 0% | −0.3 dB |
+      | the same, 0.5 m from two walls and the ceiling | −5% | −8% | −8% | −0.1 dB |
+      | the same, carpet floor | +1% | +3% | −3% to −6% | −0.2 to −0.3 dB |
+      | the same, ceiling open to the sky | +15% | +17% | −1% to 0% | −0.8 dB |
+      | corridor 2 × 30 × 3 m, middle | −2% | +6% | +6% | +0.4 dB |
+      | the same, 2 m from an end | −71% | +1% | +1% | +5.5 dB |
+      | hall 40 × 40 × 16 m | +2% | 0% | 0% (low band capped at 10 s) | −0.1 dB |
+
+      The volume comes from one viewpoint, so near the end of a long corridor the 64 rays miss most of it and the level reads high; the decay time, which needs only the mean free path, stays right.
+    - `snd_reverb.c` is a feedback delay network of 16 lines (prime lengths from 20 to 60 ms, Hadamard feedback). Each line's loss per band is set by a second-order low shelf and high shelf of slope 1, whose gain never exceeds the largest band's, so the network is stable at any setting. The send's gain per band follows from the network's steady gain, mean(g²) / Σ(1 − g²). Four of the matrix's outputs are an isotropic order-1 field (W, X, Y, Z of equal power, uncorrelated) for the order-1 MagLS decoder; a diffuse field needs no rotation. At 48 kHz, against the targets (one-off test program; bands measured at 100–600 Hz, 1.2–5 kHz and 11–20 kHz):
+
+      | Target decay time per band; level | Decay time | Level | W, X, Y, Z: spread; largest correlation | Ears' coherence through `DEC1` minus `COHR`, RMS over 30 ERB bands, 100 Hz to 8 kHz |
+      |---|---|---|---|---|
+      | 1.5 / 1.0 / 0.5 s; 2 / 1 / 0.5 | −3%, −2%, +3% | −0.5, 0.0, −0.1 dB | 0.5 dB; 0.05 | 0.15 |
+      | 3.0 / 2.0 / 1.0 s; 1 | −3%, −2%, +2% | −0.3, 0.0, −0.3 dB | 0.4 dB; 0.04 | 0.12 |
+      | 0.3 / 0.25 / 0.2 s; 4 / 3 / 2 | 0%, +1%, +3% | −0.3, +0.1, 0.0 dB | 0.4 dB; 0.17 | 0.31 |
+      | The estimate's room with a carpet floor: 1.58 / 0.61 / 0.56 s; 1.43 / 0.50 / 0.46 | −5%, +2%, 0% | −0.8, +0.1, −0.2 dB | 0.5 dB; 0.05 | 0.16 |
+      | All carpet: 1.0 / 0.21 / 0.19 s; 0.6 / 0.12 / 0.11 | −8%, +3%, +2% | −1.3, +0.2, 0.0 dB | 0.6 dB; 0.10 | 0.24 |
+
+      At 44.1 kHz the decay times are within 2% of these and the levels within 0.6 dB, though X reads 1.2 dB above W in the low band. Steam Audio's tail through the same decoder measured 0.26 and 0.29 (#11). A single source's response has few independent cells in a narrow band, so the coherence strays most in short tails and low bands. Bands far apart (10 / 0.1 / 10 s) come out at 8.3 / 0.11 / 7.3 s, 3 to 6 dB low. With 8 lines the levels read about 1 dB low and the channels were more correlated (up to 0.28 in the short tail, against 0.17); with first-order shelves the low band's decay time came out 14% short with a carpet floor and 21% short in all carpet. One tail costs 8.1 µs per 256-frame block (0.15% of a core, M4 Max), and stops itself once its lines fall below −120 dB of full scale with nothing sent.
+    - Still to do, after #104 (which changes the reflections' decode): `s_reflectionEngine steamaudio|engine`; a tail per reflection slot, allocated at init because the render side runs in the device callback (#6), with the room estimated at the slot on the game side and sent through the link (or baked per pathing probe); the level calibrated against Steam Audio's reflections (`s_reflectionTest`: level, decay time, coherence); the default by ear.
   - **Mix lead** (`run_audio_tests.py --only lead`: q3dm6, 8 bots at skill 4, 125 fps, 5 minutes per setting after 20 s of play, macOS's audio device through SDL at `s_volume 0`). SDL's device position moves in 512-frame (10.7 ms) steps (`s_info`), so a lead below one step underruns on every step:
 
     | `s_spatialMixAhead` | main thread: underruns | mixer thread: underruns | mixer thread: longest lock wait / fill | mixer thread: lowest lead before a fill (last second) |

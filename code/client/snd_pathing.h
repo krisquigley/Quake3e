@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SND_PATHING_H
 
 #include "../qcommon/q_shared.h"
+#include "snd_acoustics.h"
 
 // linking two probes, also used by Steam Audio's bake (snd_steamaudio.c), so
 // the two graphs compare
@@ -43,11 +44,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define PTH_MAX_PATHS	4
 #define PTH_MAX_POINTS	32
 
-// a path's bands, also Steam Audio's (snd_steamaudio.c): below PTH_XOVER_LOW,
-// between, and above PTH_XOVER_HIGH
-#define PTH_BANDS		3
-#define PTH_XOVER_LOW	800.0f		// Hz
-#define PTH_XOVER_HIGH	8000.0f
+// a path's bands, the engine's (snd_acoustics.h)
+#define PTH_BANDS		SND_BANDS
+#define PTH_XOVER_LOW	SND_XOVER_LOW
+#define PTH_XOVER_HIGH	SND_XOVER_HIGH
 
 // one way from a sound to the listener, pulled taut round the corners
 typedef struct {

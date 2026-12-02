@@ -33,6 +33,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SND_SP_LOCAL_H
 
 #include "snd_local.h"
+#include "snd_acoustics.h"
 #include "snd_codec.h"
 #include "snd_renderer.h"
 #include "snd_ambisonics.h"
@@ -89,8 +90,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_OCCL_MAX_WALLS	8
 #define SP_OCCL_MAX_THICK	256.0f		// thicker than this counts as this
 #define SP_OCCL_REF_THICK	16.0f		// the wall the reference losses are for (about 0.5 m)
-#define SP_MAX_MOVERS		128
-#define SP_UNITS_PER_METRE	32.0f		// as Steam Audio is given positions			// doors, platforms and other brush entities traced for occlusion
+#define SP_MAX_MOVERS		128			// doors, platforms and other brush entities traced for occlusion
+#define SP_UNITS_PER_METRE	SND_UNITS_PER_METRE
 
 // reflections
 #define SP_REFL_SLOTS		32			// sound positions simulated at once
