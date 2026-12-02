@@ -3,7 +3,7 @@
 Skeletons and animation poses for client and server (#47).
 
 Loads the skeleton and animations of an IQM model (the format the
-renderers draw, code/renderer/tr_model_iqm.c), samples and blends
+renderers draw, code/renderercommon/tr_model_iqm.c), samples and blends
 animation layers, and gives each joint's position and orientation in model
 space. The engine exposes it to game and cgame modules as
 trap_SkeletonBatch_KQ (code/skeleton/skel_batch.h).
