@@ -287,7 +287,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_cmds.c"
+				RelativePath="..\..\renderercommon\tr_cmds.c"
 				>
 			</File>
 			<File

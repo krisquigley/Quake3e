@@ -27,7 +27,7 @@
     <ClCompile Include="..\..\renderercommon\tr_bsp.c">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\renderervk\tr_cmds.c">
+    <ClCompile Include="..\..\renderercommon\tr_cmds.c">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\renderercommon\tr_curve.c">
