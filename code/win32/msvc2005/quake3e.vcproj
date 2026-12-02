@@ -616,6 +616,14 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_reverb.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_room.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>
@@ -913,6 +921,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_acoustics.h"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_ambisonics.h"
 				>
 			</File>
@@ -922,6 +934,14 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_pathvoice.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_reverb.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_room.h"
 				>
 			</File>
 			<File
