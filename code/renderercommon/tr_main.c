@@ -306,7 +306,11 @@ void R_TransformClipToWindow( const vec4_t clip, const viewParms_t *view, vec4_t
 myGlMultMatrix
 ==========================
 */
+#ifdef USE_VULKAN
 void myGlMultMatrix( const float *a, const float *b, float *out ) {
+#else
+static void myGlMultMatrix( const float *a, const float *b, float *out ) {
+#endif
 	int		i, j;
 
 	for ( i = 0 ; i < 4 ; i++ ) {
@@ -1557,7 +1561,7 @@ static void R_SortDrawSurfs( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 #ifdef USE_PMLIGHT
 #ifdef USE_LEGACY_DLIGHTS
-	if ( r_dlightMode->integer ) 
+	if ( R_GetDlightMode() ) 
 #endif
 	{
 		dlight_t *dl;

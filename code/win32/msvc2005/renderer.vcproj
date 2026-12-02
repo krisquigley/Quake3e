@@ -331,11 +331,11 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_light.c"
+				RelativePath="..\..\renderercommon\tr_light.c"
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_main.c"
+				RelativePath="..\..\renderercommon\tr_main.c"
 				>
 			</File>
 			<File
@@ -359,7 +359,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_scene.c"
+				RelativePath="..\..\renderercommon\tr_scene.c"
 				>
 			</File>
 			<File

@@ -223,14 +223,14 @@
     <ClCompile Include="..\..\renderercommon\tr_image_png.c" />
     <ClCompile Include="..\..\renderercommon\tr_image_tga.c" />
     <ClCompile Include="..\..\renderer\tr_init.c" />
-    <ClCompile Include="..\..\renderer\tr_light.c" />
-    <ClCompile Include="..\..\renderer\tr_main.c" />
+    <ClCompile Include="..\..\renderercommon\tr_light.c" />
+    <ClCompile Include="..\..\renderercommon\tr_main.c" />
     <ClCompile Include="..\..\renderercommon\tr_marks.c" />
     <ClCompile Include="..\..\renderercommon\tr_mesh.c" />
     <ClCompile Include="..\..\renderercommon\tr_model.c" />
     <ClCompile Include="..\..\renderercommon\tr_model_iqm.c" />
     <ClCompile Include="..\..\renderercommon\tr_noise.c" />
-    <ClCompile Include="..\..\renderer\tr_scene.c" />
+    <ClCompile Include="..\..\renderercommon\tr_scene.c" />
     <ClCompile Include="..\..\renderer\tr_shade.c" />
     <ClCompile Include="..\..\renderer\tr_shader.c" />
     <ClCompile Include="..\..\renderercommon\tr_shade_calc.c" />

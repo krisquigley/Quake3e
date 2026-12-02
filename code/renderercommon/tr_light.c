@@ -430,28 +430,3 @@ int R_LightForPoint( vec3_t point, vec3_t ambientLight, vec3_t directedLight, ve
 
 	return qtrue;
 }
-
-/*
-=============
-R_GetDlightMode
-
-Get the dynamic lighing method used
-
-Return 0 for legacy vertex lighting
-       1 for per pixel lighting
-	   2 for per pixel lighting also affecting MD3 models
-=============
-*/
-
-int R_GetDlightMode( void )
-{
-#ifdef USE_PMLIGHT
-	if (!qglGenProgramsARB) {
-		return 0;
-	} else {
-		return r_dlightMode->integer;
-	}
-#else
-	return 0;
-#endif
-}
