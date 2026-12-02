@@ -271,7 +271,7 @@
 			Filter="c;cpp;def;bat;asm"
 			>
 			<File
-				RelativePath="..\..\renderer\tr_animation.c"
+				RelativePath="..\..\renderercommon\tr_animation.c"
 				>
 			</File>
 			<File
@@ -343,15 +343,15 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_mesh.c"
+				RelativePath="..\..\renderercommon\tr_mesh.c"
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_model.c"
+				RelativePath="..\..\renderercommon\tr_model.c"
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_model_iqm.c"
+				RelativePath="..\..\renderercommon\tr_model_iqm.c"
 				>
 			</File>
 			<File
@@ -367,7 +367,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_shade_calc.c"
+				RelativePath="..\..\renderercommon\tr_shade_calc.c"
 				>
 			</File>
 			<File
@@ -391,7 +391,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderer\tr_world.c"
+				RelativePath="..\..\renderercommon\tr_world.c"
 				>
 			</File>
 		</Filter>

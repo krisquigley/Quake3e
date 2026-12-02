@@ -293,8 +293,12 @@ void R_MDRAddAnimSurfaces( trRefEntity_t *ent ) {
 			R_AddDrawSurf( (void *)surface, tr.projectionShadowShader, 0, 0 );
 		}
 
-		if (!personalModel)
+		if ( !personalModel ) {
 			R_AddDrawSurf( (void *)surface, shader, fogNum, 0 );
+#ifdef USE_VULKAN
+			tr.needScreenMap |= shader->hasScreenMap;
+#endif
+		}
 
 		surface = (mdrSurface_t *)( (byte *)surface + surface->ofsEnd );
 	}
