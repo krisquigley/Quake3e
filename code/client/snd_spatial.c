@@ -561,8 +561,12 @@ static void SP_PathSearch( void ) {
 // the slots' path voices, on this mix's renderer and bus
 static void SP_PathVoicesInit( void ) {
 	int i;
-	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+	// the voices now, with the mixer thread stopped: SPC_PATHS sets the paths
+	// on the mixer thread, where the renderer must not make voices
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
 		PTHV_Init( &sp_refl[i].paths, sp_renderer, sp_bus, (float)dma.speed );
+		PTHV_CreateVoices( &sp_refl[i].paths );
+	}
 }
 
 static void SP_PathVoicesFree( void ) {
@@ -2264,6 +2268,7 @@ static void S_Spatial_PathingTest_f( void ) {
 		if ( engine ) {
 			// each run from silence, as Steam Audio's slot is reset above
 			PTHV_Init( &pathVoices, sp_renderer, bus, (float)dma.speed );
+			PTHV_CreateVoices( &pathVoices );
 			PTHV_SetPaths( &pathVoices, paths, numPaths );
 		}
 		if ( p == 0 && engine && numPaths ) {
