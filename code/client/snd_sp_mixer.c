@@ -651,7 +651,7 @@ void SP_MixBus( void *bus, float *out ) {
 }
 
 // adds a block of the spread bus's sound to out (interleaved stereo), after its voices
-static void SP_MixSpread( sprBus_t *spread, float *out ) {
+void SP_MixSpread( sprBus_t *spread, float *out ) {
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	int64_t t0;
 	int i;
