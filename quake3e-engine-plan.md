@@ -307,7 +307,8 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
 | — retail baseq3 and CPMA regression | `tests/compat/run_compat.py` | #38, PR #59 |
 | — deterministic maths | `DM_*` in `q_math.c`, opt-in `trap_DeterministicMath_KQ` (syscall 1000), `-ffp-contract=off`; `tests/detmath/run_detmath.py` | #45, PR #58 |
 | 2. Formalise the game API | **Done.** `docs/game-api/`: every syscall, the compatibility policy, explicit extension numbers from 1000, key suffix `_KQ`. Bugs found and fixed: #62, PR #66 | #39, PRs #61, #63 |
-| 3–6 | Not started | #40, #41, #42 |
+| 3, 5, 6 | Phase 3 under way (the shared frontend, #40, #119); 5 and 6 not started | #40, #42 |
+| 4. Asset pipeline | **Step 1 done**: q3map2 and bspc pinned and built by `tools/assets/build_maptools.py`; `tools/assets/cook_map.py` cooks our own test map to byte-identical BSP and AAS; `tests/assets/run_asset_tests.py` loads it with both renderers and checks bots reach both ledges in real time; `tests/assets/compare_retail_aas.py` shows the pinned bspc doesn't reproduce id's AAS byte for byte but bots move as well. Decisions D1–D5 in #139 (glTF, `.map` plus a manifest, BSP stays, MIT pipeline). Next: #143 (AAS from the engine's botlib), #144 (glTF cooker), #145 (level manifest) | #41, PRs #153, #156 |
 | Target game: rollback prototype, Jolt, animation, protocol, netcode | Not started; next on the critical path is the rollback prototype | #43, #44, #46–#49 |
 | Bots: strafe-jump physics from the mod | PR #64, into #19's branch | #52 |
 | Housekeeping: one build system, system libraries | Not started | #50, #51 |
