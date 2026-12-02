@@ -410,8 +410,13 @@ void SP_ImageSync( const isLevel_t *level, const isSettings_t *settings ) {
 	for ( i = 0; i < SP_IMAGE_VOICES; i++ )
 		sp_img.v[i].id = 0;
 	sp_img.syncLevel = level;
-	if ( settings )
+	if ( settings ) {
 		sp_img.syncSettings = *settings;
+	} else {
+		Snd_Lock( &sp_img.lock );
+		sp_img.syncSettings = sp_img.settings;
+		Snd_Unlock( &sp_img.lock );
+	}
 	Com_Memset( &sp_img.syncResult, 0, sizeof( sp_img.syncResult ) );
 	if ( !level )
 		IS_FreeQuery( &sp_img.syncQuery );

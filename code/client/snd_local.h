@@ -411,7 +411,12 @@ int			SPH_ReflectionsOrder( void );		// of SPH_ReflectionsBus's bus; -1 when ref
 int			SPH_ReflectionsEarlyOrder( void );	// of its earlyBus; 0 when it has none
 // the image sources play the early part (#16): Steam Audio's early bus stays
 // silent and only the response after the early time plays. Render side.
-void		SPH_ReflectionsSetImageSources( qboolean on );
+// the image sources (#16) and Steam Audio's response: none, the response
+// after s_reflectionEarlyTime only, or the order-1 response whole
+#define SPH_IMAGES_OFF		0
+#define SPH_IMAGES_CUT		1
+#define SPH_IMAGES_KEEP		2
+void		SPH_ReflectionsSetImageSources( int mode );
 // s_reflectionOrderTest (#12): the order-3 split against single effects, and
 // the response's energy in orders 2 and 3 per bin
 #define SPH_ORDERTEST_BINS	300

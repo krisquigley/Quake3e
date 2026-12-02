@@ -90,6 +90,7 @@ void SP_ReflDecodeInit( qboolean tail );
 void SP_TailsInit( void );
 void SP_TailsFree( void );
 void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r );
+void			SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );	// the image sources (#16) over it
 void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail );
 float SP_TailHeard( float share );
 void SP_TailsRetune( void );

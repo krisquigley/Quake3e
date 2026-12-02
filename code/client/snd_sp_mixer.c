@@ -528,7 +528,7 @@ void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r ) {
 
 // the image sources' early part (#16) over the engine's tail: rotated to the
 // listener and added to l and r at the reflections' level
-static void SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
+void SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
 	float el[SP_MAX_BLOCK], er[SP_MAX_BLOCK], Re[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
 	float *we[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
 	const int channels = sp_reflEarlyDecoder.channels;
@@ -617,7 +617,7 @@ static void SP_MixReflections( float *out ) {
 
 	if ( sp_reflActive ) {
 		SPH_ReflectionsSetLive( sp_rs.reflBounces, sp_rs.reflInterval );
-		SPH_ReflectionsSetImageSources( sp_rs.imageDest != 0 );
+		SPH_ReflectionsSetImageSources( sp_rs.imageDest ? sp_rs.imageHandOver : SPH_IMAGES_OFF );
 		SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
 	}
 	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {

@@ -151,6 +151,7 @@ static cvar_t		*s_imageSourceEdge;
 static cvar_t		*s_imageSourceFade;
 static cvar_t		*s_imageSourceMinArea;
 static cvar_t		*s_imageSourceInterval;
+static cvar_t		*s_imageSourceHandOver;
 static cvar_t		*s_airAbsorption;
 static cvar_t		*s_dopplerOneShot;
 extern cvar_t		*s_khz;
@@ -974,6 +975,7 @@ static void SP_SyncSettings( void ) {
 		isSettings_t is;
 		s.imageDest = SP_ImageDest( &why );
 		s.imageFade = s_imageSourceFade->value;
+		s.imageHandOver = !Q_stricmp( s_imageSourceHandOver->string, "cut" ) ? SPH_IMAGES_CUT : SPH_IMAGES_KEEP;
 		if ( s_reflectionEarly->modified ) {
 			if ( why )
 				Com_Printf( S_COLOR_YELLOW "s_reflectionEarly imagesource: Steam Audio's early reflections play instead: %s\n", why );
@@ -983,7 +985,7 @@ static void SP_SyncSettings( void ) {
 		Com_Memset( &is, 0, sizeof( is ) );
 		is.order = 1;
 		is.window = SP_ImageWindow() * SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE;
-		is.fromEmission = qtrue;
+		is.fromEmission = qfalse;		// Steam Audio's responses start at the direct sound (measured, #16)
 		is.edge = s_imageSourceEdge->value;
 		is.maxPaths = s_imageSourceMaxPaths->integer;
 		is.vis = qtrue;
@@ -1818,7 +1820,7 @@ static int SP_TestBegin( void ) {
 	SP_Drain();
 	sp_imageSend = qfalse;		// the test's voices take no image voices (the next SP_MixBlock allows them again)
 	if ( sp_reflActive )
-		SPH_ReflectionsSetImageSources( qfalse );
+		SPH_ReflectionsSetImageSources( SPH_IMAGES_OFF );
 	return lead;
 }
 
@@ -2332,7 +2334,9 @@ s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>
 Needs a loaded map and reflections. Renders <sound> at source position s
 heard from l (facing +x) three times, each followed by time for the reverb
 to ring out: direct only, direct plus reflections, reflections only.
-Simulates synchronously, so the output is repeatable.
+Simulates synchronously, so the output is repeatable. With s_reflectionEarly
+imagesource the image sources (#16) play the early part, validated every
+block on a level of the test's own.
 ================
 */
 static void S_Spatial_ReflectionTest_f( void ) {
@@ -2349,6 +2353,9 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	rvbTail_t *tail = NULL;
 	rvbParams_t room, tuned;
 	float coupling = 1.0f;
+	isLevel_t *images = NULL;
+	const spListener_t liveListener = sp_listener;
+	qboolean hadImages;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -2404,6 +2411,17 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		SPH_ReflectionsSetSync( qtrue );
 		SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
 	}
+	if ( sp_rs.imageDest ) {
+		char map[MAX_QPATH];
+		spGeometry_t *geom;
+		SP_LoadedMap( map, sizeof( map ) );
+		geom = map[0] ? SP_LoadMapGeometry( map ) : NULL;
+		images = geom ? IS_BuildLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE ) : NULL;
+		SP_FreeGeometry( geom );
+		if ( images )
+			Com_Printf( "reflectiontest: image sources, %s, %s\n", sp_rs.imageDest == SP_IMAGE_HOA5 ? "order 5 on hoa5's bus" : "order 3 early part",
+				IS_DescribeLevel( images ) );
+	}
 
 	segment = ( ( sfx->frames + (int)( 2.0f * dma.speed ) + sp_block - 1 ) / sp_block ) * sp_block;
 	total = segment * 3;
@@ -2434,10 +2452,20 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL );
 		if ( p == 2 )
 			sp.monoTarget = sp.monoCurrent = sp.target[0] = sp.target[1] = sp.current[0] = sp.current[1] = 0.0f;
+		// the image sources from the second pass, afresh each pass
+		sp_imageSend = images && p > 0;
+		if ( images ) {
+			SP_ImageSync( images, NULL );
+			if ( sp_reflActive )
+				SPH_ReflectionsSetImageSources( p > 0 ? sp_rs.imageHandOver : SPH_IMAGES_OFF );
+		}
 
 		for ( b = 0; b < segment; b += sp_block ) {
 			out = buf + ( p * segment + b ) * 2;
+			sp_listener = listener;		// the taps are rendered from it
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
+			if ( sp_imageSend )
+				SP_MixImages( sp_rs.imageDest == SP_IMAGE_HOA5 ? bus : NULL );
 			SP_MixBus( bus, out );
 			if ( p > 0 ) {
 				float mono[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
@@ -2457,9 +2485,11 @@ static void S_Spatial_ReflectionTest_f( void ) {
 							field[i][k] *= coupling;
 					}
 					SP_TailsOut( &refl, fieldp, l, r );
+					if ( sp_imageSend )
+						SP_TailImagesOut( &refl, listener.axis, l, r );
 				} else {
 					SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
-					SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
+					SP_ReflectionsOut( &refl, listener.axis, l, r, sp_imageSend );
 				}
 				for ( i = 0; i < sp_block; i++ ) {
 					out[i * 2] += l[i];
@@ -2476,6 +2506,15 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	else
 		SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
+	hadImages = images != NULL;
+	if ( images ) {
+		SP_ImageSync( NULL, NULL );
+		IS_FreeLevel( &images );
+		if ( sp_reflActive )
+			SPH_ReflectionsSetImageSources( SPH_IMAGES_OFF );
+	}
+	sp_imageSend = qfalse;
+	sp_listener = liveListener;
 
 	for ( i = 0; i < total * 2; i++ ) {
 		float v = buf[i];
@@ -2491,8 +2530,9 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
 	}
-	Com_Printf( "reflectiontest: wrote %s (%s, %s)\n", Cmd_Argv( 2 ),
-		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", tail ? "the engine's late tail" : SPH_ReflectionsDescribe() );
+	Com_Printf( "reflectiontest: wrote %s (%s, %s%s)\n", Cmd_Argv( 2 ),
+		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", tail ? "the engine's late tail" : SPH_ReflectionsDescribe(),
+		hadImages ? ", the image sources' early part" : "" );
 
 	free( pcm );
 	free( buf );
@@ -3154,6 +3194,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_imageSourceInterval = Cvar_Get( "s_imageSourceInterval", "33", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceInterval, "5", "500", CV_INTEGER );
 	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block." );
+	s_imageSourceHandOver = Cvar_Get( "s_imageSourceHandOver", "keep", CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_imageSourceHandOver, "Spatial backend: with s_reflectionEarly imagesource over Steam Audio's reflections, what Steam Audio keeps. "
+		"keep: its whole response at order 1, with the image sources' paths sharp at the higher orders on top; "
+		"cut: only its response after s_reflectionEarlyTime, the image sources alone before it (first-order paths only, so a sparser, quieter early part). "
+		"Takes effect at once." );
 	s_reflectionBounces = Cvar_Get( "s_reflectionBounces", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionBounces, "1", "64", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionBounces, "Spatial backend: bounces per ray (more = longer, more accurate reverb tails, slower)." );

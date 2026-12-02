@@ -45,8 +45,8 @@ void		SP_ImageSetSettings( const isSettings_t *settings, int intervalMs );
 float		SP_ImageWindow( void );		// seconds a tap may lag the direct sound
 void		SP_ImageDescribe( const spStats_t *st );
 // the tests: validity on the calling thread with level, every block, instead
-// of the worker's; NULL goes back to the worker. Either way every image
-// voice stops.
+// of the worker's (with settings, or NULL for the live ones); level NULL
+// goes back to the worker. Either way every image voice stops.
 void		SP_ImageSync( const isLevel_t *level, const isSettings_t *settings );
 
 // render side

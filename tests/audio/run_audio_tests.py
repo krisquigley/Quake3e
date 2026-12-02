@@ -50,7 +50,14 @@ driver opens a 320x240 window for each run. Checks:
               in code, each wall of another material: the faces must come out
               as the six walls, and the paths of orders 1 and 2 must be Allen
               and Berkley's images, one for one, with the same delays and
-              gains per band to float rounding.
+              gains per band to float rounding. Then an A/B with
+              s_reflectionTest at the reflection test's places in q3dm1, with
+              s_reflectionEarly steamaudio and imagesource, over Steam Audio's
+              reflections at order 3 and over the engine's tail, into the
+              order-3 early bus and into hoa5's: with Steam Audio the late
+              part must stay as it was; over the engine's tail the image
+              sources must add to the early part and be repeatable. The
+              early parts' levels and the lag between them are reported.
   motion      With Steam Audio, s_spatialSweepTest renders a turning listener
               and a passing source with the timing of live play, at several
               update rates, with the game thread's and the mixer thread's
@@ -177,6 +184,23 @@ IS_BOXES = (((320, 256, 192), (100, 80, 60), (230, 170, 120)),
             ((1024, 96, 400), (900, 10, 390), (12, 85, 7)))
 IS_BOX_DELAY_REL = 1e-6              # delay difference relative to the path's delay (float rounding)
 IS_BOX_GAIN_REL = 1e-6               # gain difference, relative
+# s_reflectionTest with s_reflectionEarly steamaudio, then imagesource (#16):
+# name -> (base variant, extra settings); the variants need --steamaudio and --hrtf-data
+IS_AB_CASES = {
+    "Steam Audio, order 3 early bus": ("spatial-refl3-magls", []),
+    "Steam Audio, hoa5's bus": ("spatial-refl3-magls", ["+set", "s_hrtfRenderer", "hoa5"]),
+    "engine tail, hoa5's bus": ("spatial-refl-engine", []),
+    "engine tail, order 3 early bus": ("spatial-refl-engine", ["+set", "s_hrtfRenderer", "voice"]),
+}
+IS_AB_EARLY = 0.1                    # s_reflectionEarlyTime's default: the early part's end
+IS_AB_LATE_FROM = 0.2                # s: the late part's energy is compared from here
+IS_AB_KEEP_DB = 1.5                  # s_imageSourceHandOver keep: the early part's level against Steam Audio's alone (rays randomised)
+IS_AB_LATE_DB = 1.5                  # Steam Audio's late part with and without the image sources (its rays are randomised)
+IS_AB_ADDED_DB = -30.0               # over the engine's tail, what the image sources add to the early part, against the tail's there, at least
+IS_AB_AHEAD = (128, 64)              # units from the listener to the source: the A/B's, and a second for Steam Audio's time origin
+IS_AB_UNITS_PER_S = 340.0 * 32       # the speed of sound in units
+IS_AB_ONSET_DB = 20.0                # an early part's onset: its envelope within this of its peak
+IS_AB_REPEAT = 1e-4                  # the engine's tail with the image sources is repeatable: largest difference, of the peak
 AB_REFL_MIN_ENVELOPE_CORR = 0.75
 AB_REFL_MAX_LEVEL_DIFF_DB = 3.0
 EYE_HEIGHT = 26
@@ -850,6 +874,98 @@ def test_reflection_order(args, work, results):
                     "largest difference %.3g of their peak (separate rays; SA_Reflect plays orders 0-1 from the main one only)" % float(sims[n]))
         results.add(f"spawn {spawn}: energy in orders 2-3 after the early time", "INFO", "; ".join(
             "after %s s %s%% of it (%s%% of the energy there)" % s for s in shares[3 * n:3 * n + 3]))
+
+
+def early_late(path, early, late_from):
+    """The reflections-only segment of an s_reflectionTest file: its energy
+    before early and after late_from seconds, its broadband envelope over the
+    early part, and the segment itself."""
+    audio, rate = read_wav(path)
+    seg = len(audio) // 3
+    refl = audio[2 * seg:].astype(np.float64)
+    m = (refl ** 2).sum(axis=1)
+    e = int(early * rate)
+    return m[:e].sum(), m[int(late_from * rate):].sum(), m[:e], refl, rate
+
+
+def test_imagesource_ab(args, work, results):
+    """s_reflectionTest with s_reflectionEarly steamaudio and imagesource (#16)."""
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    for case, (base, extra) in IS_AB_CASES.items():
+        if base not in VARIANTS:
+            results.add(f"image sources A/B: {case}", "SKIP", f"needs the {base} variant (--steamaudio, --hrtf-data)")
+            continue
+        print(f"image source A/B ({case})")
+        home = os.path.join(work, "imagesource-ab-" + re.sub(r"[^a-z0-9]+", "-", case.lower()).strip("-"))
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        tail = base == "spatial-refl-engine"
+        # renders: Steam Audio's early part, then the image sources' (with
+        # Steam Audio, keeping its response, then cutting it at the early time).
+        # The second run repeats the first over the engine's tail; with Steam
+        # Audio it is at another distance, for its time origin
+        modes = [("steamaudio", "steamaudio", "keep")] + ([("imagesource", "imagesource", "keep")] if tail else
+                 [("keep", "imagesource", "keep"), ("cut", "imagesource", "cut")])
+        cmds, names = [], []
+        for tag, early, handover in modes:
+            cmds += [f"set s_reflectionEarly {early}", f"set s_imageSourceHandOver {handover}"]
+            for i in REFL_SPAWNS:
+                x, y, z = spawns[i]
+                for run, ahead in ((1, IS_AB_AHEAD[0]), (2, IS_AB_AHEAD[0] if tail else IS_AB_AHEAD[1])):
+                    if tag == "keep" and run == 2:
+                        continue
+                    pos = (x, y, z + EYE_HEIGHT, x + ahead, y, z + EYE_HEIGHT)
+                    names.append(f"ab-{tag}-{i}-{run}.wav")
+                    cmds.append(f"s_reflectionTest {POSITIONAL_SOUND} {names[-1]} " + " ".join("%g" % v for v in pos))
+        out = run_engine(args, home, VARIANTS[base] + extra + ["+set", "s_reflectionOrder", "3", "+map", OCCLUSION_MAP]
+                         + exec_script(home, "ab", cmds) + ["+quit"])
+        wrote = re.findall(r"^reflectiontest: wrote (\S+) \((.*)\)$", out, re.M)
+        images = [w for w in wrote if "the image sources' early part" in w[1]]
+        if [w[0] for w in wrote] != names or len(images) != len([n for n in names if not n.startswith("ab-steamaudio")]):
+            results.add(f"image sources A/B: {case}", "FAIL", f"{len(wrote)} files, {len(images)} with image sources; engine log:\n" + out[-2000:])
+            continue
+        db = lambda a, b: 10 * np.log10(a / b) if a > 0 and b > 0 else float("nan")
+        for i in REFL_SPAWNS:
+            where = f"image sources A/B: {case}: spawn {i}"
+            f = lambda tag, run: early_late(os.path.join(home, "baseq3", f"ab-{tag}-{i}-{run}.wav"), IS_AB_EARLY, IS_AB_LATE_FROM)
+            sa = f("steamaudio", 1)
+            if tail:
+                im = f("imagesource", 1)
+                n = int(IS_AB_EARLY * im[4])
+                added = ((im[3][:n] - sa[3][:n]) ** 2).sum()
+                results.add(f"{where}: the image sources add an early part", "PASS" if db(added, sa[0]) >= IS_AB_ADDED_DB else "FAIL",
+                            "early part (first %.0f ms) %+.1f dB with them; what they add is %+.1f dB against the tail's early part (at least %+.0f)" % (
+                                IS_AB_EARLY * 1000, db(im[0], sa[0]), db(added, sa[0]), IS_AB_ADDED_DB))
+                again = f("imagesource", 2)[3]
+                diff = np.abs(im[3] - again).max() / max(np.abs(im[3]).max(), 1e-12)
+                results.add(f"{where}: repeatable", "PASS" if diff <= IS_AB_REPEAT else "FAIL",
+                            "largest difference between two runs %.2g of the peak (at most %g)" % (diff, IS_AB_REPEAT))
+                continue
+            keep, cut = f("keep", 1), f("cut", 1)
+            results.add(f"{where}: keep, the early part's level stays", "PASS" if abs(db(keep[0], sa[0])) <= IS_AB_KEEP_DB else "FAIL",
+                        "first %.0f ms %+.2f dB with the image sources on Steam Audio's whole response (within %.1f)" % (
+                            IS_AB_EARLY * 1000, db(keep[0], sa[0]), IS_AB_KEEP_DB))
+            for tag, m in (("keep", keep), ("cut", cut)):
+                results.add(f"{where}: {tag}, the late part stays Steam Audio's", "PASS" if abs(db(m[1], sa[1])) <= IS_AB_LATE_DB else "FAIL",
+                            "after %.0f ms %+.2f dB with the image sources (within %.1f)" % (IS_AB_LATE_FROM * 1000, db(m[1], sa[1]), IS_AB_LATE_DB))
+            # Steam Audio's time origin: its early part's onset against the
+            # image sources' alone, whose taps are (L - Ld) / c after the direct sound
+            onsets = []
+            for run, ahead in ((1, IS_AB_AHEAD[0]), (2, IS_AB_AHEAD[1])):
+                o = [onset_ms(f(t, run)[2], f(t, run)[4]) for t in ("steamaudio", "cut")]
+                onsets.append("%g units (direct %.1f ms): Steam Audio's %.1f ms, the image sources' %.1f ms" % (
+                    ahead, ahead / IS_AB_UNITS_PER_S * 1000, o[0], o[1]))
+            results.add(f"{where}: cut, early parts", "INFO", "first %.0f ms %+.1f dB with first-order image sources alone; onsets at -%.0f dB, " % (
+                IS_AB_EARLY * 1000, db(cut[0], sa[0]), IS_AB_ONSET_DB) + "; ".join(onsets))
+
+
+def onset_ms(env, rate):
+    """When a 1 ms smoothed energy envelope first comes within IS_AB_ONSET_DB of its peak."""
+    k = max(int(rate / 1000), 1)
+    sm = np.convolve(env, np.ones(k) / k, "same")
+    if sm.max() <= 0:
+        return float("nan")
+    return int(np.argmax(sm >= sm.max() * 10 ** (-IS_AB_ONSET_DB / 10))) / rate * 1000
 
 
 def test_imagesource_box(args, work, results):
@@ -1834,6 +1950,7 @@ def main():
             test_reflection_order(args, work, results)
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
+        test_imagesource_ab(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)

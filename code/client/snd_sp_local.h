@@ -174,6 +174,7 @@ typedef struct {
 	int			glide;				// s_spatialGlide
 	int			imageDest;			// s_reflectionEarly imagesource: where the taps go (SP_IMAGE_*), 0 = off
 	float		imageFade;			// s_imageSourceFade, ms
+	int			imageHandOver;		// s_imageSourceHandOver: SPH_IMAGES_CUT or SPH_IMAGES_KEEP
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
 	qboolean	airAbsorption;		// s_airAbsorption (#15)
