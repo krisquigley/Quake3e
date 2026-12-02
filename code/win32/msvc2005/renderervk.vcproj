@@ -42,6 +42,7 @@
 			/>
 			<Tool
 				Name="VCCLCompilerTool"
+				AdditionalIncludeDirectories="..\..\renderervk"
 				PreprocessorDefinitions="NDEBUG;_CRT_SECURE_NO_DEPRECATE"
 				AssemblerListingLocation="$(IntDir)\"
 				WarningLevel="4"
@@ -100,6 +101,7 @@
 			/>
 			<Tool
 				Name="VCCLCompilerTool"
+				AdditionalIncludeDirectories="..\..\renderervk"
 				PreprocessorDefinitions="NDEBUG;_CRT_SECURE_NO_DEPRECATE"
 				AssemblerListingLocation="$(IntDir)\"
 				WarningLevel="4"
@@ -158,6 +160,7 @@
 			/>
 			<Tool
 				Name="VCCLCompilerTool"
+				AdditionalIncludeDirectories="..\..\renderervk"
 				Optimization="0"
 				PreprocessorDefinitions="_DEBUG;_CRT_SECURE_NO_DEPRECATE"
 				BasicRuntimeChecks="3"
@@ -221,6 +224,7 @@
 			/>
 			<Tool
 				Name="VCCLCompilerTool"
+				AdditionalIncludeDirectories="..\..\renderervk"
 				Optimization="0"
 				PreprocessorDefinitions="_DEBUG;_CRT_SECURE_NO_DEPRECATE"
 				BasicRuntimeChecks="3"
@@ -283,7 +287,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderervk\tr_curve.c"
+				RelativePath="..\..\renderercommon\tr_curve.c"
 				>
 			</File>
 			<File
@@ -327,7 +331,7 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\renderervk\tr_marks.c"
+				RelativePath="..\..\renderercommon\tr_marks.c"
 				>
 			</File>
 			<File
@@ -400,7 +404,7 @@
 			Filter="h;hpp;inc"
 			>
 			<File
-				RelativePath="..\..\renderervk\iqm.h"
+				RelativePath="..\..\renderercommon\iqm.h"
 				>
 			</File>
 			<File

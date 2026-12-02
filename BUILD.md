@@ -53,6 +53,12 @@ Copy the resulting binaries from created `build` directory or use command:
 
 ---
 
+### renderer sources
+
+The OpenGL (`code/renderer`) and Vulkan (`code/renderervk`) renderers share their frontend (#40): the files in `code/renderercommon` that include `"tr_local.h"` (`tr_marks.c`, `tr_curve.c`, ...) are compiled once into each of the two renderers, with that renderer's folder on the include path so they pick up its `tr_local.h`. Where the two differ, the shared file uses `#ifdef USE_VULKAN`, which `renderervk/tr_common.h` defines. Any build of these renderers (Makefile, CMake, a Visual Studio project) has to add `code/renderer` or `code/renderervk` to the include path for the `renderercommon` files; the ones in this repository do. `code/renderer2` (OpenGL2) keeps its own copies.
+
+---
+
 ### game QVMs (qagame, cgame, ui)
 
 The game code (`code/game`, `code/cgame`, `code/q3_ui`, see `code/GAME_SOURCE.md`) is built with q3lcc/q3asm, which the build compiles first.
