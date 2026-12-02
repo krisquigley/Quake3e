@@ -3862,7 +3862,7 @@ static void CL_InitGLimp_Cvars( void )
 #else
 	cl_renderer = Cvar_Get( "cl_renderer", "opengl", CVAR_ARCHIVE | CVAR_LATCH );
 #endif
-	Cvar_SetDescription( cl_renderer, "Sets your desired renderer, requires \\vid_restart." );
+	Cvar_SetDescription( cl_renderer, "Sets your desired renderer: opengl or vulkan. Requires \\vid_restart." );
 
 	if ( !isValidRenderer( cl_renderer->string ) ) {
 		Cvar_ForceReset( "cl_renderer" );

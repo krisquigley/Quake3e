@@ -52,7 +52,7 @@ Quake3e also has a feature-discovery call, `trap_GetValue`, handled at `server/s
 |---|---|
 | `renderer` (OpenGL, default) | 32.5k |
 | `renderervk` (Vulkan) | 39.9k |
-| `renderer2` (OpenGL2, from ioquake3) | 50.5k |
+| `renderer2` (OpenGL2, from ioquake3; not built since #119) | 50.5k |
 | `renderercommon` (shared) | 4.4k |
 
 Comparing `renderer` with `renderervk` file by file: `tr_marks.c`, `tr_curve.c` and `iqm.h` are identical; `tr_model.c`, `tr_world.c`, `tr_mesh.c`, `tr_animation.c` and `tr_shade_calc.c` differ by 8 lines or fewer; `tr_bsp.c` differs in 92 of 2,408 lines. Real differences sit in `tr_shader`, `tr_shade`, `tr_backend`, `tr_init` and `tr_image`. The natural seam is a **shared frontend** (world and model loading, visibility, scene building) with **separate drawing backends**, not separate whole renderers.
@@ -310,7 +310,7 @@ Not yet verified: the deterministic maths on ARM, macOS and Windows (run `tests/
    - Timedemo benchmarks (longer demos, median of several runs) in CI as a performance guard.
    - Open decision: where CI runs. Retail `pak0.pk3` is copyrighted and can't go into GitHub-hosted CI. Options are a self-hosted runner with retail data, or freely licensed content such as OpenArena's assets.
 2. **Formalise the game API.** Document every system call, write down the N/N-1 compatibility policy, and add new features as `trap_GetValue` extensions. Version numbers and discovery already exist, so this is mostly documentation and policy.
-3. **Share the renderer frontend.** Move the duplicated frontend code (BSP and model loading, world traversal, marks, curves, scene building) into `renderercommon`, leaving the OpenGL and Vulkan backends separate. Estimated 10–15k duplicated lines removed. Guarded by screenshot tests. Decide whether to retire `renderer2` and make Vulkan the forward path.
+3. **Share the renderer frontend.** Move the duplicated frontend code (BSP and model loading, world traversal, marks, curves, scene building) into `renderercommon`, leaving the OpenGL and Vulkan backends separate. Estimated 10–15k duplicated lines removed. Guarded by screenshot tests. Decided (#119): `renderer2` is no longer built; its source stays as a reference for Vulkan PBR materials and shadows, then gets deleted (`code/renderer2/README.md`). Vulkan is the forward path.
 4. **Asset pipeline.** Source formats in, cooked formats out, including AAS bot navigation data. First reproduce today's BSP/MD3/AAS behaviour exactly (verified by the harness).
 5. **Separate the world model.** Split collision and network relevance away from BSP behind their own interfaces, with BSP as the first provider of each. Rendering is already independent at load time, so the hard parts are collision (client and server must stay bit-identical for prediction) and bots.
 6. **Upgrade subsystems one at a time** behind those interfaces: renderer features (physically based materials, dynamic shadows and lighting), physics, audio and so on.

@@ -158,7 +158,7 @@ Client game, `CL_GetValue` (`code/client/cl_cgame.c`):
 |---|---|---|---|
 | `trap_R_AddRefEntityToScene2` | `112` | Always | Syscall: add a ref entity whose `shaderTime` is integer milliseconds |
 | `trap_R_ForceFixedDLights` | `113` | Always | Syscall: forbid `r_dlightMode 0` |
-| `trap_R_AddLinearLightToScene_Q3E` | `114` | Only if the renderer provides `AddLinearLightToScene` (OpenGL and Vulkan renderers do, `renderer2` doesn't) | Syscall: add a line-segment dynamic light |
+| `trap_R_AddLinearLightToScene_Q3E` | `114` | Only if the renderer provides `AddLinearLightToScene` (the OpenGL and Vulkan renderers both do) | Syscall: add a line-segment dynamic light |
 | `trap_IsRecordingDemo` | `115` | Always | Syscall: is the client recording a demo |
 | `trap_Cvar_SetDescription_Q3E` | `116` | Always | Syscall: set a cvar description |
 | `trap_Key_CapsLockOn_Q3E` | `117` | Always | Syscall: Caps Lock state |

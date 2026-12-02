@@ -51,7 +51,7 @@
       "options": [
         { "id": "renderer", "label": "Renderer", "type": "choice", "source": "renderers", "default": "opengl",
           "set": "cl_renderer", "modes": ["play", "menu", "connect"],
-          "help": "Renderer library to load. Found next to the engine binary." },
+          "help": "Renderer library to load: opengl or vulkan, whichever is built next to the engine binary." },
         { "id": "fullscreen", "label": "Fullscreen", "type": "toggle", "default": false, "set": "r_fullscreen",
           "modes": ["play", "menu", "connect"], "help": "Start fullscreen." }
       ]
