@@ -644,11 +644,11 @@
 				>
 			</File>
 			<File
-				RelativePath="..\..\client\snd_sp_speakers.c"
+				RelativePath="..\..\client\snd_sp_drive.c"
 				>
 			</File>
 			<File
-				RelativePath="..\..\client\snd_sp_drive.c"
+				RelativePath="..\..\client\snd_sp_speakers.c"
 				>
 			</File>
 			<File
