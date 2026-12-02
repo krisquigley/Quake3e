@@ -221,7 +221,7 @@
     <ClCompile Include="..\..\renderercommon\tr_animation.c" />
     <ClCompile Include="..\..\renderervk\tr_backend.c" />
     <ClCompile Include="..\..\renderercommon\tr_bsp.c" />
-    <ClCompile Include="..\..\renderervk\tr_cmds.c" />
+    <ClCompile Include="..\..\renderercommon\tr_cmds.c" />
     <ClCompile Include="..\..\renderercommon\tr_curve.c" />
     <ClCompile Include="..\..\renderervk\tr_image.c" />
     <ClCompile Include="..\..\renderercommon\tr_font.c" />

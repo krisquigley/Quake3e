@@ -35,10 +35,17 @@ static void R_PerformanceCounters( void ) {
 	}
 
 	if (r_speeds->integer == 1) {
+#ifdef USE_VULKAN
+		ri.Printf (PRINT_ALL, "%i/%i shaders/surfs %i leafs %i verts %i/%i tris %.2f mtex\n",
+			backEnd.pc.c_shaders, backEnd.pc.c_surfaces, tr.pc.c_leafs, backEnd.pc.c_vertexes, 
+			backEnd.pc.c_indexes/3, backEnd.pc.c_totalIndexes/3, R_SumOfUsedImages()/1000000.0); 
+#else
+		// OpenGL also prints overdraw (depth complexity), which it counts with the stencil buffer
 		ri.Printf (PRINT_ALL, "%i/%i shaders/surfs %i leafs %i verts %i/%i tris %.2f mtex %.2f dc\n",
 			backEnd.pc.c_shaders, backEnd.pc.c_surfaces, tr.pc.c_leafs, backEnd.pc.c_vertexes, 
 			backEnd.pc.c_indexes/3, backEnd.pc.c_totalIndexes/3, 
 			R_SumOfUsedImages()/(1000000.0f), backEnd.pc.c_overDraw / (float)(glConfig.vidWidth * glConfig.vidHeight) ); 
+#endif
 	} else if (r_speeds->integer == 2) {
 		ri.Printf (PRINT_ALL, "(patch) %i sin %i sclip  %i sout %i bin %i bclip %i bout\n",
 			tr.pc.c_sphere_cull_patch_in, tr.pc.c_sphere_cull_patch_clip, tr.pc.c_sphere_cull_patch_out, 
@@ -91,6 +98,13 @@ static void R_IssueRenderCommands( void ) {
 			return; // skip backend when minimized
 		if ( backEnd.throttle )
 			return; // or throttled on demand
+#ifdef USE_VULKAN
+	} else {
+		if ( ri.CL_IsMinimized() && !RE_CanMinimize() ) {
+			backEnd.screenshotMask = 0;
+			return;
+		}
+#endif
 	}
 
 	// actually start the commands going
@@ -101,6 +115,7 @@ static void R_IssueRenderCommands( void ) {
 }
 
 
+#ifndef USE_VULKAN
 /*
 ====================
 R_IssuePendingRenderCommands
@@ -114,6 +129,7 @@ void R_IssuePendingRenderCommands( void ) {
 	}
 	R_IssueRenderCommands();
 }
+#endif
 
 
 /*
@@ -150,7 +166,13 @@ R_GetCommandBuffer
 returns NULL if there is not enough space for important commands
 =============
 */
-static void *R_GetCommandBuffer( int bytes ) {
+#ifndef USE_VULKAN
+static	// Vulkan's tr_scene.c needs it
+#endif
+void *R_GetCommandBuffer( int bytes ) {
+#ifdef USE_VULKAN
+	tr.lastRenderCommand = RC_END_OF_LIST;
+#endif
 	return R_GetCommandBufferReserved( bytes, PAD( sizeof( swapBuffersCommand_t ), sizeof(void *) ) );
 }
 
@@ -174,6 +196,13 @@ void R_AddDrawSurfCmd( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 
 	cmd->refdef = tr.refdef;
 	cmd->viewParms = tr.viewParms;
+
+#ifdef USE_VULKAN
+	tr.numDrawSurfCmds++;
+	if ( tr.drawSurfCmd == NULL ) {
+		tr.drawSurfCmd = cmd;
+	}
+#endif
 }
 
 
@@ -234,6 +263,8 @@ void RE_StretchPic( float x, float y, float w, float h,
 	cmd->t2 = t2;
 }
 
+#ifndef USE_VULKAN
+// anaglyph stereo (r_anaglyphMode), OpenGL only
 #define MODE_RED_CYAN	1
 #define MODE_RED_BLUE	2
 #define MODE_RED_GREEN	3
@@ -276,6 +307,7 @@ static void R_SetColorMode(GLboolean *rgba, stereoFrame_t stereoFrame, int color
 		}
 	}
 }
+#endif // !USE_VULKAN
 
 
 /*
@@ -287,9 +319,13 @@ for each RE_EndFrame
 ====================
 */
 void RE_BeginFrame( stereoFrame_t stereoFrame ) {
+#ifdef USE_VULKAN
+	drawBufferCommand_t *cmd;
+#else
 	drawBufferCommand_t	*cmd = NULL;
 	colorMaskCommand_t *colcmd = NULL;
 	clearColorCommand_t *clrcmd = NULL;
+#endif
 
 	if ( !tr.registered ) {
 		return;
@@ -304,12 +340,18 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 
 	backEnd.color2D.u32 = ~0U;
 
+#ifndef USE_VULKAN
 	// check for errors
 	GL_CheckErrors();
+#endif
 
 	if ( ( cmd = R_GetCommandBuffer( sizeof( *cmd ) ) ) == NULL )
 		return;
 	cmd->commandId = RC_DRAW_BUFFER;
+
+#ifdef USE_VULKAN
+	tr.lastRenderCommand = RC_DRAW_BUFFER;
+#endif
 
 	if ( glConfig.stereoEnabled ) {
 		if ( stereoFrame == STEREO_LEFT ) {
@@ -322,6 +364,13 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 	}
 	else
 	{
+#ifdef USE_VULKAN
+		if ( stereoFrame != STEREO_CENTER ) {
+			ri.Error( ERR_FATAL, "RE_BeginFrame: Stereo is disabled, but stereoFrame was %i", stereoFrame );
+		}
+
+		cmd->buffer = 0;
+#else
 		if ( !Q_stricmp( r_drawBuffer->string, "GL_FRONT" ) )
 			cmd->buffer = (int)GL_FRONT;
 		else
@@ -384,8 +433,21 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 				colcmd->commandId = RC_COLORMASK;
 			}
 		}
+#endif // !USE_VULKAN
 	}
 
+#ifdef USE_VULKAN
+#ifndef USE_BUFFER_CLEAR
+	if ( r_fastsky->integer && vk.clearAttachment ) {
+		if ( stereoFrame != STEREO_RIGHT ) {
+			clearColorCommand_t *clrcmd; 
+			if ( ( clrcmd = R_GetCommandBuffer( sizeof( *clrcmd ) ) ) == NULL )
+				return;
+			clrcmd->commandId = RC_CLEARCOLOR;
+		}
+	}
+#endif // !USE_BUFFER_CLEAR
+#else
 	if ( r_fastsky->integer ) {
 		if ( stereoFrame != STEREO_RIGHT ) {
 			if ( !clrcmd ) {
@@ -403,6 +465,7 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 			}
 		}
 	}
+#endif // !USE_VULKAN
 
 	tr.refdef.stereoFrame = stereoFrame;
 }
@@ -448,18 +511,24 @@ void RE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	// recompile GPU shaders if needed
 	if ( ri.Cvar_CheckGroup( CVG_RENDERER ) )
 	{
+#ifndef USE_VULKAN
 		ARB_UpdatePrograms();
 
 #ifdef USE_FBO
 		if ( r_ext_multisample->modified || r_hdr->modified )
 			QGL_InitFBO();
 #endif
+#endif // !USE_VULKAN
 
 		if ( r_textureMode->modified )
 			GL_TextureMode( r_textureMode->string );
 
 		if ( r_gamma->modified )
 			R_SetColorMappings();
+
+#ifdef USE_VULKAN
+		vk_update_post_process_pipelines();
+#endif
 
 		ri.Cvar_ResetGroup( CVG_RENDERER, qtrue );
 	}
@@ -502,7 +571,7 @@ void RE_ThrottleBackend( void )
 
 void RE_FinishBloom( void )
 {
-#ifdef USE_FBO
+#if defined (USE_FBO) || defined (USE_VULKAN)
 	finishBloomCommand_t *cmd;
 
 	if ( !tr.registered ) {
@@ -515,13 +584,17 @@ void RE_FinishBloom( void )
 	}
 
 	cmd->commandId = RC_FINISHBLOOM;
-#endif // USE_FBO
+#endif // USE_FBO || USE_VULKAN
 }
 
 
 qboolean RE_CanMinimize( void )
 {
-#ifdef USE_FBO
+#ifdef USE_VULKAN
+	if ( vk.fboActive || vk.offscreenRender )
+		return qtrue;
+	return qfalse;
+#elif defined (USE_FBO)
 	return fboEnabled;
 #else
 	return qfalse;
