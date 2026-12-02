@@ -820,8 +820,17 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		dist = VectorNormalize( dir );
 		straight = dist;
 		sp->width = SP_Width( radius, dist );
-		if ( sp_rs.nearField )		// on top of the listener counts as nearest, not as none
-			sp->distance = MAX( dist, 1.0f ) / SP_UNITS_PER_METRE;
+		if ( sp_rs.nearField ) {
+			// on top of the listener counts as nearest, not as none. A wide
+			// source's shelf fades with its width (#13 review): its distance
+			// moves out as the cone grows, twice as far at a half-angle of
+			// 90 degrees and past any set's distance as the cone closes round
+			// the listener, so a point keeps its whole shelf, a source all
+			// round the listener has none, and nothing steps in between
+			const float point = 1.0f - sp->width / (float)M_PI;
+			if ( point > 1e-3f )
+				sp->distance = MAX( dist, 1.0f ) / SP_UNITS_PER_METRE / point;
+		}
 
 		if ( dist < 1.0f ) {
 			// on top of the listener: no meaningful direction

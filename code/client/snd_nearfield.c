@@ -32,6 +32,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/qcommon.h"
 
 #define NF_MAX_CORNER	0.45f		// of the rate
+#define NF_SPACING_TOLERANCE	1e-3f	// of the table's spacing: in log distance, and (times 180) in degrees
 
 static float	nf_maxBoost;		// dB: s_nearFieldMaxBoost, from the render side's settings
 
@@ -71,6 +72,22 @@ const char *NF_Load( nfTable_t *t, const char *path, int rate ) {
 		if ( !( t->distance[i] > t->distance[i - 1] ) || t->distance[0] <= 0.0f ) {
 			NF_Free( t );
 			return "near-field distances not ascending";
+		}
+	}
+	// NF_Locate takes the distances as even in log distance and the angles
+	// as evenly spaced, as tools/audio/nearfield.py writes them
+	for ( i = 1; i < t->distances - 1; i++ ) {
+		const float want = logf( t->distance[0] ) + ( logf( t->distance[t->distances - 1] ) - logf( t->distance[0] ) ) * i / ( t->distances - 1 );
+		if ( fabsf( logf( t->distance[i] ) - want ) > NF_SPACING_TOLERANCE ) {
+			NF_Free( t );
+			return "near-field distances not even in log distance";
+		}
+	}
+	for ( i = 1; i < t->angles - 1; i++ ) {
+		const float want = t->angle[0] + ( t->angle[t->angles - 1] - t->angle[0] ) * i / ( t->angles - 1 );
+		if ( fabsf( t->angle[i] - want ) > NF_SPACING_TOLERANCE * 180.0f ) {
+			NF_Free( t );
+			return "near-field angles not evenly spaced";
 		}
 	}
 	t->rate = (float)rate;

@@ -71,9 +71,12 @@ driver opens a 320x240 window for each run. Checks:
               s_spatialTest's placements at 0.25 and 0.5 m with s_nearField
               0 and 1; each ear's change per octave must be the rigid
               sphere's shelf for its distance and angle (nearfield.py), and
-              at 2 m nothing may change; s_spatialSweepTest's pass at 1 m,
-              which crosses the set's 1.2 m twice, may gain no ILD steps or
-              block-boundary flux.
+              at 2 m nothing may change; with s_nearFieldMaxBoost 3 the
+              gains are held at it; s_spatialSweepTest's pass 10 units away
+              may gain no ILD step within 30 ms of where it crosses the
+              set's 1.2 m; the same pass with a source 192 units across
+              keeps its ILD at closest approach; and tables without the
+              shelves say so and render as off.
   width       s_spatialWidthTest: each HRTF variant's renderer with sources of
               half-angle 0 to 180 degrees (#88), through the renderer alone
               ("coherent") and with the spread bus's decorrelated share
@@ -1260,8 +1263,12 @@ NEAR_DISTANCES = (8, 16)                   # units (0.25 and 0.5 m): s_nearField
 NEAR_FAR = 64                              # units (2 m): past the set's distance, where nothing may change
 NEAR_BANDS = tuple(f * 2 ** -0.5 for f in (250, 500, 1000, 2000, 4000, 8000))   # lower edges of octaves
 NEAR_TOLERANCE_DB = 0.5                    # each ear's change per octave against the shelf's, weighted by the render
-NEAR_PASS = (320, 125, "frame")            # s_spatialSweepTest's pass, 1 m from the listener: it crosses the set's 1.2 m twice
-NEAR_STEP_DB = 0.5                         # the pass's largest ILD step and block-boundary flux, on against off
+NEAR_PASS = (320, 125, "frame", 10)        # s_spatialSweepTest's pass, 10 units (0.31 m) from the listener: u/s, updates/s, schedule, offset
+NEAR_CROSSING = 0.03                       # s each side of a crossing of the set's distance, where the ILD's steps are taken
+NEAR_STEP_DB = 0.25                        # the largest ILD step there, on against off
+NEAR_WIDE_RADIUS = 192                     # units (s_ambientRadius's map speakers): the same pass with a source this size...
+NEAR_WIDE_DB = 0.5                         # ...keeps the ILD from 100 to 500 Hz at closest approach within this of off's
+NEAR_BOOST = 3.0                           # s_nearFieldMaxBoost under SADIE II's 6.3 dB, so it bites
 DOPPLER_VARIANT = "spatial"                # stereo panning: an HRTF's delays between the ears change with direction, which the delay track would take for Doppler
 
 
@@ -1299,6 +1306,15 @@ def delay_track(dop, ref, rate):
             slope = (delays[-1] - delays[-3]) / (2 * hop)
         d = delays[-1] + slope * hop
     return np.array(centres), np.array(delays)
+
+
+def band_ild_db(audio, rate, t, lo=100.0, hi=500.0, half=0.02):
+    """right over left, dB, from lo to hi Hz, over t +- half seconds"""
+    a = audio[int((t - half) * rate):int((t + half) * rate)] * np.hanning(int(2 * half * rate))[:, None]
+    p = np.abs(np.fft.rfft(a, axis=0)) ** 2
+    f = np.fft.rfftfreq(len(a), 1 / rate)
+    sel = (f >= lo) & (f < hi)
+    return 10 * np.log10(p[sel, 1].sum() / p[sel, 0].sum())
 
 
 def check_near_field(args, ok, wav):
@@ -1341,16 +1357,74 @@ def check_near_field(args, ok, wav):
        % (worst, len(names), NEAR_TOLERANCE_DB, "; ".join(rows)))
     ok("near field: past the set's distance (%g m) nothing changes" % far, md5(wav(f"near0-{NEAR_FAR}")) == md5(wav(f"near1-{NEAR_FAR}")),
        "%d units (%.1f m)" % (NEAR_FAR, NEAR_FAR / UNITS_PER_METRE))
-    # the pass crosses the set's distance into the shelves and out again: no step where it does
-    m = {}
+    # s_nearFieldMaxBoost below the set's largest gain: the gains are held at it
+    off, rate = read_wav(wav(f"near0-{NEAR_DISTANCES[0]}"))
+    capped, _ = read_wav(wav(f"nearboost-{NEAR_DISTANCES[0]}"))
+    seg = len(off) // len(names)
+    f = np.fft.rfftfreq(seg, 1 / rate)
+    r = NEAR_DISTANCES[0] / UNITS_PER_METRE
+    worst = 0.0
+    for k, name in enumerate(names):
+        v = np.array(PLACEMENT_DIRS[name], float)
+        v /= np.linalg.norm(v)
+        for ear, side in ((0, v[1]), (1, -v[1])):
+            lo, hi, corner = nearfield.fit(r, far, math.degrees(math.acos(max(-1.0, min(1.0, side)))))
+            shelf = 10 ** (nearfield.shelf_db(min(lo, NEAR_BOOST), min(hi, NEAR_BOOST), corner, np.maximum(f, 1.0)) / 10)
+            p0 = np.abs(np.fft.rfft(off[k * seg:(k + 1) * seg, ear])) ** 2
+            p1 = np.abs(np.fft.rfft(capped[k * seg:(k + 1) * seg, ear])) ** 2
+            for b in NEAR_BANDS:
+                sel = (f >= b) & (f < 2 * b)
+                worst = max(worst, abs(10 * np.log10(p1[sel].sum() / p0[sel].sum()) - 10 * np.log10((p0[sel] * shelf[sel]).sum() / p0[sel].sum())))
+    ok("near field: s_nearFieldMaxBoost %g holds each ear's gain at it" % NEAR_BOOST, worst <= NEAR_TOLERANCE_DB,
+       "largest difference %.2f dB from the shelves held at %g dB, at %.2f m (at most %.1f)" % (worst, NEAR_BOOST, r, NEAR_TOLERANCE_DB))
+
+    # a pass 10 units away crosses the set's distance into the shelves and out
+    # again: around each crossing (from the speed and the offset) no new step
+    speed, _, _, offset = NEAR_PASS
+    reach = far * UNITS_PER_METRE
+    times = [(640.0 + sign * math.sqrt(reach ** 2 - offset ** 2)) / speed for sign in (-1, 1)]
+    steps = {}
     for on in (0, 1):
         audio, rate = read_wav(wav(f"nearpass{on}"))
         ild = ild_track(audio, rate)
-        m[on] = (track_stats(ild, TRACK_HOP)[0], boundary_flux_db(audio, rate), float(np.abs(ild).max()))
-    ok("near field: a pass 1 m away (%g u/s) gains no steps where it crosses %g m" % (NEAR_PASS[0], far),
-       m[1][0] <= m[0][0] + NEAR_STEP_DB and m[1][1] <= m[0][1] + NEAR_STEP_DB,
-       "largest ILD step %.2f dB (off %.2f), block-boundary flux %+.2f dB (off %+.2f), largest ILD %.1f dB (off %.1f); at most %.1f dB more"
-       % (m[1][0], m[0][0], m[1][1], m[0][1], m[1][2], m[0][2], NEAR_STEP_DB))
+        centres = (np.arange(len(ild)) * int(TRACK_HOP * rate) + int(ITD_WINDOW * rate) / 2) / rate
+        steps[on] = []
+        for t in times:
+            sel = np.where(np.abs(centres - t) <= NEAR_CROSSING)[0]
+            steps[on].append(float(np.abs(np.diff(ild[sel])).max()))
+    ok("near field: a pass %g units away gains no step where it crosses %g m" % (offset, far),
+       all(a <= b + NEAR_STEP_DB for a, b in zip(steps[1], steps[0])),
+       "largest ILD step within %.0f ms of each crossing (%.3f, %.3f s): %s dB, off %s (at most %.2f more)"
+       % (NEAR_CROSSING * 1000, times[0], times[1], " / ".join("%.2f" % x for x in steps[1]), " / ".join("%.2f" % x for x in steps[0]), NEAR_STEP_DB))
+
+    # the same pass with a source NEAR_WIDE_RADIUS across: all round the
+    # listener at closest approach, so it keeps no point source's shelf
+    mid = 640.0 / speed
+    wide = {on: band_ild_db(read_wav(wav(f"nearwide{on}"))[0], rate, mid) for on in (0, 1)}
+    ok("near field: a source %g units across, all round the listener, keeps off's ILD" % NEAR_WIDE_RADIUS,
+       abs(wide[1] - wide[0]) <= NEAR_WIDE_DB,
+       "100-500 Hz ILD at closest approach %+.1f dB, off %+.1f (within %.1f)" % (wide[1], wide[0], NEAR_WIDE_DB))
+
+
+def check_near_field_without(args, work, ok, variant):
+    """Tables cooked before #13, without the shelves: with s_nearField 1 the
+    renderer says it has no near field, and renders as with it off."""
+    home = os.path.join(work, f"distance-{variant}-without")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    rate, chunks = hrtf_tables.read(args.hrtf_data)
+    for c in ("NFRD", "NFTH", "NFLD"):
+        chunks.pop(c, None)
+    tables = os.path.join(home, "no-near-field.hrtf")
+    hrtf_tables.write(tables, rate, chunks)
+    d = NEAR_DISTANCES[0]
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_hrtfData", tables, "+set", "s_occlusion", "0"] + exec_script(home, "without", [
+        f"set s_nearField {on}\ns_spatialTest {POSITIONAL_SOUND} without{on}.wav {d}" for on in (0, 1)]) + ["+quit"])
+    files = [os.path.join(home, "baseq3", f"without{on}.wav") for on in (0, 1)]
+    said = "no near field (s_nearField): no near-field shelves" in out
+    ok("near field: tables without the shelves say so, and render as off", said and all(map(os.path.exists, files)) and md5(files[0]) == md5(files[1]),
+       "the renderer's line %s; the renders %s" % ("printed" if said else "MISSING",
+                                                 "match" if all(map(os.path.exists, files)) and md5(files[0]) == md5(files[1]) else "differ or are missing"))
 
 
 def test_distance(args, work, results, variant):
@@ -1375,12 +1449,17 @@ def test_distance(args, work, results, variant):
     near = variant in OWN_RENDERERS
     for on in (0, 1) if near else ():
         cmds += [f"set s_nearField {on}"] + [f"s_spatialTest {POSITIONAL_SOUND} near{on}-{d}.wav {d}" for d in NEAR_DISTANCES + (NEAR_FAR,)]
-        cmds.append(f"s_spatialSweepTest nearpass{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]}")
+        cmds.append(f"s_spatialSweepTest nearpass{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]} 0 {NEAR_PASS[3]}")
+        cmds.append(f"s_spatialSweepTest nearwide{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]} {NEAR_WIDE_RADIUS} {NEAR_PASS[3]}")
+    if near:
+        cmds += [f"set s_nearFieldMaxBoost {NEAR_BOOST}", f"s_spatialTest {POSITIONAL_SOUND} nearboost-{NEAR_DISTANCES[0]}.wav {NEAR_DISTANCES[0]}",
+                 "reset s_nearFieldMaxBoost", "set s_nearField 0"]
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"] + exec_script(home, "distance", cmds) + ["+quit"])
     wav = lambda stem: os.path.join(home, "baseq3", stem + ".wav")
     stems = ([f"air{on}-{d}" for on in (0, 1) for d in AIR_DISTANCES] + [sweep(on, r) for on in (0, 1) for r in runs]
              + [f"near{on}-{d}" for on in ((0, 1) if near else ()) for d in NEAR_DISTANCES + (NEAR_FAR,)]
-             + [f"nearpass{on}" for on in ((0, 1) if near else ())])
+             + [f"near{kind}{on}" for on in ((0, 1) if near else ()) for kind in ("pass", "wide")]
+             + ([f"nearboost-{NEAR_DISTANCES[0]}"] if near else []))
     if not all(os.path.exists(wav(s)) for s in stems + [sweep(1, r) + "-repeat" for r in runs[:1]]):
         results.add(f"[{variant}] distance renders", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
@@ -1412,6 +1491,7 @@ def test_distance(args, work, results, variant):
 
     if near:
         check_near_field(args, ok, wav)
+        check_near_field_without(args, work, ok, variant)
 
     # one-shot Doppler: the pass with it against without; it is applied as the
     # sound is read (SP_Read), ahead of any renderer, so stereo panning has it alone

@@ -1990,7 +1990,7 @@ static void S_Spatial_Test_f( void ) {
 
 
 // the pose of s_spatialSweepTest at a time in seconds
-static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t *listener, vec3_t origin ) {
+static void SP_SweepPose( qboolean yaw, float rate, float offset, double seconds, spListener_t *listener, vec3_t origin ) {
 	VectorClear( listener->origin );
 	if ( yaw ) {
 		const float a = (float)DEG2RAD( rate * seconds );
@@ -2002,7 +2002,7 @@ static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t
 		VectorSet( listener->axis[0], 1.0f, 0.0f, 0.0f );
 		VectorSet( listener->axis[1], 0.0f, 1.0f, 0.0f );
 		VectorSet( listener->axis[2], 0.0f, 0.0f, 1.0f );
-		VectorSet( origin, (float)( -640.0 + rate * seconds ), 32.0f, 0.0f );
+		VectorSet( origin, (float)( -640.0 + rate * seconds ), offset, 0.0f );
 	}
 }
 
@@ -2011,15 +2011,15 @@ static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t
 ================
 S_Spatial_SweepTest_f
 
-s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius]
+s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius] [offset]
 
 Renders pink noise through SP_Spatialize and SP_MixVoice with the timing of
 live play, so the harness can measure how the interaural cues follow
 movement:
   yaw   the listener at the origin turns left at <rate> degrees per second,
         the source 200 units ahead at the start; two turns, at least 2 s
-  pass  the listener faces +X; the source passes 32 units (1 m) to its left
-        at <rate> units per second, from x = -640 to x = +640
+  pass  the listener faces +X; the source passes <offset> units (default 32,
+        1 m) to its left at <rate> units per second, from x = -640 to +640
 The voice's parameters are set <updateHz> times per second from the pose at
 that time. The noise plays as a one-shot that starts with the render, so
 with s_dopplerOneShot 1 it has its Doppler (#15). The device position advances <chunk> frames at a time (default
@@ -2048,13 +2048,13 @@ static void S_Spatial_SweepTest_f( void ) {
 	qboolean yaw, deviceMix, diffuse;
 	srPose_t prev;
 	float dirStep = 0.0f, widthStep = 0.0f;
-	float rate, updateHz, radius, seconds, tmp[SP_MAX_BLOCK], *buf;
+	float rate, updateHz, radius, offset, seconds, tmp[SP_MAX_BLOCK], *buf;
 	double updateStep, phase = 0.0;
 	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, savedUpdateSpan, i, j;
 	short *pcm;
 
 	if ( Cmd_Argc() < 5 ) {
-		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius]\n" );
+		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius] [offset]\n" );
 		return;
 	}
 	if ( !sp_started ) {
@@ -2071,11 +2071,12 @@ static void S_Spatial_SweepTest_f( void ) {
 	chunk = ( Cmd_Argc() > 5 ) ? atoi( Cmd_Argv( 5 ) ) : SP_DEVICE_FRAMES;
 	deviceMix = ( Cmd_Argc() > 6 && !Q_stricmp( Cmd_Argv( 6 ), "device" ) );
 	radius = ( Cmd_Argc() > 7 ) ? atof( Cmd_Argv( 7 ) ) : 0.0f;
+	offset = ( Cmd_Argc() > 8 ) ? atof( Cmd_Argv( 8 ) ) : 32.0f;
 	// a "set s_hrtfInterpolation" in the same frame has not reached S_Spatial_Update yet
 	if ( s_hrtfInterpolation->modified )
 		SP_ApplyHRTFInterpolation();
-	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 || radius < 0.0f ) {
-		Com_Printf( "s_spatialSweepTest: rate, updateHz and chunk must be positive, and radius not negative\n" );
+	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 || radius < 0.0f || offset <= 0.0f ) {
+		Com_Printf( "s_spatialSweepTest: rate, updateHz, chunk and offset must be positive, and radius not negative\n" );
 		return;
 	}
 
@@ -2126,7 +2127,7 @@ static void S_Spatial_SweepTest_f( void ) {
 			// the mixer thread mixes when the device position moves; every
 			// update made before then has set the voice's targets
 			while ( update * updateStep <= soundtime ) {
-				SP_SweepPose( yaw, rate, update * updateStep / dma.speed, &listener, origin );
+				SP_SweepPose( yaw, rate, offset, update * updateStep / dma.speed, &listener, origin );
 				SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, radius );
 				update++;
 			}
@@ -2134,7 +2135,7 @@ static void S_Spatial_SweepTest_f( void ) {
 			// the game thread mixes right after each update, up to the lead
 			// past the last device position
 			const double t = update * updateStep;
-			SP_SweepPose( yaw, rate, t / dma.speed, &listener, origin );
+			SP_SweepPose( yaw, rate, offset, t / dma.speed, &listener, origin );
 			SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, radius );
 			soundtime = (int)( t / chunk ) * chunk;
 			update++;
