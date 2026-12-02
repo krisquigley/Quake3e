@@ -54,8 +54,11 @@ sndAtomic_t	sp_threadQuit;		// read by the mixer thread
 
 // streamed audio (music, cinematics, VoIP), already at dma.speed, at the
 // render clock's positions: the game side writes [sp_rawEnd, ...) and then
-// publishes sp_rawEnd; the render side reads [sp_mixtime, sp_rawEnd)
+// publishes sp_rawEnd; the render side reads [sp_rawStart, sp_rawEnd) from
+// sp_mixtime. After a gap the game side publishes sp_rawStart first, where
+// the new stream begins.
 float		sp_raw[SP_RAW_FRAMES][2];
+sndAtomic_t	sp_rawStart;
 sndAtomic_t	sp_rawEnd;
 
 

@@ -1083,7 +1083,7 @@ static void SP_MixBlock( float *out ) {
 	float master;
 	spChannel_t *ch;
 	spEntity_t *ent;
-	int i, t, rawEnd;
+	int i, t, rawStart, rawEnd;
 
 	SP_Drain();
 	master = sp_rs.volume * 255.0f / 256.0f;
@@ -1091,10 +1091,14 @@ static void SP_MixBlock( float *out ) {
 
 	// streamed audio is not scaled by s_volume (matches the classic mixer);
 	// positions further ahead than the ring holds are not written yet
+	// (sp_rawEnd first: the game side publishes a new sp_rawStart before it)
 	rawEnd = Snd_AtomicGet( &sp_rawEnd );
+	rawStart = Snd_AtomicGet( &sp_rawStart );
 	for ( t = sp_mixtime, i = 0; i < sp_block; i++, t++ ) {
 		if ( t - rawEnd >= 0 || rawEnd - t > SP_RAW_FRAMES )
 			break;
+		if ( rawStart - t > 0 && rawStart - t <= SP_RAW_FRAMES )
+			continue;
 		out[i * 2] = sp_raw[t & ( SP_RAW_FRAMES - 1 )][0];
 		out[i * 2 + 1] = sp_raw[t & ( SP_RAW_FRAMES - 1 )][1];
 	}

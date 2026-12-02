@@ -656,10 +656,15 @@ static const char *SP_HRTFMode( void ) {
 /*
 Where streamed audio starts again after it stopped (sp_rawEnd behind the
 render clock). The mixer thread may be mixing the block at now, reading the
-ring from there: start after it.
+ring from there: start after it, and publish the start so that the block
+between is silent rather than a previous lap's samples.
 */
 static int SP_RawRestart( int now ) {
-	return sp_threadRunning ? now + sp_block : now;
+	const int start = sp_threadRunning ? now + sp_block : now;
+	// published before the new sp_rawEnd: the render side never reads the
+	// gap before start, which still holds an earlier lap of the ring
+	Snd_AtomicSet( &sp_rawStart, start );
+	return start;
 }
 
 static void SP_RawSamples( int samples, int rate, int width, int n_channels, const byte *data, float volume ) {
@@ -721,6 +726,7 @@ static void SP_StopBackgroundTrack( void ) {
 	S_CodecCloseStream( sp_music );
 	sp_music = NULL;
 	Snd_AtomicSet( &sp_rawEnd, 0 );
+	Snd_AtomicSet( &sp_rawStart, 0 );
 }
 
 
@@ -817,6 +823,7 @@ static void SP_GameStopAll( void ) {
 		sp_gameEntities[i].kill = qfalse;
 	}
 	Snd_AtomicSet( &sp_rawEnd, 0 );
+	Snd_AtomicSet( &sp_rawStart, 0 );
 }
 
 
@@ -2676,6 +2683,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Snd_AtomicSet( &sp_pubMixtime, 0 );
 	Snd_AtomicSet( &sp_pubSoundtime, 0 );
 	Snd_AtomicSet( &sp_rawEnd, 0 );
+	Snd_AtomicSet( &sp_rawStart, 0 );
 	Snd_AtomicSet( &sp_resets, 0 );
 	Snd_AtomicSet( &sp_statsResets, 0 );
 	Snd_AtomicSet( &sp_clearRingAsks, 0 );

@@ -179,6 +179,7 @@ extern sndAtomic_t	sp_idleNow;
 extern sndAtomic_t	sp_clearRingAsks;
 extern sndAtomic_t	sp_threadQuit;
 extern float		sp_raw[SP_RAW_FRAMES][2];
+extern sndAtomic_t	sp_rawStart;
 extern sndAtomic_t	sp_rawEnd;
 void SP_TripleInit( spTriple_t *t, void *a, void *b, void *c );
 void *SP_TripleBack( spTriple_t *t );
