@@ -319,6 +319,7 @@ qboolean SNDDMA_Init( void )
 	// pull rendering: off until the backend has its mixer set up
 	dma.render = dmaHints.render;
 	dma.pull = 0;
+	dma.period = obtained.samples;
 	dmasize = (dma.samples * (dma.samplebits/8));
 	dma.buffer = calloc(1, dmasize);
 

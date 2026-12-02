@@ -78,6 +78,14 @@ typedef struct {
 	// the callback calls render instead of copying from buffer: changed only
 	// between SNDDMA_BeginPainting and SNDDMA_Submit, which exclude the callback
 	int			pull;
+	// pull rendering: when set, qtrue while the callback has stopped (the
+	// device went away) or the device asks to be restarted. The driver
+	// restarts it only with pull off and on the main thread (WASAPI, from
+	// SNDDMA_GetDMAPos), so the backend renders there until it plays again.
+	// NULL: the callback runs as long as the device is open.
+	qboolean	(*stopped)( void );
+	// frames per device callback, when the driver knows it; 0 otherwise
+	int			period;
 } dma_t;
 
 extern byte *dma_buffer2;

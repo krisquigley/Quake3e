@@ -392,6 +392,8 @@ while the render side's state changes hands.
 */
 void SP_PullStart( void ) {
 	SNDDMA_BeginPainting();
+	// the driver drops the render hint when it restarts the device (dma.stopped)
+	dma.render = SP_PullRender;
 	sp_pullActive = qtrue;
 	sp_pullLastStart = 0;
 	sp_snapTime = sp_mixtime;		// the game side has been publishing: not stale
