@@ -48,7 +48,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #define SP_MAX_BLOCK		256			// largest mix block (s_spatialBlock); arrays are sized by it
 #define SP_DEVICE_FRAMES	512			// device period asked of the driver (dmaHints.deviceSamples) for push rendering
-#define SP_PULL_PERIOD		256			// device period for pull rendering when s_spatialPeriod is 0 (#6)
+#define SP_PULL_PERIOD		128			// device period for pull rendering when s_spatialPeriod is 0 (#6)
+#define SP_PULL_PERIOD_REFL	256			// the same with Steam Audio's reflections
 #define SP_STALE_MS			250			// with pull rendering, loops fade out after this long without a snapshot
 
 // mix-ahead when s_spatialMixAhead is 0, from #3's lead test (q3dm6, 8 bots,

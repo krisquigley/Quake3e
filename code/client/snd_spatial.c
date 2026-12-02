@@ -2581,7 +2581,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	sp_underrunsShown = 0;
 	s_spatialThread = Cvar_Get( "s_spatialThread", "1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_spatialThread, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( s_spatialThread, "Spatial backend: mix on a thread of its own (SDL sound driver only), so frame hitches don't cause crackles. Needs snd_restart." );
+	Cvar_SetDescription( s_spatialThread, "Spatial backend: with s_spatialDriver push, mix on a thread of its own (SDL sound driver only), so frame hitches don't cause crackles. Needs snd_restart." );
 	s_spatialMixAhead = Cvar_Get( "s_spatialMixAhead", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_spatialMixAhead, "0", "0.25", CV_FLOAT );
 	Cvar_SetDescription( s_spatialMixAhead, "Spatial backend: seconds of audio mixed ahead of the playback position. 0 picks 0.02 with the mixer thread (s_spatialThread) and 0.04 without it. Lower values cut latency; if crackling is heard, raise it and check s_info for underruns." );
@@ -2592,28 +2592,20 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		Com_Printf( S_COLOR_YELLOW "s_spatialBlock: %i is not 64, 128 or 256, using 256\n", sp_block );
 		sp_block = 256;
 	}
-	s_spatialDriver = Cvar_Get( "s_spatialDriver", "push", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	s_spatialDriver = Cvar_Get( "s_spatialDriver", "auto", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_spatialDriver, "Spatial backend: how audio reaches the device.\n"
 		" auto - rendered in the device's callback where that is measured to work (the SDL driver), otherwise push\n"
 		" pull - rendered in the device's callback with any driver that can (SDL, WASAPI)\n"
 		" push - mixed ahead into the device's buffer, on the mixer thread (s_spatialThread) or the main thread\n"
 		"Requires snd_restart." );
 	s_spatialPeriod = Cvar_Get( "s_spatialPeriod", "0", CVAR_ARCHIVE_ND | CVAR_LATCH );
-	Cvar_SetDescription( s_spatialPeriod, "Spatial backend: the device period in frames when rendering in the device's callback (s_spatialDriver), 64 to 1024, a power of two; 0 picks 256. The mix block is made no larger. Requires snd_restart." );
+	Cvar_SetDescription( s_spatialPeriod, "Spatial backend: the device period in frames when rendering in the device's callback (s_spatialDriver), 64 to 1024, a power of two; 0 picks 128, or 256 with Steam Audio's reflections (s_reflections). The mix block is made no larger. Requires snd_restart." );
 	sp_pullWanted = Q_stricmp( s_spatialDriver->string, "push" ) != 0;
 	if ( sp_pullWanted && Q_stricmp( s_spatialDriver->string, "auto" ) && Q_stricmp( s_spatialDriver->string, "pull" ) ) {
 		Com_Printf( S_COLOR_YELLOW "s_spatialDriver: \"%s\" is not auto, pull or push, using push\n", s_spatialDriver->string );
 		sp_pullWanted = qfalse;
 	}
 	sp_pullRunning = qfalse;
-	sp_pullPeriod = s_spatialPeriod->integer ? s_spatialPeriod->integer : SP_PULL_PERIOD;
-	if ( sp_pullPeriod < 64 || sp_pullPeriod > 1024 || ( sp_pullPeriod & ( sp_pullPeriod - 1 ) ) ) {
-		Com_Printf( S_COLOR_YELLOW "s_spatialPeriod: %i is not a power of two from 64 to 1024, using %i\n", sp_pullPeriod, SP_PULL_PERIOD );
-		sp_pullPeriod = SP_PULL_PERIOD;
-	}
-	// a period renders whole blocks, so it holds no partial block between callbacks
-	if ( sp_pullWanted && sp_block > sp_pullPeriod )
-		sp_block = sp_pullPeriod;
 	s_spatialShow = Cvar_Get( "s_spatialShow", "0", 0 );
 	Cvar_SetDescription( s_spatialShow, "Spatial backend: print underruns as they happen." );
 	s_spatialHRTF = Cvar_Get( "s_spatialHRTF", "1", CVAR_ARCHIVE_ND );
@@ -2707,6 +2699,19 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" 1 - over the time to the next update, reaching each update's values one update later\n"
 		" 2 - as 1, with the direction aimed where it will be at the next update if it keeps turning\n"
 		"Gaps over 100 ms are not glided across." );
+
+	// the device period for pull rendering: from the four demo's callbacks
+	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128
+	sp_pullPeriod = s_spatialPeriod->integer;
+	if ( !sp_pullPeriod )
+		sp_pullPeriod = ( s_reflections->integer && s_steamAudioLib->string[0] ) ? SP_PULL_PERIOD_REFL : SP_PULL_PERIOD;
+	if ( sp_pullPeriod < 64 || sp_pullPeriod > 1024 || ( sp_pullPeriod & ( sp_pullPeriod - 1 ) ) ) {
+		Com_Printf( S_COLOR_YELLOW "s_spatialPeriod: %i is not a power of two from 64 to 1024, using %i\n", sp_pullPeriod, SP_PULL_PERIOD_REFL );
+		sp_pullPeriod = SP_PULL_PERIOD_REFL;
+	}
+	// a period renders whole blocks, so it holds no partial block between callbacks
+	if ( sp_pullWanted && sp_block > sp_pullPeriod )
+		sp_block = sp_pullPeriod;
 
 	// ask the device for a high rate and a small buffer; ignored by drivers that can't
 	dmaHints.minSpeed = 48000;
