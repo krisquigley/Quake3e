@@ -112,6 +112,48 @@ static cvar_t		*s_spatialBlock;
 static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_spatialGlide;
+static cvar_t		*s_spatialProfile;
+
+// s_spatialProfile on the game side (#148): microseconds per stage per frame,
+// since the last s_info
+typedef enum {
+	SPG_MOVERS,			// doors and platforms for occlusion (SP_UpdateMovers)
+	SPG_VOICES,			// the voices' occlusion traces and the snapshot
+	SPG_PATHS,			// the engine's path searches (SP_PathSearch)
+	SPG_ROOMS,			// the engine's tail's room estimates (SP_RoomUpdate)
+	SPG_LEVEL,			// a level's geometry, probes and bakes
+	SPG_MUSIC,			// music decoding (SP_UpdateBackgroundTrack)
+	SPG_PUMP,			// mixing on this thread, without the mixer thread or the callback
+	SPG_COUNT
+} spGameStage_t;
+static const char *const sp_gameStageNames[SPG_COUNT] = {
+	"movers", "voices' occlusion and snapshot", "path searches", "room estimates", "level loads and bakes", "music", "mixing on this thread"
+};
+static int64_t	sp_gameNow[SPG_COUNT];		// this frame's
+static struct {
+	int64_t		us[SPG_COUNT];
+	int			max[SPG_COUNT];
+	int64_t		frameUs;
+	int			frameMax;
+	int			frames;
+} sp_gameProfile;
+
+// this frame's stages into sp_gameProfile
+static void SP_GameProfileFrame( void ) {
+	int64_t frame = 0;
+	int s;
+	if ( !s_spatialProfile->integer )
+		return;
+	for ( s = 0; s < SPG_COUNT; s++ ) {
+		sp_gameProfile.us[s] += sp_gameNow[s];
+		sp_gameProfile.max[s] = MAX( sp_gameProfile.max[s], (int)sp_gameNow[s] );
+		frame += sp_gameNow[s];
+		sp_gameNow[s] = 0;
+	}
+	sp_gameProfile.frameUs += frame;
+	sp_gameProfile.frameMax = MAX( sp_gameProfile.frameMax, (int)frame );
+	sp_gameProfile.frames++;
+}
 static cvar_t		*s_ambientRadius;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
@@ -917,6 +959,7 @@ static void SP_SyncSettings( void ) {
 	// voice (with s_spatialHRTF), "ambisonic" at order 1 with the reflections
 	s.pathSource = s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" );
 	s.glide = s_spatialGlide->integer;
+	s.profile = s_spatialProfile->integer != 0;
 	s.ambientRadius = s_ambientRadius->value;
 	s.airAbsorption = s_airAbsorption->integer != 0;
 	s.dopplerOneShot = s_dopplerOneShot->integer != 0;
@@ -1084,7 +1127,12 @@ static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entcha
 
 	ch = &sp_gameChannels[chosen];
 	occl = ch->occl;
-	SP_OcclUpdate( &occl, qtrue, cmd.u.start.headLocked, sp_gameListener.origin, cmd.u.start.origin );
+	{
+		const int64_t t = s_spatialProfile->integer ? Sys_Microseconds() : 0;
+		SP_OcclUpdate( &occl, qtrue, cmd.u.start.headLocked, sp_gameListener.origin, cmd.u.start.origin );
+		if ( t )
+			SP_Lap( &sp_gameNow[SPG_VOICES], t );
+	}
 	cmd.u.start.occl = occl.occl;
 	if ( !SP_Push( &cmd ) )
 		return;
@@ -1221,9 +1269,13 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		Com_Error( ERR_DROP, "S_Respatialize: bad entitynum %i", entityNum );
 	}
 
+	int64_t t;
+
 	SP_CheckRestart();
 	SP_SyncSettings();
+	t = s_spatialProfile->integer ? Sys_Microseconds() : 0;
 	SP_UpdateMovers();
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_MOVERS], t );
 
 	// each update's targets are reached over the time since the previous
 	// update (cls.realtime steps by the fixed frame time during capture, so
@@ -1281,13 +1333,17 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	cmd.u.seq = sp_respatSeq;
 	SP_Push( &cmd );
 	SP_Flush();
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_VOICES], t );
 
 	// the engine's paths from the listener's new place
 	SP_PathSearch();
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_PATHS], t );
 	// and the rooms of the slots that are new or moved, for the engine's tail
 	if ( sp_tailActive )
 		SP_RoomUpdate( ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "", sp_gameListener.origin );
 	SP_Flush();
+	if ( t )
+		SP_Lap( &sp_gameNow[SPG_ROOMS], t );
 }
 
 
@@ -1400,6 +1456,7 @@ static const spStats_t *SP_Stats( void ) {
 
 static void S_Spatial_Update( int msec ) {
 	const spStats_t *stats;
+	int64_t t;
 	int i;
 
 	if ( !sp_started || sp_muted )
@@ -1435,10 +1492,12 @@ static void S_Spatial_Update( int msec ) {
 	// loading a level's geometry and placing its probes, and baking the
 	// engine's pathing graph, take a while; the mixer thread keeps playing
 	// meanwhile
+	t = s_spatialProfile->integer ? Sys_Microseconds() : 0;
 	SP_ReflUpdateLevel( NULL );
 	SP_PathingSaveBakes();
 	SP_PathUpdateLevel();
 	SPH_PathingSetEnabled( s_pathing->integer != 0 );
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_LEVEL], t );
 
 	// the loop set and the settings as of now, for the next blocks
 	SP_SyncSettings();
@@ -1458,8 +1517,13 @@ static void S_Spatial_Update( int msec ) {
 			sp_captureFrame = Snd_AtomicGet( &sp_pubMixtime );
 		}
 		SPH_ReflectionsSetSync( qtrue );
+		if ( t ) t = Sys_Microseconds();
 		SP_UpdateBackgroundTrack();
+		if ( t ) t = SP_Lap( &sp_gameNow[SPG_MUSIC], t );
 		SP_WriteVideoFrame();
+		if ( t )
+			SP_Lap( &sp_gameNow[SPG_PUMP], t );
+		SP_GameProfileFrame();
 		return;
 	}
 	sp_capturing = qfalse;
@@ -1474,13 +1538,18 @@ static void S_Spatial_Update( int msec ) {
 	SP_StartThread();
 	Snd_AtomicSet( &sp_mixAheadFrames, SP_MixAhead() );
 
+	if ( t ) t = Sys_Microseconds();
 	SP_UpdateBackgroundTrack();
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_MUSIC], t );
 
 	Snd_AtomicSet( &sp_pullTestDelay, s_spatialTestLateCallback->integer > 0 ? MIN( s_spatialTestLateCallback->integer, 100000 ) : 0 );
 	Snd_AtomicSet( &sp_muteNow, ( !gw_active && !gw_minimized && s_muteWhenUnfocused->integer ) || ( gw_minimized && s_muteWhenMinimized->integer ) );
 
 	if ( !sp_threadRunning )
 		SP_Pump();
+	if ( t )
+		SP_Lap( &sp_gameNow[SPG_PUMP], t );
+	SP_GameProfileFrame();
 
 	stats = SP_Stats();
 	if ( stats->underruns != sp_underrunsShown ) {
@@ -1575,6 +1644,40 @@ static void S_Spatial_BeginRegistration( void ) {
 }
 
 
+/*
+================
+SP_PrintProfile
+
+s_spatialProfile's times since the last s_info (#148): the render side's per
+mix block, and the game side's per frame. Then the game side's restart.
+================
+*/
+static void SP_PrintProfile( const spStats_t *st ) {
+	const double blockUs = sp_block * 1e6 / dma.speed;
+	int s;
+
+	if ( st->stageBlocks ) {
+		Com_Printf( "profile, render side: %i blocks of %i frames (%.0f us), mean / longest us per block, mean share of the block's time\n",
+			st->stageBlocks, sp_block, blockUs );
+		Com_Printf( "  %-22s %7.1f / %5i  %5.1f%%\n", "whole block", (double)st->blockUs / st->stageBlocks, st->blockMax,
+			100.0 * st->blockUs / st->stageBlocks / blockUs );
+		for ( s = 0; s < SPS_COUNT; s++ )
+			Com_Printf( "  %-22s %7.1f / %5i  %5.1f%%\n", sp_stageNames[s], (double)st->stageUs[s] / st->stageBlocks, st->stageMax[s],
+				100.0 * st->stageUs[s] / st->stageBlocks / blockUs );
+	} else {
+		Com_Printf( "profile, render side: no blocks since the last s_info\n" );
+	}
+	if ( sp_gameProfile.frames ) {
+		const int n = sp_gameProfile.frames;
+		Com_Printf( "profile, game side: %i frames, mean / longest us per frame\n", n );
+		Com_Printf( "  %-30s %7.1f / %5i\n", "all", (double)sp_gameProfile.frameUs / n, sp_gameProfile.frameMax );
+		for ( s = 0; s < SPG_COUNT; s++ )
+			Com_Printf( "  %-30s %7.1f / %5i\n", sp_gameStageNames[s], (double)sp_gameProfile.us[s] / n, sp_gameProfile.max[s] );
+	}
+	Com_Memset( &sp_gameProfile, 0, sizeof( sp_gameProfile ) );
+}
+
+
 static void S_Spatial_SoundInfo( void ) {
 	Com_Printf( "----- Sound Info -----\n" );
 	if ( !sp_started ) {
@@ -1658,6 +1761,8 @@ static void S_Spatial_SoundInfo( void ) {
 			Com_Printf( "mixer: s_spatialDriver auto mixes ahead: reflections heavier than s_profile reflections\n" );
 		else if ( sp_autoPush == SP_AUTO_LATE )
 			Com_Printf( "mixer: s_spatialDriver auto mixes ahead: the device callback ran late, until snd_restart\n" );
+		if ( s_spatialProfile->integer )
+			SP_PrintProfile( st );
 		// the render side restarts these with its next publish
 		Snd_AtomicSet( &sp_statsResets, ++sp_statsResetsSent );
 		if ( dma.driver )
@@ -3106,6 +3211,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" bilinear - blend of the four nearest; Steam Audio 4.8.1 then keeps little of the time difference between the ears\n"
 		"Takes effect at once." );
 	// 2 by default: as smooth as 1 in #4's motion test and ahead of 0 instead of behind (quake3e-engine-plan.md)
+	s_spatialProfile = Cvar_Get( "s_spatialProfile", "0", 0 );
+	Cvar_CheckRange( s_spatialProfile, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_spatialProfile, "Spatial backend: time each stage of the mix (the voices' reading, sends, filters and renderer, "
+		"the bus, the reflections and the rest) and of the game side's work each frame, and print the times with s_info, "
+		"since the last s_info. Off, each stage costs one test. Takes effect at once." );
 	s_spatialGlide = Cvar_Get( "s_spatialGlide", "2", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_spatialGlide, "0", "2", CV_INTEGER );
 	Cvar_SetDescription( s_spatialGlide, "Spatial backend: how a sound's direction and gains move between the game's updates.\n"

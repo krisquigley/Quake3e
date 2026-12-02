@@ -46,6 +46,10 @@ sndAtomic_t	sp_chanDone[MAX_CHANNELS];	// render side: the seq of each slot's la
 sndAtomic_t	sp_loopPlaying[MAX_GENTITIES];	// render side: 1 + sfx index of each entity's playing loop, 0 = none
 sndAtomic_t	sp_resets;			// render side: times it stopped everything itself (clock wrap)
 sndAtomic_t	sp_statsResets;		// game side: s_info asks for the "since the last s_info" values to restart
+const char *const sp_stageNames[SPS_COUNT] = {
+	"commands", "reading", "sends", "occlusion and air", "renderer", "renderer tails",
+	"pathed voices", "renderer bus", "reflection slots", "reflection decode", "the rest"
+};
 sndAtomic_t	sp_mixAheadFrames;	// game side: SP_MixAhead() for the drive
 sndAtomic_t	sp_muteNow;			// game side: window unfocused or minimised
 sndAtomic_t	sp_pullTestDelay;	// game side: s_spatialTestLateCallback, microseconds each device callback waits (tests)

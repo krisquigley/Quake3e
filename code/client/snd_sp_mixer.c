@@ -52,6 +52,8 @@ int			sp_stageStart;		// first undelivered frame in sp_stage
 int			sp_stageEnd;		// frames valid in sp_stage
 spStats_t	sp_stats;			// the render side's and the drive's, published with SP_PublishStats
 int			sp_statsResetsSeen;
+// s_spatialProfile (#148): this block's microseconds per stage
+static int64_t	sp_stageNow[SPS_COUNT];
 
 
 // =======================================================================
@@ -565,9 +567,12 @@ static void SP_MixReflections( float *out ) {
 	spReflSlot_t *slot;
 	int i;
 
+	int64_t t;
+
 	if ( !sp_rs.slotsActive )
 		return;
 
+	t = sp_rs.profile ? Sys_Microseconds() : 0;
 	if ( sp_rs.reflTail ) {
 		for ( i = 0; i < RVB_OUTPUTS; i++ ) {
 			Com_Memset( field[i], 0, sp_block * sizeof( float ) );
@@ -602,6 +607,7 @@ static void SP_MixReflections( float *out ) {
 		slot->fed = qfalse;
 		slot->pathFed = qfalse;
 	}
+	if ( t ) t = SP_Lap( &sp_stageNow[SPS_REFL_SLOTS], t );
 	if ( sp_rs.reflTail ) {
 		// decoded while any slot runs, so the decoder's own filters ring out too
 		if ( tails ) {
@@ -611,6 +617,8 @@ static void SP_MixReflections( float *out ) {
 				out[i * 2 + 1] += r[i];
 			}
 		}
+		if ( t )
+			SP_Lap( &sp_stageNow[SPS_REFL_OUT], t );
 		return;
 	}
 	if ( !sp_reflActive )
@@ -623,6 +631,8 @@ static void SP_MixReflections( float *out ) {
 	}
 
 	SPH_ReflectionsUpdate( sp_listener.origin, sp_listener.axis, (const vec3_t *)origins, active );
+	if ( t )
+		SP_Lap( &sp_stageNow[SPS_REFL_OUT], t );
 }
 
 
@@ -1127,6 +1137,7 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 	int i, n;
 
 	const srPose_t start = sp->endPose;
+	int64_t t = sp_rs.profile ? Sys_Microseconds() : 0;
 
 	SP_GlideBlock( sp );
 	if ( sp->doppler )
@@ -1136,9 +1147,12 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 		const float g0 = sp->monoCurrent, dg = ( sp->end[2] - sp->monoCurrent ) * step;
 		n = SP_Read( sfx, phase, rate, loop, a, NULL );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_READ], t );
 		SP_ReflSend( sp, a );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_SEND], t );
 		SP_Occlude( sp, a, NULL );
 		SP_AirAbsorb( sp, a, NULL );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_FILTER], t );
 		for ( i = 0; i < sp_block; i++ )
 			a[i] *= g0 + dg * i;
 		{
@@ -1156,20 +1170,25 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		const float l0 = sp->current[0], dl = ( sp->end[0] - sp->current[0] ) * step;
 		const float r0 = sp->current[1], dr = ( sp->end[1] - sp->current[1] ) * step;
 		n = SP_Read( sfx, phase, rate, loop, a, b );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_READ], t );
 		if ( sp_rs.slotsActive && sp->reflKey ) {
 			float m[SP_MAX_BLOCK];
 			for ( i = 0; i < sp_block; i++ )
 				m[i] = 0.5f * ( a[i] + b[i] );
 			SP_ReflSend( sp, m );
 		}
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_SEND], t );
 		SP_Occlude( sp, a, b );
 		SP_AirAbsorb( sp, a, b );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_FILTER], t );
 		for ( i = 0; i < sp_block; i++ ) {
 			out[i * 2] += a[i] * ( l0 + dl * i );
 			out[i * 2 + 1] += b[i] * ( r0 + dr * i );
 		}
 	}
 
+	if ( t )
+		SP_Lap( &sp_stageNow[SPS_RENDER], t );
 	SP_SetCurrents( sp, sp->end );
 	sp->glidePos += sp_block;
 	return n;
@@ -1506,6 +1525,10 @@ void SP_PublishStats( void ) {
 		sp_stats.limMin = 1.0f;
 		sp_stats.fillMax = 0;
 		sp_stats.pullUsMax = 0;
+		Com_Memset( sp_stats.stageUs, 0, sizeof( sp_stats.stageUs ) );
+		Com_Memset( sp_stats.stageMax, 0, sizeof( sp_stats.stageMax ) );
+		sp_stats.blockUs = 0;
+		sp_stats.blockMax = sp_stats.stageBlocks = 0;
 	}
 	*(spStats_t *)SP_TripleBack( &sp_statsLink ) = sp_stats;
 	SP_TriplePublish( &sp_statsLink );
@@ -1555,8 +1578,11 @@ static void SP_MixBlock( float *out ) {
 	spChannel_t *ch;
 	spEntity_t *ent;
 	int i, t, rawStart, rawEnd;
+	const int64_t t0 = sp_rs.profile ? Sys_Microseconds() : 0;
+	int64_t lap = t0;
 
 	SP_Drain();
+	if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_DRAIN], lap );
 	master = sp_rs.volume * 255.0f / 256.0f;
 
 	// pull rendering: the game has published nothing for a while (a hitch,
@@ -1593,7 +1619,9 @@ static void SP_MixBlock( float *out ) {
 		for ( i = 0, ch = sp_channels; i < MAX_CHANNELS; i++, ch++ ) {
 			double phase;
 			if ( !ch->sfx ) {
+				if ( lap ) lap = Sys_Microseconds();
 				SP_MixTail( &sp_chanTail[i], tmp );
+				if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_TAIL], lap );
 				continue;
 			}
 			phase = ch->pos;
@@ -1621,8 +1649,11 @@ static void SP_MixBlock( float *out ) {
 			}
 		}
 
+		if ( lap ) lap = Sys_Microseconds();
 		SP_MixPaths( tmp );
+		if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_PATHS], lap );
 		SP_MixBus( sp_bus, tmp );
+		if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_BUS], lap );
 		SP_MixReflections( tmp );
 
 		for ( i = 0; i < sp_block * 2; i++ )
@@ -1641,6 +1672,23 @@ static void SP_MixBlock( float *out ) {
 	if ( sp_clickLeft > 0 )
 		SP_MixClick( out );
 
+	if ( t0 ) {
+		// this block's stages into the totals; what they leave is the rest
+		const int64_t now = Sys_Microseconds();
+		int64_t staged = 0;
+		int s;
+		for ( s = 0; s < SPS_OTHER; s++ )
+			staged += sp_stageNow[s];
+		sp_stageNow[SPS_OTHER] = MAX( now - t0 - staged, 0 );
+		for ( s = 0; s < SPS_COUNT; s++ ) {
+			sp_stats.stageUs[s] += sp_stageNow[s];
+			sp_stats.stageMax[s] = MAX( sp_stats.stageMax[s], (int)sp_stageNow[s] );
+			sp_stageNow[s] = 0;
+		}
+		sp_stats.blockUs += now - t0;
+		sp_stats.blockMax = MAX( sp_stats.blockMax, (int)( now - t0 ) );
+		sp_stats.stageBlocks++;
+	}
 	sp_mixtime += sp_block;
 	Snd_AtomicSet( &sp_pubMixtime, sp_mixtime );
 	SP_PublishSlots();
