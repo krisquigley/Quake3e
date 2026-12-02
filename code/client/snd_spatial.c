@@ -50,6 +50,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_noise.h"
 #include "snd_sinc.h"
 #include "snd_sp_image.h"
+#include "snd_sp_lane.h"
 
 // ---- read-only while sound runs: set at init, cleared at shutdown ----
 
@@ -143,6 +144,7 @@ static cvar_t		*s_reflectionRays;
 static cvar_t		*s_reflectionDuration;
 static cvar_t		*s_reflectionOrder;
 static cvar_t		*s_reflectionEarlyTime;
+static cvar_t		*s_reflectionBlock;
 static cvar_t		*s_reflectionBounces;
 static cvar_t		*s_reflectionInterval;
 static cvar_t		*s_reflectionEmbree;
@@ -1415,6 +1417,23 @@ mix-ahead can.
 */
 static qboolean SP_SteamReflections( void );
 
+/*
+The lane's block (s_reflectionBlock, #14), 0 for none: with Steam Audio's
+reflections, a block no smaller than the mix block. Decided at start, after
+the mix block.
+*/
+static int SP_LaneBlock( void ) {
+	int block;
+	if ( !SP_SteamReflections() || s_reflectionBlock->integer <= 0 )
+		return 0;
+	block = s_reflectionBlock->integer;
+	if ( block != 256 && block != 512 ) {
+		Com_Printf( S_COLOR_YELLOW "s_reflectionBlock: %i is not 0, 256 or 512, using 512\n", block );
+		block = 512;
+	}
+	return block >= sp_block ? block : 0;
+}
+
 static qboolean SP_ReflectionsHeavy( void ) {
 	if ( !SP_SteamReflections() )
 		return qfalse;
@@ -1728,6 +1747,8 @@ static void S_Spatial_SoundInfo( void ) {
 		if ( sp_reflActive )
 			Com_Printf( "reflections decoded by: %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer && !Q_stricmp( s_reflectionDecoder->string, "magls" ) )
 				? va( "MagLS, order %i, %i taps", sp_reflDecoder.order, sp_reflDecoder.taps ) : "Steam Audio" );
+		if ( sp_lane )
+			SP_LaneDescribe( sp_lane );
 		Com_Printf( "%5d channels\n", dma.channels );
 		Com_Printf( "%5d samples\n", dma.samples );
 		Com_Printf( "%5d samplebits (%s)\n", dma.samplebits, dma.isfloat ? "float" : "int" );
@@ -1822,6 +1843,7 @@ static void S_Spatial_Shutdown( void ) {
 	if ( sp_renderer )
 		sp_renderer->Shutdown();
 	sp_renderer = NULL;
+	SP_LaneFree( &sp_lane );
 	SP_ReflDecodeShutdown();
 	PTH_Clear();
 	sp_pathMap[0] = '\0';
@@ -2400,6 +2422,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	rvbParams_t room, tuned;
 	float coupling = 1.0f;
 	isLevel_t *images = NULL;
+	spLane_t *lane = NULL;
+	spLaneState_t laneState;
 	const spListener_t liveListener = sp_listener;
 	const int64_t tapsBefore = sp_stats.imageTaps;
 	const int blocksBefore = sp_stats.imageBlocks;
@@ -2497,6 +2521,23 @@ static void S_Spatial_ReflectionTest_f( void ) {
 			SPH_ReflectionsReset( slot );
 			SPH_ReflectionsSimulate();		// also picks up the level if it is new
 		}
+		if ( sp_lane && p > 0 ) {
+			// the reflections through a lane of the test's own, as the main
+			// mix plays them (#14), processed as each block completes
+			SP_LaneFree( &lane );
+			lane = SP_LaneCreate( SPH_ReflectionsFrame(), sp_block, SP_LaneDelay( sp_lane ) );
+			Com_Memset( &laneState, 0, sizeof( laneState ) );
+			VectorCopy( listener.origin, laneState.origin );
+			for ( i = 0; i < 3; i++ )
+				VectorCopy( listener.axis[i], laneState.axis[i] );
+			VectorCopy( source, laneState.origins[slot] );
+			laneState.active[slot] = qtrue;
+			laneState.bounces = sp_rs.reflBounces;
+			laneState.intervalMs = sp_rs.reflInterval;
+			laneState.imageMode = images ? sp_rs.imageHandOver : SPH_IMAGES_OFF;
+			laneState.hrtf = sp_rs.hrtf;
+			laneState.magls = sp_rs.reflMagLS;
+		}
 		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL );
 		if ( p == 2 )
 			sp.monoTarget = sp.monoCurrent = sp.target[0] = sp.target[1] = sp.current[0] = sp.current[1] = 0.0f;
@@ -2535,6 +2576,12 @@ static void S_Spatial_ReflectionTest_f( void ) {
 					SP_TailsOut( &refl, fieldp, l, r );
 					if ( sp_imageSend )
 						SP_TailImagesOut( &refl, listener.axis, l, r );
+				} else if ( lane ) {
+					SP_LaneSend( lane, slot, n > 0 ? mono : NULL );
+					SP_LaneEnd( lane, &laneState );
+					SP_LaneOut( lane, l, r );
+					if ( sp_imageSend && sp_rs.imageDest == SP_IMAGE_EARLY3 )
+						SP_TailImagesOut( &refl, listener.axis, l, r );
 				} else {
 					SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
 					SP_ReflectionsOut( &refl, listener.axis, l, r, sp_imageSend );
@@ -2549,6 +2596,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	SP_FreeVoice( &hrtf );
 	SP_FreeBus( &bus );
 	SP_FreeReflDecode( &refl );
+	SP_LaneFree( &lane );
 	if ( tail )
 		RVB_Reset( tail );
 	else
@@ -2582,9 +2630,10 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		Com_Printf( "reflectiontest: image sources: %.2f taps a block over %i blocks\n",
 			sp_stats.imageBlocks > blocksBefore ? (double)( sp_stats.imageTaps - tapsBefore ) / ( sp_stats.imageBlocks - blocksBefore ) : 0.0,
 			sp_stats.imageBlocks - blocksBefore );
-	Com_Printf( "reflectiontest: wrote %s (%s, %s%s)\n", Cmd_Argv( 2 ),
+	Com_Printf( "reflectiontest: wrote %s (%s, %s%s%s)\n", Cmd_Argv( 2 ),
 		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", tail ? "the engine's late tail" : SPH_ReflectionsDescribe(),
-		hadImages ? ", the image sources' early part" : "" );
+		hadImages ? ", the image sources' early part" : "",
+		!tail && sp_lane ? va( ", in a lane of %i-frame blocks %i frames late", SPH_ReflectionsFrame(), SP_LaneDelay( sp_lane ) ) : "" );
 
 	free( pcm );
 	free( buf );
@@ -2773,6 +2822,7 @@ static void S_Spatial_PathingTest_f( void ) {
 		SPH_PathingSetEnabled( s_pathing->integer != 0 );
 		SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
 		SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
+		SPH_PathsSetListener( listener.axis );		// with the lane (#14), the paths' own
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();		// picks up the level, baking its paths if needed
 		SP_PathingSaveBakes();
@@ -2866,7 +2916,17 @@ static void S_Spatial_PathingTest_f( void ) {
 				}
 			}
 			SP_MixBus( bus, out );
-			if ( p > 0 && !engine ) {
+			if ( p > 0 && !engine && SPH_ReflectionsSplit() ) {
+				// the lane (#14) leaves the paths here, and the slot has no reflections to play
+				SPH_PathsProcess( slot, n > 0 ? mono : NULL );
+				Com_Memset( l, 0, sizeof( l ) );
+				Com_Memset( r, 0, sizeof( r ) );
+				SP_PathsOut( &refl, listener.axis, l, r );
+				for ( i = 0; i < sp_block; i++ ) {
+					out[i * 2] += l[i];
+					out[i * 2 + 1] += r[i];
+				}
+			} else if ( p > 0 && !engine ) {
 				SPH_ReflectionsProcess( slot, NULL, n > 0 ? mono : NULL );
 				SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
 				for ( i = 0; i < sp_block; i++ ) {
@@ -3267,6 +3327,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionEarlyTime = Cvar_Get( "s_reflectionEarlyTime", "0.1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionEarlyTime, "0", "3", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the mix block; 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart." );
+	s_reflectionBlock = Cvar_Get( "s_reflectionBlock", "512", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_SetDescription( s_reflectionBlock, "Spatial backend, with Steam Audio's reflections: frames in each block of their convolution, which runs in a lane of its own, off the device callback (#14).\n"
+		" 0       - no lane: the reflections are convolved in the mix block, with the rest of the mix\n"
+		" 256/512 - a lane of that block (512, the default, costs least); the reflections then play the block plus a device period later than the direct sound "
+		"(16 ms at 512 with a 256-frame period), and Steam Audio's paths, the image sources and the engine's tail stay in the mix block with no added delay\n"
+		"Requires snd_restart." );
 	s_reflectionEarly = Cvar_Get( "s_reflectionEarly", "steamaudio", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_reflectionEarly, "Spatial backend: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).\n"
 		" steamaudio  - Steam Audio's reflections, convolved in blocks (default)\n"
@@ -3487,9 +3553,26 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 			rs.embree = s_reflectionEmbree->integer != 0;
 			rs.order = s_reflectionOrder->integer;
 			rs.earlyTime = s_reflectionEarlyTime->value;
+			rs.frame = SP_LaneBlock();
 			sp_reflActive = SPH_ReflectionsInit( &rs );
 			if ( sp_reflActive )
 				SP_ReflDecodeInit( qfalse );
+			if ( sp_reflActive && SPH_ReflectionsSplit() ) {
+				// the lane (#14): its block plus a device period (snd_sp_lane.c)
+				const int period = dma.period > 0 ? dma.period : sp_pullPeriod;
+				const int delay = SPH_ReflectionsFrame() + ( period + sp_block - 1 ) / sp_block * sp_block;
+				sp_lane = SP_LaneCreate( SPH_ReflectionsFrame(), sp_block, delay );
+				if ( sp_lane ) {
+					SPH_ReflectionsSetLaneDelay( delay );
+					Com_Printf( "reflections: a lane of their own, blocks of %i frames, %.1f ms after the direct sound\n",
+						SPH_ReflectionsFrame(), delay * 1000.0f / dma.speed );
+				} else {
+					Com_Printf( S_COLOR_YELLOW "reflections: couldn't make their lane, no reflections (s_reflectionBlock 0 plays them without one)\n" );
+					SP_ReflDecodeShutdown();
+					SPH_ReflectionsShutdown();
+					sp_reflActive = qfalse;
+				}
+			}
 		}
 	}
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
