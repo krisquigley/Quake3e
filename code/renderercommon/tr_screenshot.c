@@ -19,8 +19,6 @@ along with Quake III Arena source code; if not, write to the Free Software
 Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
-// tr_init.c -- functions that are not called every frame
-
 #include "tr_local.h"
 
 // tr_screenshot.c -- screenshots (TGA, JPEG, BMP and the clipboard) and levelshots, shared by the

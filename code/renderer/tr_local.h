@@ -1327,6 +1327,7 @@ extern	cvar_t	*r_debugSort;
 extern	cvar_t	*r_printShaders;
 
 extern cvar_t	*r_marksOnTriangleMeshes;
+extern cvar_t	*r_screenshotJpegQuality;
 
 //====================================================================
 
@@ -1910,7 +1911,6 @@ void RB_TakeScreenshotJPEG( int x, int y, int width, int height, const char *fil
 void RB_TakeScreenshotBMP( int x, int y, int width, int height, const char *fileName, int clipboard );
 byte *RB_ReadPixels( int x, int y, int width, int height, size_t *offset, int *padlen, int lineAlign );
 void R_ScreenShot_f( void );
-extern cvar_t *r_screenshotJpegQuality;
 
 void R_IssuePendingRenderCommands( void );
 
