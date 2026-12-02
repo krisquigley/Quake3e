@@ -19,8 +19,8 @@ It needs git, gcc, pkg-config, and glib-2.0, libxml-2.0, libpng and libjpeg for 
 ## Test map
 
 `content/baseq3/maps/kqcook1.map` is our own map: two halves joined to the north,
-stairs up to a ledge, a jump pad up to a second ledge, a low wall to jump, spawn points,
-items and lights. Its shaders (`content/baseq3/scripts/kqcook.shader`) are plain
+stairs up to a ledge with the yellow armour, a jump pad up to a second ledge with the red
+armour, a low wall to jump, spawn points, weapons and lights. Its shaders (`content/baseq3/scripts/kqcook.shader`) are plain
 colours over the lightmap and use no images, so nothing comes from the retail paks.
 q3map2 warns that it can't find the shaders' images; that's expected.
 
@@ -43,16 +43,34 @@ data.
   that they match this build's SHA-256 in `golden.json`.
 - `load` (#141): the client loads the cooked map with each renderer (`--renderers`,
   default `opengl,vulkan`), headless (`SDL_VIDEODRIVER=offscreen`, `s_initsound 0`),
-  and takes a screenshot, which must not be blank or black.
-- `bots` (#141): a dedicated server plays a bot match on the cooked map in real time
-  (never `timescale`, no `com_deterministic`) with three bots at skill 3. It passes
-  once every bot has picked up the armour on the ledge reached by the stairs and the
-  rocket launcher on the ledge reached by the jump pad, and `bot_speedstats` has given
-  at least three 20-second reports, each averaging at least 150 ups with the bots below
-  50 ups at most 25% of the time. On Linux x86-64 it took 60–120 s, with 240–290 ups and
-  4–14% stopped.
+  checks that the renderer asked for started (a failed Vulkan load falls back to OpenGL
+  silently) and that sound is off, takes a screenshot after entering the game, which
+  must not be blank or black, and must exit with status 0.
+- `bots` (#141): each bot (`--bots`, default sarge, doom and xaero at skill 3) plays
+  alone on its own dedicated server, the servers in parallel, in real time (never
+  `timescale`, no `com_deterministic`). Alone, so no bot is kept off an item by another
+  holding it. Each passes once it has picked up the yellow armour on the ledge reached by
+  the stairs and the red armour on the ledge reached by the jump pad (armour is never
+  dropped, so a pickup means the bot went there), and `bot_speedstats` has given at least
+  three 20-second reports, each averaging at least 150 ups with the bot below 50 ups at
+  most 25% of the time. On Linux x86-64 each took 60 s, with 260–295 ups and 0–11% stopped.
 - `stale` (#141): the same server, with the BSP changed after bspc ran; botlib must
-  refuse the AAS as out of date.
+  refuse the AAS as out of date and not load it.
+
+## `compare_retail_aas.py` (#142, local only)
+
+```sh
+python3 tests/assets/compare_retail_aas.py              # about 3 minutes with the bot matches
+python3 tests/assets/compare_retail_aas.py --no-bots    # about a minute
+```
+
+Reads the retail maps and AAS files from `pak0.pk3` to `pak8.pk3` into a temporary
+folder (a later pak replaces an earlier pak's file), runs the pinned bspc on each BSP with
+`-optimize` and with `-forcesidesvisible -optimize`, and compares each result with the
+retail AAS: bytes, the BSP checksum, the count of each lump, and reachabilities by travel
+type. With bots, it also plays a real-time match on q3dm6, q3dm7, q3dm12 and q3dm17 with
+the retail AAS and with ours and compares `bot_speedstats`. It is a report: exit status 0
+whenever it ran. The results are on #142.
 
 q3map2 writes the time into each BSP, in bytes no lump uses; `cook_map.py` replaces it
 with a fixed time before bspc runs (the AAS stores a checksum of the whole BSP).

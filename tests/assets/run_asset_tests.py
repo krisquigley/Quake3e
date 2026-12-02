@@ -14,25 +14,31 @@ Groups:
          byte-identical, and that their SHA-256 match this build's goldens in
          tests/assets/golden.json (key: <os>-<arch>, e.g. linux-x86_64).
   load   (#141) the client loads the cooked map with each renderer, headless
-         (SDL_VIDEODRIVER=offscreen, no sound), and its screenshot shows a
-         lit world, not a blank or black frame.
-  bots   (#141) a dedicated server plays a bot match on the cooked map at
-         normal speed (real time; never timescale, no com_deterministic):
-         the AAS loads, each bot picks up the armour on the ledge reached by
-         the stairs and the rocket launcher on the ledge reached by the jump
-         pad, and bot_speedstats shows the bots moving.
+         (SDL_VIDEODRIVER=offscreen, no sound), checks that the renderer
+         asked for is the one that started and that sound is off, and takes a
+         screenshot after entering the game, which must show a lit world,
+         not a blank or black frame. The client must exit with status 0.
+  bots   (#141) each bot plays alone on its own dedicated server (the
+         servers run in parallel) at normal speed (real time; never
+         timescale, no com_deterministic): the AAS loads, the bot picks
+         up the yellow armour on the ledge reached by the stairs and the red
+         armour on the ledge reached by the jump pad (armour is never dropped, so a pickup means the bot went
+         there), and bot_speedstats shows it moving.
   stale  (#141) the same server with a BSP changed after bspc ran: botlib
          must refuse the AAS as out of date.
 
 load, bots and stale need the engine (make release) and the retail data
 (--basepath, default ~/Downloads/q3a) for the game code, bots and items;
 nothing from it is copied into the repo. They take about two minutes.
+Without the retail data or the engine build, run --only cook.
 
 Exit status 0 pass, 1 fail, 2 setup missing (tools not built: run
-tools/assets/build_maptools.py; or no engine or retail data).
+tools/assets/build_maptools.py; or no engine build or retail data for the
+groups that need them).
 """
 
 import argparse
+import concurrent.futures
 import glob
 import json
 import os
@@ -110,6 +116,14 @@ def test_cook(args, work, results):
                         "detail": digest if ok else f"{digest}, golden {want['files'].get(name)}{hint}"})
 
 
+def cooked_map(args, work):
+    """Cooks kqcook1 once per run, for the groups that play it."""
+    if not getattr(args, "cooked", None):
+        args.cooked = os.path.join(os.path.dirname(work), "cooked")
+        cook_map.cook(CONTENT, MAP, args.cooked, args.tools)
+    return args.cooked
+
+
 def find_engine(dedicated):
     for d in sorted(glob.glob(os.path.join(REPO, "build", "release-*"))):
         for p in sorted(glob.glob(os.path.join(d, "quake3e*"))):
@@ -142,7 +156,7 @@ def engine_cmd(args, engine, home):
 def run_engine(cmd, log_path, timeout, env=None, stop=None):
     """Runs the engine, logging its output; stops it once stop(line) is true or after timeout seconds.
 
-    Returns (log text, timed out)."""
+    Returns (log text, timed out, exit status)."""
     lines = []
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             env=env, text=True, errors="replace")
@@ -171,15 +185,19 @@ def run_engine(cmd, log_path, timeout, env=None, stop=None):
     text = "".join(lines)
     with open(log_path, "w", encoding="utf-8") as f:
         f.write(text)
-    return text, timed_out.is_set()
+    return text, timed_out.is_set(), proc.returncode
 
 
-ENGINE_ERRORS = re.compile(r"\bERROR:|Error: |Fatal: |Exit: |VM error|Signal caught \((?!15\))|Sys_Error|"
-                           r"out of date|couldn't load", re.IGNORECASE)
+# engine and VM failures (as tests/compat looks for), case-insensitive
+ENGINE_ERRORS = re.compile(r"VM error|Bad (game|cgame|ui) system trap|\bERROR:|Sys_Error|Signal caught \((?!15\))|"
+                           r"Exception|recursive error|VM_Create on .* failed|Couldn't load .*\.qvm|bad pointer|"
+                           r"Loss of control in VM|out of date", re.IGNORECASE)
+# botlib's own errors, printed by sv_bot.c with a red colour code
+BOTLIB_ERRORS = re.compile(r"\^1(Error|Fatal|Exit): ")
 
 
 def engine_errors(text):
-    return [l.strip() for l in text.splitlines() if ENGINE_ERRORS.search(l)][:5]
+    return [l.strip() for l in text.splitlines() if ENGINE_ERRORS.search(l) or BOTLIB_ERRORS.search(l)][:5]
 
 
 def read_tga(path):
@@ -197,16 +215,21 @@ def read_tga(path):
     return w, h, bytes(rgb)
 
 
+RENDERER_LINES = {"opengl": "GL_RENDERER:", "vulkan": "VK_RENDERER:"}
+
+
 def test_load(args, work, results):
     """The client loads the cooked map with each renderer and draws a lit world."""
     engine = find_engine(dedicated=False)
     if not engine:
         results.append({"case": "load", "pass": False, "detail": "no client build; run make release"})
         return
-    cooked = os.path.join(work, "cooked")
-    cook_map.cook(CONTENT, MAP, cooked, args.tools)
+    cooked = cooked_map(args, work)
     for renderer in args.renderers.split(","):
         case = f"load/{renderer}"
+        if renderer not in RENDERER_LINES:
+            results.append({"case": case, "pass": False, "detail": f"unknown renderer; one of {sorted(RENDERER_LINES)}"})
+            continue
         home = stage_home(args, work, renderer, cooked)
         with open(os.path.join(home, "baseq3", "kqshot.cfg"), "w", encoding="utf-8") as f:
             f.write("wait 100\nwait 100\nwait 100\nscreenshot kqcook1\nwait 10\nquit\n")
@@ -215,10 +238,20 @@ def test_load(args, work, results):
             "+set", "r_customheight", "480", "+set", "com_maxfps", "125",
             "+map", MAP, "+exec", "kqshot.cfg"]
         env = dict(os.environ, SDL_VIDEODRIVER="offscreen")
-        text, timed_out = run_engine(cmd, os.path.join(home, "console.log"), args.timeout, env=env)
+        text, timed_out, status = run_engine(cmd, os.path.join(home, "console.log"), args.timeout, env=env,
+                                             stop=lambda line: "ERROR:" in line)
         problems = engine_errors(text)
         if timed_out:
             problems.append(f"timed out after {args.timeout} s")
+        elif status != 0:
+            problems.append(f"exit status {status}")
+        if RENDERER_LINES[renderer] not in text:  # a renderer that fails to load falls back to opengl silently
+            problems.append(f"the {renderer} renderer didn't start (no '{RENDERER_LINES[renderer]}')")
+        if "Sound disabled." not in text:
+            problems.append("sound wasn't disabled")
+        entered, wrote = text.find("entered the game"), text.find(f"Wrote screenshots/{MAP}.tga")
+        if wrote < 0 or entered < 0 or wrote < entered:
+            problems.append("the screenshot wasn't taken after entering the game")
         if "loaded maps/%s.aas" % MAP not in text:
             problems.append("the AAS didn't load")
         if not re.search(r"entered the game", text):
@@ -240,7 +273,9 @@ def test_load(args, work, results):
 
 SPEED_RE = re.compile(r"bot speed: average (\d+) ups, above 400 ups (\d+)% of the time, below 50 ups (\d+)%")
 ITEM_RE = re.compile(r"^Item: (\d+) (\S+)", re.MULTILINE)
-GOAL_ITEMS = ("item_armor_combat", "weapon_rocketlauncher")  # the stairs ledge, the jump-pad ledge
+# the stairs ledge, the jump-pad ledge: armour, because a dying player never drops it, so picking it up
+# means the bot went there (a weapon could be picked up where its carrier died)
+GOAL_ITEMS = ("item_armor_combat", "item_armor_body")
 
 
 def server_cmd(args, engine, home, bots):
@@ -252,55 +287,60 @@ def server_cmd(args, engine, home, bots):
     return cmd
 
 
-def test_bots(args, work, results):
-    """Bots navigate the cooked map at normal speed."""
-    engine = find_engine(dedicated=True)
-    if not engine:
-        results.append({"case": "bots", "pass": False, "detail": "no dedicated server build; run make release"})
-        return
-    cooked = os.path.join(work, "cooked")
-    cook_map.cook(CONTENT, MAP, cooked, args.tools)
-    home = stage_home(args, work, "server", cooked)
-    bots = [b for b in args.bots.split(",") if b]
-    state = {"speeds": [], "items": {}, "clients": set()}
+def bot_alone(args, engine, work, cooked, bot):
+    """One bot alone on the cooked map, in real time; returns a result row."""
+    home = stage_home(args, work, f"server-{bot}", cooked)
+    state = {"speeds": [], "items": set(), "began": False}
 
     def stop(line):
         m = SPEED_RE.search(line)
         if m:
             state["speeds"].append(tuple(int(x) for x in m.groups()))
-        m = re.match(r"ClientBegin: (\d+)", line)
-        if m:
-            state["clients"].add(m.group(1))
+        if line.startswith("ClientBegin: "):
+            state["began"] = True
         m = ITEM_RE.match(line)
         if m:
-            state["items"].setdefault(m.group(1), set()).add(m.group(2))
-        done = len(state["clients"]) == len(bots) and all(
-            set(GOAL_ITEMS) <= state["items"].get(c, set()) for c in state["clients"])
-        return done and len(state["speeds"]) >= args.speed_reports
+            state["items"].add(m.group(2))
+        return set(GOAL_ITEMS) <= state["items"] and len(state["speeds"]) >= args.speed_reports
 
     start = time.time()
-    text, timed_out = run_engine(server_cmd(args, engine, home, bots), os.path.join(home, "console.log"),
-                                 args.timeout, stop=stop)
+    text, timed_out, _ = run_engine(server_cmd(args, engine, home, [bot]), os.path.join(home, "console.log"),
+                                    args.timeout, stop=stop)
     elapsed = time.time() - start
     problems = engine_errors(text)
-    if "loaded maps/%s.aas" % MAP not in text or "AAS initialized." not in text:
+    if f"loaded maps/{MAP}.aas" not in text or "AAS initialized." not in text:
         problems.append("the AAS didn't load")
-    if len(state["clients"]) != len(bots):
-        problems.append(f"{len(state['clients'])} of {len(bots)} bots entered the game")
-    for c in sorted(state["clients"]):
-        missing = [i for i in GOAL_ITEMS if i not in state["items"].get(c, set())]
-        if missing:
-            problems.append(f"bot {c} never picked up {', '.join(missing)}")
+    if not state["began"]:
+        problems.append("the bot never entered the game")
+    missing = [i for i in GOAL_ITEMS if i not in state["items"]]
+    if missing:
+        problems.append(f"never picked up {', '.join(missing)} in {elapsed:.0f} s")
     if len(state["speeds"]) < args.speed_reports:
         problems.append(f"{len(state['speeds'])} of {args.speed_reports} bot_speedstats reports")
     for avg, _, stopped in state["speeds"]:
         if avg < args.min_speed or stopped > args.max_stopped:
-            problems.append(f"bots too slow: average {avg} ups, below 50 ups {stopped}% of the time "
+            problems.append(f"too slow: average {avg} ups, below 50 ups {stopped}% of the time "
                             f"(need {args.min_speed} ups and at most {args.max_stopped}%)")
-    detail = (f"{len(bots)} bots, every one reached both ledges; speeds "
-              + ", ".join(f"{a} ups ({s}% stopped)" for a, _, s in state["speeds"]) + f"; {elapsed:.0f} s")
-    results.append({"case": "bots", "pass": not problems, "detail": "; ".join(problems) or detail,
-                    "log": os.path.join(home, "console.log")})
+    detail = ("reached both ledges; " + ", ".join(f"{a} ups ({st}% stopped)" for a, _, st in state["speeds"])
+              + f"; {elapsed:.0f} s")
+    return {"case": f"bots/{bot}", "pass": not problems, "detail": "; ".join(problems) or detail,
+            "log": os.path.join(home, "console.log")}
+
+
+def test_bots(args, work, results):
+    """Bots navigate the cooked map at normal speed: each bot alone on its own server, the servers in parallel.
+
+    Alone, so that no bot is kept off an item by another one holding it, and items are only picked up
+    where the map puts them."""
+    engine = find_engine(dedicated=True)
+    if not engine:
+        results.append({"case": "bots", "pass": False, "detail": "no dedicated server build; run make release"})
+        return
+    cooked = cooked_map(args, work)
+    bots = [b for b in args.bots.split(",") if b]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(bots)) as pool:
+        rows = list(pool.map(lambda b: bot_alone(args, engine, work, cooked, b), bots))
+    results.extend(rows)
 
 
 def test_stale(args, work, results):
@@ -309,8 +349,7 @@ def test_stale(args, work, results):
     if not engine:
         results.append({"case": "stale", "pass": False, "detail": "no dedicated server build; run make release"})
         return
-    cooked = os.path.join(work, "cooked")
-    cook_map.cook(CONTENT, MAP, cooked, args.tools)
+    cooked = cooked_map(args, work)
     home = stage_home(args, work, "stale", cooked)
     bsp = os.path.join(home, "baseq3", "maps", MAP + ".bsp")
     with open(bsp, "r+b") as f:  # change the BSP after bspc ran, in bytes the engine doesn't use
@@ -318,9 +357,16 @@ def test_stale(args, work, results):
         at = data.index(cook_map.FIXED_TIME)
         f.seek(at)
         f.write(b"X")
-    text, _ = run_engine(server_cmd(args, engine, home, ["sarge"]), os.path.join(home, "console.log"),
-                         min(args.timeout, 30), stop=lambda line: "out of date" in line)
-    ok = "is out of date" in text and "AAS initialized." not in text
+    seen = []
+
+    def stop(line):  # run on for a few seconds after the refusal, to see whether the AAS loads anyway
+        if "out of date" in line and not seen:
+            seen.append(time.time())
+        return bool(seen) and time.time() - seen[0] > 5 or "AAS initialized." in line
+
+    text, _, _ = run_engine(server_cmd(args, engine, home, ["sarge"]), os.path.join(home, "console.log"),
+                            min(args.timeout, 60), stop=stop)
+    ok = "is out of date" in text and "AAS initialized." not in text and f"loaded maps/{MAP}.aas" not in text
     results.append({"case": "stale", "pass": ok,
                     "detail": "botlib refused the AAS as out of date" if ok else "the stale AAS was accepted",
                     "log": os.path.join(home, "console.log")})
@@ -353,9 +399,17 @@ def main():
         print(e, file=sys.stderr)
         return 2
     args.basepath = os.path.abspath(os.path.expanduser(args.basepath))
-    if args.only != "cook" and not os.path.isfile(os.path.join(args.basepath, "baseq3", "pak0.pk3")):
-        print(f"No baseq3/pak0.pk3 in {args.basepath}; pass --basepath, or --only cook.", file=sys.stderr)
-        return 2
+    if args.only != "cook":
+        if not os.path.isfile(os.path.join(args.basepath, "baseq3", "pak0.pk3")):
+            print(f"No baseq3/pak0.pk3 in {args.basepath}; pass --basepath, or --only cook.", file=sys.stderr)
+            return 2
+        need = {"load": [False], "bots": [True], "stale": [True]}
+        for group in [args.only] if args.only else sorted(need):
+            for dedicated in need[group]:
+                if not find_engine(dedicated):
+                    print(f"No {'dedicated server' if dedicated else 'client'} build for {group}; run make release.",
+                          file=sys.stderr)
+                    return 2
 
     work = tempfile.mkdtemp(prefix="q3assets-")
     results = []
