@@ -593,18 +593,6 @@ static double SA_TimeSec( void ) {
 }
 #endif
 
-// absorption (low, mid, high), scattering, transmission (low, mid, high);
-// Steam Audio's presets
-static const IPLMaterial sa_materials[SP_NUM_MATERIALS] = {
-	{ { 0.05f, 0.07f, 0.08f }, 0.05f, { 0.015f, 0.002f, 0.001f } },	// stone (concrete)
-	{ { 0.20f, 0.07f, 0.06f }, 0.05f, { 0.200f, 0.025f, 0.010f } },	// metal
-	{ { 0.11f, 0.07f, 0.06f }, 0.05f, { 0.070f, 0.014f, 0.005f } },	// wood
-	{ { 0.06f, 0.03f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// glass
-	{ { 0.01f, 0.02f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// tile (ceramic)
-	{ { 0.60f, 0.70f, 0.80f }, 0.05f, { 0.031f, 0.012f, 0.008f } },	// soft (gravel)
-	{ { 0.24f, 0.69f, 0.73f }, 0.05f, { 0.020f, 0.005f, 0.003f } },	// fabric (carpet)
-};
-
 // Where a slot's paths arrive from, from the order-1 part of Steam Audio's
 // shCoeffs. Steam Audio projects each path onto real orthonormal spherical
 // harmonics (Google's library, core/src/core/sh.cpp, v4.8.1): Y00 = 0.282095
@@ -963,7 +951,15 @@ static void SA_BuildScene( spGeometry_t *geom ) {
 				tris[i].indices[1] = geom->tris[i][1];
 				tris[i].indices[2] = geom->tris[i][2];
 			}
-			Com_Memcpy( materials, sa_materials, sizeof( materials ) );
+			// the engine's table (snd_geometry.c), in Steam Audio's struct
+			for ( i = 0; i < SP_NUM_MATERIALS; i++ ) {
+				int b;
+				for ( b = 0; b < SND_BANDS; b++ ) {
+					materials[i].absorption[b] = spg_acoustics[i].absorption[b];
+					materials[i].transmission[b] = spg_acoustics[i].transmission[b];
+				}
+				materials[i].scattering = spg_acoustics[i].scattering;
+			}
 
 			Com_Memset( &ms, 0, sizeof( ms ) );
 			ms.numVertices = geom->numVerts;
