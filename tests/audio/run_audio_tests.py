@@ -1268,6 +1268,8 @@ def test_speakers(args, work, results):
                     "PASS" if real > 0 and real_matched == real else "FAIL", f"{real_matched} of {real}")
         results.add(f"[{mapname}] map speakers: no other loop is matched",
                     "PASS" if other_matched == 0 else "FAIL", f"{other_matched} of {other}")
+
+
 def test_width_motion(variant, home, out, results, report):
     """A source of radius WIDTH_MOTION_RADIUS passing the listener, who walks
     into its sphere and out again (#88), against a point source on the same
