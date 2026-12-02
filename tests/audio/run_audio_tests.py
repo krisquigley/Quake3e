@@ -67,7 +67,13 @@ driver opens a 320x240 window for each run. Checks:
               (SP_DOPPLER_GLIDE) and behind by a lag of its updates; with
               stereo panning ("spatial") only, as an HRTF's delays between
               the ears change with direction and the track would take them
-              for Doppler.
+              for Doppler. Near field (#13), with the engine's renderers:
+              s_spatialTest's placements at 0.25 and 0.5 m with s_nearField
+              0 and 1; each ear's change per octave must be the rigid
+              sphere's shelf for its distance and angle (nearfield.py), and
+              at 2 m nothing may change; s_spatialSweepTest's pass at 1 m,
+              which crosses the set's 1.2 m twice, may gain no ILD steps or
+              block-boundary flux.
   width       s_spatialWidthTest: each HRTF variant's renderer with sources of
               half-angle 0 to 180 degrees (#88), through the renderer alone
               ("coherent") and with the spread bus's decorrelated share
@@ -160,6 +166,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "tools", "audio"))
 from erb import erb_bands  # noqa: E402  (tools/audio, shared with the HRTF cooker)
 from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine's air absorption filter)
+import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
+import hrtf_tables  # noqa: E402
 GOLDEN = os.path.join(HERE, "golden.json")
 
 POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
@@ -1248,6 +1256,12 @@ DOPPLER_GLIDE = 0.025                      # SP_DOPPLER_GLIDE (snd_sp_local.h): 
 DOPPLER_MAX_LAG = 0.05                     # seconds searched for the pitch's lag, past the glide
 DOPPLER_CENTS = 1.0                        # RMS pitch error against the pass's, glided and behind by the lag, cents
 DOPPLER_LAG_MS = 40.0                      # the most that lag may be: the speed comes from the last two updates and reaches blocks mixed ahead
+NEAR_DISTANCES = (8, 16)                   # units (0.25 and 0.5 m): s_nearField's shelves against the sphere's (#13)
+NEAR_FAR = 64                              # units (2 m): past the set's distance, where nothing may change
+NEAR_BANDS = tuple(f * 2 ** -0.5 for f in (250, 500, 1000, 2000, 4000, 8000))   # lower edges of octaves
+NEAR_TOLERANCE_DB = 0.5                    # each ear's change per octave against the shelf's, weighted by the render
+NEAR_PASS = (320, 125, "frame")            # s_spatialSweepTest's pass, 1 m from the listener: it crosses the set's 1.2 m twice
+NEAR_STEP_DB = 0.5                         # the pass's largest ILD step and block-boundary flux, on against off
 DOPPLER_VARIANT = "spatial"                # stereo panning: an HRTF's delays between the ears change with direction, which the delay track would take for Doppler
 
 
@@ -1287,6 +1301,58 @@ def delay_track(dop, ref, rate):
     return np.array(centres), np.array(delays)
 
 
+def check_near_field(args, ok, wav):
+    """s_nearField (#13): s_spatialTest's placements at NEAR_DISTANCES with it
+    on against off. Each ear's change per octave must be the rigid sphere's
+    shelf for that distance and the ear's angle (tools/audio/nearfield.py),
+    weighted by the render's spectrum; and past the set's distance nothing
+    may change."""
+    far = float(hrtf_tables.read(args.hrtf_data)[1]["NFRD"][-1])
+    names = list(PLACEMENT_DIRS)
+    worst, rows = 0.0, []
+    for d in NEAR_DISTANCES:
+        off, rate = read_wav(wav(f"near0-{d}"))
+        on, _ = read_wav(wav(f"near1-{d}"))
+        seg = len(off) // len(names)
+        f = np.fft.rfftfreq(seg, 1 / rate)
+        r = d / UNITS_PER_METRE
+        for k, name in enumerate(names):
+            v = np.array(PLACEMENT_DIRS[name], float)
+            v /= np.linalg.norm(v)
+            per_ear = []
+            for ear, side in ((0, v[1]), (1, -v[1])):
+                theta = math.degrees(math.acos(max(-1.0, min(1.0, side))))
+                shelf = 10 ** (nearfield.shelf_db(*nearfield.fit(r, far, theta), np.maximum(f, 1.0)) / 10)
+                p0 = np.abs(np.fft.rfft(off[k * seg:(k + 1) * seg, ear])) ** 2
+                p1 = np.abs(np.fft.rfft(on[k * seg:(k + 1) * seg, ear])) ** 2
+                bands = []
+                for lo in NEAR_BANDS:
+                    sel = (f >= lo) & (f < 2 * lo)
+                    got = 10 * np.log10(p1[sel].sum() / p0[sel].sum())
+                    want = 10 * np.log10((p0[sel] * shelf[sel]).sum() / p0[sel].sum())
+                    worst = max(worst, abs(got - want))
+                    bands.append((got, want))
+                per_ear.append(bands)
+            if name == "left":
+                rows.append("%.2f m, left: left ear %s; right ear %s" % (r, *(", ".join("%+.1f (%+.1f)" % per_ear[e][b] for b in (0, 2, 4))
+                                                                           for e in (0, 1))))
+    ok("near field: each ear changes by the rigid sphere's shelf for its distance and angle", worst <= NEAR_TOLERANCE_DB,
+       "largest difference %.2f dB over %d placements, octaves 250 Hz to 8 kHz (at most %.1f); measured (sphere) at 250 Hz, 1 kHz, 4 kHz: %s"
+       % (worst, len(names), NEAR_TOLERANCE_DB, "; ".join(rows)))
+    ok("near field: past the set's distance (%g m) nothing changes" % far, md5(wav(f"near0-{NEAR_FAR}")) == md5(wav(f"near1-{NEAR_FAR}")),
+       "%d units (%.1f m)" % (NEAR_FAR, NEAR_FAR / UNITS_PER_METRE))
+    # the pass crosses the set's distance into the shelves and out again: no step where it does
+    m = {}
+    for on in (0, 1):
+        audio, rate = read_wav(wav(f"nearpass{on}"))
+        ild = ild_track(audio, rate)
+        m[on] = (track_stats(ild, TRACK_HOP)[0], boundary_flux_db(audio, rate), float(np.abs(ild).max()))
+    ok("near field: a pass 1 m away (%g u/s) gains no steps where it crosses %g m" % (NEAR_PASS[0], far),
+       m[1][0] <= m[0][0] + NEAR_STEP_DB and m[1][1] <= m[0][1] + NEAR_STEP_DB,
+       "largest ILD step %.2f dB (off %.2f), block-boundary flux %+.2f dB (off %+.2f), largest ILD %.1f dB (off %.1f); at most %.1f dB more"
+       % (m[1][0], m[0][0], m[1][1], m[0][1], m[1][2], m[0][2], NEAR_STEP_DB))
+
+
 def test_distance(args, work, results, variant):
     """The distance cues of #15: air absorption's loss per band against ISO
     9613-1, and one-shot Doppler's pitch through a pass against 1 - v/c."""
@@ -1305,9 +1371,16 @@ def test_distance(args, work, results, variant):
                                                   for r in runs]
     if runs:
         cmds.append(f"s_spatialSweepTest {sweep(1, runs[0])}-repeat.wav pass {runs[0][0]} {runs[0][1]} {DEVICE_FRAMES} {runs[0][2]}")
+    # the near field: the engine's own renderers, which read its shelves from the tables
+    near = variant in OWN_RENDERERS
+    for on in (0, 1) if near else ():
+        cmds += [f"set s_nearField {on}"] + [f"s_spatialTest {POSITIONAL_SOUND} near{on}-{d}.wav {d}" for d in NEAR_DISTANCES + (NEAR_FAR,)]
+        cmds.append(f"s_spatialSweepTest nearpass{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]}")
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"] + exec_script(home, "distance", cmds) + ["+quit"])
     wav = lambda stem: os.path.join(home, "baseq3", stem + ".wav")
-    stems = [f"air{on}-{d}" for on in (0, 1) for d in AIR_DISTANCES] + [sweep(on, r) for on in (0, 1) for r in runs]
+    stems = ([f"air{on}-{d}" for on in (0, 1) for d in AIR_DISTANCES] + [sweep(on, r) for on in (0, 1) for r in runs]
+             + [f"near{on}-{d}" for on in ((0, 1) if near else ()) for d in NEAR_DISTANCES + (NEAR_FAR,)]
+             + [f"nearpass{on}" for on in ((0, 1) if near else ())])
     if not all(os.path.exists(wav(s)) for s in stems + [sweep(1, r) + "-repeat" for r in runs[:1]]):
         results.add(f"[{variant}] distance renders", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
@@ -1336,6 +1409,9 @@ def test_distance(args, work, results, variant):
         rows.append("%d units (%.0f m): %s" % (d, d / UNITS_PER_METRE, ", ".join(row)))
     ok("air absorption: the loss per band follows ISO 9613-1", worst <= AIR_TOLERANCE_DB,
        "largest difference %.2f dB (at most %.1f); %s" % (worst, AIR_TOLERANCE_DB, "; ".join(rows)))
+
+    if near:
+        check_near_field(args, ok, wav)
 
     # one-shot Doppler: the pass with it against without; it is applied as the
     # sound is read (SP_Read), ahead of any renderer, so stereo panning has it alone
