@@ -82,7 +82,7 @@ static struct pw_thread_loop *pw_loop;
 static struct pw_stream		*pw_stream;
 static pthread_mutex_t		pw_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int			pw_state;			// enum pw_stream_state, from the loop's thread
-static int					pw_dmapos;			// in mono samples, as SDL's dmapos
+static int					pw_dmapos;			// in mono samples, as SDL's dmapos; written by the data thread
 static int					pw_dmasize;			// bytes
 static char					pw_error[128];		// from the loop's thread, read once streaming has failed
 
@@ -125,26 +125,32 @@ static void PW_OnProcess( void *data ) {
 	pthread_mutex_lock( &pw_lock );
 	if ( !dma.buffer ) {
 		Com_Memset( dst, 0, len );
-	} else if ( dma.pull && dma.render ) {
-		// the ring position moves on as if read, so the device clock
-		// (SNDDMA_GetDMAPos) runs on for push rendering afterwards
-		dma.render( dst, frames );
-		pw_dmapos = ( pw_dmapos + len / ( dma.samplebits / 8 ) ) % ( pw_dmasize / ( dma.samplebits / 8 ) );
 	} else {
-		int pos = pw_dmapos * ( dma.samplebits / 8 );
-		int len1 = len, len2;
-		if ( pos >= pw_dmasize )
-			pw_dmapos = pos = 0;
-		if ( len1 > pw_dmasize - pos )
-			len1 = pw_dmasize - pos;
-		len2 = len - len1;
-		Com_Memcpy( dst, dma.buffer + pos, len1 );
-		if ( len2 <= 0 ) {
-			pw_dmapos += len1 / ( dma.samplebits / 8 );
+		const int bps = dma.samplebits / 8;
+		int dmapos = __atomic_load_n( &pw_dmapos, __ATOMIC_RELAXED );
+		if ( dma.pull && dma.render ) {
+			// the ring position moves on as if read, so the device clock
+			// (SNDDMA_GetDMAPos) runs on for push rendering afterwards
+			dma.render( dst, frames );
+			dmapos = ( dmapos + len / bps ) % ( pw_dmasize / bps );
 		} else {
-			Com_Memcpy( dst + len1, dma.buffer, len2 );
-			pw_dmapos = len2 / ( dma.samplebits / 8 );
+			int pos = dmapos * bps;
+			int len1 = len, len2;
+			if ( pos >= pw_dmasize )
+				dmapos = pos = 0;
+			if ( len1 > pw_dmasize - pos )
+				len1 = pw_dmasize - pos;
+			len2 = len - len1;
+			Com_Memcpy( dst, dma.buffer + pos, len1 );
+			if ( len2 <= 0 ) {
+				dmapos += len1 / bps;
+			} else {
+				Com_Memcpy( dst + len1, dma.buffer, len2 );
+				dmapos = len2 / bps;
+			}
 		}
+		// read without the lock by the game side or the mixer thread
+		__atomic_store_n( &pw_dmapos, dmapos, __ATOMIC_RELAXED );
 	}
 	pthread_mutex_unlock( &pw_lock );
 
@@ -234,7 +240,7 @@ qboolean PW_Init( void ) {
 	struct spa_pod_builder builder = SPA_POD_BUILDER_INIT( podBuf, sizeof( podBuf ) );
 	struct spa_audio_info_raw info;
 	struct pw_properties *props;
-	char latency[32], rate[32];
+	char latency[32];
 	int speed, period, tmp, waited, state;
 
 	if ( !PW_LoadLibrary() )
@@ -265,17 +271,16 @@ qboolean PW_Init( void ) {
 		return qfalse;
 	}
 	Com_sprintf( latency, sizeof( latency ), "%i/%i", period, speed );
-	Com_sprintf( rate, sizeof( rate ), "1/%i", speed );
 	props = qpw_properties_new( PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback",
 		PW_KEY_MEDIA_ROLE, "Game", PW_KEY_APP_NAME, "Quake3e", PW_KEY_NODE_NAME, "quake3e", NULL );
 	if ( !props ) {
 		PW_Close();
 		return qfalse;
 	}
-	// the period asked for, and the graph's rate: PipeWire switches the
-	// graph to it where the device allows, else it resamples
+	// the period asked for. The graph's rate is left to the server (other
+	// clients share it): PipeWire resamples when it differs (48 kHz, the
+	// spatial backend's rate, is the usual graph rate)
 	qpw_properties_set( props, PW_KEY_NODE_LATENCY, latency );
-	qpw_properties_set( props, PW_KEY_NODE_RATE, rate );
 
 	// the stream before the loop runs, so nothing races its creation
 	pw_stream = qpw_stream_new_simple( qpw_thread_loop_get_loop( pw_loop ), "Quake3e", props, &pw_events, NULL );
@@ -344,6 +349,13 @@ qboolean PW_Init( void ) {
 	}
 
 	Com_Printf( "PipeWire: stream %s, %i Hz, 16-bit stereo, node.latency %s\n", qpw_stream_state_as_string( state ), speed, latency );
+	{
+		struct pw_time t;
+		Com_Memset( &t, 0, sizeof( t ) );
+		if ( state == PW_STREAM_STATE_STREAMING && qpw_stream_get_time_n( pw_stream, &t, sizeof( t ) ) >= 0
+			&& t.rate.num == 1 && t.rate.denom && (int)t.rate.denom != speed )
+			Com_Printf( "PipeWire: the graph runs at %u Hz: resampled from %i Hz\n", t.rate.denom, speed );
+	}
 	return qtrue;
 }
 
@@ -361,7 +373,7 @@ void PW_Shutdown( void ) {
 
 
 int PW_GetDMAPos( void ) {
-	return pw_dmapos;
+	return __atomic_load_n( &pw_dmapos, __ATOMIC_RELAXED );
 }
 
 
