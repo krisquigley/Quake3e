@@ -166,14 +166,16 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(launch.args[-6:], ["+set", "s_limiter", "0", "+set", "r_mode", "-1"])
 
     def test_limits_match_engine(self):
-        """The launcher's limits are no larger than the engine source's."""
+        """The launcher's limits are no larger than the engine source's. They
+        are older builds' (#264): this source keeps MAX_CONSOLE_LINES console
+        lines, and on Windows the whole command line, not a fixed buffer (#265)."""
         with open(os.path.join(REPO, "code", "qcommon", "common.c"), encoding="utf-8", errors="replace") as f:
             lines = int(re.search(r"#define\s+MAX_CONSOLE_LINES\s+(\d+)", f.read()).group(1))
         self.assertLessEqual(launcher.MAX_CONSOLE_LINES, lines)
         with open(os.path.join(REPO, "code", "qcommon", "q_shared.h"), encoding="utf-8", errors="replace") as f:
             chars = int(re.search(r"#define\s+MAX_STRING_CHARS\s+(\d+)", f.read()).group(1))
         with open(os.path.join(REPO, "code", "win32", "win_main.c"), encoding="utf-8", errors="replace") as f:
-            self.assertIn("sys_cmdline[ MAX_STRING_CHARS ]", f.read())
+            self.assertNotRegex(f.read(), r"sys_cmdline\s*\[")
         self.assertLessEqual(launcher.MAX_WINDOWS_CMDLINE, chars - 1)
 
 
