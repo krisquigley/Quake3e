@@ -387,20 +387,36 @@ void SP_LaneOut( spLane_t *lane, float *l, float *r ) {
 }
 
 
-void SP_LaneDescribe( spLane_t *lane ) {
+void SP_LaneStats( spLane_t *lane, spLaneStats_t *out ) {
 	const int blocks = Snd_AtomicGet( &lane->blocks );
 	const int usSum = Snd_AtomicGet( &lane->usSum );
-	const int n = blocks - lane->seenBlocks;
-	const double mean = n > 0 ? (double)(unsigned int)( usSum - lane->seenUs ) / n : 0.0;
-	const double blockUs = lane->block * 1e6 / dma.speed;
-	const int usMax = Snd_AtomicExchange( &lane->usMax, 0 );
 
+	out->block = lane->block;
+	out->blockUs = lane->block * 1e6 / dma.speed;
+	out->threaded = lane->threaded;
+	out->blocks = blocks - lane->seenBlocks;
+	out->meanUs = out->blocks > 0 ? (double)(unsigned int)( usSum - lane->seenUs ) / out->blocks : 0.0;
+	out->maxUs = Snd_AtomicGet( &lane->usMax );
+	out->underruns = Snd_AtomicGet( &lane->underruns );
+	out->drops = Snd_AtomicGet( &lane->drops );
+}
+
+
+void SP_LaneDescribe( spLane_t *lane ) {
+	spLaneStats_t st;
+
+	SP_LaneStats( lane, &st );
 	Com_Printf( "reflection lane: blocks of %i frames, %.1f ms after their sends (%i frames), %s\n",
 		lane->block, lane->delay * 1000.0 / dma.speed, lane->delay,
 		lane->threaded ? "on a thread of its own" : "processed on the render side" );
 	Com_Printf( "reflection lane: since the last s_info, %i blocks, mean %.0f us (%.1f%% of a block), longest %i us (%.1f%%); "
-		"%i underruns, %i blocks dropped\n", n, mean, 100.0 * mean / blockUs, usMax, 100.0 * usMax / blockUs,
-		Snd_AtomicGet( &lane->underruns ), Snd_AtomicGet( &lane->drops ) );
-	lane->seenBlocks = blocks;
-	lane->seenUs = usSum;
+		"%i underruns, %i blocks dropped\n", st.blocks, st.meanUs, 100.0 * st.meanUs / st.blockUs, st.maxUs, 100.0 * st.maxUs / st.blockUs,
+		st.underruns, st.drops );
+}
+
+
+void SP_LaneRestart( spLane_t *lane ) {
+	lane->seenBlocks = Snd_AtomicGet( &lane->blocks );
+	lane->seenUs = Snd_AtomicGet( &lane->usSum );
+	Snd_AtomicSet( &lane->usMax, 0 );
 }

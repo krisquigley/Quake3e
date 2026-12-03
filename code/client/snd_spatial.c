@@ -1852,6 +1852,14 @@ static void SP_PrintProfile( const spStats_t *st ) {
 	} else {
 		Com_Printf( "profile, render side: no blocks since the last s_info\n" );
 	}
+	if ( sp_lane ) {
+		// the lane's own timing (#14), as SP_LaneDescribe reads it
+		spLaneStats_t ls;
+		SP_LaneStats( sp_lane, &ls );
+		Com_Printf( "profile, reflection lane (%s): %i blocks of %i frames (%.0f us), mean / longest us per block, mean share of the block's time\n",
+			ls.threaded ? "its own thread" : "on the render side, in its stage above", ls.blocks, ls.block, ls.blockUs );
+		Com_Printf( "  %-22s %7.1f / %5i  %5.1f%%\n", "lane block", ls.meanUs, ls.maxUs, ls.blockUs > 0.0 ? 100.0 * ls.meanUs / ls.blockUs : 0.0 );
+	}
 	if ( sp_gameProfile.frames ) {
 		const int n = sp_gameProfile.frames;
 		Com_Printf( "profile, game side: %i frames, mean / longest us per frame\n", n );
@@ -1961,6 +1969,8 @@ static void S_Spatial_SoundInfo( void ) {
 			SP_PrintProfile( st );
 		// the render side restarts these with its next publish
 		Snd_AtomicSet( &sp_statsResets, ++sp_statsResetsSent );
+		if ( sp_lane )
+			SP_LaneRestart( sp_lane );		// after SP_LaneDescribe and the profile have read it
 		if ( dma.driver )
 			Com_Printf( "Using %s subsystem\n", dma.driver );
 		S_PrintOutputLatency();

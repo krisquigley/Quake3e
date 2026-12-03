@@ -142,6 +142,8 @@ typedef enum {
 	SPS_BUS,			// the renderer's bus and the spread bus (SP_MixBus, SP_MixSpread)
 	SPS_REFL_SLOTS,		// each reflection slot: Steam Audio's effects, or the engine's tail
 	SPS_REFL_OUT,		// their decode, and the slots' places to the simulation
+	SPS_LANE,			// with the lane (#14), instead of those two: the slots' sends to it and its output (SP_MixLane);
+						// a lane processed on the render side is in here too, else its thread has a row of its own
 	SPS_OTHER,			// the rest: music, volume, limiter, click, the loops' upkeep
 	SPS_COUNT
 } spStage_t;

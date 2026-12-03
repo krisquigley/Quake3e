@@ -749,7 +749,10 @@ static void SP_MixReflections( float *out ) {
 	if ( !sp_rs.slotsActive )
 		return;
 	if ( sp_reflActive && sp_lane ) {
+		t = sp_rs.profile ? Sys_Microseconds() : 0;
 		SP_MixLane( out );
+		if ( t )
+			SP_Lap( &sp_stageNow[SPS_LANE], t );
 		return;
 	}
 
