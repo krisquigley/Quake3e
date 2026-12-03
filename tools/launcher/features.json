@@ -126,7 +126,7 @@
         { "id": "global_speakers_local", "label": "Maps' global sounds without reflections", "type": "toggle", "default": false,
           "set": "s_globalSpeakersLocal", "probe": "s_globalSpeakersLocal", "modes": ["play", "menu", "connect"],
           "when": { "sound_profile": ["reflections-low", "reflections", "reflections-high"] },
-          "help": "The sounds maps play everywhere at once, as if from the player's head (drones, klaxons, a gong, q3dm0's narration), send nothing to the reflections, like the announcer. Off lets them send reflections from the player's position, as before (#159). The powerups' global pickup and respawn sounds aren't changed. Switchable in game (s_globalSpeakersLocal)." },
+          "help": "The atmosphere maps play everywhere at once, as if from the player's head (drones, klaxons, a gong), sends nothing to the reflections. Off lets it send reflections from the player's position, as before (#159). The maps' narration (q3dm0's) is always without reflections, like the announcer; the powerups' global pickup and respawn sounds aren't changed. Switchable in game (s_globalSpeakersLocal)." },
         { "id": "occlusion_movers", "label": "Doors block sound", "type": "toggle", "default": true,
           "set": "s_occlusionMovers", "probe": "s_occlusionMovers", "modes": ["play", "menu", "connect"],
           "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },

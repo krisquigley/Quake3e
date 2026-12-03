@@ -1125,16 +1125,22 @@ static qboolean SP_OneShotSpeaker( const vec3_t at, const spSfx_t *sfx, qboolean
 ================
 SP_GlobalSpeakerSound
 
-Whether a sound is one of the map's global target_speakers' (spawnflags 4,
-#159): the cgame plays them on the listener's entity on CHAN_AUTO, as if from
-the player's head (EV_GLOBAL_SOUND), so they are known by the sound alone.
-With on (s_globalSpeakersLocal) such a sound plays local (#155): head-locked
-as before, and nothing to the reflections. The powerups' global pickup and
-respawn sounds aren't speakers', and play as before. Game side.
+Whether a sound plays local (#155) as one of the map's global
+target_speakers' (spawnflags 4, #159): head-locked as before, and nothing to
+the reflections. The cgame plays them on the listener's entity on CHAN_AUTO,
+as if from the player's head (EV_GLOBAL_SOUND), so they are known by the
+sound alone. Narration (SP_NARRATION, q3dm0's intro_*) is always local, as
+the announcer is; the rest (drones, klaxons, a gong: atmosphere) only with
+atmosphere (s_globalSpeakersLocal). The powerups' global pickup and respawn
+sounds aren't speakers', and play as before. Game side.
 ================
 */
-static qboolean SP_GlobalSpeakerSound( int entityNum, int entchannel, const vec3_t origin, const spSfx_t *sfx, qboolean on ) {
-	if ( !on || origin || entityNum != sp_gameListener.entnum || entchannel != CHAN_AUTO )
+#define SP_NARRATION	"sound/feedback/"		// a global speaker's sound in here is narration
+
+static qboolean SP_GlobalSpeakerSound( int entityNum, int entchannel, const vec3_t origin, const spSfx_t *sfx, qboolean atmosphere ) {
+	if ( origin || entityNum != sp_gameListener.entnum || entchannel != CHAN_AUTO )
+		return qfalse;
+	if ( !atmosphere && Q_stricmpn( sfx->name, SP_NARRATION, (int)strlen( SP_NARRATION ) ) )
 		return qfalse;
 	SPK_SetMap( SP_LevelName() );
 	return SPK_HasSound( SPK_GLOBAL, sfx->name );
@@ -3274,16 +3280,18 @@ s_localSoundTest <sound>: starts <sound> through the game side as the
 cgame and the UI do (#155), and reports whether it plays as a local sound
 and how many reflection slots its voice feeds in SP_LOCAL_TEST_BLOCKS
 blocks: by S_StartLocalSound, on CHAN_ANNOUNCER, on CHAN_LOCAL_SOUND, and
-on the listener's own CHAN_BODY. Run with no level loaded (the menus), all
-four are local and feed no slot; with a level, only the last one feeds a
-slot. Stops every sound.
+on the listener's own CHAN_BODY, and on its own CHAN_AUTO, where the game
+plays the global speakers' sounds (#159). Run with no level loaded (the
+menus), all five are local and feed no slot; with a level, the last two feed
+a slot, unless the sound is a global speaker's that plays local
+(SP_GlobalSpeakerSound). Stops every sound.
 ================
 */
 #define SP_LOCAL_TEST_BLOCKS	8
 
 static void S_Spatial_LocalSoundTest_f( void ) {
-	static const char *const names[4] = { "S_StartLocalSound", "CHAN_ANNOUNCER", "CHAN_LOCAL_SOUND", "own CHAN_BODY" };
-	static const int chans[4] = { CHAN_LOCAL_SOUND, CHAN_ANNOUNCER, CHAN_LOCAL_SOUND, CHAN_BODY };
+	static const char *const names[] = { "S_StartLocalSound", "CHAN_ANNOUNCER", "CHAN_LOCAL_SOUND", "own CHAN_BODY", "own CHAN_AUTO" };
+	static const int chans[] = { CHAN_LOCAL_SOUND, CHAN_ANNOUNCER, CHAN_LOCAL_SOUND, CHAN_BODY, CHAN_AUTO };
 	float buf[SP_MAX_BLOCK * 2];
 	sfxHandle_t sfx;
 	int k, i, b;
@@ -3298,7 +3306,7 @@ static void S_Spatial_LocalSoundTest_f( void ) {
 	}
 	sfx = S_Spatial_RegisterSound( Cmd_Argv( 1 ), qfalse );
 	SP_TestBegin();
-	for ( k = 0; k < 4; k++ ) {
+	for ( k = 0; k < (int)ARRAY_LEN( names ); k++ ) {
 		spChannel_t *ch = NULL;
 		double phase = 0.0;
 		int fed = 0;
@@ -3609,8 +3617,9 @@ entities match (CPMA's speakers); then the one-shot and global speakers
   s_ambientOneShots on and not off, and not SP_SPEAKER_CHECK_OFF units off;
   a loop's sound at a loop's origin isn't a one-shot;
 - each global speaker's sound on the listener's CHAN_AUTO must play local
-  with s_globalSpeakersLocal on and not off, nor on another channel or
-  entity; the one-shot and looping speakers' sounds there aren't global.
+  with s_globalSpeakersLocal on, and off only when it is narration; never on
+  another channel or entity; the one-shot and looping speakers' sounds there
+  aren't global.
 The checks call the decisions SP_StartSound makes (SP_MatchSpeaker,
 SP_OneShotSpeaker, SP_GlobalSpeakerSound).
 ================
@@ -3621,7 +3630,7 @@ SP_OneShotSpeaker, SP_GlobalSpeakerSound).
 static void S_Spatial_SpeakerKindsCheck( void ) {
 	const int listener = sp_gameListener.entnum;
 	int i, tried = 0, wide = 0, off = 0, offAway = 0, loops = 0, loopsTried = 0;
-	int gTried = 0, gLocal = 0, gOff = 0, gChannel = 0, gEntity = 0, others = 0, othersTried = 0;
+	int gTried = 0, gLocal = 0, gOff = 0, gChannel = 0, gEntity = 0, others = 0, othersTried = 0, narration = 0, narrationOff = 0;
 	spkKind_t kind;
 
 	for ( i = 0; i < SPK_NumSpeakers( SPK_ONESHOT ); i++ ) {
@@ -3655,7 +3664,12 @@ static void S_Spatial_SpeakerKindsCheck( void ) {
 			continue;
 		gTried++;
 		gLocal += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qtrue ) ? 1 : 0;
-		gOff += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qfalse ) ? 1 : 0;
+		if ( !Q_stricmpn( s->sound, SP_NARRATION, (int)strlen( SP_NARRATION ) ) ) {
+			narration++;
+			narrationOff += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qfalse ) ? 1 : 0;
+		} else {
+			gOff += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qfalse ) ? 1 : 0;
+		}
 		gChannel += SP_GlobalSpeakerSound( listener, CHAN_VOICE, NULL, sfx, qtrue ) ? 1 : 0;
 		gEntity += SP_GlobalSpeakerSound( ENTITYNUM_WORLD, CHAN_AUTO, NULL, sfx, qtrue ) ? 1 : 0;
 	}
@@ -3669,8 +3683,9 @@ static void S_Spatial_SpeakerKindsCheck( void ) {
 			others += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qtrue ) ? 1 : 0;
 		}
 	}
-	Com_Printf( "mapspeakers: check globals: of %i speakers, %i local on the listener's CHAN_AUTO, %i with s_globalSpeakersLocal 0, %i on CHAN_VOICE, %i on the world; %i of %i other speakers' sounds\n",
-		gTried, gLocal, gOff, gChannel, gEntity, others, othersTried );
+	Com_Printf( "mapspeakers: check globals: of %i speakers, %i local on the listener's CHAN_AUTO, %i of the %i atmosphere with s_globalSpeakersLocal 0, "
+		"%i of the %i narration, %i on CHAN_VOICE, %i on the world; %i of %i other speakers' sounds\n",
+		gTried, gLocal, gOff, gTried - narration, narrationOff, narration, gChannel, gEntity, others, othersTried );
 }
 
 static void S_Spatial_MapSpeakers_f( void ) {
@@ -4199,7 +4214,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_ambientOneShots, "Spatial backend: 1 gives the one-shot sounds of the map's target_speakers (growls, choirs, bubbles: triggered by the map, or on the speaker's timer) the width of s_ambientRadius, as the looping ones have; their level stays the classic one-shot level. 0 plays them as points, as before (#159). For sounds started after it is set." );
 	s_globalSpeakersLocal = Cvar_Get( "s_globalSpeakersLocal", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_globalSpeakersLocal, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( s_globalSpeakersLocal, "Spatial backend: 1 plays the sounds of the map's global target_speakers (drones, klaxons, q3dm0's narration), which the game plays as if from the player's head, as local sounds: nothing to the reflections, like the announcer. 0 lets them send reflections from the player's position, as before (#159). The powerups' global pickup and respawn sounds aren't changed. For sounds started after it is set." );
+	Cvar_SetDescription( s_globalSpeakersLocal, "Spatial backend: 1 plays the atmosphere of the map's global target_speakers (drones, klaxons, a gong), which the game plays as if from the player's head, as local sounds: nothing to the reflections. 0 lets it send reflections from the player's position, as before (#159). Their narration (q3dm0's, sound/feedback/) is always local, like the announcer; the powerups' global pickup and respawn sounds aren't changed. For sounds started after it is set." );
 
 	// the device period for pull rendering: from the four demo's callbacks
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128

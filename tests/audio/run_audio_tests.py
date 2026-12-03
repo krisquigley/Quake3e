@@ -137,8 +137,9 @@ driver opens a 320x240 window for each run. Checks:
               not just off it. On q3dm0 and q3dm17 (#159): the one-shot
               speakers' sounds take the width with s_ambientOneShots 1, and
               the global speakers' play local with s_globalSpeakersLocal 1;
-              neither with 0, nor anything else.
-  cost      s_spatialCostTest: each HRTF variant's renderer alone, with 8,
+              neither with 0, except the narration (sound/feedback/), which
+              is always local; nor anything else.
+  cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
   demo        Plays a demo with video capture (fixed frame time, so audio is
@@ -1094,10 +1095,20 @@ def test_reflection_lane(args, work, results):
         results.add(f"{where}: the reflections' onset (within %.0f dB of their peak)" % IS_AB_ONSET_DB, "INFO", ", ".join(onsets))
 
 
+LOCAL_SOUND_CASES = 5      # s_localSoundTest's starts: local, announcer, CHAN_LOCAL_SOUND, own CHAN_BODY, own CHAN_AUTO
+
+
+def local_sound_rows(out):
+    """s_localSoundTest's rows: (case, local, head-locked, slots fed, level, slots)."""
+    return re.findall(r"localsoundtest: (.+?): local (\d), head-locked (\d), reflection slots fed (\d+) \(level (\S+), slots (\S+)\)", out)
+
+
 def test_local_sounds(args, work, results):
     """s_localSoundTest (#155): local sounds (the UI's, the announcer's,
     CHAN_LOCAL_SOUND's) feed no reflection slot, nor does any sound with no
-    level loaded, while the listener's own sounds in the world still do.
+    level loaded, while the listener's own sounds in the world still do, on
+    CHAN_BODY and on CHAN_AUTO (where a global speaker's could play local,
+    #159; the footstep isn't one).
     With the engine's late tail where the tables allow (no Steam Audio),
     else Steam Audio's reflections."""
     print("local sound test")
@@ -1107,13 +1118,13 @@ def test_local_sounds(args, work, results):
     os.makedirs(home)
     out = run_engine(args, home, VARIANTS[variant] + [f"+s_localSoundTest {POSITIONAL_SOUND}",
                      "+devmap", OCCLUSION_MAP, "+wait 250", f"+s_localSoundTest {POSITIONAL_SOUND}", "+quit"])
-    rows = re.findall(r"localsoundtest: (.+?): local (\d), head-locked (\d), reflection slots fed (\d+) \(level (\S+), slots (\S+)\)", out)
-    if len(rows) != 8:
+    rows = local_sound_rows(out)
+    if len(rows) != 2 * LOCAL_SOUND_CASES:
         results.add(f"[{variant}] local sounds", "FAIL", "missing s_localSoundTest output; engine log:\n" + out[-2000:])
         return
-    for when, part in (("no level", rows[:4]), ("in " + OCCLUSION_MAP, rows[4:])):
+    for when, part in (("no level", rows[:LOCAL_SOUND_CASES]), ("in " + OCCLUSION_MAP, rows[LOCAL_SOUND_CASES:])):
         for name, local, locked, fed, level, slots in part:
-            own = name == "own CHAN_BODY" and when != "no level"
+            own = name.startswith("own ") and when != "no level"
             want_local, want_fed = ("0", int(fed) >= 1) if own else ("1", fed == "0")
             ok = local == want_local and locked == "1" and want_fed
             results.add(f"[{variant}] local sounds, {when}: {name} "
@@ -2416,8 +2427,9 @@ def test_speaker_kinds(args, work, results):
         counts = re.search(r"mapspeakers: (\d+) one-shot speakers, (\d+) global speakers", out)
         one = re.search(r"mapspeakers: check one-shots: of (\d+) speakers, (\d+) wide at their origin, (\d+) with "
                         r"s_ambientOneShots 0, (\d+) (\S+) units off; (\d+) of (\d+) loops", out)
-        glob = re.search(r"mapspeakers: check globals: of (\d+) speakers, (\d+) local on the listener's CHAN_AUTO, (\d+) with "
-                         r"s_globalSpeakersLocal 0, (\d+) on CHAN_VOICE, (\d+) on the world; (\d+) of (\d+) other speakers' sounds", out)
+        glob = re.search(r"mapspeakers: check globals: of (\d+) speakers, (\d+) local on the listener's CHAN_AUTO, (\d+) of the (\d+) "
+                         r"atmosphere with s_globalSpeakersLocal 0, (\d+) of the (\d+) narration, (\d+) on CHAN_VOICE, (\d+) on the world; "
+                         r"(\d+) of (\d+) other speakers' sounds", out)
         if not counts or not one or not glob:
             results.add(f"[{mapname}] speaker kinds", "FAIL", "missing s_mapSpeakers output; engine log:\n" + out[-2000:])
             continue
@@ -2437,15 +2449,60 @@ def test_speaker_kinds(args, work, results):
                         "PASS" if off == 0 and away == 0 else "FAIL", f"{off} and {away} of {tried}")
         results.add(f"[{mapname}] one-shot speakers: a loop's sound at its speaker isn't a one-shot",
                     "PASS" if loops == 0 else "FAIL", f"{loops} of {loops_tried}")
-        g_tried, g_local, g_off, g_chan, g_world, others, others_tried = (int(v) for v in glob.groups())
+        g_tried, g_local, g_off, g_atmos, n_off, n_narr, g_chan, g_world, others, others_tried = (int(v) for v in glob.groups())
         if any(k == "global" for k, _, _ in want):
             results.add(f"[{mapname}] global speakers: each plays local on the listener's CHAN_AUTO with s_globalSpeakersLocal 1",
                         "PASS" if g_tried > 0 and g_local == g_tried else "FAIL", f"{g_local} of {g_tried}")
-            results.add(f"[{mapname}] global speakers: none with s_globalSpeakersLocal 0, on CHAN_VOICE or on the world",
+            results.add(f"[{mapname}] global speakers: no atmosphere with s_globalSpeakersLocal 0, none on CHAN_VOICE or on the world",
                         "PASS" if g_off == 0 and g_chan == 0 and g_world == 0 else "FAIL",
-                        f"{g_off}, {g_chan} and {g_world} of {g_tried}")
+                        f"{g_off} of {g_atmos}; {g_chan} and {g_world} of {g_tried}")
+        if n_narr:
+            results.add(f"[{mapname}] global speakers: the narration (sound/feedback/) is local with s_globalSpeakersLocal 0",
+                        "PASS" if n_off == n_narr else "FAIL", f"{n_off} of {n_narr}")
         results.add(f"[{mapname}] global speakers: the other speakers' sounds on the listener's CHAN_AUTO stay as they are",
                     "PASS" if others == 0 else "FAIL", f"{others} of {others_tried}")
+    test_global_speakers_end_to_end(args, work, results)
+
+
+def test_global_speakers_end_to_end(args, work, results):
+    """#159: through the game side's start and the voice's mix, as #155's
+    s_localSoundTest does, a global speaker's sound on the listener's
+    CHAN_AUTO with the reflections running: q3dm0's narration feeds no
+    reflection slot with s_globalSpeakersLocal 0; its atmosphere feeds one
+    with 0 and none with 1."""
+    variant = REFL_ENGINE_VARIANT if REFL_ENGINE_VARIANT in VARIANTS else REFL_VARIANT
+    if variant not in VARIANTS:
+        results.add("global speakers: end to end", "SKIP", "needs --hrtf-data or --steamaudio (the reflections)")
+        return
+    mapname = "q3dm0"
+    globs = [speaker[1] for speaker in map_speakers(args.basepath, mapname) if speaker[0] == "global"]
+    narration = next((g for g in globs if g.lower().startswith("sound/feedback/")), None)
+    atmosphere = next((g for g in globs if not g.lower().startswith("sound/feedback/")), None)
+    if not narration or not atmosphere:
+        results.add(f"[{variant}] global speakers: end to end", "FAIL", f"{mapname} lacks a narration or an atmosphere global speaker")
+        return
+    print(f"global speakers end to end ({variant}, {mapname})")
+    home = os.path.join(work, "global-speakers")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    # in a script, so that each setting comes before its tests (the command line's +set all run at startup)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125"]
+                     + exec_script(home, "globals", [
+                         f"devmap {mapname}", "wait 250",
+                         "set s_globalSpeakersLocal 0", f"s_localSoundTest {narration}", f"s_localSoundTest {atmosphere}",
+                         "set s_globalSpeakersLocal 1", f"s_localSoundTest {atmosphere}", "quit"]))
+    rows = [r for r in local_sound_rows(out) if r[0] == "own CHAN_AUTO"]
+    if len(rows) != 3 or any(r[5] != "running" for r in rows):
+        results.add(f"[{variant}] global speakers: end to end", "FAIL", "missing s_localSoundTest output, or no reflections; engine log:\n" + out[-2000:])
+        return
+    for (name, local, locked, fed, level, slots), (what, want_local) in zip(rows, (
+            (f"the narration ({narration}) with s_globalSpeakersLocal 0", True),
+            (f"the atmosphere ({atmosphere}) with s_globalSpeakersLocal 0", False),
+            (f"the atmosphere ({atmosphere}) with s_globalSpeakersLocal 1", True))):
+        ok = (local == "1" and fed == "0") if want_local else (local == "0" and int(fed) >= 1)
+        results.add(f"[{variant}] global speakers, on the listener's CHAN_AUTO: {what} "
+                    + ("feeds no reflection slot" if want_local else "keeps its reflections"),
+                    "PASS" if ok and locked == "1" else "FAIL", f"local {local}, head-locked {locked}, {fed} slots fed")
 
 
 def test_width_motion(variant, home, out, results, report):

@@ -281,7 +281,7 @@ Spatial backend: Doppler shift for one-shot sounds. A sound that starts with thi
 
 Default `0`; archived; 0 to 1, integer.
 
-Spatial backend: 1 plays the sounds of the map's global target_speakers (drones, klaxons, q3dm0's narration), which the game plays as if from the player's head, as local sounds: nothing to the reflections, like the announcer. 0 lets them send reflections from the player's position, as before (#159). The powerups' global pickup and respawn sounds aren't changed. For sounds started after it is set.
+Spatial backend: 1 plays the atmosphere of the map's global target_speakers (drones, klaxons, a gong), which the game plays as if from the player's head, as local sounds: nothing to the reflections. 0 lets it send reflections from the player's position, as before (#159). Their narration (q3dm0's, sound/feedback/) is always local, like the announcer; the powerups' global pickup and respawn sounds aren't changed. For sounds started after it is set.
 
 #### `s_hrtfFile`
 
