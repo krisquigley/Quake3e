@@ -1,8 +1,8 @@
 {
   "_comment": [
-    "Options the launcher shows. Each option maps to engine command-line arguments.",
+    "Options the launcher shows. Each option maps to cvars the engine sets or commands it runs.",
     "type: choice (values or a dynamic source), toggle, number, text, path.",
-    "set: '+set <cvar> <value>'. cmd: a command template with {value}.",
+    "set: the cvar it sets to its value. cmd: a command it runs, a template with {value}.",
     "set_map: {value: {cvar: value, ...}} for a choice that sets several cvars.",
     "probe: a string that must appear in the engine binary for the option to be available",
     "(normally the cvar or command name); options without one are always available.",
@@ -13,8 +13,12 @@
     "of the file (COOKERS in launcher.py), and makes it before launching if it is missing or",
     "the cooker's scripts or the file changed since (<copy>.stamp).",
     "also_cooks: for a path, [{cooker, set, when}]: other files cooked from it (COOKERS), each",
-    "passed as '+set <set> <file>' while its 'when' holds, and made before launching as above;",
+    "set as the cvar <set> while its 'when' holds, and made before launching as above;",
     "entries for one file under different conditions pass it once.",
+    "startup: true for an option whose cvars the engine reads while it starts, before it runs any",
+    "command (the file system, window, renderer or UI): they are passed as '+set' on the command line.",
+    "The other options' cvars go into a file the command line runs with +exec (Launch in launcher.py),",
+    "before their commands, the map and the bots, as the engine runs only 32 '+' commands.",
     "Add new engine features here; the launcher picks them up without code changes."
   ],
   "sections": [
@@ -29,7 +33,7 @@
         { "id": "build", "label": "Engine build", "type": "choice", "source": "builds",
           "help": "Which build of the engine to run (from build/). B rebuilds it." },
         { "id": "basepath", "label": "Game data folder", "type": "path", "default": "~/Downloads/q3a",
-          "set": "fs_basepath",
+          "set": "fs_basepath", "startup": true,
           "help": "Folder that contains baseq3/ with the retail pak files." },
         { "id": "mod", "label": "Mod", "type": "choice", "source": "mods", "default": "baseq3",
           "help": "Game module to load (fs_game). Found by scanning the game data folder." },
@@ -50,9 +54,9 @@
       "title": "Video",
       "options": [
         { "id": "renderer", "label": "Renderer", "type": "choice", "source": "renderers", "default": "opengl",
-          "set": "cl_renderer", "modes": ["play", "menu", "connect"],
+          "set": "cl_renderer", "startup": true, "modes": ["play", "menu", "connect"],
           "help": "Renderer library to load: opengl or vulkan, whichever is built next to the engine binary." },
-        { "id": "fullscreen", "label": "Fullscreen", "type": "toggle", "default": false, "set": "r_fullscreen",
+        { "id": "fullscreen", "label": "Fullscreen", "type": "toggle", "default": false, "set": "r_fullscreen", "startup": true,
           "modes": ["play", "menu", "connect"], "help": "Start fullscreen." }
       ]
     },
@@ -230,7 +234,7 @@
       "title": "Game code",
       "options": [
         { "id": "vm_mode", "label": "Game code runs as", "type": "choice", "default": "default",
-          "values": ["default", "qvm", "native"],
+          "values": ["default", "qvm", "native"], "startup": true,
           "labels": { "default": "engine default", "qvm": "QVM (compiled, deterministic)", "native": "native library" },
           "set_map": { "qvm": { "vm_game": "2", "vm_cgame": "2", "vm_ui": "2" },
                        "native": { "vm_game": "0", "vm_cgame": "0", "vm_ui": "0" } },

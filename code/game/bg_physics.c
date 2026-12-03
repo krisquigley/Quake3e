@@ -289,7 +289,9 @@ half a second) on the map's geometry added with friction 1, under five
 tables. Every retail shader is under textures/, so "*", "TEXTURES/*" (case
 ignored) and an empty pattern (any shader) make all of it frictionless and
 the box slides much further; "nonesuch/*" and a surface-flags rule nothing
-has match nothing, and the box slides exactly as far as with no table.
+has match nothing, and the box slides exactly as far as with no table. Each
+table is in the world's state hash (#260): after the slide, no two of the
+six worlds hash the same, though some slid exactly alike.
 */
 #define MM_CASES		6
 #define MM_SLIDE		220.0f
@@ -361,8 +363,10 @@ static void ST_MaterialTest( void (*print)( const char *msg ) ) {
 	pbGetStates_t *gs;
 	const pbStatesResult_t *sr;
 	const pbResult_t *res;
+	const pbHashResult_t *hr;
 	float floorPos[3], slid[MM_CASES];
-	int k, f, set[MM_CASES];
+	int k, j, f, set[MM_CASES], hashLow[MM_CASES], hashHigh[MM_CASES];
+	qboolean hashesOk = qtrue;
 	qboolean bodiesOk = qtrue;
 	qboolean found = qfalse, ok;
 	char line[256];
@@ -416,7 +420,8 @@ static void ST_MaterialTest( void (*print)( const char *msg ) ) {
 		gs = BG_PB_Add( &b, PB_GET_STATES, sizeof( *gs ) + sizeof( int ) );
 		gs->numBodies = 1;
 		( (int *)( gs + 1 ) )[0] = 8;
-		if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) != MM_FRAMES + 2 ) {
+		BG_PB_Add( &b, PB_HASH_STATE, sizeof( pbHeader_t ) );
+		if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) != MM_FRAMES + 3 ) {
 			print( "physmat: FAILED to slide\n" );
 			return;
 		}
@@ -426,13 +431,26 @@ static void ST_MaterialTest( void (*print)( const char *msg ) ) {
 		sr = (const pbStatesResult_t *)BG_PB_Result( st_results, sizeof( st_results ), MM_FRAMES + 1 );
 		slid[k] = ( sr && sr->numBodies == 1 && ( (const pbBodyState_t *)( sr + 1 ) )->valid )
 			? ( (const pbBodyState_t *)( sr + 1 ) )->origin[0] - floorPos[0] : -1.0f;
+		hr = (const pbHashResult_t *)BG_PB_Result( st_results, sizeof( st_results ), MM_FRAMES + 2 );
+		if ( !hr || hr->hdr.op != PB_HASH_STATE ) {
+			hashesOk = qfalse;
+			continue;
+		}
+		hashLow[k] = hr->low;
+		hashHigh[k] = hr->high;
+		for ( j = 0; j < k; j++ ) {
+			if ( hashLow[j] == hashLow[k] && hashHigh[j] == hashHigh[k] ) {
+				hashesOk = qfalse;
+			}
+		}
 	}
 
-	ok = bodiesOk && set[0] == 0 && set[1] == 1 && set[2] == 1 && set[3] == 1 && set[4] == 1 && set[5] == 1
+	ok = bodiesOk && hashesOk && set[0] == 0 && set[1] == 1 && set[2] == 1 && set[3] == 1 && set[4] == 1 && set[5] == 1
 		&& slid[0] > 0.0f && slid[1] > 2.0f * slid[0] && slid[2] == slid[1] && slid[3] == slid[0] && slid[4] == slid[0]
 		&& slid[5] == slid[1];
-	Com_sprintf( line, sizeof( line ), "physmat: floor %.0f %.0f %.0f slid none %.2f all %.2f case %.2f unmatched %.2f flags %.2f any %.2f %s\n",
-		floorPos[0], floorPos[1], floorPos[2], slid[0], slid[1], slid[2], slid[3], slid[4], slid[5], ok ? "ok" : "FAILED" );
+	Com_sprintf( line, sizeof( line ), "physmat: floor %.0f %.0f %.0f slid none %.2f all %.2f case %.2f unmatched %.2f flags %.2f any %.2f, hashes %s %s\n",
+		floorPos[0], floorPos[1], floorPos[2], slid[0], slid[1], slid[2], slid[3], slid[4], slid[5],
+		hashesOk ? "distinct" : "NOT distinct", ok ? "ok" : "FAILED" );
 	print( line );
 }
 
