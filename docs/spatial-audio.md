@@ -135,7 +135,7 @@ python3 tests/audio/run_audio_tests.py --only positional \
 ```
 
 - **Groups:** `positional`, `motion`, `distance`, `occlusion`, `reflection`, `field`, `imagesource`, `pathing`, `width`, `speakers`, `cost`, `demo`, `pull`, `latency` and `lead`. The docstring at the top of the script says what each checks.
-- **Inputs:** it needs the retail `pak0.pk3` to `pak8.pk3` (`--basepath` or `Q3_BASEPATH`). Each other input adds variants: Steam Audio (`--steamaudio`), a SOFA file (`--hrtf-file`) and the cooked tables (`--hrtf-data`).
+- **Inputs:** it needs the retail `pak0.pk3` to `pak8.pk3` (`--basepath` or `Q3_BASEPATH`). Each other input adds variants: Steam Audio (`--steamaudio`), a SOFA file (`--hrtf-file`) and the cooked tables (`--hrtf-data`). The goldens are for SADIE II's `D1_48K_24bit_256tap_FIR_SOFA.sofa` as downloaded: a copy cooked by `hrtf_cook.py` renders differently, and the `hrtf-file` golden (the file's MD5) fails with it (#280).
 - **Goldens:** hashes of the renders that are repeatable, kept per build in `tests/audio/golden.json` (`linux-x86_64` and `darwin-aarch64`). `--update-golden` records them. A change that alters them is re-recorded on each build. [`CLAUDE.md`](../CLAUDE.md#tests) says who records which.
 
 `s_spatialTest`, `s_spatialSweepTest`, `s_occlusionTest`, `s_reflectionTest`, `s_imageSourceTest` and the other `s_*Test` commands render the cases the harness checks, and can be run from the console.

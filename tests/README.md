@@ -66,7 +66,7 @@ they are run by hand before a PR:
 
 ```sh
 make -j$(nproc) release qvm-pk3
-tests/audio/run_audio_tests.py --hrtf-data D1.hrtf --steamaudio libphonon.so --hrtf-file D1_cooked.sofa
+tests/audio/run_audio_tests.py --hrtf-data D1.hrtf --steamaudio libphonon.so --hrtf-file D1_48K_24bit_256tap_FIR_SOFA.sofa
 tests/assets/run_asset_tests.py                 # load, bots and stale need pak0; cook doesn't
 tests/renderer/run_screenshot_tests.py          # goldens per machine, in ~/.cache
 tests/benchmark/run_timedemo.py                 # baseline per machine
@@ -80,7 +80,7 @@ tests/skeleton/run_qvm_skeleton.py
 
 The audio groups that need maps or the retail sounds stay local too:
 
-- the audio golden hashes;
+- the audio golden hashes. `spatial-sofa`'s are for SADIE's SOFA file as downloaded, so `--hrtf-file` takes that file here, not the cooked copy CI gives the retail-free run, which checks no goldens (#280);
 - `occlusion`, `reflection`, `pathing`, `speakers`, `demo`, `pull`, `latency` and `lead`;
 - the image-source A/B.
 
