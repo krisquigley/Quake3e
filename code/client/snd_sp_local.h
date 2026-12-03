@@ -416,7 +416,8 @@ void SP_RoomShutdown( void );
 qboolean SP_RoomSetModel( const char *key, const spRoomSettings_t *settings );
 void SP_RoomSetLevel( const spGeometry_t *geom, const char *key );	// key: SP_LevelKey's, by which the rooms tell levels apart
 const char *SP_RoomLevel( void );		// the key of the scene's level
-float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p );
+float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p,
+	spRoomParams_t *alone, float *aloneHeard );
 void SP_RoomUpdate( const char *level, const vec3_t listener );
 void SP_RoomClear( void );
 void SP_RoomInfo( void );

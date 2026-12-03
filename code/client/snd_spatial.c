@@ -3086,15 +3086,21 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	if ( sp_tailActive ) {
 		// the engine's tail (#17): the room estimated at the source
 		char map[MAX_QPATH];
+		spRoomParams_t alone;
+		float aloneHeard;
 		tail = sp_refl[slot].tail;
 		SP_LoadedMap( map, sizeof( map ) );
 		SP_TailModel();
-		coupling = SP_TailHeard( SP_RoomEstimateHeard( map, SP_LevelKeyOf( map ), source, listener.origin, &room ) );
+		coupling = SP_TailHeard( SP_RoomEstimateHeard( map, SP_LevelKeyOf( map ), source, listener.origin, &room, &alone, &aloneHeard ) );
 		SP_TailRoom( &room, &tuned );
 		Com_Printf( "reflectiontest: room at the source: decay %.2f %.2f %.2f s, level %.3f %.3f %.3f; heard %.2f; "
 			"the tail's decay %.2f %.2f %.2f s, level %.3f %.3f %.3f\n",
 			room.room.decay[0], room.room.decay[1], room.room.decay[2], room.room.level[0], room.room.level[1], room.room.level[2], coupling,
 			tuned.decay[0], tuned.decay[1], tuned.decay[2], tuned.level[0], tuned.level[1], tuned.level[2] );
+		if ( alone.room.level[1] > 0.0f )
+			Com_Printf( "reflectiontest: room at the source without the movers (#273): decay %.2f %.2f %.2f s, level %.3f %.3f %.3f; heard %.2f\n",
+				alone.room.decay[0], alone.room.decay[1], alone.room.decay[2], alone.room.level[0], alone.room.level[1], alone.room.level[2],
+				SP_TailHeard( aloneHeard ) );
 	} else {
 		// simulate just this position, in step with the test
 		Com_Memset( active, 0, sizeof( active ) );

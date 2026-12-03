@@ -497,10 +497,18 @@ void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 
 // for s_reflectionTest: the room at origin on the level loaded (map, whose key
 // is level), with its model's calibration, and how much of it listener hears;
-// a level of 0 without a scene. Main thread
-float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p ) {
+// a level of 0 without a scene. With alone, the same without the movers into
+// alone and *aloneHeard (#273); alone's level is 0 when the level has none
+// placed. Main thread
+float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p,
+		spRoomParams_t *alone, float *aloneHeard ) {
 	spRoomSettings_t settings = sp_roomSettings;
 	spRoom_t room;
+	if ( alone ) {
+		Com_Memset( &room, 0, sizeof( room ) );
+		SP_RoomParams( sp_roomModel, &room, alone );
+		*aloneHeard = 0.0f;
+	}
 	SP_RoomSettle();
 	SP_RoomTakePending();
 	if ( !sp_roomScene || Q_stricmp( sp_roomScene->key, level ) ) {
@@ -518,6 +526,14 @@ float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t ori
 		SP_MoverScenePlace( &sp_roomScene->movers, &poses );
 	}
 	settings.threads = 1;		// repeatable, as a capture's
+	if ( alone && sp_roomScene->movers.scene ) {
+		trScene_t *movers = sp_roomScene->movers.scene;
+		sp_roomScene->movers.scene = NULL;
+		sp_roomModel->Estimate( sp_roomScene, &settings, origin, &room );
+		SP_RoomParams( sp_roomModel, &room, alone );
+		*aloneHeard = sp_roomModel->Heard( sp_roomScene, listener, &room );
+		sp_roomScene->movers.scene = movers;
+	}
 	sp_roomModel->Estimate( sp_roomScene, &settings, origin, &room );
 	SP_RoomParams( sp_roomModel, &room, p );
 	return sp_roomModel->Heard( sp_roomScene, listener, &room );

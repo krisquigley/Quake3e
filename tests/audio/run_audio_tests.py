@@ -1971,8 +1971,13 @@ def test_imagesource_door(args, work, results):
     home = os.path.join(work, "imagesource-door")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    cmds = [f"s_reflectionTest {POSITIONAL_SOUND} {name}.wav " + " ".join("%g" % v for v in pos)
-            for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
+    # each place with the estimate's rooms, then with the tracer's fields' (#273)
+    cmds = []
+    for tail in ("estimate", "field"):
+        cmds.append(f"set s_reflectionTail {tail}")
+        cmds += [f"s_reflectionTest {POSITIONAL_SOUND} {name}-{tail}.wav " + " ".join("%g" % v for v in pos)
+                 for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
+    cmds.append("s_info")
     out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
         "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
         "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
@@ -1981,35 +1986,49 @@ def test_imagesource_door(args, work, results):
     paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
                        r"(\d+) paths, (\d+) of them off movers", out)
     fills = re.findall(r"reflectiontest: early fill band 1 \(dB per 10 ms\):(.*)", out)
-    heard = re.findall(r"reflectiontest: room at the source: .*; heard ([\d.]+);", out)
+    room = r"decay (\S+) (\S+) (\S+) s, level (\S+) (\S+) (\S+); heard ([\d.]+)"
+    rooms = re.findall(r"reflectiontest: room at the source: " + room, out)
+    alone = re.findall(r"reflectiontest: room at the source without the movers \(#273\): " + room, out)
     traced = re.findall(r"reflectiontest: tracer with the movers: (\d+) placed, (\d+) triangles: .*; the same fields on each: (yes|no), hash ([0-9a-f]{8}); "
                         r"energy per band (\S+) (\S+) (\S+) dB, the world's alone (\S+) (\S+) (\S+) dB", out)
-    if len(paths) != 2 or len(fills) != 2 or len(heard) != 2 or len(traced) != 2:
+    live = (re.findall(r"rooms: movers: (\d+) triangles in inline models; placed anew for (\d+) jobs", out) or [None])[-1]
+    if len(paths) != 4 or len(fills) != 4 or len(rooms) != 4 or len(alone) != 4 or len(traced) != 4 or not live:
         results.add("image sources: a door", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
-    front, through = paths
+    front, through = paths[:2]
     results.add("image sources: a door: the closed door reflects", "PASS" if int(front[0]) >= 1 and int(front[4]) >= 1 else "FAIL",
                 f"in front of it: {front[0]} movers placed ({front[1]} faces, {front[2]} triangles), {front[3]} paths, {front[4]} off movers")
-    energy = [sum(10 ** (float(v) / 10) for v in f.split()) for f in fills]
+    energy = [sum(10 ** (float(v) / 10) for v in f.split()) for f in fills[:2]]
     db = lambda e: 10 * np.log10(e) if e > 0 else float("-inf")
-    # the rooms of the engine's tail and the tracer's fields take the door too (#273)
-    results.add("image sources: a door: the tail's rooms take it", "PASS" if float(heard[1]) <= IS_DOOR_HEARD else "FAIL",
-                f"the source's room heard through the closed door {heard[1]} (at most {IS_DOOR_HEARD}; main, without the movers: 0.73), in front of it {heard[0]}")
+    results.add("image sources: a door: it blocks the paths and the fill through the doorway",
+                "PASS" if int(through[3]) == 0 and energy[1] < energy[0] * 10 ** (-IS_DOOR_FILL_DB / 10) else "FAIL",
+                f"through it: {through[3]} paths; the early fill's mid band over its first 100 ms {db(energy[1]):.1f} dB, "
+                f"in front of it {db(energy[0]):.1f} dB (at least {IS_DOOR_FILL_DB:.0f} dB less)")
+    # the engine's tail's rooms and the tracer's fields take the door too (#273)
+    for i, tail in ((1, "estimate"), (3, "field")):
+        with_, without = rooms[i], alone[i]
+        changed = abs(math.log(float(with_[4]) / float(without[4]))) if float(with_[4]) > 0 and float(without[4]) > 0 else float("inf")
+        results.add(f"image sources: a door: the tail's rooms take it ({tail})",
+                    "PASS" if float(with_[6]) <= IS_DOOR_HEARD and float(without[6]) > IS_DOOR_HEARD and changed >= IS_DOOR_ROOM_CHANGE else "FAIL",
+                    f"through the closed door the source's room is heard {with_[6]} (at most {IS_DOOR_HEARD}), {without[6]} without the movers; "
+                    f"its mid band decay {with_[1]} s and level {with_[4]}, without the movers {without[1]} s and {without[4]} "
+                    f"(the level at least {IS_DOOR_ROOM_CHANGE * 4.343:.1f} dB apart)")
+    results.add("image sources: a door: the rooms' jobs place the movers live",
+                "PASS" if int(live[0]) > 0 and int(live[1]) >= 1 else "FAIL",
+                f"{live[0]} triangles in inline models, placed anew for {live[1]} jobs")
     mid = [(float(t[5]), float(t[8])) for t in traced]
     results.add("image sources: a door: the tracer's fields take it", "PASS" if mid[1][0] <= mid[1][1] - IS_DOOR_FILL_DB else "FAIL",
                 "mid band through the door %.1f dB with the movers, %.1f dB the world's alone (at least %.0f dB less); in front of it %.1f and %.1f dB"
                 % (mid[1][0], mid[1][1], IS_DOOR_FILL_DB, mid[0][0], mid[0][1]))
     results.add("image sources: a door: the tracer's fields with the movers, the same on any number of threads",
-                "PASS" if all(t[2] == "yes" for t in traced) else "FAIL",
-                "; ".join(f"{t[0]} movers placed, {t[1]} triangles: the same: {t[2]}, hash {t[3]}" for t in traced))
-    results.add("image sources: a door: it blocks the paths and the fill through the doorway",
-                "PASS" if int(through[3]) == 0 and energy[1] < energy[0] * 10 ** (-IS_DOOR_FILL_DB / 10) else "FAIL",
-                f"through it: {through[3]} paths; the early fill's mid band over its first 100 ms {db(energy[1]):.1f} dB, "
-                f"in front of it {db(energy[0]):.1f} dB (at least {IS_DOOR_FILL_DB:.0f} dB less)")
+                "PASS" if all(t[2] == "yes" for t in traced) and traced[0][3] == traced[2][3] and traced[1][3] == traced[3][3] else "FAIL",
+                "; ".join(f"{t[0]} movers placed, {t[1]} triangles: the same: {t[2]}, hash {t[3]}" for t in traced[:2])
+                + "; the same hashes again with the other tail: " + ("yes" if traced[0][3] == traced[2][3] and traced[1][3] == traced[3][3] else "no"))
 
 
 IS_DOOR_FILL_DB = 20.0                # through the closed door, the fill at least this far under the one in front of it (measured: none at all)
-IS_DOOR_HEARD = 0.1                   # through the closed door, the share of the source's room the listener hears, at most (measured 0; main 0.73)
+IS_DOOR_HEARD = 0.1                   # through the closed door, the share of the source's room the listener hears, at most (measured 0; 0.73 without the movers)
+IS_DOOR_ROOM_CHANGE = 0.1             # through it, the source's room's mid level with the door against without it, at least this apart (ln; measured 0.92 estimate, 0.55 field)
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
