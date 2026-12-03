@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   # superseded PR runs only: every push to main keeps its result
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -37,6 +37,11 @@ jobs:
     name: Linux gcc, engine tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,7 +52,15 @@ jobs:
           sudo apt-get -qq update
           sudo apt-get -y -qq install --no-install-recommends \
             libcurl4-openssl-dev mesa-common-dev libxxf86dga-dev libxrandr-dev libxxf86vm-dev \
-            libasound2-dev libsdl2-dev libpipewire-0.3-dev libegl1 libgl1-mesa-dri xvfb clang ninja-build zip
+            libasound2-dev libsdl2-dev libpipewire-0.3-dev libegl1 libgl1-mesa-dri xvfb clang ninja-build ccache zip
+          echo /usr/lib/ccache >> "$GITHUB_PATH"   # gcc and clang through ccache
+
+      - name: Cache ccache (engine build)
+        uses: actions/cache@v6
+        with:
+          path: /home/runner/.cache/ccache
+          key: ccache-engine-${{ github.sha }}
+          restore-keys: ccache-engine-
 
       - uses: actions/setup-python@v7
         with:
@@ -62,6 +75,7 @@ jobs:
           make -j$(nproc) release
           echo "::remove-matcher owner=gcc::"
           echo "warnings: $(grep -c 'warning:' build/release-linux-x86_64/physics.log 2>/dev/null || true) in Jolt's log (not annotated)"
+          ccache -s
 
       - name: Build the QVMs (q3lcc)
         run: make -j$(nproc) qvm-pk3
@@ -146,6 +160,7 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get -y -qq install --no-install-recommends clang ninja-build ccache gcc-multilib
+          echo /usr/lib/ccache >> "$GITHUB_PATH"   # also the skeleton and detmath builds
 
       - uses: actions/setup-python@v7
         with:
