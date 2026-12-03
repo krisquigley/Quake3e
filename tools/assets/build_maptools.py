@@ -29,8 +29,12 @@ warnings one by one. bspc's q_platform.h knows macOS only on ppc, i386 and
 x86_64, so on arm64 the build says what the architecture and byte order are.
 Homebrew's libjpeg comes from pkg-config, and unzip.c's zlib from the system.
 
+On Debian and Ubuntu, libxml2 is built with ICU, which includes stdbool.h
+and so breaks bytebool.h's own bool; the q3map2 build keeps stdbool.h out (#184).
+
 Needs git, gcc and pkg-config, with glib-2.0, libxml-2.0, libpng and libjpeg
-for q3map2 (on macOS, Homebrew's). Exit status 0 built, 1 failed, 2 setup missing.
+for q3map2 (on macOS, Homebrew's; on Ubuntu, libglib2.0-dev, libxml2-dev,
+libpng-dev and libjpeg-dev). Exit status 0 built, 1 failed, 2 setup missing.
 """
 
 import argparse
@@ -138,7 +142,13 @@ def build_q3map2(src, out):
             sources.append(os.path.join(src, folder, name))
     # on macOS libjpeg by pkg-config: Homebrew's isn't on the default paths
     libs = ("glib-2.0", "libxml-2.0", "libpng") + (("libjpeg",) if sys.platform == "darwin" and has_pkg("libjpeg") else ())
-    cmd = (["gcc", "-std=gnu99", "-O2", "-fno-strict-aliasing"] + lenient() + ["-w",
+    # Debian and Ubuntu build libxml2 with ICU, whose umachine.h includes
+    # stdbool.h; then bytebool.h's 'typedef qboolean bool' fails (#184). So
+    # bytebool.h comes first, and gcc's stdbool.h is kept out: bool stays
+    # q3map2's qboolean everywhere, as it is where libxml2 has no ICU (ICU's
+    # UBool becomes it too, which q3map2 never passes to ICU)
+    no_stdbool = [] if sys.platform == "darwin" else ["-D_STDBOOL_H", "-include", "bytebool.h"]
+    cmd = (["gcc", "-std=gnu99", "-O2", "-fno-strict-aliasing"] + lenient() + no_stdbool + ["-w",
             "-DQ_NO_STLPORT", "-DPOSIX", "-DXWINDOWS",
             # tools/quake3/common first: libs/ has a different cmdlib.h
             "-I" + os.path.join(src, "tools/quake3/common"), "-I" + os.path.join(src, "include"),
