@@ -51,6 +51,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_noise.h"
 #include "snd_sinc.h"
 #include "snd_sp_image.h"
+#include "snd_sp_fill.h"
 #include "snd_sp_lane.h"
 
 // ---- read-only while sound runs: set at init, cleared at shutdown ----
@@ -156,6 +157,8 @@ static cvar_t		*s_imageSourceMaxPaths;
 static cvar_t		*s_imageSourceEdge;
 static cvar_t		*s_imageSourceFade;
 static cvar_t		*s_imageSourceMaxTaps;
+static cvar_t		*s_reflectionFill;
+static cvar_t		*s_reflectionFillMaxTaps;
 static cvar_t		*s_imageSourceOrder;
 static cvar_t		*s_imageSourceMinArea;
 static cvar_t		*s_imageSourceInterval;
@@ -691,6 +694,7 @@ static void SP_ReflUpdateLevel( const char *override ) {
 
 	if ( !images && sp_imageMap[0] ) {
 		SP_ImageSetLevel( NULL, 0.0f );
+		SP_FillSetLevel( NULL );
 		sp_imageMap[0] = '\0';
 	}
 	if ( !newRefl && !newImages )
@@ -699,6 +703,7 @@ static void SP_ReflUpdateLevel( const char *override ) {
 	if ( newImages ) {
 		// the image sources build their faces and hierarchy from it now (#16)
 		SP_ImageSetLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE );
+		SP_FillSetLevel( geom );		// and the early fill its tracer's scene (#212)
 		Q_strncpyz( sp_imageMap, want, sizeof( sp_imageMap ) );
 	}
 	if ( !newRefl ) {
@@ -1025,6 +1030,12 @@ static void SP_SyncSettings( void ) {
 		s.imageDest = SP_ImageDest( &why );
 		s.imageFade = s_imageSourceFade->value;
 		s.imageMaxTaps = s_imageSourceMaxTaps->integer;
+		// the early fill (#212): over the engine's tail, with the image sources
+		s.fill = s_reflectionFill->integer && s.reflTail && s.imageDest && SP_FillActive();
+		s.fillMaxTaps = s_reflectionFillMaxTaps->integer;
+		// 1 leaves out the specular paths the image sources play; 2 plays the whole field
+		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionInterval->integer,
+			s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer );
 		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
 			if ( why )
@@ -1899,6 +1910,10 @@ static void S_Spatial_SoundInfo( void ) {
 				: why ? va( "Steam Audio's (image sources asked for: %s)", why ) : "Steam Audio's" );
 			SP_ImageDescribe( st );
 		}
+		if ( SP_FillActive() ) {
+			Com_Printf( "early fill: %s\n", sp_rs.fill ? "on, the tail starting after it" : "off (s_reflectionFill 0, or no image sources)" );
+			SP_FillDescribe( st );
+		}
 		if ( sp_reflActive )
 			Com_Printf( "reflections decoded by: %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer && !Q_stricmp( s_reflectionDecoder->string, "magls" ) )
 				? va( "MagLS, order %i, %i taps", sp_reflDecoder.order, sp_reflDecoder.taps ) : "Steam Audio" );
@@ -1978,6 +1993,7 @@ static void S_Spatial_Shutdown( void ) {
 
 	SP_StopThread();
 	SP_ImageShutdown();
+	SP_FillShutdown();
 
 	SNDDMA_Shutdown();
 	{
@@ -2768,6 +2784,9 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	const int64_t tapsBefore = sp_stats.imageTaps;
 	const int blocksBefore = sp_stats.imageBlocks;
 	qboolean hadImages;
+	float fillEnergy[SND_BANDS][SP_FILL_MAX_BINS];
+	int fillBins = 0;
+	qboolean fill = qfalse;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -2833,6 +2852,20 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		if ( images )
 			Com_Printf( "reflectiontest: image sources, %s, %s\n", sp_rs.imageDest == SP_IMAGE_HOA5 ? "order 5 on hoa5's bus" : "order 3 early part",
 				IS_DescribeLevel( images ) );
+		// the early fill (#212): its field at this place, now
+		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, fillEnergy, &fillBins ) ) {
+			int b, k;
+			fill = qtrue;
+			for ( b = 0; b < SND_BANDS; b++ ) {
+				char line[1024];
+				int len = 0;
+				line[0] = '\0';
+				for ( k = 0; k < fillBins; k++ )
+					len += Com_sprintf( line + len, sizeof( line ) - len, " %.1f", fillEnergy[b][k] > 1e-30f ? 10.0f * log10f( fillEnergy[b][k] ) : -300.0f );
+				Com_Printf( "reflectiontest: early fill band %i (dB per 10 ms):%s\n", b, line );
+			}
+			Com_Printf( "reflectiontest: early fill, the tail starting %.0f ms later\n", SP_FillTailDelay() * 1000.0f );
+		}
 	}
 
 	segment = ( ( sfx->frames + (int)( 2.0f * dma.speed ) + sp_block - 1 ) / sp_block ) * sp_block;
@@ -2857,6 +2890,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		if ( tail ) {
 			RVB_Reset( tail );
 			RVB_Set( tail, &tuned );
+			if ( fill )
+				SP_FillTestSet( slot, (const float (*)[SP_FILL_MAX_BINS])fillEnergy, fillBins );
 		} else {
 			SPH_ReflectionsReset( slot );
 			SPH_ReflectionsSimulate();		// also picks up the level if it is new
@@ -2907,12 +2942,19 @@ static void S_Spatial_ReflectionTest_f( void ) {
 						Com_Memset( field[i], 0, sp_block * sizeof( float ) );
 						fieldp[i] = field[i];
 					}
-					RVB_Process( tail, n > 0 ? mono : NULL, sp_block, fieldp );
+					if ( fill ) {
+						SP_FillSend( slot, qtrue, n > 0 ? mono : NULL );
+						RVB_Process( tail, SP_FillTailIn( slot, n > 0 ? mono : NULL ), sp_block, fieldp );
+					} else {
+						RVB_Process( tail, n > 0 ? mono : NULL, sp_block, fieldp );
+					}
 					for ( i = 0; i < RVB_OUTPUTS; i++ ) {
 						int k;
 						for ( k = 0; k < sp_block; k++ )
 							field[i][k] *= coupling;
 					}
+					if ( fill )
+						SP_FillMix( fieldp );
 					SP_TailsOut( &refl, fieldp, l, r );
 					if ( sp_imageSend )
 						SP_TailImagesOut( &refl, listener.axis, l, r );
@@ -2963,6 +3005,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	}
 	sp_imageSend = qfalse;
 	sp_listener = liveListener;
+	if ( fill )
+		SP_FillIdle();		// the live slots' lines start afresh
 
 	for ( i = 0; i < total * 2; i++ ) {
 		float v = buf[i];
@@ -2984,7 +3028,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 			sp_stats.imageBlocks - blocksBefore );
 	Com_Printf( "reflectiontest: wrote %s (%s, %s%s%s)\n", Cmd_Argv( 2 ),
 		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", tail ? "the engine's late tail" : SPH_ReflectionsDescribe(),
-		hadImages ? ", the image sources' early part" : "",
+		hadImages ? ( fill ? ", the image sources' early part, the early fill" : ", the image sources' early part" ) : "",
 		!tail && sp_lane ? va( ", in a lane of %i-frame blocks %i frames late", SPH_ReflectionsFrame(), SP_LaneDelay( sp_lane ) ) : "" );
 
 	free( pcm );
@@ -4029,6 +4073,17 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_imageSourceMinArea = Cvar_Get( "s_imageSourceMinArea", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceMinArea, "0", "100", CV_FLOAT );
 	Cvar_SetDescription( s_imageSourceMinArea, "Spatial backend: with s_reflectionEarly imagesource, square metres a flat face needs to reflect (1 m is 32 game units). Applies from the next level." );
+	s_reflectionFill = Cvar_Get( "s_reflectionFill", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionFill, "0", "2", CV_INTEGER );
+	Cvar_SetDescription( s_reflectionFill, "Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesource, the early fill (#212): "
+		"the energy of the first s_reflectionEarlyTime that the image sources' specular paths leave out (higher orders and the walls' diffuse share), "
+		"from the engine's tracer (traced every s_reflectionInterval ms on a thread of its own) and played as sparse noise from all round, "
+		"with no added latency; the engine's tail then starts at the early part's end. 0: the image sources and the tail alone; "
+		"2: the whole field, the image sources' specular share too. Takes effect at the next trace." );
+	s_reflectionFillMaxTaps = Cvar_Get( "s_reflectionFillMaxTaps", "1024", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionFillMaxTaps, "0", "8192", CV_INTEGER );
+	Cvar_SetDescription( s_reflectionFillMaxTaps, "Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions "
+		"(each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. Takes effect at once." );
 	s_imageSourceInterval = Cvar_Get( "s_imageSourceInterval", "33", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceInterval, "5", "500", CV_INTEGER );
 	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block, and a new sound's paths are found within a few ms rather than at the next check (#212)." );
@@ -4274,6 +4329,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	// Steam Audio's reflections or the engine's tail)
 	if ( dma.channels == 2 && ( sp_renderer == &sr_hoa5 || sp_reflEarlyDecoder.h ) )
 		SP_ImageInit( dma.speed, s_reflectionEarlyTime->value );
+	// the early fill (#212), over the engine's tail
+	if ( sp_tailActive && SP_ImageActive() )
+		SP_FillInit( dma.speed, s_reflectionEarlyTime->value );
 	s_reflectionEarly->modified = qtrue;
 	sp_reflMap[0] = '\0';
 	sp_imageMap[0] = '\0';

@@ -65,7 +65,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_FILL_FIRST		0.001f		// s: the first tap, after the direct sound
 #define SP_FILL_DENSE		0.05f		// s: the taps' density rises as t squared to here, then stays
 #define SP_FILL_TAIL_ONSET	0.02f		// s: the tail's shortest line (rvb_lineMs[0], snd_reverb.c)
-#define SP_FILL_LEVEL		1.0f		// the fill's energy over the field's, calibrated against Steam Audio (#212)
+// the fill's energy over the field's, per band: calibrated against Steam
+// Audio's render through the same decoder, as the median over #204's six
+// places of the bins only the fill plays (10 to 100 ms), #212. It takes in
+// the decoder's level, the tail's field's normalisation and the band
+// filters' shapes (one-pole pairs, wider than Steam Audio's bands)
+static const float sp_fillLevel[SND_BANDS] = { 319.9f, 272.3f, 1584.9f };	// +25.0, +24.3, +32.0 dB
 #define SP_FILL_SPECULAR	1			// the specular lobe counts from this hit on: the first-order paths are the image sources'
 #define SP_FILL_THREADS		4			// the tracer's workers, at most
 #define SP_FILL_POLL_MS		2			// between traces, the worker looks for new slots this often
@@ -220,7 +225,7 @@ static void SP_FillTargets( int slot, const float energy[SND_BANDS][SP_FILL_MAX_
 	for ( j = 0; j < sp_fill.numTaps; j++ ) {
 		const spFillTap_t *tap = &sp_fill.taps[j];
 		const float e = energy[tap->band][tap->bin];
-		sp_fill.s[slot].target[j] = e > 0.0f ? sp_fill.slotSign[slot][j] * sqrtf( SP_FILL_LEVEL * e / sp_fill.binTaps[tap->band][tap->bin] ) : 0.0f;
+		sp_fill.s[slot].target[j] = e > 0.0f ? sp_fill.slotSign[slot][j] * sqrtf( sp_fillLevel[tap->band] * e / sp_fill.binTaps[tap->band][tap->bin] ) : 0.0f;
 	}
 }
 
@@ -488,8 +493,8 @@ void SP_FillDescribe( const spStats_t *st ) {
 		Com_Printf( "early fill: since the last s_info, %i traces (%i for new slots alone), mean %.2f ms (longest %.2f ms), %.1f slots a trace\n",
 			ws.traces, ws.quick, (double)ws.us / ws.traces / 1000.0, ws.usMax / 1000.0, (double)ws.sources / ws.traces );
 	if ( st->fillBlocks )
-		Com_Printf( "early fill: render %.2f us per block (%i blocks), %.1f slots and %.0f taps a block, at most %i taps (s_reflectionFillMaxTaps %i)\n",
-			(double)st->fillUs / st->fillBlocks, st->fillBlocks, (double)st->fillSlots / st->fillBlocks,
+		Com_Printf( "early fill: render %.2f us per block, longest %i us (%i blocks), %.1f slots and %.0f taps a block, at most %i taps (s_reflectionFillMaxTaps %i)\n",
+			(double)st->fillUs / st->fillBlocks, st->fillUsMax, st->fillBlocks, (double)st->fillSlots / st->fillBlocks,
 			(double)st->fillTaps / st->fillBlocks, st->fillTapsMax, sp_rs.fillMaxTaps );
 }
 
@@ -520,7 +525,7 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 		return qfalse;
 	}
 	Com_Memset( &st, 0, sizeof( st ) );
-	TR_Trace( scene, &set, listener, &source, 1, &field, &st );
+	TR_Trace( scene, &set, listener, (const vec3_t *)source, 1, &field, &st );
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		TR_FieldOmni( &field, b, e );
 		for ( i = 0; i < sp_fill.bins; i++ )
@@ -642,7 +647,8 @@ void SP_FillMix( float *const *field ) {
 	const int64_t t0 = Sys_Microseconds();
 	const spFillResult_t *res;
 	spFillRequest_t *req;
-	int order[SP_REFL_SLOTS], numOrder = 0, budget, taps = 0, slots = 0;
+	int order[SP_REFL_SLOTS], numOrder = 0, budget, want = 0, room, taps = 0, slots = 0;
+	qboolean wanted[SP_REFL_SLOTS];
 	int i, j, b, c, s;
 
 	if ( !sp_fill.active || !sp_fill.running )
@@ -670,16 +676,28 @@ void SP_FillMix( float *const *field ) {
 			sp_fill.s[s].on = qfalse;
 		}
 	}
+	// as the image sources' taps (#190): the loudest are wanted; one playing
+	// and not wanted fades out over the block, and one not playing starts
+	// only where the slots playing leave room, so no block renders more
 	budget = sp_rs.fillMaxTaps > 0 ? sp_rs.fillMaxTaps : SP_REFL_SLOTS * SP_FILL_MAX_TAPS;
+	room = budget;
+	for ( i = 0; i < numOrder; i++ ) {
+		wanted[i] = want + sp_fill.numTaps <= budget;
+		want += wanted[i] ? sp_fill.numTaps : 0;
+		if ( sp_fill.s[order[i]].on )
+			room -= sp_fill.numTaps;
+	}
 
 	Com_Memset( sp_fill.acc, 0, sizeof( sp_fill.acc ) );
 	for ( i = 0; i < numOrder; i++ ) {
 		const int slot = order[i];
-		const qboolean wanted = taps + sp_fill.numTaps <= budget;
 		float *g = sp_fill.s[slot].gain;
 		const float *tg = sp_fill.s[slot].target;
-		if ( !wanted && !sp_fill.s[slot].on )
-			continue;
+		if ( !sp_fill.s[slot].on ) {
+			if ( !wanted[i] || room < sp_fill.numTaps )
+				continue;
+			room -= sp_fill.numTaps;
+		}
 		if ( !sp_fill.s[slot].on && sp_fill.s[slot].quietBefore >= sp_fill.windowSamples ) {
 			// starting on silence: whole at once, the sound brings it in
 			Com_Memcpy( g, tg, sp_fill.numTaps * sizeof( float ) );
@@ -687,11 +705,11 @@ void SP_FillMix( float *const *field ) {
 			Com_Memset( g, 0, sp_fill.numTaps * sizeof( float ) );		// fades in over the block
 		}
 		for ( j = 0; j < sp_fill.numTaps; j++ ) {
-			const float to = wanted ? tg[j] : 0.0f;
+			const float to = wanted[i] ? tg[j] : 0.0f;
 			SP_FillTap( &sp_fill.taps[j], SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to, sp_block );
 			g[j] = to;
 		}
-		sp_fill.s[slot].on = wanted;
+		sp_fill.s[slot].on = wanted[i];
 		taps += sp_fill.numTaps;
 		slots++;
 	}
@@ -728,7 +746,11 @@ void SP_FillMix( float *const *field ) {
 	SP_TriplePublish( &sp_fill.reqLink );
 	sp_fill.pos = ( sp_fill.pos + sp_block ) & ( sp_fill.lineLen - 1 );
 
-	sp_stats.fillUs += Sys_Microseconds() - t0;
+	{
+		const int us = (int)( Sys_Microseconds() - t0 );
+		sp_stats.fillUs += us;
+		sp_stats.fillUsMax = MAX( sp_stats.fillUsMax, us );
+	}
 	sp_stats.fillBlocks++;
 	sp_stats.fillSlots += slots;
 	sp_stats.fillTaps += taps;
@@ -758,4 +780,10 @@ void SP_FillTestSet( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS], 
 	sp_fill.s[slot].have = qtrue;
 	sp_fill.s[slot].quiet = sp_fill.s[slot].quietBefore = sp_fill.lineLen;
 	sp_fill.s[slot].level = 1.0f;
+}
+
+
+qboolean SP_FillTailPending( int slot ) {
+	const int d = (int)( SP_FillTailDelay() * sp_fill.rate );
+	return d > 0 && sp_fill.running && sp_fill.s[slot].quiet < d + sp_block;
 }

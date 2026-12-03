@@ -354,6 +354,21 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     - **Cost, Linux x86-64, 64 frames:** a validation of all sources on `four` takes 2.0 ms on average and 8.6 ms at worst (0.26 and 1.0 ms at order 1), with 62 paths against 31; before the second point's test and the spread it took 9.2 and 34 ms. The callback stays within #190's bound (image stage 46 µs mean, 443 µs longest; no underruns).
     - **Sound, `s_reflectionTest` at six places on q3dm1 and q3dm6 against Steam Audio's order-1 reflections:** the image sources' first 100 ms rise by up to 2.4 dB and their early decay comes closer to Steam Audio's; in the first 20 ms, before the engine's tail, by up to 5.6 dB. With the tail the 100 ms change by 0.2 dB at most. The image sources' first 20 ms stay 15 to 26 dB under Steam Audio's diffuse early energy at either order.
     - Still to do: by ear; the default.
+  - **A new sound's attack (#212, PR #219).**
+    - **What was wrong:** the image sources faded each new sound's reflections in over 20 ms, plus its first block. Live, they also waited up to `s_imageSourceInterval` for the worker. An impulse's image sources were silent.
+    - **The fix:** taps start whole while what they read is still the silence before the sound, and the worker finds a new sound's paths within about a millisecond.
+    - **Result:** on `four`, a new sound's first paths come 1.4 ms after its first send on average, against 19 ms before. With a click, the first 10 ms against Steam Audio went from −36..−48 dB to −5.6..−11.8 dB.
+  - **The early fill (#212): `s_reflectionFill`, on by default with the engine's tail and the image sources.**
+    - **What it plays:** the tracer's field (#188) over the first `s_reflectionEarlyTime`, less the image sources' specular paths. It is traced on a thread of its own every `s_reflectionInterval` (4 threads, 3.5 ms mean on `four`).
+    - **How:** about 140 velvet-noise taps per slot from all round, at order 1, into the tail's field, with no added latency. The level per band is calibrated against Steam Audio's render (+25.0, +24.3, +32.0 dB over the field's energy).
+    - **The tail (item 6):** it starts at the early part's end (an 80 ms pre-delay) and is lowered per band by its own decay over that delay. After 150 ms it is unchanged (±0.2 dB); 100–150 ms is +0.7 dB, the network's first pass.
+    - **Sound, click, six places on q3dm1 and q3dm6, against Steam Audio's order-1 response:**
+      - first 10 ms: −4.5 to −0.2 dB (−11.8 to −5.6 without the fill);
+      - first 100 ms: −5.3 to −0.1 dB (−7.9 to +0.2).
+      - `s_reflectionFill 2`, the whole field with the image sources' share counted twice: first 10 ms +1.4 to +5.3, first 100 ms −1.1 to +2.0.
+      - 10–20 ms stays 9 to 12 dB low at three places in either mode, likely Steam Audio's reconstructor ramping each bin in from the one before (not verified).
+    - **Cost, Linux x86-64, `four`, engine only, pull:** 15–16 µs a block at 64 frames and 35 µs at 128, under `s_reflectionFillMaxTaps` (1,024). The callback mean is 12–28 µs and 33–52 µs higher; no underruns.
+    - **For #17 step 4:** the engine's own early part (image sources, fill, tail) now comes within a few dB of Steam Audio's over the first 100 ms with no Steam Audio at all. Still to do: by ear, 1 against 2 (q3e-coord #7).
 - Next: doors and platforms in reflections (they're only in occlusion so far).
 
 ## Core principles

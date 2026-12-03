@@ -51,6 +51,9 @@ void		SP_FillSend( int slot, qboolean used, const float *in );
 const float	*SP_FillTailIn( int slot, const float *in );
 // the fill of every slot into the tail's field (W, Y, Z, X), then on to the next block
 void		SP_FillMix( float *const *field );
+void		SP_FillIdle( void );				// the fill is off this block
+// whether a slot's tail still has delayed send to come
+qboolean	SP_FillTailPending( int slot );
 // s_reflectionTest: a slot's field at once, no glide
 void		SP_FillTestSet( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS], int bins );
 // the tail's energy factor for its decay of decay seconds, as it starts SP_FillTailDelay later (1 when the fill is off)
