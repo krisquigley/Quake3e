@@ -706,29 +706,33 @@ static int SP_ImageHandOver( void ) {
 
 
 /*
-Keeps the reflection scene and the image sources' level on the level being
-played. Main thread. Waits for the client to have the level's collision map
-(for the pathing probes). The image sources' level is built only while they
-are wanted, and let go when they are not.
+Keeps the reflection scene, the image sources' level and the rooms' scene
+(#189) on the level being played. Main thread. Waits for the client to have
+the level's collision map (for the pathing probes). The image sources' level
+is built only while they are wanted, and let go when they are not; the
+rooms' only while the engine's tail plays.
 */
 static void SP_ReflUpdateLevel( const char *override ) {
 	const char *want = override ? override : SP_LevelName();
 	const qboolean images = SP_ImageWanted();
 	char key[MAX_QPATH + 16];
-	qboolean newRefl, newImages;
+	qboolean newRefl, newImages, newRooms;
 	spGeometry_t *geom;
 
 	Q_strncpyz( key, SP_LevelKeyOf( want ), sizeof( key ) );
 	newRefl = sp_reflActive && Q_stricmp( key, sp_reflKey );
 	newImages = images && Q_stricmp( key, sp_imageKey );
+	newRooms = sp_tailActive && Q_stricmp( key, SP_RoomLevel() );
 	if ( !images && sp_imageMap[0] ) {
 		SP_ImageSetLevel( NULL, 0.0f );
 		sp_imageMap[0] = '\0';
 		sp_imageKey[0] = '\0';
 	}
-	if ( !newRefl && !newImages )
+	if ( !newRefl && !newImages && !newRooms )
 		return;
 	geom = want[0] ? SP_LoadMapGeometry( want ) : NULL;
+	if ( newRooms )
+		SP_RoomSetLevel( geom, key );		// the engine's tail's rooms trace its triangles (#189)
 	if ( newImages ) {
 		// the image sources build their faces and hierarchy from it now (#16)
 		SP_ImageSetLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE );
@@ -1952,6 +1956,7 @@ static void S_Spatial_Shutdown( void ) {
 	sp_pathKey[0] = '\0';
 	SPH_Shutdown();
 	sp_reflActive = qfalse;
+	SP_RoomShutdown();
 	sp_tailActive = qfalse;
 	SP_FreeAllSfx();
 	free( sp_rsPoly );
@@ -2753,8 +2758,10 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	SP_TestBegin();
 	if ( sp_tailActive ) {
 		// the engine's tail (#17): the room estimated at the source
+		char map[MAX_QPATH];
 		tail = sp_refl[slot].tail;
-		coupling = SP_TailHeard( SP_RoomEstimateHeard( source, listener.origin, &room ) );
+		SP_LoadedMap( map, sizeof( map ) );
+		coupling = SP_TailHeard( SP_RoomEstimateHeard( map, SP_LevelKeyOf( map ), source, listener.origin, &room ) );
 		SP_TailRoom( &room, &tuned );
 		Com_Printf( "reflectiontest: room at the source: decay %.2f %.2f %.2f s, level %.3f %.3f %.3f; heard %.2f; "
 			"the tail's decay %.2f %.2f %.2f s, level %.3f %.3f %.3f\n",
@@ -4241,7 +4248,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	sp_tailActive = SP_TailReflections();
 	if ( sp_tailActive ) {
 		SP_TailsInit();
-		SP_RoomClear();
+		SP_RoomInit();
 		SP_ReflDecodeInit( qtrue );
 		Com_Printf( "reflections: the engine's late tail, %i slots\n", SP_REFL_SLOTS );
 	}
