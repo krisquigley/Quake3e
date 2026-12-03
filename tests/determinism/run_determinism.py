@@ -47,6 +47,8 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO, "tests", "common"))
+from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 HASH_FILE = "determinism.hash"
 
 
@@ -93,9 +95,7 @@ def run_once(args, seed, workdir, label, engine=None):
     os.makedirs(home, exist_ok=True)
     gamedir = args.game
     hash_path = os.path.join(home, gamedir, HASH_FILE)
-    cmd = [engine or args.engine,
-           "+set", "fs_basepath", os.path.expanduser(args.basepath),
-           "+set", "fs_homepath", home,
+    cmd = engine_command(engine or args.engine, os.path.expanduser(args.basepath), home) + [
            "+set", "com_deterministic", "0" if args.control else "1",
            "+set", "com_seed", str(seed),
            "+set", "dedicated", "1",

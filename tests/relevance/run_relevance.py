@@ -32,6 +32,8 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO, "tests", "common"))
+from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 DOOR_MAPS = ["q3dm2", "q3dm8", "q3dm12", "q3dm14"]
 PORTALS = re.compile(r"relevance_test: portals (\S+)(.*)")
 VIEW = re.compile(r"relevance_test: view (\S+) client (\d+) relevant (\d+) of (\d+) linked")
@@ -47,7 +49,7 @@ def report(ok, name, detail):
 def engine_run(args, work, label, extra, timeout=90):
     home = os.path.join(work, label)
     os.makedirs(home, exist_ok=True)
-    cmd = [args.engine, "+set", "fs_basepath", args.basepath, "+set", "fs_homepath", home,
+    cmd = engine_command(args.engine, args.basepath, home) + [
            "+set", "sv_pure", "0", "+set", "dedicated", "1", "+set", "net_enabled", "0"] + extra + ["+quit"]
     try:
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
