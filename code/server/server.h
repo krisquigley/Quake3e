@@ -484,6 +484,11 @@ typedef union {
 		int			area;		// the viewpoint's area
 		const byte	*pvs;		// its cluster's row of the PVS
 	} bsp;
+	struct {
+		int			area;		// as bsp: the BSP test runs first
+		const byte	*pvs;
+		int			clientNum;	// whose selection applies
+	} interest;
 	intptr_t	opaque[8];		// room for other providers
 } svRelView_t;
 

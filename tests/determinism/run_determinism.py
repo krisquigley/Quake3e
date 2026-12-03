@@ -28,7 +28,10 @@ state each game frame (R lines: area portals and the provider's own state),
 and --relevance chooses the provider (sv_relevance). Builds older than
 sv_snapshotHashDetail 2 write no snapshot lines, and builds older than
 relevance API version 2 no R lines: whichever a run lacks is left out of the
-comparison, with a warning.
+comparison, with a warning. --against-relevance <provider> runs the --against
+build with another provider (the same binary may be given): its snapshots must
+match, and the relevance state, which is the provider's own, isn't compared.
+--set NAME VALUE sets a cvar in every run.
 
 Exit status 0 when all runs match (and the different seed diverges), 1 when
 they don't, 2 on a setup error. A JSON report goes to --json if given.
@@ -90,7 +93,7 @@ def read_frames(path):
     return order, frames, detail
 
 
-def run_once(args, seed, workdir, label, engine=None):
+def run_once(args, seed, workdir, label, engine=None, relevance=None):
     home = os.path.join(workdir, label)
     os.makedirs(home, exist_ok=True)
     gamedir = args.game
@@ -106,8 +109,10 @@ def run_once(args, seed, workdir, label, engine=None):
            "+set", "bot_thinktime", str(args.bot_thinktime),
            "+set", "sv_snapshotHash", HASH_FILE,
            "+set", "sv_snapshotHashDetail", "2" if args.snapshots else "1",
-           "+set", "sv_relevance", args.relevance,
+           "+set", "sv_relevance", relevance or args.relevance,
            "+set", "timelimit", "0", "+set", "fraglimit", "0"]
+    for name, value in args.set or []:
+        cmd += ["+set", name, value]
     if args.game != "baseq3":
         cmd += ["+set", "fs_game", args.game]
     cmd += ["+map", args.map]
@@ -141,12 +146,15 @@ def run_once(args, seed, workdir, label, engine=None):
             "exit": proc.returncode, "home": home, "order": order, "hashes": fr, "detail": det}
 
 
-def first_divergence(a, b, limit):
+def first_divergence(a, b, limit, skip=()):
     """First frame time where two runs differ, and what differs there."""
     for t in a["order"][:limit]:
         if t not in b["hashes"]:
             return t, ["frame missing in " + b["label"]]
         da, db = a["detail"].get(t, {}), b["detail"].get(t, {})
+        if skip:
+            da = {k: v for k, v in da.items() if not k.startswith(skip)}
+            db = {k: v for k, v in db.items() if not k.startswith(skip)}
         if a["hashes"][t] != b["hashes"][t] or da != db:
             keys = sorted(set(da) | set(db), key=lambda k: (k.split()[0], int(k.split()[1])))
             diff = [k + (" only in " + (a["label"] if k in da else b["label"]) if (k in da) != (k in db) else "")
@@ -180,6 +188,9 @@ def main():
                     help="network relevance provider (sv_relevance): bsp or everyone. A build "
                          "without sv_relevance always uses bsp")
     ap.add_argument("--against", help="a second server binary that must give the same frames for the same seed")
+    ap.add_argument("--against-relevance", help="run --against with this sv_relevance; its relevance state "
+                                                "is then not compared")
+    ap.add_argument("--set", nargs=2, action="append", metavar=("NAME", "VALUE"), help="set a cvar in every run")
     ap.add_argument("--keep", action="store_true", help="keep the run folders (logs and hash files)")
     ap.add_argument("--json", help="write a JSON report here")
     args = ap.parse_args()
@@ -209,7 +220,7 @@ def main():
         print(f"  {r['label']}: {r['frames']} frames in {r['seconds']} s")
         runs.append(r)
     if args.against:
-        r = run_once(args, args.seed, workdir, "against", engine=args.against)
+        r = run_once(args, args.seed, workdir, "against", engine=args.against, relevance=args.against_relevance)
         print(f"  {r['label']} ({os.path.relpath(args.against, REPO)}): {r['frames']} frames in {r['seconds']} s")
         runs.append(r)
     other = None
@@ -238,7 +249,8 @@ def main():
         print(f"FAIL: {base['label']} only reached {base['frames']} frames (see {base['home']}/console.log)")
         ok = False
     for r in runs[1:]:
-        t, diff = first_divergence(base, r, args.frames)
+        skip = ("relevance ",) if r["label"] == "against" and args.against_relevance else ()
+        t, diff = first_divergence(base, r, args.frames, skip)
         entry = {"run": r["label"], "frames": r["frames"], "first_divergence": t, "differs": diff[:20]}
         report["runs"].append(entry)
         if t is None and r["frames"] >= min(args.frames, base["frames"]):
