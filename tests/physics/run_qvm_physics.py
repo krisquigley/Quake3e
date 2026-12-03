@@ -11,12 +11,20 @@ in code/game/bg_physics.c) inside this repo's QVMs and compares the results.
 Every run must report setup, rollback, ray and player checks ok, and all of them
 must give the same state hash.
 
-Each run also turns the map's brushes into a physics body (PB_ADD_MAP_MODEL) and
-casts 2000 rays against it and against the engine's collision map. No brush may be
-skipped, no ray may hit physics geometry clearly before the collision map does, and
-at least 90% of the rays that hit something in either world must agree (curved
-surfaces aren't converted yet). Every run on a map must give the same fingerprint
-of the physics results.
+Each run also turns the map's brushes and curved surfaces into a physics body
+(PB_ADD_MAP_GEOMETRY) and casts 2000 rays against it and against the engine's
+collision map. No brush or curve piece may be skipped, no ray may hit physics
+geometry clearly before the collision map does, and at least 97% of the rays that
+hit something in either world must agree. Every run on a map must give the same
+fingerprint of the physics results.
+
+Physics may stop a ray early, and that's fine, at the back of a curved surface
+(traces pass through curves from behind; physics makes them slabs) and at a curve
+in the void outside the map (traces miss it there, because no leaf there lists
+it). The game module can test for the void; the cgame can't, so the game's runs
+must have no extra geometry (and every map needs one), and the cgame's at most
+1% of the hitting rays, void hits included. Back-of-curve hits may be at most
+5% (hollow curved pillars give a few).
 
     make release qvm-pk3
     tests/physics/run_qvm_physics.py [--basepath ~/Downloads/q3a]
@@ -35,7 +43,7 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LINE = re.compile(r"phystest: (.*?) frames (\d+) hash ([0-9a-f]{16}) rollback (\S+) ray (\S+) players (\S+) world (\S+)")
-MAPLINE = re.compile(r"physmap: brushes (\d+) skipped (\d+) rays (\d+) hits (\d+) agree (\d+) missed (\d+) extra (\d+) fingerprint ([0-9a-f]{8}) budget (\S+)")
+MAPLINE = re.compile(r"physmap: brushes (\d+) curves (\d+) pieces (\d+) skipped (\d+) rays (\d+) hits (\d+) agree (\d+) missed (\d+) behind (\d+) outside (-?\d+) extra (\d+) fingerprint ([0-9a-f]{8}) budget (\S+)")
 
 
 def find(pattern):
@@ -112,29 +120,59 @@ def main():
     elif hashes:
         print(f"pass every run gives hash {hashes.pop()}")
 
-    # the map's brushes as physics collision, against the engine's traces
+    # the map's brushes and curves as physics collision, against the engine's traces
     maps = {}
     for name, out, expected in results:
         lines = MAPLINE.findall(out)
         if len(lines) != len(expected):
             print(f"FAIL {name}: {len(lines)} of {len(expected)} map tests")
             failed = True
-        for brushes, skipped, rays, hits, agree, missed, extra, fp, budget in lines:
-            brushes, skipped, hits, agree, extra = int(brushes), int(skipped), int(hits), int(agree), int(extra)
-            maps.setdefault(brushes, set()).add(fp)
+        for brushes, curves, pieces, skipped, rays, hits, agree, missed, behind, outside, extra, fp, budget in lines:
+            brushes, skipped, hits, agree, outside, extra = (int(brushes), int(skipped), int(hits), int(agree),
+                                                             int(outside), int(extra))
+            maps.setdefault(brushes, {"fps": set(), "stats": set(), "strict": set()})
+            maps[brushes]["fps"].add(fp)
+            # the cgame has no outside test (-1), so its void hits count as extra: the
+            # game's line on the same map is the one judged for extra geometry
+            maps[brushes]["stats"].add(f"{curves} curves in {pieces} pieces; {agree} of {hits} hitting rays agree, "
+                                       f"{missed} missed, {behind} hit the back of a curve, "
+                                       f"{extra + max(outside, 0)} curve hits in the void or extra")
+            if outside >= 0:
+                maps[brushes]["strict"].add(outside)
+            elif extra > 0.01 * hits:
+                # the cgame's extras are the void hits; more than a few means
+                # geometry where the game's traces don't look (behind a mover)
+                print(f"FAIL {name}: map with {brushes} brushes: {extra} of {hits} hitting rays hit "
+                      f"geometry that isn't there or in the void (at most 1%)")
+                failed = True
+                extra = 0
+            else:
+                extra = 0  # the void hits: judged by the game's line on the same map
+            if int(behind) > 0.05 * hits:
+                # a slab behind a curve, or a start inside one, is rare: up to 0.6% on
+                # the stock maps, 2% on cpm32_b1 with its hollow curved pillars. Many
+                # more would mean slabs poking through thin walls into the playable space
+                print(f"FAIL {name}: map with {brushes} brushes: {behind} of {hits} hitting rays "
+                      f"hit the back of a curve (at most 5%)")
+                failed = True
             if budget != "ok":
                 print(f"FAIL {name}: map with {brushes} brushes: the map model budget didn't hold")
                 failed = True
-            if skipped > 0 or extra > 0 or hits < 200 or agree < 0.9 * hits:
+            if skipped > 0 or extra > 0 or hits < 200 or agree < 0.97 * hits:
                 print(f"FAIL {name}: map with {brushes} brushes ({skipped} skipped): {agree} of {hits} hitting rays agree, "
                       f"{missed} missed, {extra} hit geometry that isn't there")
                 failed = True
-    for brushes, fps in sorted(maps.items()):
+    for brushes, m in sorted(maps.items()):
+        fps = m["fps"]
         if len(fps) > 1:
             print(f"FAIL map with {brushes} brushes: runs disagree: {sorted(fps)}")
             failed = True
+        elif not m["strict"]:
+            print(f"FAIL map with {brushes} brushes: no run from the game module, which can test for the void")
+            failed = True
         else:
-            print(f"pass map with {brushes} brushes: no ray hits geometry that isn't there, fingerprint {next(iter(fps))} in every run")
+            print(f"pass map with {brushes} brushes, {'; '.join(sorted(m['stats']))}: no ray hits geometry "
+                  f"that isn't there, fingerprint {next(iter(fps))} in every run")
 
     shutil.rmtree(work, ignore_errors=True)
     print("FAILED" if failed else "all passed")

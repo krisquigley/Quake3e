@@ -943,6 +943,7 @@ static void CM_AddFacetBevels( facet_t *facet ) {
 	winding_t *w, *w2;
 	vec3_t mins, maxs, vec, vec2;
 
+	facet->numEdges = facet->numBorders;	// the bevels come after the edges
 	Vector4Copy( planes[ facet->surfacePlane ].plane, plane );
 
 	w = BaseWindingForPlane( plane,  plane[3] );
@@ -1956,4 +1957,76 @@ void CM_DrawDebugSurface( void (*drawPoly)(int color, int numPoints, float *poin
 
 	drawPoly( 4, v[0] );
 #endif
+}
+
+
+/*
+==================
+CM_PatchCollideFacets
+
+How many flat facets a patch's collision was made of.
+==================
+*/
+int CM_PatchCollideFacets( const struct patchCollide_s *pc ) {
+	return pc ? pc->numFacets : 0;
+}
+
+
+/*
+==================
+CM_PatchFacetSlab
+
+The corners of one facet as a slab: the facet's face, and the same face
+thickness units behind it. A trace treats a facet as solid everywhere
+behind its surface; physics needs a closed volume. The face is found as
+CM_AddFacetBevels finds it: the surface plane's winding chopped by the
+facet's edges (its borders before the bevels). Returns the number of
+corners, 0 for no such facet or a degenerate face, and -1 if there are
+more than maxVerts.
+==================
+*/
+int CM_PatchFacetSlab( const struct patchCollide_s *pc, int facetNum, float thickness, vec3_t *verts, int maxVerts ) {
+	const facet_t *facet;
+	const patchPlane_t *surface;
+	winding_t *w;
+	float plane[4];
+	int i, j, n;
+
+	if ( !pc || facetNum < 0 || facetNum >= pc->numFacets ) {
+		return 0;
+	}
+	facet = &pc->facets[facetNum];
+	surface = &pc->planes[ facet->surfacePlane ];
+
+	w = BaseWindingForPlane( surface->plane, surface->plane[3] );
+	for ( j = 0; j < facet->numEdges && w; j++ ) {
+		if ( facet->borderPlanes[j] == facet->surfacePlane ) {
+			continue;
+		}
+		Vector4Copy( pc->planes[ facet->borderPlanes[j] ].plane, plane );
+		if ( !facet->borderInward[j] ) {
+			VectorSubtract( vec3_origin, plane, plane );
+			plane[3] = -plane[3];
+		}
+		ChopWindingInPlace( &w, plane, plane[3], 0.1f );
+	}
+	if ( !w ) {
+		return 0;
+	}
+	if ( w->numpoints < 3 ) {
+		FreeWinding( w );
+		return 0;
+	}
+
+	n = 2 * w->numpoints;
+	if ( n > maxVerts ) {
+		FreeWinding( w );
+		return -1;
+	}
+	for ( i = 0; i < w->numpoints; i++ ) {
+		VectorCopy( w->p[i], verts[i] );
+		VectorMA( w->p[i], -thickness, surface->plane, verts[ w->numpoints + i ] );
+	}
+	FreeWinding( w );
+	return n;
 }
