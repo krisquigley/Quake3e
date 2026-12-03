@@ -151,8 +151,9 @@ def main():
             json.dump(rows, f, indent=1)
     failed = [r for r in rows if r["status"] == "FAIL"]
     print(f"\nretail-free audio: {len(rows) - len(failed)} ok, {len(failed)} failed")
-    for r in failed:
-        print(f"  FAIL {r['name']}: {r['detail'][:300]}")
+    for r in rows:
+        if r["status"] in ("FAIL", "XFAIL"):
+            print(f"  {r['status']} {r['name']}: {r['detail'][:300]}")
     if not args.workdir:
         shutil.rmtree(work, ignore_errors=True)
     sys.exit(1 if failed else 0)

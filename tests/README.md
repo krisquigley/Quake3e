@@ -22,8 +22,15 @@ When a job fails, its JSON and text results are kept as an artifact of the run.
 `tests/audio/run_retail_free.py` runs groups of `run_audio_tests.py` on a game
 folder made from this repository alone. That folder holds a stub `default.cfg`,
 this repo's QVMs, and a generated test sound (pink noise, fixed seed) in place of
-the retail footstep. The engine starts with `fs_basegame ciboot`, so it doesn't
-look for id's pak files. It runs these groups:
+the retail footstep. It runs the harness on that folder through the harness's
+own options:
+
+- `--basegame ciboot`: the engine starts with `fs_basegame ciboot`, so it doesn't look for id's pak files;
+- `--sound sound/ci/burst.wav`: the test sound in place of the retail footstep;
+- `--no-golden`: the golden hashes are not checked (below);
+- `--json`: the result rows, which the wrapper collects.
+
+The image-source A/B half skips itself when the data has no q3dm1. It runs these groups:
 
 - **imagesource:** the shoebox rooms against Allen and Berkley's images. The A/B half needs q3dm1.
 - **positional:** with the engine's renderers, ITD and ILD against the tables.
