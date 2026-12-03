@@ -22,10 +22,14 @@ Groups:
   kqcook1      the asset tests' map, cooked with the pinned tools
                (tools/assets/build_maptools.py), on server and client. Skipped
                when the tools aren't built.
-  sensitivity  a copy of q3dm17 with one brush plane moved by 8 units must
-               change the hashes (so the test can see the map at all).
+  sensitivity  a copy of q3dm17 with one plane moved up 8 units (the
+               up-facing plane the most brush sides use, so floors of
+               several brushes move) must change the geometry hash and the
+               hashes of the queries (so the queries see the map).
   golden       this platform's hashes against tests/collision/golden.json
-               (key <os>-<arch>, e.g. linux-x86_64). The goal is the same
+               (key <os>-<arch>, e.g. linux-x86_64). --update-golden records
+               the maps this run hashed, keeping the others, and refuses when
+               another check failed. The goal is the same
                hashes on every platform; the kinds are kept apart so that a
                difference shows where it comes from ("rotated" goes through
                the C library's sin and cos).
@@ -52,7 +56,8 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GOLDEN = os.path.join(REPO, "tests", "collision", "golden.json")
-KINDS = ["point", "box", "capsule", "model", "rotated", "contents", "tempbox", "geometry", "all"]
+KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "geometry", "all"]
+QUERY_KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox"]
 COMPILERS = ["gcc", "clang"]
 
 results = []
@@ -154,7 +159,10 @@ def client_hash(server, client, args, home, mapname, log):
 
 
 def describe(h):
-    return f"all {h['all']}, mismatch {h['mismatch']}, hits {h['hits']}, startsolid {h['startsolid']}" if h else "no col_hash line"
+    if not h:
+        return "no col_hash line"
+    hits = ", ".join(f"{k} {n}" for k, n in zip(QUERY_KINDS, h["hits"].split(",")))
+    return f"all {h['all']}, mismatch {h['mismatch']}, startsolid {h['startsolid']}; hits: {hits}"
 
 
 def differing(a, b):
@@ -192,14 +200,21 @@ def check_processes(args, work, maps, server, client, tag=""):
 def build_variant(args, cc, config):
     """Builds a dedicated server with cc at config (release -O2, debug -O0) into --build-dir/cc.
     make reuses what is there. Returns the binary (None if the build failed) and the build log."""
-    bdir = os.path.join(os.path.expanduser(args.build_dir), cc)
-    log = os.path.join(os.path.expanduser(args.build_dir), f"{cc}-{config}.log")
+    bdir = os.path.join(os.path.expanduser(args.build_dir), cc_tag(cc))
+    log = os.path.join(os.path.expanduser(args.build_dir), f"{cc_tag(cc)}-{config}.log")
     os.makedirs(bdir, exist_ok=True)
     cmd = ["make", f"-j{os.cpu_count() or 4}", config, "BUILD_CLIENT=0", "USE_JOLT=0",
            f"BUILD_DIR={bdir}", f"CC={cc}"]
     with open(log, "w") as f:
         status = subprocess.run(cmd, cwd=REPO, stdout=f, stderr=subprocess.STDOUT).returncode
     return (None if status else _find_config(bdir, config)), log
+
+
+def cc_tag(cc):
+    """cc plus a short hash of its version, so an upgraded compiler gets a fresh build folder."""
+    import hashlib
+    out = subprocess.run([cc, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+    return f"{cc}-{hashlib.sha256(out.encode()).hexdigest()[:8]}"
 
 
 def _find_config(bdir, config):
@@ -210,10 +225,17 @@ def _find_config(bdir, config):
 
 
 def check_builds(args, work, maps, reference):
+    seen = set()
     for cc in COMPILERS:
         if not shutil.which(cc):
             print(f"skip builds/{cc}: not installed")
             continue
+        version = subprocess.run([cc, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True).stdout
+        if version in seen:
+            print(f"skip builds/{cc}: the same compiler as one already built (macOS's gcc is clang)")
+            continue
+        seen.add(version)
         for config in ("release", "debug"):
             name = f"builds/{cc}-{config}"
             engine, log = build_variant(args, cc, config)
@@ -223,11 +245,16 @@ def check_builds(args, work, maps, reference):
             for m in maps:
                 lines, status = server_hash(engine, args, os.path.join(work, f"{cc}-{config}-{m}"), m,
                                             os.path.join(work, f"{cc}-{config}-{m}.log"))
-                if not lines or None in lines:
-                    report(False, f"{name}/{m}", f"no col_hash line, exit {status}")
-                elif m in reference:
+                if len(lines) != 2 or None in lines:
+                    report(False, f"{name}/{m}", f"{len(lines)} col_hash lines, exit {status}")
+                elif m not in reference:
+                    report(False, f"{name}/{m}", "no hash from the main build to compare with")
+                else:
                     diff = differing(reference[m], lines[0])
-                    report(not diff, f"{name}/{m}", "same as the main build" if not diff else f"differs in {diff}")
+                    ok = not diff and lines[0] == lines[1] and lines[0]["mismatch"] == "0"
+                    report(ok, f"{name}/{m}", "same as the main build" if ok else
+                           f"differs in {diff}, repeat {'agrees' if lines[0] == lines[1] else 'differs'}, "
+                           f"mismatch {lines[0]['mismatch']}")
 
 
 def check_kqcook1(args, work, server, client):
@@ -237,6 +264,7 @@ def check_kqcook1(args, work, server, client):
         cook_map.tool_paths(args.tools)
     except Exception as e:  # tools not built
         print(f"skip kqcook1: {e}")
+        args.skipped.append("kqcook1")
         return {}
     cooked = os.path.join(work, "cooked")
     cook_map.cook(os.path.join(REPO, "tests", "assets", "content"), "kqcook1", cooked, args.tools)
@@ -260,13 +288,18 @@ def bsp_from_pak(basepath, mapname):
 def check_sensitivity(args, work, server, reference):
     data = bsp_from_pak(args.basepath, "q3dm17")
     if data is None or "q3dm17" not in reference:
-        report(False, "sensitivity", "needs q3dm17 from the retail paks and its hash")
+        report(False, "sensitivity", "needs q3dm17 from the retail paks, and q3dm17 in --maps")
         return
     lump = lambda i: struct.unpack_from("<ii", data, 8 + 8 * i)
     planes_ofs = lump(2)[0]
-    brushes_ofs, sides_ofs = lump(8)[0], lump(9)[0]
-    first_side = struct.unpack_from("<i", data, brushes_ofs)[0]          # brush 0
-    plane = struct.unpack_from("<i", data, sides_ofs + 8 * first_side)[0]  # its first side
+    sides_ofs, sides_len = lump(9)
+    # the up-facing plane (normal 0 0 1) that the most brush sides use
+    uses = {}
+    for i in range(sides_len // 8):
+        plane = struct.unpack_from("<i", data, sides_ofs + 8 * i)[0]
+        if struct.unpack_from("<3f", data, planes_ofs + 16 * plane) == (0.0, 0.0, 1.0):
+            uses[plane] = uses.get(plane, 0) + 1
+    plane = max(sorted(uses), key=lambda p: uses[p])
     at = planes_ofs + 16 * plane + 12                                     # the plane's dist
     struct.pack_into("<f", data, at, struct.unpack_from("<f", data, at)[0] + 8.0)
     home = os.path.join(work, "sensitivity")
@@ -278,8 +311,9 @@ def check_sensitivity(args, work, server, reference):
         report(False, "sensitivity", f"no col_hash line, exit {status}")
         return
     diff = differing(reference["q3dm17"], lines[0])
-    report("all" in diff and "geometry" in diff, "sensitivity",
-           f"moving one brush plane changed {', '.join(diff)}")
+    queries = [k for k in diff if k in QUERY_KINDS]
+    report("geometry" in diff and queries, "sensitivity",
+           f"moving the plane {uses[plane]} brush sides use up 8 units changed {', '.join(diff) or 'nothing'}")
 
 
 def check_golden(args, hashes):
@@ -290,11 +324,16 @@ def check_golden(args, hashes):
     key = f"{build_key()} seed {args.seed} count {args.count}"
     mine = {m: {k: h[k] for k in KINDS} for m, h in sorted(hashes.items())}
     if args.update_golden:
-        golden[key] = mine
+        failed = [r["check"] for r in results if not r["ok"]]
+        if failed:
+            report(False, "golden", f"not recorded: other checks failed ({', '.join(failed[:5])})")
+            return
+        golden.setdefault(key, {}).update(mine)
         with open(GOLDEN, "w", encoding="utf-8") as f:
             json.dump(golden, f, indent=1, sort_keys=True)
             f.write("\n")
-        report(True, "golden", f"recorded {key} for {', '.join(mine)}")
+        report(True, "golden", f"recorded {key} for {', '.join(mine)}"
+               + (f"; skipped {', '.join(args.skipped)}" if args.skipped else ""))
         return
     want = golden.get(key)
     if not want:
@@ -306,6 +345,8 @@ def check_golden(args, hashes):
             continue
         diff = [k for k in KINDS if want[m].get(k) != h[k]]
         report(not diff, f"golden/{m}", "matches" if not diff else f"differs in {diff}")
+    for m in sorted(set(want) - set(mine)):
+        print(f"skip golden/{m}: not hashed in this run" + (" (tools not built)" if m in args.skipped else ""))
     # the other platforms, for information: which kinds agree
     for other, theirs in sorted(golden.items()):
         if other == key or not other.endswith(f"seed {args.seed} count {args.count}"):
@@ -319,7 +360,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", "~/Downloads/q3a"))
     ap.add_argument("--maps", default="q3dm17,q3dm7,q3tourney2,q3dm11,q3ctf2",
                     help="retail maps (comma-separated)")
-    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--seed", type=int, default=1, help="0 to 4294967295")
     ap.add_argument("--count", type=int, default=50000, help="queries per map")
     ap.add_argument("--only", choices=["processes", "builds", "kqcook1", "sensitivity", "golden"])
     ap.add_argument("--build-dir", default="~/.cache/quake3e-tests/collision",
@@ -331,6 +372,9 @@ def main():
     ap.add_argument("--json", help="write the results here")
     args = ap.parse_args()
     args.basepath = os.path.expanduser(args.basepath)
+    args.skipped = []
+    if not 0 <= args.seed < 2 ** 32:
+        ap.error("--seed must be 0 to 4294967295")
 
     server, client = find_engine(True), find_engine(False)
     if not server:
