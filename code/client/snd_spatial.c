@@ -54,6 +54,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_image.h"
 #include "snd_sp_fill.h"
 #include "snd_sp_lane.h"
+#include "snd_sp_worker.h"
 
 // ---- read-only while sound runs: set at init, cleared at shutdown ----
 
@@ -129,7 +130,7 @@ typedef enum {
 	SPG_MOVERS,			// doors and platforms for occlusion (SP_UpdateMovers)
 	SPG_VOICES,			// the voices' occlusion traces and the snapshot
 	SPG_PATHS,			// the engine's path searches (SP_PathSearch)
-	SPG_ROOMS,			// the engine's tail's room estimates (SP_RoomUpdate)
+	SPG_ROOMS,			// the engine's tail's room estimates (SP_RoomUpdate); without the sound worker, the early fill's traces too
 	SPG_LEVEL,			// a level's geometry, probes and bakes
 	SPG_MUSIC,			// music decoding (SP_UpdateBackgroundTrack)
 	SPG_PUMP,			// mixing on this thread, without the mixer thread or the callback
@@ -1131,8 +1132,7 @@ static void SP_SyncSettings( void ) {
 		s.fill = s_reflectionFill->integer && s.reflTail && s.imageDest && SP_FillActive();
 		s.fillMaxTaps = s_reflectionFillMaxTaps->integer;
 		// 1 leaves out the specular paths the image sources play; 2 plays the whole field
-		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionInterval->integer,
-			s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer );
+		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer );
 		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
 			if ( why )
@@ -1749,6 +1749,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	if ( sp_tailActive ) {
 		SP_TailModel();
 		SP_RoomUpdate( SP_LevelKey(), sp_gameListener.origin );
+		SP_FillUpdate();		// the early fill's traces, here only without the sound worker (#253)
 	}
 	SP_Flush();
 	if ( t )
@@ -2108,6 +2109,7 @@ static void SP_PrintProfile( const spStats_t *st ) {
 			ls.threaded ? "its own thread" : "on the render side, in its stage above", ls.blocks, ls.block, ls.blockUs );
 		Com_Printf( "  %-22s %7.1f / %5i  %5.1f%%\n", "lane block", ls.meanUs, ls.maxUs, ls.blockUs > 0.0 ? 100.0 * ls.meanUs / ls.blockUs : 0.0 );
 	}
+	SP_WorkerDescribe();		// the rooms' jobs and the early fill's traces (#253)
 	if ( sp_gameProfile.frames ) {
 		const int n = sp_gameProfile.frames;
 		Com_Printf( "profile, game side: %i frames, mean / longest us per frame\n", n );
@@ -4643,7 +4645,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_CheckRange( s_reflectionFill, "0", "2", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionFill, "Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesource, the early fill (#212): "
 		"the energy of the first s_reflectionEarlyTime that the image sources' specular paths leave out (higher orders and the walls' diffuse share), "
-		"from the engine's tracer (traced every s_reflectionInterval ms on a thread of its own) and played as sparse noise from all round, "
+		"from the engine's tracer (traced on the sound worker every s_reflectionInterval ms, and at once for a new sound position) and played as sparse noise from all round, "
 		"with no added latency; the engine's tail then starts at the early part's end. 0: the image sources and the tail alone; "
 		"2: the whole field, the image sources' specular share too. Takes effect at the next trace." );
 	s_reflectionFillMaxTaps = Cvar_Get( "s_reflectionFillMaxTaps", "1024", CVAR_ARCHIVE_ND );

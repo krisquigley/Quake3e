@@ -30,10 +30,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * the end of the early part (item 6).
  *
  * Three parts, joined as the image sources' are:
- * - worker: every s_reflectionInterval ms (and within a few ms for a slot
- *   that is new) it traces the tracer's field, order 0, over the early part
- *   (s_reflectionEarlyTime), from the listener to every reflection slot, on
- *   the level's triangles, leaving out the specular lobe at the hits the
+ * - worker: a kept job on the sound worker (snd_sp_worker.c, #253), which
+ *   the render side asks for every s_reflectionInterval of sound and in the
+ *   block a slot opens. It traces the tracer's field, order 0, over the
+ *   early part (s_reflectionEarlyTime), from the listener to every
+ *   reflection slot (to the new ones alone when only they are asked for),
+ *   on the level's triangles, leaving out the specular lobe at the hits the
  *   image sources play (trSettings_t.specularFrom). It publishes each
  *   slot's energy per band in 10 ms bins.
  * - render side: each slot keeps a delay line of its send. Its fill is a
@@ -57,6 +59,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_sp_fill.h"
 #include "snd_sp_image.h"
+#include "snd_sp_worker.h"
 #include "snd_tracer.h"
 #include "snd_pathing.h"
 
@@ -74,7 +77,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 static const float sp_fillLevel[SND_BANDS] = { 319.9f, 272.3f, 1584.9f };	// +25.0, +24.3, +32.0 dB
 #define SP_FILL_SPECULAR	1			// the specular lobe counts from this hit on: the first-order paths are the image sources'
 #define SP_FILL_THREADS		4			// the tracer's workers, at most
-#define SP_FILL_POLL_MS		2			// between traces, the worker looks for new slots this often
 #define SP_FILL_SEED		0xf111u
 
 typedef struct {
@@ -88,6 +90,7 @@ typedef struct {
 	vec3_t	listener;
 	int		ids[SP_REFL_SLOTS];		// 0: none
 	vec3_t	origins[SP_REFL_SLOTS];
+	int		ticks;					// the render side's s_reflectionInterval ticks: a new one has every slot traced
 	spPoseSet_t	poses;				// the movers' (#229); its first SP_POSESET_BYTES are written
 } spFillRequest_t;
 
@@ -125,6 +128,9 @@ static struct {
 	int				ring;			// samples the band filters still run on after the last slot
 	int				pos;
 	int				nextId;
+	qboolean		opened;			// a slot opened this block: the worker is asked for its field
+	int				sinceTick;		// samples since the last s_reflectionInterval tick
+	int				ticks;
 	struct {
 		int			id;
 		qboolean	used;
@@ -145,9 +151,8 @@ static struct {
 	spFillResult_t	resBufs[3];
 	spTriple_t		resLink;
 
-	// worker
-	sndThread_t		thread;
-	sndAtomic_t		quit;
+	// worker: the kept job's (or without the sound worker, the game side's)
+	spJob_t			job;
 	trScene_t		*scene;
 	// the movers (#229): their triangles in their frames, and a scene of
 	// them where the poses below put them
@@ -161,6 +166,8 @@ static struct {
 	trField_t		fields[SP_REFL_SLOTS];
 	spFillRequest_t	req;
 	qboolean		haveReq;
+	qboolean		due;			// every slot to be traced: a new level, or a tick
+	int				ticksDone;		// the request's ticks last seen
 	int				doneIds[SP_REFL_SLOTS];
 	float			done[SP_REFL_SLOTS][SND_BANDS][SP_FILL_MAX_BINS];
 
@@ -170,7 +177,6 @@ static struct {
 	spGeometry_t	*pendingModels;
 	qboolean		scenePending;
 	trSettings_t	settings;
-	int				intervalMs;
 	spFillWorkStats_t	stats;
 	char			levelDesc[128];
 } sp_fill;
@@ -324,55 +330,60 @@ static qboolean SP_FillNewSlot( void ) {
 }
 
 
-static void SP_FillThread( void ) {
-	int last = Sys_Milliseconds();
-	qboolean due = qtrue;
-	while ( !Snd_AtomicGet( &sp_fill.quit ) ) {
-		const spFillRequest_t *req;
-		trScene_t *old = NULL;
-		spGeometry_t *models = NULL;
-		qboolean swapped = qfalse;
-		int interval, now;
+/*
+================
+SP_FillRun
 
-		Snd_Lock( &sp_fill.lock );
-		if ( sp_fill.scenePending ) {
-			old = sp_fill.scene;
-			sp_fill.scene = sp_fill.pendingScene;
-			sp_fill.pendingScene = NULL;
-			models = sp_fill.pendingModels;
-			sp_fill.pendingModels = NULL;
-			swapped = qtrue;
-			sp_fill.scenePending = qfalse;
+The kept job's run (#253): the level's scene if a new one waits, the
+render side's latest request, then a trace of every slot if one is due (a
+new level, or a tick of s_reflectionInterval since the last), else of the
+slots that are new. On the sound worker, or without it on the game side.
+================
+*/
+static void SP_FillRun( spJob_t *job ) {
+	const spFillRequest_t *req;
+	trScene_t *old = NULL;
+	spGeometry_t *models = NULL;
+	qboolean swapped = qfalse;
+
+	(void)job;
+	Snd_Lock( &sp_fill.lock );
+	if ( sp_fill.scenePending ) {
+		old = sp_fill.scene;
+		sp_fill.scene = sp_fill.pendingScene;
+		sp_fill.pendingScene = NULL;
+		models = sp_fill.pendingModels;
+		sp_fill.pendingModels = NULL;
+		swapped = qtrue;
+		sp_fill.scenePending = qfalse;
+		Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
+		Com_Memset( sp_fill.done, 0, sizeof( sp_fill.done ) );
+		sp_fill.due = qtrue;
+	}
+	Snd_Unlock( &sp_fill.lock );
+	TR_FreeScene( &old );
+	if ( swapped )
+		SP_FillSetModels( models );		// the job's own: freed and allocated outside the lock
+
+	req = SP_TripleTake( &sp_fill.reqLink );
+	if ( req ) {
+		sp_fill.req = *req;
+		sp_fill.haveReq = qtrue;
+	}
+	if ( !sp_fill.haveReq )
+		return;
+	if ( sp_fill.req.ticks != sp_fill.ticksDone ) {
+		sp_fill.ticksDone = sp_fill.req.ticks;
+		sp_fill.due = qtrue;
+	}
+	if ( sp_fill.due || ( sp_fill.scene && SP_FillNewSlot() ) ) {
+		if ( sp_fill.scene ) {
+			SP_FillTrace( !sp_fill.due );
+		} else {
 			Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
-			Com_Memset( sp_fill.done, 0, sizeof( sp_fill.done ) );
-			due = qtrue;
+			SP_FillPublish();		// no level: no fill
 		}
-		interval = sp_fill.intervalMs;
-		Snd_Unlock( &sp_fill.lock );
-		TR_FreeScene( &old );
-		if ( swapped )
-			SP_FillSetModels( models );		// the worker's own: freed and allocated outside the lock
-
-		req = SP_TripleTake( &sp_fill.reqLink );
-		if ( req ) {
-			sp_fill.req = *req;
-			sp_fill.haveReq = qtrue;
-		}
-		now = Sys_Milliseconds();
-		if ( now - last >= interval )
-			due = qtrue;
-		if ( sp_fill.haveReq && ( due || ( sp_fill.scene && SP_FillNewSlot() ) ) ) {
-			if ( due )
-				last = now;
-			if ( sp_fill.scene ) {
-				SP_FillTrace( !due );
-			} else {
-				Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
-				SP_FillPublish();		// no level: no fill
-			}
-			due = qfalse;
-		}
-		Snd_SleepMs( SP_FILL_POLL_MS );
+		sp_fill.due = qfalse;
 	}
 }
 
@@ -424,20 +435,12 @@ qboolean SP_FillInit( int rate, float window ) {
 	sp_fill.settings.seed = SP_FILL_SEED;
 	sp_fill.settings.threads = MIN( TR_DefaultThreads(), SP_FILL_THREADS );
 	sp_fill.settings.specularFrom = SP_FILL_SPECULAR;
-	sp_fill.intervalMs = 100;
+	sp_fill.due = qtrue;
 	Q_strncpyz( sp_fill.levelDesc, "no level", sizeof( sp_fill.levelDesc ) );
 
 	Snd_MutexInit( &sp_fill.lock );
-	Snd_AtomicSet( &sp_fill.quit, 0 );
-	if ( !Snd_ThreadStart( &sp_fill.thread, SP_FillThread ) ) {
-		Com_Printf( S_COLOR_YELLOW "early fill: couldn't start the worker thread\n" );
-		Snd_MutexDestroy( &sp_fill.lock );
-		for ( i = 0; i < SP_REFL_SLOTS; i++ )
-			TR_FieldFree( &sp_fill.fields[i] );
-		free( sp_fill.lines );
-		sp_fill.lines = NULL;
-		return qfalse;
-	}
+	sp_fill.job.run = SP_FillRun;
+	SP_WorkerKeep( &sp_fill.job );		// the sound worker started first (SP_RoomInit)
 	sp_fill.active = qtrue;
 	Com_Printf( "early fill: %.0f ms in %i bins, %i taps a slot\n", window * 1000.0f, sp_fill.bins, sp_fill.numTaps );
 	return qtrue;
@@ -448,8 +451,7 @@ void SP_FillShutdown( void ) {
 	int i;
 	if ( !sp_fill.active )
 		return;
-	Snd_AtomicSet( &sp_fill.quit, 1 );
-	Snd_ThreadJoin( &sp_fill.thread );
+	SP_WorkerRelease( &sp_fill.job );		// its run in progress finished: nothing below is in use
 	Snd_MutexDestroy( &sp_fill.lock );
 	TR_FreeScene( &sp_fill.scene );
 	TR_FreeScene( &sp_fill.pendingScene );
@@ -555,17 +557,24 @@ void SP_FillSetLevel( const spGeometry_t *geom ) {
 	Q_strncpyz( sp_fill.levelDesc, scene ? va( "%s: %i triangles, %.0f kB, built in %.1f ms", geom->name, TR_SceneTris( scene ),
 		TR_SceneBytes( scene ) / 1024.0, ( Sys_Microseconds() - t0 ) / 1000.0 ) : "no level", sizeof( sp_fill.levelDesc ) );
 	Snd_Unlock( &sp_fill.lock );
+	SP_WorkerAsk( &sp_fill.job );		// the job takes the scene, and traces every slot
 }
 
 
-void SP_FillSetSettings( int rays, int bounces, int intervalMs, int specularFrom ) {
+// without the sound worker, the job here when the render side has asked for it
+void SP_FillUpdate( void ) {
+	if ( sp_fill.active )
+		SP_WorkerRunAsked( &sp_fill.job );
+}
+
+
+void SP_FillSetSettings( int rays, int bounces, int specularFrom ) {
 	if ( !sp_fill.active )
 		return;
 	Snd_Lock( &sp_fill.lock );
 	sp_fill.settings.rays = MAX( rays, 1 );
 	sp_fill.settings.bounces = MAX( bounces, 1 );
 	sp_fill.settings.specularFrom = specularFrom;
-	sp_fill.intervalMs = MAX( intervalMs, 1 );
 	Snd_Unlock( &sp_fill.lock );
 }
 
@@ -573,7 +582,6 @@ void SP_FillSetSettings( int rays, int bounces, int intervalMs, int specularFrom
 void SP_FillDescribe( const spStats_t *st ) {
 	spFillWorkStats_t ws;
 	trSettings_t set;
-	int interval;
 	char desc[sizeof( sp_fill.levelDesc )];
 	if ( !sp_fill.active )
 		return;
@@ -581,12 +589,12 @@ void SP_FillDescribe( const spStats_t *st ) {
 	ws = sp_fill.stats;
 	Com_Memset( &sp_fill.stats, 0, sizeof( sp_fill.stats ) );
 	set = sp_fill.settings;
-	interval = sp_fill.intervalMs;
 	Q_strncpyz( desc, sp_fill.levelDesc, sizeof( desc ) );
 	Snd_Unlock( &sp_fill.lock );
 	Com_Printf( "early fill: %s\n", desc );
-	Com_Printf( "early fill: %.0f ms, %i taps a slot, traced every %i ms with %i rays, %i bounces, on %i threads, the specular lobe from hit %i\n",
-		sp_fill.window * 1000.0f, sp_fill.numTaps, interval, set.rays, set.bounces, set.threads, set.specularFrom + 1 );
+	Com_Printf( "early fill: %.0f ms, %i taps a slot, traced %s every %i ms with %i rays, %i bounces, on %i threads, the specular lobe from hit %i\n",
+		sp_fill.window * 1000.0f, sp_fill.numTaps, sp_fill.job.kept ? "on the sound worker" : "on the main thread",
+		MAX( sp_rs.reflInterval, 1 ), set.rays, set.bounces, set.threads, set.specularFrom + 1 );
 	if ( ws.traces )
 		Com_Printf( "early fill: since the last s_info, %i traces (%i for new slots alone), mean %.2f ms (longest %.2f ms), %.1f slots a trace\n",
 			ws.traces, ws.quick, (double)ws.us / ws.traces / 1000.0, ws.usMax / 1000.0, (double)ws.sources / ws.traces );
@@ -697,6 +705,7 @@ void SP_FillSend( int slot, qboolean used, const float *in ) {
 		for ( i = 0; i < SND_BANDS * 4; i++ )
 			( &sp_fill.split[0][0] )[i].lp1 = ( &sp_fill.split[0][0] )[i].lp2 = 0.0f;
 		sp_fill.ring = 0;
+		sp_fill.sinceTick = 0;
 		sp_fill.running = qtrue;
 	}
 	if ( used && !sp_fill.s[slot].used ) {
@@ -705,6 +714,7 @@ void SP_FillSend( int slot, qboolean used, const float *in ) {
 			sp_fill.nextId = 1;
 		sp_fill.s[slot].id = sp_fill.nextId;
 		sp_fill.s[slot].have = qfalse;
+		sp_fill.opened = qtrue;
 	}
 	sp_fill.s[slot].used = used;
 	if ( !used )
@@ -759,15 +769,18 @@ SP_FillMix
 
 The worker's latest fields, every slot's fill into its bands' sums, the
 sums band-limited into field (the tail's W, Y, Z, X), then the slots'
-places out to the worker and the lines on a block. Render side.
+places out to the worker, which is asked for a trace at each tick of
+s_reflectionInterval and when a slot has opened, and the lines on a block.
+Render side.
 ================
 */
 void SP_FillMix( float *const *field ) {
 	const int64_t t0 = Sys_Microseconds();
 	const spFillResult_t *res;
 	spFillRequest_t *req;
+	const int interval = MAX( sp_rs.reflInterval * sp_fill.rate / 1000, 1 );		// samples
 	int order[SP_REFL_SLOTS], numOrder = 0, budget, want = 0, room, taps = 0, slots = 0;
-	qboolean wanted[SP_REFL_SLOTS];
+	qboolean wanted[SP_REFL_SLOTS], ask;
 	int i, j, b, c, s;
 
 	if ( !sp_fill.active || !sp_fill.running )
@@ -861,14 +874,27 @@ void SP_FillMix( float *const *field ) {
 		}
 	}
 
+	// every slot traced at each tick, phase kept so they come every
+	// s_reflectionInterval of sound on average; a slot that opened, at once
+	ask = sp_fill.opened;
+	sp_fill.opened = qfalse;
+	sp_fill.sinceTick += sp_block;
+	if ( sp_fill.sinceTick >= interval ) {
+		sp_fill.sinceTick %= interval;
+		sp_fill.ticks = ( sp_fill.ticks + 1 ) & 0x7fffffff;
+		ask = qtrue;
+	}
 	req = SP_TripleBack( &sp_fill.reqLink );
 	VectorCopy( sp_listener.origin, req->listener );
 	for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
 		req->ids[s] = MAX( sp_fill.s[s].id, 0 );		// the test's slot is not traced
 		VectorCopy( sp_refl[s].origin, req->origins[s] );
 	}
+	req->ticks = sp_fill.ticks;
 	Com_Memcpy( &req->poses, &sp_moverPoses, SP_POSESET_BYTES( &sp_moverPoses ) );
 	SP_TriplePublish( &sp_fill.reqLink );
+	if ( ask )
+		SP_WorkerAsk( &sp_fill.job );		// after the publish, so the job finds this request: no lock, no allocation
 	sp_fill.pos = ( sp_fill.pos + sp_block ) & ( sp_fill.lineLen - 1 );
 
 	{
