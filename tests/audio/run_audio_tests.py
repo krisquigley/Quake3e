@@ -63,6 +63,18 @@ driver opens a 320x240 window for each run. Checks:
               part must stay as it was; over the engine's tail the image
               sources must add to the early part and be repeatable. The
               early parts' levels and the lag between them are reported.
+  field       The engine's tracer (#17, step 1): s_reflectionTest's energy
+              fields on q3dm1, q3dm6, q3dm7, q3dm17 and q3tourney2, at three
+              spawn points a map, the source 5 m ahead of each. The tracer must run
+              on a worker, give every band a decay, and repeat itself exactly
+              (and its fields match the golden). With Steam Audio its
+              response at the same places is set beside the tracer's, its
+              field recovered by fitting the response to its reconstructor's
+              bands (the fit must leave little, and a round trip on a known
+              field must come back): each place's energy per band, over
+              1 s and over the first 50 ms, and EDT over all of them, must agree
+              within loose bounds (its rays are randomised); each place's
+              decay times, and the cost, are reported, with a table of them.
   motion      With Steam Audio, s_spatialSweepTest renders a turning listener
               and a passing source with the timing of live play, at several
               update rates, with the game thread's and the mixer thread's
@@ -974,6 +986,182 @@ def test_local_sounds(args, work, results):
             results.add(f"[{variant}] local sounds, {when}: {name} "
                         + ("keeps its reflections" if own else "feeds no reflection slot"),
                         "PASS" if ok else "FAIL", f"local {local}, head-locked {locked}, {fed} slots fed, slots {slots}")
+
+
+FIELD_MAPS = ("q3dm1", "q3dm6", "q3dm7", "q3dm17", "q3tourney2")  # the tracer against Steam Audio (#17)
+FIELD_SPAWNS = (0, 2, 4)             # the listener at these spawn points, eye high
+FIELD_AHEAD = 160                    # units: the source this far ahead of it, the way the spawn point faces
+FIELD_LEVEL_DB = 2.0                 # each band's energy, tracer against Steam Audio, at most this apart (over 1 s, and over the first 50 ms): 0.8 at most seen
+FIELD_EARLY_BINS = 5                 # 10 ms bins: the first 50 ms
+FIELD_FIT_LEFT = 1.0                 # %: Steam Audio's response left over by the fit of its field, at most (0.01 seen)
+FIELD_ROUND_TRIP_DB = 0.2            # dB RMS: the fit's round trip on a known field, at most (0.01 seen)
+# EDT, tracer over Steam Audio: the geometric mean over every place and band
+# within this factor. Steam Audio's rays are randomised and 2,048 of them in
+# 10 ms bins leave one place's EDT scattered by up to a factor of 3.5, so each
+# place's is reported
+FIELD_EDT_RATIO = 1.3                # 1.00-1.02 seen; a mean over Steam Audio's random rays
+FIELD_RE = re.compile(
+    r"^reflectiontest: tracer: (\d+) rays, (\d+) bounces, ([\d.]+) s, order (\d+), (\d+) triangles: ([\d.]+) ms for 1 source, "
+    r"([\d.]+) ms for (\d+), ([\d.]+) ms for (\d+), on (a worker thread|the main thread) \((\d+) rays and shadow rays for 1, "
+    r"(\d+) hits\); scene (\d+) kB built in ([\d.]+) ms, field ([\d.]+) kB a source$", re.M)
+FIELD_DECAY_RE = r"^reflectiontest: {who} decay \(s\): EDT (\S+) (\S+) (\S+), T20 (\S+) (\S+) (\S+), T30 (\S+) (\S+) (\S+)$"
+FIELD_ENERGY_RE = r"^reflectiontest: {who} energy band (\d) \(dB per 10 ms, total (\S+) dB\):(.*)$"
+FIELD_FIT_RE = re.compile(r"^reflectiontest: steamaudio: fitted to its reconstructor's bands, ([\d.]+)% of the response's energy left; "
+                          r"round trip ([\d.]+) dB RMS, ([\d.]+) dB at most$", re.M)
+FIELD_SA_RE = re.compile(r"^reflectiontest: steamaudio: (\d+) rays, (\d+) bounces, ([\d.]+) s, order (\d+): "
+                         r"([\d.]+) ms for (\d+) sources on (\d+) threads", re.M)
+
+
+def field_places(basepath, mapname):
+    """(spawn number, listener, source) for FIELD_SPAWNS: the source
+    FIELD_AHEAD units the way the spawn point faces, both eye high."""
+    spawns = [kv for kv in map_entities(basepath, mapname)
+              if kv.get("classname") == "info_player_deathmatch" and "origin" in kv]
+    places = []
+    for i in FIELD_SPAWNS:
+        x, y, z = (float(v) for v in spawns[i]["origin"].split())
+        a = math.radians(float(spawns[i].get("angle", "0")))
+        places.append((i, (x, y, z + EYE_HEIGHT), (x + FIELD_AHEAD * math.cos(a), y + FIELD_AHEAD * math.sin(a), z + EYE_HEIGHT)))
+    return places
+
+
+def field_blocks(out, who):
+    """Each s_reflectionTest's fields for who (tracer or steamaudio), in order:
+    dicts of edt, t20, t30 and total (dB) per band, and bins (dB per band)."""
+    decays = re.findall(FIELD_DECAY_RE.format(who=who), out, re.M)
+    energies = re.findall(FIELD_ENERGY_RE.format(who=who), out, re.M)
+    blocks = []
+    for n, d in enumerate(decays):
+        e = energies[3 * n:3 * n + 3]
+        if len(e) != 3:
+            break
+        v = [float(x) for x in d]
+        blocks.append({"edt": v[0:3], "t20": v[3:6], "t30": v[6:9],
+                       "total": [float(b[1]) for b in e], "bins": [[float(x) for x in b[2].split()] for b in e]})
+    return blocks
+
+
+def test_reflection_field(args, work, results, golden):
+    """s_reflectionTest's energy fields (#17, step 1) on FIELD_MAPS: the
+    tracer's, and with Steam Audio its response's at the same places."""
+    variant = REFL_VARIANT if REFL_VARIANT in VARIANTS else REFL_ENGINE_VARIANT
+    if variant not in VARIANTS:
+        results.add("reflection field", "SKIP", "needs --steamaudio or --hrtf-data")
+        return
+    with_sa = variant == REFL_VARIANT
+    print(f"reflection field test ({variant})")
+    rows, digest = [], hashlib.md5()
+
+    def ok(name, cond, detail):
+        results.add(f"[field] {name}", "PASS" if cond else "FAIL", detail)
+
+    for mapname in FIELD_MAPS:
+        home = os.path.join(work, f"field-{mapname}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        places = field_places(args.basepath, mapname)
+        places.append(places[0])     # the first again: the tracer must repeat itself
+        lines = [f"s_reflectionTest {POSITIONAL_SOUND} field-{n}.wav " + " ".join("%g" % v for v in listener + source)
+                 for n, (_, listener, source) in enumerate(places)]
+        out = run_engine(args, home, VARIANTS[variant] + ["+map", mapname] + exec_script(home, "field", lines) + ["+quit"])
+        heads = FIELD_RE.findall(out)
+        tracer = field_blocks(out, "tracer")
+        sa = field_blocks(out, "steamaudio") if with_sa else []
+        sa_heads = FIELD_SA_RE.findall(out) if with_sa else []
+        fits = FIELD_FIT_RE.findall(out) if with_sa else []
+        if len(heads) != len(lines) or len(tracer) != len(lines) or (
+                with_sa and (len(sa) != len(lines) or len(sa_heads) != len(lines) or len(fits) != len(lines))):
+            results.add(f"[field] {mapname}", "FAIL", "missing output; engine log:\n" + out[-2000:])
+            continue
+        ok(f"{mapname}: tracer on a worker thread", all(h[10] == "a worker thread" for h in heads),
+           ", ".join(sorted(set(h[10] for h in heads))))
+        ok(f"{mapname}: tracer repeats itself", tracer[0] == tracer[-1] and heads[0][11:13] == heads[-1][11:13],
+           "spawn %d traced twice" % places[0][0])
+        for line in re.findall(r"^reflectiontest: tracer (?:decay|energy).*$", out, re.M):
+            digest.update(line.encode())
+        for n, (spawn, _, _) in enumerate(places[:-1]):
+            h, t = heads[n], tracer[n]
+            where = f"{mapname}: spawn {spawn}"
+            ok(f"{where}: tracer decays in every band", all(x > 0 for x in t["edt"]) and all(x > -100 for x in t["total"]),
+               "EDT %s s, energy %s dB" % (" ".join("%.2f" % x for x in t["edt"]), " ".join("%.1f" % x for x in t["total"])))
+            row = {"map": mapname, "pair": str(spawn), "tracer": t, "cost": h}
+            if with_sa:
+                s = sa[n]
+                row["sa"], row["sa_cost"] = s, sa_heads[n]
+                fit = [float(x) for x in fits[n]]
+                ok(f"{where}: Steam Audio's field recovered from its response", fit[0] <= FIELD_FIT_LEFT and fit[1] <= FIELD_ROUND_TRIP_DB,
+                   "the fit leaves %.2f%% of the response (at most %g%%); round trip %.2f dB RMS (at most %g), %.2f dB at most" % (
+                       fit[0], FIELD_FIT_LEFT, fit[1], FIELD_ROUND_TRIP_DB, fit[2]))
+                dl = [t["total"][k] - s["total"][k] for k in range(3)]
+                ok(f"{where}: energy per band against Steam Audio", all(abs(x) <= FIELD_LEVEL_DB for x in dl),
+                   "tracer minus Steam Audio %s dB (at most %g apart)" % (" ".join("%+.1f" % x for x in dl), FIELD_LEVEL_DB))
+                early = lambda d, k: 10 * math.log10(sum(10 ** (x / 10) for x in d["bins"][k][:FIELD_EARLY_BINS]) + 1e-30)
+                de = [early(t, k) - early(s, k) for k in range(3)]
+                ok(f"{where}: first 50 ms per band against Steam Audio", all(abs(x) <= FIELD_LEVEL_DB for x in de),
+                   "tracer minus Steam Audio %s dB (at most %g apart)" % (" ".join("%+.1f" % x for x in de), FIELD_LEVEL_DB))
+                results.add(f"[field] {where}: decay against Steam Audio", "INFO",
+                            "EDT %s s against %s s; T20 %s s against %s s; T30 %s s against %s s" % tuple(
+                                " ".join("%.2f" % x for x in d[k]) for k in ("edt", "t20", "t30") for d in (t, s)))
+            rows.append(row)
+        h = heads[0]
+        results.add(f"[field] {mapname}: tracer cost", "INFO",
+                    "%s rays, %s bounces, %s triangles: %s ms for 1 source, %s ms for %s, %s ms for %s on one worker; "
+                    "scene %s kB, field %s kB a source%s" % (
+                        h[0], h[1], h[4], h[5], h[6], h[7], h[8], h[9], h[13], h[15],
+                        "; Steam Audio %s ms for %s sources on %s threads" % (sa_heads[0][4], sa_heads[0][5], sa_heads[0][6])
+                        if with_sa else ""))
+    if with_sa and rows:
+        for k, limit in (("edt", FIELD_EDT_RATIO), ("t30", None)):
+            logs = [math.log(r["tracer"][k][b] / r["sa"][k][b]) for r in rows for b in range(3)
+                    if r["tracer"][k][b] > 0 and r["sa"][k][b] > 0]
+            if not logs:
+                continue
+            mean = math.exp(sum(logs) / len(logs))
+            detail = "tracer over Steam Audio %.2f, geometric mean over %d places and bands" % (mean, len(logs))
+            if limit:
+                ok(f"{k.upper()} against Steam Audio, all places", 1 / limit <= mean <= limit, detail + " (within a factor %g)" % limit)
+            else:
+                results.add(f"[field] {k.upper()} against Steam Audio, all places", "INFO", detail)
+    check_golden(results, golden, "reflection-field", digest.hexdigest(), args.update_golden)
+    print_field_table(rows, with_sa)
+
+
+def print_field_table(rows, with_sa):
+    """The comparison as Markdown tables, for the PR and the step 4 decision."""
+    if not rows:
+        return
+    f3 = lambda v, fmt="%.2f": " / ".join(fmt % x for x in v)
+    print("\nreflection field: per band (< 800 Hz / 800 Hz-8 kHz / > 8 kHz)\n")
+    if with_sa:
+        print("| Map | Spawn | EDT tracer (s) | EDT Steam Audio (s) | T30 tracer (s) | T30 Steam Audio (s) "
+              "| Energy tracer (dB) | Energy Steam Audio (dB) |")
+        print("|---|---|---|---|---|---|---|---|")
+        for r in rows:
+            t, s = r["tracer"], r["sa"]
+            print(f"| {r['map']} | {r['pair']} | {f3(t['edt'])} | {f3(s['edt'])} | {f3(t['t30'])} | {f3(s['t30'])} | "
+                  f"{f3(t['total'], '%.1f')} | {f3(s['total'], '%.1f')} |")
+        print("\n| Map | Triangles | Tracer, 1 / 4 / 32 sources (ms, one worker) | Steam Audio, 4 sources (ms, 2 threads) "
+              "| Scene (kB) | Field (kB a source) |")
+        print("|---|---|---|---|---|---|")
+    else:
+        print("| Map | Spawn | EDT (s) | T20 (s) | T30 (s) | Energy (dB) |")
+        print("|---|---|---|---|---|---|")
+        for r in rows:
+            t = r["tracer"]
+            print(f"| {r['map']} | {r['pair']} | {f3(t['edt'])} | {f3(t['t20'])} | {f3(t['t30'])} | {f3(t['total'], '%.1f')} |")
+        print("\n| Map | Triangles | Tracer, 1 / 4 / 32 sources (ms, one worker) | Scene (kB) | Field (kB a source) |")
+        print("|---|---|---|---|---|")
+    for mapname in dict.fromkeys(r["map"] for r in rows):
+        mine = [r for r in rows if r["map"] == mapname]
+        mean = lambda i: sum(float(r["cost"][i]) for r in mine) / len(mine)
+        h = mine[0]["cost"]
+        tracer = "%.1f / %.1f / %.1f" % (mean(5), mean(6), mean(8))
+        if with_sa:
+            sa_ms = sum(float(r["sa_cost"][4]) for r in mine) / len(mine)
+            print(f"| {mapname} | {h[4]} | {tracer} | {sa_ms:.1f} | {h[13]} | {h[15]} |")
+        else:
+            print(f"| {mapname} | {h[4]} | {tracer} | {h[13]} | {h[15]} |")
+    print("\n(costs: the mean over the map's places)\n")
 
 
 def test_reflection_order(args, work, results):
@@ -2348,7 +2536,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "distance", "occlusion", "reflection", "imagesource", "pathing", "width", "speakers", "cost", "demo", "pull", "latency", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "distance", "occlusion", "reflection", "field", "imagesource", "pathing", "width", "speakers", "cost", "demo", "pull", "latency", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -2445,6 +2633,8 @@ def main():
             test_reflection_lane(args, work, results)
         if REFL_ENGINE_VARIANT in VARIANTS or REFL_VARIANT in VARIANTS:
             test_local_sounds(args, work, results)
+    if args.only in (None, "field"):
+        test_reflection_field(args, work, results, golden)
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
         test_imagesource_ab(args, work, results)

@@ -2494,7 +2494,10 @@ s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>
 Needs a loaded map and reflections. Renders <sound> at source position s
 heard from l (facing +x) three times, each followed by time for the reverb
 to ring out: direct only, direct plus reflections, reflections only.
-Simulates synchronously, so the output is repeatable. With s_reflectionEarly
+Simulates synchronously, so the output is repeatable. Also prints the
+energy fields (#17, SP_FieldTest): the engine's tracer's, and Steam Audio's
+response's when it is active, as decay times and energy per band in 10 ms
+bins, with what each cost. With s_reflectionEarly
 imagesource the image sources (#16) play the early part, validated every
 block on a level of the test's own.
 ================
@@ -2700,6 +2703,13 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
 	hadImages = images != NULL;
+	{
+		// the energy fields (#17): the engine's tracer, and Steam Audio's response, at these places
+		char map[MAX_QPATH];
+		SP_LoadedMap( map, sizeof( map ) );
+		SP_FieldTest( map, listener.origin, listener.axis, source, s_reflectionRays->integer, s_reflectionBounces->integer,
+			s_reflectionDuration->value, s_reflectionOrder->integer );
+	}
 	if ( images ) {
 		SP_ImageSync( NULL, NULL );
 		IS_FreeLevel( &images );

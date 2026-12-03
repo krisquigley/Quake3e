@@ -28,6 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * snd_sp_mixer.c    the render side: voices, spatialization, reflections, limiter
  * snd_sp_occlusion.c  occlusion traces (game side)
  * snd_sp_room.c     the reflection slots' rooms, for the engine's late tail (game side)
+ * snd_sp_field.c    s_reflectionTest's energy fields: the engine's tracer against Steam Audio (game side)
  * snd_sp_drive.c    render output to the device; the mixer thread
  * snd_sp_speakers.c  the map's looping speakers, from its entities (game side)
  */
@@ -347,5 +348,12 @@ float SP_RoomEstimateHeard( const vec3_t origin, const vec3_t listener, rvbParam
 void SP_RoomUpdate( const char *map, const vec3_t listener );
 void SP_RoomClear( void );
 void SP_RoomInfo( void );
+
+// =======================================================================
+// snd_sp_field.c (game side)
+// =======================================================================
+
+void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const vec3_t source,
+	int rays, int bounces, float duration, int order );
 
 #endif // SND_SP_LOCAL_H

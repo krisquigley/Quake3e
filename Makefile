@@ -1111,6 +1111,8 @@ Q3OBJ = \
   $(B)/client/snd_pathvoice.o \
   $(B)/client/snd_room.o \
   $(B)/client/snd_sp_room.o \
+  $(B)/client/snd_tracer.o \
+  $(B)/client/snd_sp_field.o \
   $(B)/client/snd_reverb.o \
   $(B)/client/snd_spread.o \
   $(B)/client/snd_codec.o \
