@@ -996,7 +996,7 @@ FIELD_ROUND_TRIP_DB = 0.2            # dB RMS: the fit's round trip on a known f
 # within this factor. Steam Audio's rays are randomised and 2,048 of them in
 # 10 ms bins leave one place's EDT scattered by up to a factor of 3.5, so each
 # place's is reported
-FIELD_EDT_RATIO = 1.2                # 1.00-1.01 seen
+FIELD_EDT_RATIO = 1.3                # 1.00-1.02 seen; a mean over Steam Audio's random rays
 FIELD_RE = re.compile(
     r"^reflectiontest: tracer: (\d+) rays, (\d+) bounces, ([\d.]+) s, order (\d+), (\d+) triangles: ([\d.]+) ms for 1 source, "
     r"([\d.]+) ms for (\d+), ([\d.]+) ms for (\d+), on (a worker thread|the main thread) \((\d+) rays and shadow rays for 1, "

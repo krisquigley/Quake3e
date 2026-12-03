@@ -3020,7 +3020,8 @@ static double SA_FitBins( float *const par[2][SND_BANDS], const float *x, int n,
 	for ( i = 0; i < bins && ok; i++ ) {
 		// A: weight i's shapes with each other; bk: with weight i + 1's (they share bin i + 1); h: with x
 		double A[3][3], h[3], inv[3][3];
-		const int k0 = i * binSize, k1 = MIN( n, ( i + 2 ) * binSize );
+		// the last weight stops at the last bin: past it the response ramps towards a bin not fitted
+		const int k0 = i * binSize, k1 = MIN( n, MIN( i + 2, bins ) * binSize );
 		Com_Memset( A, 0, sizeof( A ) );
 		Com_Memset( bk[i], 0, sizeof( bk[i] ) );
 		Com_Memset( h, 0, sizeof( h ) );
