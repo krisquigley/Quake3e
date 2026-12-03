@@ -1506,9 +1506,11 @@ def test_imagesource_fill(args, work, results):
             pos = (x, y, z + EYE_HEIGHT, x + IS_AB_AHEAD[0], y, z + EYE_HEIGHT)
             cmds.append(f"s_reflectionTest {IS_CLICK} fill-{i}.wav " + " ".join("%g" % v for v in pos))
         out = run_engine(args, home, extra + ["+map", OCCLUSION_MAP] + exec_script(home, "fill", cmds) + ["+quit"])
+        # one "wrote ..., the early fill" a render: each place had its field
+        filled = len(re.findall(r"wrote .*the early fill", out))
         for i in REFL_SPAWNS:
             path = os.path.join(home, "baseq3", f"fill-{i}.wav")
-            if not os.path.exists(path) or (tag == "fill" and "the early fill" not in out):
+            if not os.path.exists(path) or (tag == "fill" and filled != len(REFL_SPAWNS)):
                 results.add(f"early fill: {tag}", "FAIL", "no render with the fill; engine log:\n" + out[-2000:])
                 return
             audio, rate = read_wav(path)

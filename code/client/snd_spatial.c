@@ -4083,7 +4083,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionFillMaxTaps = Cvar_Get( "s_reflectionFillMaxTaps", "1024", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionFillMaxTaps, "0", "8192", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionFillMaxTaps, "Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions "
-		"(each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. Takes effect at once." );
+		"(each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. "
+		"The engine's tail starts after the early part for every position, its fill playing or not, so a position over the limit has the image sources alone until then. Takes effect at once." );
 	s_imageSourceInterval = Cvar_Get( "s_imageSourceInterval", "33", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceInterval, "5", "500", CV_INTEGER );
 	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block, and a new sound's paths are found within a few ms rather than at the next check (#212)." );

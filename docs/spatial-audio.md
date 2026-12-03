@@ -521,7 +521,7 @@ Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesourc
 
 Default `1024`; archived; 0 to 8192, integer.
 
-Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions (each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. Takes effect at once.
+Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions (each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. The engine's tail starts after the early part for every position, its fill playing or not, so a position over the limit has the image sources alone until then. Takes effect at once.
 
 #### `s_reflectionGain`
 

@@ -117,6 +117,7 @@ static struct {
 
 	// render side
 	qboolean		running;		// the lines hold the sends of the blocks before
+	int				ring;			// samples the band filters still run on after the last slot
 	int				pos;
 	int				nextId;
 	struct {
@@ -362,7 +363,6 @@ qboolean SP_FillInit( int rate, float window ) {
 	Com_Memset( &sp_fill, 0, sizeof( sp_fill ) );
 	sp_fill.rate = rate;
 	sp_fill.window = window;
-	sp_fill.bins = (int)ceilf( window / TR_BIN_SECONDS - 1e-4f );
 	sp_fill.windowSamples = (int)ceilf( window * rate );
 	for ( sp_fill.lineLen = 1024; sp_fill.lineLen < sp_fill.windowSamples + SP_MAX_BLOCK + 4; sp_fill.lineLen *= 2 )
 		;
@@ -371,10 +371,15 @@ qboolean SP_FillInit( int rate, float window ) {
 		return qfalse;
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
 		if ( !TR_FieldAlloc( &sp_fill.fields[i], 0, window ) ) {
-			SP_FillShutdown();
+			while ( --i >= 0 )
+				TR_FieldFree( &sp_fill.fields[i] );
+			free( sp_fill.lines );
+			sp_fill.lines = NULL;
 			return qfalse;
 		}
 	}
+	// the field's own count of bins, so the energies copied from it are all set
+	sp_fill.bins = MIN( sp_fill.fields[0].bins, SP_FILL_MAX_BINS );
 	SP_FillMakeTaps();
 	for ( i = 0; i < SND_BANDS * 4; i++ )
 		PTH_InitSplit( &sp_fill.split[0][0] + i, (float)rate );
@@ -478,6 +483,7 @@ void SP_FillDescribe( const spStats_t *st ) {
 	spFillWorkStats_t ws;
 	trSettings_t set;
 	int interval;
+	char desc[sizeof( sp_fill.levelDesc )];
 	if ( !sp_fill.active )
 		return;
 	Snd_Lock( &sp_fill.lock );
@@ -485,8 +491,9 @@ void SP_FillDescribe( const spStats_t *st ) {
 	Com_Memset( &sp_fill.stats, 0, sizeof( sp_fill.stats ) );
 	set = sp_fill.settings;
 	interval = sp_fill.intervalMs;
-	Com_Printf( "early fill: %s\n", sp_fill.levelDesc );
+	Q_strncpyz( desc, sp_fill.levelDesc, sizeof( desc ) );
 	Snd_Unlock( &sp_fill.lock );
+	Com_Printf( "early fill: %s\n", desc );
 	Com_Printf( "early fill: %.0f ms, %i taps a slot, traced every %i ms with %i rays, %i bounces, on %i threads, the specular lobe from hit %i\n",
 		sp_fill.window * 1000.0f, sp_fill.numTaps, interval, set.rays, set.bounces, set.threads, set.specularFrom + 1 );
 	if ( ws.traces )
@@ -570,12 +577,19 @@ void SP_FillSend( int slot, qboolean used, const float *in ) {
 	if ( !sp_fill.active || slot < 0 || slot >= SP_REFL_SLOTS )
 		return;
 	if ( !sp_fill.running ) {
-		// it was off: what the lines hold is old
-		Com_Memset( sp_fill.lines, 0, SP_REFL_SLOTS * 2 * sp_fill.lineLen * sizeof( float ) );
+		// it was off (or a test ran): what the lines hold is old, and every
+		// slot in use takes a new id, its place's field to come from the
+		// worker. Only the lines that may hold sound are cleared
 		for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+			if ( sp_fill.s[i].quiet < sp_fill.lineLen )
+				Com_Memset( SP_FillLine( i ), 0, 2 * sp_fill.lineLen * sizeof( float ) );
 			sp_fill.s[i].quiet = sp_fill.s[i].quietBefore = sp_fill.lineLen;
-			sp_fill.s[i].on = qfalse;
+			sp_fill.s[i].on = sp_fill.s[i].have = sp_fill.s[i].used = qfalse;
+			sp_fill.s[i].id = 0;
 		}
+		for ( i = 0; i < SND_BANDS * 4; i++ )
+			( &sp_fill.split[0][0] )[i].lp1 = ( &sp_fill.split[0][0] )[i].lp2 = 0.0f;
+		sp_fill.ring = 0;
 		sp_fill.running = qtrue;
 	}
 	if ( used && !sp_fill.s[slot].used ) {
@@ -608,7 +622,7 @@ const float *SP_FillTailIn( int slot, const float *in ) {
 	const int d = (int)( SP_FillTailDelay() * sp_fill.rate );
 	if ( d <= 0 || !sp_fill.running )
 		return in;
-	if ( sp_fill.s[slot].quiet >= d + sp_block && sp_fill.s[slot].quietBefore >= d )
+	if ( sp_fill.s[slot].quiet >= d + sp_block )
 		return NULL;		// all of the delayed block is silence
 	return SP_FillRead( slot, d );
 }
@@ -618,11 +632,9 @@ const float *SP_FillTailIn( int slot, const float *in ) {
 static void SP_FillTap( const spFillTap_t *tap, const float *in, float g0, float g1, int n ) {
 	float x[SP_MAX_BLOCK];
 	const float dg = ( g1 - g0 ) / n;
-	float *const *acc;
 	float *a0 = sp_fill.acc[tap->band][0], *a1 = sp_fill.acc[tap->band][1], *a2 = sp_fill.acc[tap->band][2], *a3 = sp_fill.acc[tap->band][3];
 	const float w = tap->sh[0], y = tap->sh[1], z = tap->sh[2], xx = tap->sh[3];
 	int i;
-	(void)acc;
 	for ( i = 0; i < n; i++ )
 		x[i] = in[i] * ( g0 + dg * (float)( i + 1 ) );
 	for ( i = 0; i < n; i++ ) {
@@ -715,7 +727,12 @@ void SP_FillMix( float *const *field ) {
 	}
 
 	// each band's sums band-limited, into the field
-	if ( slots ) {
+	// they run on after the last slot until their state has rung out
+	if ( slots )
+		sp_fill.ring = sp_fill.rate / 10;
+	else
+		sp_fill.ring -= sp_block;
+	if ( slots || sp_fill.ring > 0 ) {
 		for ( c = 0; c < 4; c++ ) {
 			for ( b = 0; b < SND_BANDS; b++ ) {
 				pthSplit_t *sp = &sp_fill.split[b][c];
