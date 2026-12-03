@@ -1377,8 +1377,12 @@ two:
   that started together fall due together, so one frame could trace them
   all and the next none. Each is next due a period after its own trace, so
   once spread they stay spread;
-- by SP_OCCL_MAX_RATE traces a second over all voices: in a busy fight
+- by SP_OCCL_MAX_RATE retraces a second over all voices: in a busy fight
   each voice is traced less often instead of each frame tracing more.
+A voice's first trace (a sound that starts, a loop the render side doesn't
+play yet) is outside the budget, and a frame may always retrace
+SP_OCCL_BUDGET_MIN. After a long frame (a hitch, a load) the budget covers
+the time it took, so every voice due may be traced at once.
 At 125 fps that is at most 16 a frame. With 20 ms frames (video capture at
 50 fps) the share covers every voice, and the rate 40 a frame, more than
 the four demo ever has due at once (1,200 a second changed its goldens),
@@ -1386,7 +1390,7 @@ so nothing waits there.
 ================
 */
 #define SP_OCCL_BUDGET		2			// a frame's retraces: at most this many times its share of the voices' rate
-#define SP_OCCL_MAX_RATE	2000		// and at most this many a second in all
+#define SP_OCCL_MAX_RATE	2000		// and at most this many a second over all voices
 #define SP_OCCL_BUDGET_MIN	2			// but at least this many a frame
 
 typedef struct {
@@ -1422,7 +1426,8 @@ static int QDECL SP_OcclDueCompare( const void *a, const void *b ) {
 	return x->order - y->order;
 }
 
-// due: voices listed; voices: on the schedule; ms: since the last frame
+// due: voices listed; voices: those with occlusion, including loops traced
+// fresh this frame; ms: since the last frame
 static void SP_OcclRetrace( int due, int voices, int ms ) {
 	int budget = SP_OCCL_BUDGET_MIN, i;
 	if ( ms > 0 ) {

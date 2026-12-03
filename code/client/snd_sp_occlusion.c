@@ -369,8 +369,9 @@ qboolean SP_OcclOff( spOcclState_t *os, qboolean headLocked ) {
 
 // the time since the voice's last trace when it is due another, else -1
 int SP_OcclDue( const spOcclState_t *os, int now, int perSecond ) {
+	// whole units, rounded down: 33 ms keeps 60 fps at every second frame
 	const int age = now - os->time;
-	if ( age < 0 || age >= perSecond || age * SP_OCCL_RATE >= perSecond )
+	if ( age < 0 || age >= perSecond / SP_OCCL_RATE )
 		return age < 0 ? perSecond : age;		// a clock that went back: due now
 	return -1;
 }
