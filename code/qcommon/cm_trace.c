@@ -78,67 +78,6 @@ static void CreateRotationMatrix( const vec3_t angles, vec3_t matrix[3] ) {
 
 
 /*
-================
-CM_ProjectPointOntoVector
-================
-*/
-static void CM_ProjectPointOntoVector( const vec3_t point, const vec3_t vStart, const vec3_t vDir, vec3_t vProj )
-{
-	vec3_t pVec;
-
-	VectorSubtract( point, vStart, pVec );
-	// project onto the directional vector for this segment
-	VectorMA( vStart, DotProduct( pVec, vDir ), vDir, vProj );
-}
-
-
-/*
-================
-CM_DistanceFromLineSquared
-================
-*/
-static float CM_DistanceFromLineSquared( const vec3_t p, const vec3_t lp1, const vec3_t lp2, const vec3_t dir ) {
-	vec3_t proj, t;
-	int j;
-
-	CM_ProjectPointOntoVector(p, lp1, dir, proj);
-	for (j = 0; j < 3; j++)
-		if ((proj[j] > lp1[j] && proj[j] > lp2[j]) ||
-			(proj[j] < lp1[j] && proj[j] < lp2[j]))
-			break;
-	if (j < 3) {
-		if (fabs(proj[j] - lp1[j]) < fabs(proj[j] - lp2[j]))
-			VectorSubtract(p, lp1, t);
-		else
-			VectorSubtract(p, lp2, t);
-		return VectorLengthSquared(t);
-	}
-	VectorSubtract(p, proj, t);
-	return VectorLengthSquared(t);
-}
-
-
-/*
-================
-SquareRootFloat
-================
-*/
-static float SquareRootFloat(float number) {
-	floatint_t t;
-	float x, y;
-	const float f = 1.5F;
-
-	x = number * 0.5F;
-	t.f  = number;
-	t.i  = 0x5f3759df - ( t.i >> 1 );
-	y  = t.f;
-	y  = y * ( f - ( x * y * y ) );
-	y  = y * ( f - ( x * y * y ) );
-	return number * y;
-}
-
-
-/*
 ===============================================================================
 
 POSITION TESTING
@@ -300,115 +239,6 @@ static void CM_TestInLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 			}
 		}
 	}
-}
-
-
-/*
-==================
-CM_TestCapsuleInCapsule
-
-capsule inside capsule check
-==================
-*/
-static void CM_TestCapsuleInCapsule( traceWork_t *tw, clipHandle_t model ) {
-	int i;
-	vec3_t mins, maxs;
-	vec3_t top, bottom;
-	vec3_t p1, p2, tmp;
-	vec3_t offset, symetricSize[2];
-	float radius, halfwidth, halfheight, offs, r;
-
-	CM_ModelBounds(model, mins, maxs);
-
-	VectorAdd(tw->start, tw->sphere.offset, top);
-	VectorSubtract(tw->start, tw->sphere.offset, bottom);
-	for ( i = 0 ; i < 3 ; i++ ) {
-		offset[i] = ( mins[i] + maxs[i] ) * 0.5;
-		symetricSize[0][i] = mins[i] - offset[i];
-		symetricSize[1][i] = maxs[i] - offset[i];
-	}
-	halfwidth = symetricSize[ 1 ][ 0 ];
-	halfheight = symetricSize[ 1 ][ 2 ];
-	radius = ( halfwidth > halfheight ) ? halfheight : halfwidth;
-	offs = halfheight - radius;
-
-	r = Square(tw->sphere.radius + radius);
-	// check if any of the spheres overlap
-	VectorCopy(offset, p1);
-	p1[2] += offs;
-	VectorSubtract(p1, top, tmp);
-	if ( VectorLengthSquared(tmp) < r ) {
-		tw->trace.startsolid = tw->trace.allsolid = qtrue;
-		tw->trace.fraction = 0;
-	}
-	VectorSubtract(p1, bottom, tmp);
-	if ( VectorLengthSquared(tmp) < r ) {
-		tw->trace.startsolid = tw->trace.allsolid = qtrue;
-		tw->trace.fraction = 0;
-	}
-	VectorCopy(offset, p2);
-	p2[2] -= offs;
-	VectorSubtract(p2, top, tmp);
-	if ( VectorLengthSquared(tmp) < r ) {
-		tw->trace.startsolid = tw->trace.allsolid = qtrue;
-		tw->trace.fraction = 0;
-	}
-	VectorSubtract(p2, bottom, tmp);
-	if ( VectorLengthSquared(tmp) < r ) {
-		tw->trace.startsolid = tw->trace.allsolid = qtrue;
-		tw->trace.fraction = 0;
-	}
-	// if between cylinder up and lower bounds
-	if ( (top[2] >= p1[2] && top[2] <= p2[2]) ||
-		(bottom[2] >= p1[2] && bottom[2] <= p2[2]) ) {
-		// 2d coordinates
-		top[2] = p1[2] = 0;
-		// if the cylinders overlap
-		VectorSubtract(top, p1, tmp);
-		if ( VectorLengthSquared(tmp) < r ) {
-			tw->trace.startsolid = tw->trace.allsolid = qtrue;
-			tw->trace.fraction = 0;
-		}
-	}
-}
-
-
-/*
-==================
-CM_TestBoundingBoxInCapsule
-
-bounding box inside capsule check
-==================
-*/
-static void CM_TestBoundingBoxInCapsule( traceWork_t *tw, clipHandle_t model ) {
-	vec3_t mins, maxs, offset, size[2];
-	clipHandle_t h;
-	cmodel_t *cmod;
-	int i;
-
-	// mins maxs of the capsule
-	CM_ModelBounds(model, mins, maxs);
-
-	// offset for capsule center
-	for ( i = 0 ; i < 3 ; i++ ) {
-		offset[i] = ( mins[i] + maxs[i] ) * 0.5;
-		size[0][i] = mins[i] - offset[i];
-		size[1][i] = maxs[i] - offset[i];
-		tw->start[i] -= offset[i];
-		tw->end[i] -= offset[i];
-	}
-
-	// replace the bounding box with the capsule
-	tw->sphere.use = qtrue;
-	tw->sphere.radius = ( size[1][0] > size[1][2] ) ? size[1][2]: size[1][0];
-	tw->sphere.halfheight = size[1][2];
-	VectorSet( tw->sphere.offset, 0, 0, size[1][2] - tw->sphere.radius );
-
-	// replace the capsule with the bounding box
-	h = CM_TempBoxModel(tw->size[0], tw->size[1], qfalse);
-	// calculate collision
-	cmod = CM_ClipHandleToModel( h );
-	CM_TestInLeaf( tw, &cmod->leaf );
 }
 
 
@@ -765,302 +595,242 @@ static void CM_TraceThroughLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 	}
 }
 
-#define RADIUS_EPSILON		1.0f
-
 /*
-================
-CM_TraceThroughSphere
+===============================================================================
 
-get the first intersection of the ray with the sphere
-================
+TEMPORARY CAPSULES
+
+A temporary capsule (CM_TempBoxModel( mins, maxs, qtrue )) is vertical, on
+the centre of its bounds, its radius the smaller of the x and z half sizes.
+A box or a capsule traced against it meets it where the moving shape's
+centre reaches a box with rounded edges and corners: the capsule's straight
+part stretched by the box's half sizes (or by the moving capsule's straight
+part), rounded by the capsule's radius (or by both radii). That shape is
+convex, and the trace finds where the centre first reaches it exactly, in
+double precision, stopping SURFACE_CLIP_EPSILON short as against a brush. A
+trace that starts inside is startsolid as against a brush: allsolid with
+fraction 0 when it ends inside too, otherwise free to move out. The capsule
+is CONTENTS_BODY, as the temporary box is (#174).
+
+===============================================================================
 */
-static void CM_TraceThroughSphere( traceWork_t *tw, const vec3_t origin, float radius, const vec3_t start, const vec3_t end ) {
-	float l1, l2, length, scale, fraction;
-	//float a;
-	float b, c, d, sqrtd;
-	vec3_t v1, dir, intersection;
 
-	// if inside the sphere
-	VectorSubtract(start, origin, dir);
-	l1 = VectorLengthSquared(dir);
-	if (l1 < Square(radius)) {
-		tw->trace.fraction = 0;
-		tw->trace.startsolid = qtrue;
-		// test for allsolid
-		VectorSubtract(end, origin, dir);
-		l1 = VectorLengthSquared(dir);
-		if (l1 < Square(radius)) {
-			tw->trace.allsolid = qtrue;
-		}
-		return;
+// the distance from p to the box [-half, half], and the direction from the
+// box's nearest point to p
+static double CM_DistanceToBox( const double p[3], const double half[3], double dir[3] ) {
+	double d = 0, g;
+	int i;
+	for ( i = 0; i < 3; i++ ) {
+		g = p[i] > half[i] ? p[i] - half[i] : p[i] < -half[i] ? p[i] + half[i] : 0;
+		dir[i] = g;
+		d += g * g;
 	}
-	//
-	VectorSubtract(end, start, dir);
-	length = VectorNormalize(dir);
-	//
-	l1 = CM_DistanceFromLineSquared(origin, start, end, dir);
-	VectorSubtract(end, origin, v1);
-	l2 = VectorLengthSquared(v1);
-	// if no intersection with the sphere and the end point is at least an epsilon away
-	if (l1 >= Square(radius) && l2 > Square(radius+SURFACE_CLIP_EPSILON)) {
-		return;
-	}
-	//
-	//	| origin - (start + t * dir) | = radius
-	//	a = dir[0]^2 + dir[1]^2 + dir[2]^2;
-	//	b = 2 * (dir[0] * (start[0] - origin[0]) + dir[1] * (start[1] - origin[1]) + dir[2] * (start[2] - origin[2]));
-	//	c = (start[0] - origin[0])^2 + (start[1] - origin[1])^2 + (start[2] - origin[2])^2 - radius^2;
-	//
-	VectorSubtract(start, origin, v1);
-	// dir is normalized so a = 1
-	//a = 1.0f;//dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
-	b = 2.0f * (dir[0] * v1[0] + dir[1] * v1[1] + dir[2] * v1[2]);
-	c = v1[0] * v1[0] + v1[1] * v1[1] + v1[2] * v1[2] - (radius+RADIUS_EPSILON) * (radius+RADIUS_EPSILON);
-
-	d = b * b - 4.0f * c;// * a;
-	if (d > 0) {
-		sqrtd = SquareRootFloat(d);
-		// = (- b + sqrtd) * 0.5f; // / (2.0f * a);
-		fraction = (- b - sqrtd) * 0.5f; // / (2.0f * a);
-		//
-		if (fraction < 0) {
-			fraction = 0;
-		}
-		else {
-			fraction /= length;
-		}
-		if ( fraction < tw->trace.fraction ) {
-			tw->trace.fraction = fraction;
-			VectorSubtract(end, start, dir);
-			VectorMA(start, fraction, dir, intersection);
-			VectorSubtract(intersection, origin, dir);
-			#ifdef CAPSULE_DEBUG
-				l2 = VectorLength(dir);
-				if (l2 < radius) {
-					int bah = 1;
-				}
-			#endif
-			scale = 1 / (radius+RADIUS_EPSILON);
-			VectorScale(dir, scale, dir);
-			VectorCopy(dir, tw->trace.plane.normal);
-			VectorAdd( tw->modelOrigin, intersection, intersection);
-			tw->trace.plane.dist = DotProduct(tw->trace.plane.normal, intersection);
-			tw->trace.contents = CONTENTS_BODY;
-		}
-	}
-	else if (d == 0) {
-		//t1 = (- b ) / 2;
-		// slide along the sphere
-	}
-	// no intersection at all
+	return sqrt( d );
 }
 
+// the smaller root of a t^2 + b t + c = 0 if it is >= 0, otherwise -1
+static double CM_FirstRoot( double a, double b, double c ) {
+	double disc, t;
+	if ( a <= 0 ) {
+		return -1;
+	}
+	disc = b * b - 4 * a * c;
+	if ( disc < 0 ) {
+		return -1;
+	}
+	t = ( -b - sqrt( disc ) ) / ( 2 * a );
+	return t >= 0 ? t : -1;
+}
 
 /*
 ================
-CM_TraceThroughVerticalCylinder
+CM_RoundedBoxEntry
 
-get the first intersection of the ray with the cylinder
-the cylinder extends halfheight above and below the origin
+When a point moving from p0 to p0 + dir first comes within radius of the
+box [-half, half]: the least t in [0, 1], or -1. p0 must be farther away
+than radius. The rounded box is the union of the box grown by radius along
+one axis at a time, a cylinder on each edge and a sphere on each corner;
+the point starts outside all of them, so it enters the union where it
+first enters one of them.
 ================
 */
-static void CM_TraceThroughVerticalCylinder( traceWork_t *tw, const vec3_t origin, float radius, float halfheight, const vec3_t start, const vec3_t end ) {
-	float length, scale, fraction, l1, l2;
-	//float a;
-	float b, c, d, sqrtd;
-	vec3_t v1, dir, start2d, end2d, org2d, intersection;
+static double CM_RoundedBoxEntry( const double p0[3], const double dir[3], const double half[3], double radius ) {
+	double best = 2, t, lo, hi, t1, t2, ext, u, v, w[3];
+	int i, a, j, k, sj, sk, corner;
 
-	// 2d coordinates
-	VectorSet(start2d, start[0], start[1], 0);
-	VectorSet(end2d, end[0], end[1], 0);
-	VectorSet(org2d, origin[0], origin[1], 0);
-	// if start is between lower and upper cylinder bounds
-	if (start[2] <= origin[2] + halfheight &&
-				start[2] >= origin[2] - halfheight) {
-		// if inside the cylinder
-		VectorSubtract(start2d, org2d, dir);
-		l1 = VectorLengthSquared(dir);
-		if (l1 < Square(radius)) {
-			tw->trace.fraction = 0;
-			tw->trace.startsolid = qtrue;
-			VectorSubtract(end2d, org2d, dir);
-			l1 = VectorLengthSquared(dir);
-			if (l1 < Square(radius)) {
-				tw->trace.allsolid = qtrue;
+	// the box grown along axis i
+	for ( i = 0; i < 3; i++ ) {
+		lo = 0;
+		hi = 1;
+		for ( a = 0; a < 3 && lo <= hi; a++ ) {
+			ext = half[a] + ( a == i ? radius : 0 );
+			if ( dir[a] == 0 ) {
+				if ( p0[a] > ext || p0[a] < -ext ) {
+					hi = -1;
+				}
+				continue;
 			}
+			t1 = ( -ext - p0[a] ) / dir[a];
+			t2 = ( ext - p0[a] ) / dir[a];
+			if ( t1 > t2 ) {
+				t = t1; t1 = t2; t2 = t;
+			}
+			if ( t1 > lo ) {
+				lo = t1;
+			}
+			if ( t2 < hi ) {
+				hi = t2;
+			}
+		}
+		if ( lo <= hi && lo < best ) {
+			best = lo;
+		}
+	}
+
+	// the cylinders on the edges along axis i, through their sides (a point
+	// entering one through its end enters a corner's sphere no later)
+	for ( i = 0; i < 3; i++ ) {
+		j = ( i + 1 ) % 3;
+		k = ( i + 2 ) % 3;
+		for ( sj = -1; sj <= 1; sj += 2 ) {
+			for ( sk = -1; sk <= 1; sk += 2 ) {
+				u = p0[j] - sj * half[j];
+				v = p0[k] - sk * half[k];
+				t = CM_FirstRoot( dir[j] * dir[j] + dir[k] * dir[k], 2 * ( u * dir[j] + v * dir[k] ),
+					u * u + v * v - radius * radius );
+				if ( t >= 0 && t < best && fabs( p0[i] + t * dir[i] ) <= half[i] ) {
+					best = t;
+				}
+			}
+		}
+	}
+
+	// the spheres on the corners
+	for ( corner = 0; corner < 8; corner++ ) {
+		for ( a = 0; a < 3; a++ ) {
+			w[a] = p0[a] - ( ( corner >> a ) & 1 ? half[a] : -half[a] );
+		}
+		t = CM_FirstRoot( dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2],
+			2 * ( w[0] * dir[0] + w[1] * dir[1] + w[2] * dir[2] ),
+			w[0] * w[0] + w[1] * w[1] + w[2] * w[2] - radius * radius );
+		if ( t >= 0 && t < best ) {
+			best = t;
+		}
+	}
+
+	return best <= 1 ? best : -1;
+}
+
+/*
+================
+CM_TraceThroughCapsule
+
+A box (or a point) or a capsule, moving or not, against a temporary capsule
+================
+*/
+static void CM_TraceThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
+	vec3_t mins, maxs;
+	double centre[3], half[3], p0[3], p1[3], dir[3], q[3], n[3], radius, straight, hx, hz, d0, t, len;
+	int i;
+
+	// the capsule is CONTENTS_BODY
+	if ( !( tw->contents & CONTENTS_BODY ) ) {
+		return;
+	}
+
+	CM_ModelBounds( model, mins, maxs );
+	for ( i = 0; i < 3; i++ ) {
+		centre[i] = ( (double)mins[i] + maxs[i] ) * 0.5;
+	}
+	hx = ( (double)maxs[0] - mins[0] ) * 0.5;
+	hz = ( (double)maxs[2] - mins[2] ) * 0.5;
+	radius = hx < hz ? hx : hz;
+	straight = hz - radius;	// half the length of its straight part
+
+	if ( tw->sphere.use ) {
+		// two capsules: their straight parts end to end, their radii added.
+		// The moving capsule is vertical too, as the model doesn't rotate.
+		half[0] = half[1] = 0;
+		half[2] = fabs( tw->sphere.offset[2] ) + straight;
+		radius += tw->sphere.radius;
+	} else {
+		for ( i = 0; i < 3; i++ ) {
+			half[i] = tw->size[1][i];
+		}
+		half[2] += straight;
+	}
+
+	for ( i = 0; i < 3; i++ ) {
+		p0[i] = tw->start[i] - centre[i];
+		p1[i] = tw->end[i] - centre[i];
+		dir[i] = p1[i] - p0[i];
+	}
+
+	d0 = CM_DistanceToBox( p0, half, n );
+	if ( d0 <= radius ) {
+		tw->trace.startsolid = qtrue;
+		if ( CM_DistanceToBox( p1, half, q ) <= radius ) {
+			tw->trace.allsolid = qtrue;
+			tw->trace.fraction = 0;
+			tw->trace.contents = CONTENTS_BODY;
+		}
+		return;
+	}
+	if ( dir[0] == 0 && dir[1] == 0 && dir[2] == 0 ) {
+		return;
+	}
+	if ( d0 < radius + SURFACE_CLIP_EPSILON ) {
+		// within the epsilon of its surface: stopped if moving in. The
+		// distance along the trace is convex, so a trace that doesn't move
+		// in at its start never does.
+		if ( n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2] >= 0 ) {
+			return;
+		}
+		t = 0;
+	} else {
+		t = CM_RoundedBoxEntry( p0, dir, half, radius + SURFACE_CLIP_EPSILON );
+		if ( t < 0 ) {
 			return;
 		}
 	}
-	//
-	VectorSubtract(end2d, start2d, dir);
-	length = VectorNormalize(dir);
-	//
-	l1 = CM_DistanceFromLineSquared(org2d, start2d, end2d, dir);
-	VectorSubtract(end2d, org2d, v1);
-	l2 = VectorLengthSquared(v1);
-	// if no intersection with the cylinder and the end point is at least an epsilon away
-	if (l1 >= Square(radius) && l2 > Square(radius+SURFACE_CLIP_EPSILON)) {
+	if ( t >= tw->trace.fraction ) {
 		return;
 	}
-	//
-	//
-	// (start[0] - origin[0] - t * dir[0]) ^ 2 + (start[1] - origin[1] - t * dir[1]) ^ 2 = radius ^ 2
-	// (v1[0] + t * dir[0]) ^ 2 + (v1[1] + t * dir[1]) ^ 2 = radius ^ 2;
-	// v1[0] ^ 2 + 2 * v1[0] * t * dir[0] + (t * dir[0]) ^ 2 +
-	//						v1[1] ^ 2 + 2 * v1[1] * t * dir[1] + (t * dir[1]) ^ 2 = radius ^ 2
-	// t ^ 2 * (dir[0] ^ 2 + dir[1] ^ 2) + t * (2 * v1[0] * dir[0] + 2 * v1[1] * dir[1]) +
-	//						v1[0] ^ 2 + v1[1] ^ 2 - radius ^ 2 = 0
-	//
-	VectorSubtract(start, origin, v1);
-	// dir is normalized so we can use a = 1
-	//a = 1.0f;// * (dir[0] * dir[0] + dir[1] * dir[1]);
-	b = 2.0f * (v1[0] * dir[0] + v1[1] * dir[1]);
-	c = v1[0] * v1[0] + v1[1] * v1[1] - (radius+RADIUS_EPSILON) * (radius+RADIUS_EPSILON);
 
-	d = b * b - 4.0f * c;// * a;
-	if (d > 0) {
-		sqrtd = SquareRootFloat(d);
-		// = (- b + sqrtd) * 0.5f;// / (2.0f * a);
-		fraction = (- b - sqrtd) * 0.5f;// / (2.0f * a);
-		//
-		if (fraction < 0) {
-			fraction = 0;
+	// the plane through the moving centre where it stops, facing it
+	for ( i = 0; i < 3; i++ ) {
+		q[i] = p0[i] + t * dir[i];
+	}
+	len = CM_DistanceToBox( q, half, n );
+	if ( len > 0 ) {
+		for ( i = 0; i < 3; i++ ) {
+			n[i] /= len;
 		}
-		else {
-			fraction /= length;
-		}
-		if ( fraction < tw->trace.fraction ) {
-			VectorSubtract(end, start, dir);
-			VectorMA(start, fraction, dir, intersection);
-			// if the intersection is between the cylinder lower and upper bound
-			if (intersection[2] <= origin[2] + halfheight &&
-						intersection[2] >= origin[2] - halfheight) {
-				//
-				tw->trace.fraction = fraction;
-				VectorSubtract(intersection, origin, dir);
-				dir[2] = 0;
-				#ifdef CAPSULE_DEBUG
-					l2 = VectorLength(dir);
-					if (l2 <= radius) {
-						int bah = 1;
-					}
-				#endif
-				scale = 1 / (radius+RADIUS_EPSILON);
-				VectorScale(dir, scale, dir);
-				VectorCopy(dir, tw->trace.plane.normal);
-				VectorAdd( tw->modelOrigin, intersection, intersection);
-				tw->trace.plane.dist = DotProduct(tw->trace.plane.normal, intersection);
-				tw->trace.contents = CONTENTS_BODY;
+	} else {
+		// no radius: the face it stopped on
+		int axis = 0;
+		double most = -1e30;
+		for ( i = 0; i < 3; i++ ) {
+			if ( fabs( q[i] ) - half[i] > most ) {
+				most = fabs( q[i] ) - half[i];
+				axis = i;
 			}
 		}
-	}
-	else if (d == 0) {
-		//t[0] = (- b ) / 2 * a;
-		// slide along the cylinder
-	}
-	// no intersection at all
-}
-
-
-/*
-================
-CM_TraceCapsuleThroughCapsule
-
-capsule vs. capsule collision (not rotated)
-================
-*/
-static void CM_TraceCapsuleThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
-	int i;
-	vec3_t mins, maxs;
-	vec3_t top, bottom, starttop, startbottom, endtop, endbottom;
-	vec3_t offset, symetricSize[2];
-	float radius, halfwidth, halfheight, offs, h;
-
-	CM_ModelBounds(model, mins, maxs);
-	// test trace bounds vs. capsule bounds
-	if ( tw->bounds[0][0] > maxs[0] + RADIUS_EPSILON
-		|| tw->bounds[0][1] > maxs[1] + RADIUS_EPSILON
-		|| tw->bounds[0][2] > maxs[2] + RADIUS_EPSILON
-		|| tw->bounds[1][0] < mins[0] - RADIUS_EPSILON
-		|| tw->bounds[1][1] < mins[1] - RADIUS_EPSILON
-		|| tw->bounds[1][2] < mins[2] - RADIUS_EPSILON
-		) {
-		return;
-	}
-	// top origin and bottom origin of each sphere at start and end of trace
-	VectorAdd(tw->start, tw->sphere.offset, starttop);
-	VectorSubtract(tw->start, tw->sphere.offset, startbottom);
-	VectorAdd(tw->end, tw->sphere.offset, endtop);
-	VectorSubtract(tw->end, tw->sphere.offset, endbottom);
-
-	// calculate top and bottom of the capsule spheres to collide with
-	for ( i = 0 ; i < 3 ; i++ ) {
-		offset[i] = ( mins[i] + maxs[i] ) * 0.5;
-		symetricSize[0][i] = mins[i] - offset[i];
-		symetricSize[1][i] = maxs[i] - offset[i];
-	}
-	halfwidth = symetricSize[ 1 ][ 0 ];
-	halfheight = symetricSize[ 1 ][ 2 ];
-	radius = ( halfwidth > halfheight ) ? halfheight : halfwidth;
-	offs = halfheight - radius;
-	VectorCopy(offset, top);
-	top[2] += offs;
-	VectorCopy(offset, bottom);
-	bottom[2] -= offs;
-	// expand radius of spheres
-	radius += tw->sphere.radius;
-	// if there is horizontal movement
-	if ( tw->start[0] != tw->end[0] || tw->start[1] != tw->end[1] ) {
-		// height of the expanded cylinder is the height of both cylinders minus the radius of both spheres
-		h = halfheight + tw->sphere.halfheight - radius;
-		// if the cylinder has a height
-		if ( h > 0 ) {
-			// test for collisions between the cylinders
-			CM_TraceThroughVerticalCylinder(tw, offset, radius, h, tw->start, tw->end);
-		}
-	}
-	// test for collision between the spheres
-	CM_TraceThroughSphere(tw, top, radius, startbottom, endbottom);
-	CM_TraceThroughSphere(tw, bottom, radius, starttop, endtop);
-}
-
-
-/*
-================
-CM_TraceBoundingBoxThroughCapsule
-
-bounding box vs. capsule collision
-================
-*/
-static void CM_TraceBoundingBoxThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
-	vec3_t mins, maxs, offset, size[2];
-	clipHandle_t h;
-	cmodel_t *cmod;
-	int i;
-
-	// mins maxs of the capsule
-	CM_ModelBounds(model, mins, maxs);
-
-	// offset for capsule center
-	for ( i = 0 ; i < 3 ; i++ ) {
-		offset[i] = ( mins[i] + maxs[i] ) * 0.5;
-		size[0][i] = mins[i] - offset[i];
-		size[1][i] = maxs[i] - offset[i];
-		tw->start[i] -= offset[i];
-		tw->end[i] -= offset[i];
+		n[0] = n[1] = n[2] = 0;
+		n[axis] = q[axis] < 0 ? -1 : 1;
 	}
 
-	// replace the bounding box with the capsule
-	tw->sphere.use = qtrue;
-	tw->sphere.radius = ( size[1][0] > size[1][2] ) ? size[1][2]: size[1][0];
-	tw->sphere.halfheight = size[1][2];
-	VectorSet( tw->sphere.offset, 0, 0, size[1][2] - tw->sphere.radius );
-
-	// replace the capsule with the bounding box
-	h = CM_TempBoxModel(tw->size[0], tw->size[1], qfalse);
-	// calculate collision
-	cmod = CM_ClipHandleToModel( h );
-	CM_TraceThroughLeaf( tw, &cmod->leaf );
+	tw->trace.fraction = (float)t;
+	for ( i = 0; i < 3; i++ ) {
+		tw->trace.plane.normal[i] = (float)n[i];
+	}
+	tw->trace.plane.dist = (float)( n[0] * ( q[0] + centre[0] + tw->modelOrigin[0] )
+		+ n[1] * ( q[1] + centre[1] + tw->modelOrigin[1] )
+		+ n[2] * ( q[2] + centre[2] + tw->modelOrigin[2] ) );
+	tw->trace.plane.type = PlaneTypeForNormal( tw->trace.plane.normal );
+	SetPlaneSignbits( &tw->trace.plane );
+	tw->trace.surfaceFlags = 0;
+	tw->trace.contents = CONTENTS_BODY;
 }
 
 //=========================================================================================
@@ -1325,17 +1095,12 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 			else
 #elif defined(ALWAYS_CAPSULE_VS_CAPSULE)
 			if ( model == BOX_MODEL_HANDLE || model == CAPSULE_MODEL_HANDLE) {
-				CM_TestCapsuleInCapsule( &tw, model );
+				CM_TraceThroughCapsule( &tw, model );
 			}
 			else
 #endif
 			if ( model == CAPSULE_MODEL_HANDLE ) {
-				if ( tw.sphere.use ) {
-					CM_TestCapsuleInCapsule( &tw, model );
-				}
-				else {
-					CM_TestBoundingBoxInCapsule( &tw, model );
-				}
+				CM_TraceThroughCapsule( &tw, model );
 			}
 			else {
 				CM_TestInLeaf( &tw, &cmod->leaf );
@@ -1369,17 +1134,12 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 			else
 #elif defined(ALWAYS_CAPSULE_VS_CAPSULE)
 			if ( model == BOX_MODEL_HANDLE || model == CAPSULE_MODEL_HANDLE) {
-				CM_TraceCapsuleThroughCapsule( &tw, model );
+				CM_TraceThroughCapsule( &tw, model );
 			}
 			else
 #endif
 			if ( model == CAPSULE_MODEL_HANDLE ) {
-				if ( tw.sphere.use ) {
-					CM_TraceCapsuleThroughCapsule( &tw, model );
-				}
-				else {
-					CM_TraceBoundingBoxThroughCapsule( &tw, model );
-				}
+				CM_TraceThroughCapsule( &tw, model );
 			}
 			else {
 				CM_TraceThroughLeaf( &tw, &cmod->leaf );
@@ -1471,8 +1231,9 @@ void CM_TransformedBoxTrace( trace_t *results, const vec3_t start, const vec3_t 
 	VectorSubtract( start_l, origin, start_l );
 	VectorSubtract( end_l, origin, end_l );
 
-	// rotate start and end into the models frame of reference
-	if ( model != BOX_MODEL_HANDLE &&
+	// rotate start and end into the models frame of reference (temporary
+	// boxes and capsules don't rotate)
+	if ( model != BOX_MODEL_HANDLE && model != CAPSULE_MODEL_HANDLE &&
 		(angles[0] || angles[1] || angles[2]) ) {
 		rotated = qtrue;
 	} else {
