@@ -214,7 +214,10 @@ numbers with no common factor, the first that isn't 0 above 0) and its
 moment m = q x d, which every point q of the line shares; along it, the
 edge runs from t0 to t1 (q . d). Edges match when they overlap on one line,
 so a long edge meets the two short ones a T-junction split its other side
-into.
+into. The split's vertex must lie on the line in the weld grid: it does on
+an edge along an axis or of a small whole-number slope (as most brush
+edges), not in general on a slanted one, whose grid points may be its ends
+alone; such a T-junction stays split, as before.
 */
 typedef struct {
 	int64_t	d[3], m[3];
@@ -412,9 +415,10 @@ on one plane. Triangles meet where their edges overlap on one line, matched
 by position (so across draw surfaces, and across T-junctions). A face grows
 from its largest triangle, whose plane it keeps while it grows: a triangle
 joins it when it meets one of its triangles and lies on that plane
-(SPG_OnPlane), so a curved soup can't drift off it a degree at a time. A
-face's plane is then the area-weighted mean of its triangles'; its outline
-is where its triangles' edges don't cancel (SPG_LineOutline).
+(SPG_OnPlane), so a curved soup can't drift off it a degree at a time, and
+which stays the face's plane, so each of its triangles is within
+SPG_FACE_COS and SPG_FACE_DIST of it. Its outline is where its triangles'
+edges don't cancel (SPG_LineOutline).
 ================
 */
 void SP_BuildFaces( spGeometry_t *geom ) {
@@ -423,7 +427,7 @@ void SP_BuildFaces( spGeometry_t *geom ) {
 	int (*q)[3];
 	int (*pairs)[2];
 	spgSeed_t *order;
-	int *faceOf, *queue, *adjStart, *adj;
+	int *faceOf, *faceSeed, *queue, *adjStart, *adj;
 	vec3_t *triNormal;
 	float *triArea;
 	int numEdges = 0, numPairs = 0, maxPairs, numFaces = 0, maxLine = 0, i, j, k;
@@ -512,6 +516,7 @@ void SP_BuildFaces( spGeometry_t *geom ) {
 	order = malloc( geom->numTris * sizeof( *order ) );
 	queue = malloc( geom->numTris * sizeof( *queue ) );
 	faceOf = malloc( geom->numTris * sizeof( *faceOf ) );
+	faceSeed = malloc( geom->numTris * sizeof( *faceSeed ) );
 	for ( i = 0; i < geom->numTris; i++ ) {
 		order[i].area = triArea[i];
 		order[i].tri = i;
@@ -525,6 +530,7 @@ void SP_BuildFaces( spGeometry_t *geom ) {
 		if ( faceOf[seed] >= 0 || ( geom->triPatch && geom->triPatch[seed] ) )
 			continue;
 		dist = DotProduct( triNormal[seed], geom->verts[geom->tris[seed][0]] );
+		faceSeed[numFaces] = seed;
 		faceOf[seed] = numFaces;
 		queue[tail++] = seed;
 		while ( head < tail ) {
@@ -569,25 +575,17 @@ void SP_BuildFaces( spGeometry_t *geom ) {
 			continue;
 		f = &geom->faces[faceOf[i]];
 		geom->faceTris[f->firstTri + f->numTris++] = i;
-		// the plane: area-weighted normals; the distance below, once the normal is known
-		VectorMA( f->normal, triArea[i], triNormal[i], f->normal );
 		f->area += triArea[i];
 		for ( k = 0; k < 3; k++ )
 			AddPointToBounds( geom->verts[geom->tris[i][k]], f->mins, f->maxs );
 	}
 	for ( i = 0; i < numFaces; i++ ) {
+		// the plane: its seed's, which each of its triangles is on
 		spFace_t *f = &geom->faces[i];
-		double dist = 0.0;
-		VectorNormalize( f->normal );
-		for ( j = 0; j < f->numTris; j++ ) {
-			const int t = geom->faceTris[f->firstTri + j];
-			vec3_t c;
-			VectorAdd( geom->verts[geom->tris[t][0]], geom->verts[geom->tris[t][1]], c );
-			VectorAdd( c, geom->verts[geom->tris[t][2]], c );
-			dist += triArea[t] * DotProduct( f->normal, c ) / 3.0;
-		}
-		f->dist = f->area > 0.0f ? (float)( dist / f->area ) : 0.0f;
+		VectorCopy( triNormal[faceSeed[i]], f->normal );
+		f->dist = DotProduct( f->normal, geom->verts[geom->tris[faceSeed[i]][0]] );
 	}
+	free( faceSeed );
 
 	// outlines, line by line within each face; a line's runs are at most
 	// twice its edges

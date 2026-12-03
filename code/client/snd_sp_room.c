@@ -62,6 +62,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_tracer.h"
 
 #define SP_ROOM_MOVE			64.0f		// a slot moved this far (2 m) is estimated again
+#define SP_ROOM_POSE_MOVE		2.0f		// a mover moved this far, or turned
+#define SP_ROOM_POSE_TURN		0.035f		// this far (about 2 degrees), measures the couplings again
 #define SP_ROOM_ESTIMATES		2			// rooms made in one job, at most (about 0.8 ms each estimated, 7 to 9 ms traced)
 #define SP_ROOM_LISTENER_MOVE	32.0f		// the listener moved this far (1 m): a slot's coupling is measured again
 #define SP_ROOM_COUPLINGS		8			// couplings measured in one job, at most (RM_RAYS traces each)
@@ -130,7 +132,7 @@ static char			sp_roomLevel[MAX_QPATH + 16];	// the level the estimates are of (i
 static int			sp_roomEstimates;				// since the start, for s_info
 static int64_t		sp_roomUs;						// their time
 static int			sp_roomBehind;					// rays that first met a triangle from behind (main thread: added from each job)
-static spPoseSet_t	sp_roomPoses;					// the movers' in the last job collected
+static spPoseSet_t	sp_roomPoses;					// the movers' when the couplings were last measured again
 static int			sp_roomMoved;					// jobs that placed the movers anew
 static int64_t		sp_roomPlaceUs;					// their time placing them
 
@@ -349,6 +351,24 @@ static void SP_RoomRunJob( spJob_t *job ) {
 
 // the slots that need a room or a coupling, into the job; qfalse for none.
 // threads: the tracer's, for a model that traces
+// whether the movers moved enough from b to a, or came or went, that the
+// couplings measured with b are out of date: a mover that keeps moving (a
+// func_bobbing or func_rotating) then measures them again only every few units
+static qboolean SP_RoomPosesMoved( const spPoseSet_t *a, const spPoseSet_t *b ) {
+	int i, k;
+	if ( a->numModels != b->numModels || a->num != b->num )
+		return qtrue;
+	for ( i = 0; i < a->num; i++ ) {
+		const spPose_t *p = &a->pose[i], *q = &b->pose[i];
+		if ( p->model != q->model || DistanceSquared( p->origin, q->origin ) > SP_ROOM_POSE_MOVE * SP_ROOM_POSE_MOVE )
+			return qtrue;
+		for ( k = 0; k < 3; k++ )
+			if ( DistanceSquared( p->axis[k], q->axis[k] ) > SP_ROOM_POSE_TURN * SP_ROOM_POSE_TURN )
+				return qtrue;
+	}
+	return qfalse;
+}
+
 static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int couplings, int threads ) {
 	static int next;
 	const spSlotView_t *view = SP_SlotView();
@@ -364,8 +384,7 @@ static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int coupli
 	VectorCopy( listener, j->listener );
 	j->count = 0;
 	SP_MoverPoses( &j->poses );
-	if ( j->scene && j->scene->movers.models
-		&& ( j->poses.num != sp_roomPoses.num || memcmp( &j->poses, &sp_roomPoses, SP_POSESET_BYTES( &j->poses ) ) ) ) {
+	if ( j->scene && j->scene->movers.models && SP_RoomPosesMoved( &j->poses, &sp_roomPoses ) ) {
 		// the movers moved: every slot's coupling is measured again
 		for ( i = 0; i < SP_REFL_SLOTS; i++ )
 			VectorSet( sp_roomHeardFrom[i], 1e9f, 1e9f, 1e9f );

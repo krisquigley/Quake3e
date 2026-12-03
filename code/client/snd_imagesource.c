@@ -1367,8 +1367,9 @@ SP_BuildFaces (#273) on three pieces of geometry built in code:
   on the seam, and a reflection off the seam must be found with
   s_imageSourceEdge 8 as with 0;
 - a curved wall, a quarter circle of facets IS_FT_ARC_STEP degrees apart:
-  each pair is within the merge's degree, but no face may hold a triangle
-  more than a degree off its normal or half a unit off its plane;
+  each pair is within the merge's degree, so facets must merge (a face of
+  2 facets or more), but no face may hold a triangle more than a degree off
+  its normal or half a unit off its plane;
 - a curved patch: none of its triangles may be in a face.
 ================
 */
@@ -1493,7 +1494,7 @@ qboolean IS_FacesTest( void ) {
 
 	ok = floorGeom.numFaces == 1 && floorGeom.numFaceEdges == 4 && fabsf( outline - 512.0f ) < 0.01f && seam == 0.0f
 		&& paths0 == 1 && paths8 == 1
-		&& arcGeom.numFaces > 1 && arcAngle <= 1.0f && arcPlane <= 0.5f
+		&& arcGeom.numFaces > 1 && arcMost >= 4 && arcAngle <= 1.0f && arcPlane <= 0.5f
 		&& !patchInFaces;
 	Com_Printf( "imagesourcetest faces: floor across a T-junction: %i faces, %i outline edges %.1f units long (%.1f on the seam), "
 		"%i paths off the seam at edge 0 and %i at edge 8; curved wall of %i facets %.1f degrees apart: %i faces of at most %i triangles, "
