@@ -40,15 +40,28 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * finds the points that show the room, for how much of it the listener
  * hears, and a point with no room round it (in a solid, or open all round),
  * which has no tail here either.
+ *
+ * On the sound worker a room is traced in slices of rays, and the early
+ * fill's trace, when it has asked for one, runs between them (#293), so it
+ * waits for one slice rather than the room. The slices add up to the one
+ * trace exactly.
  */
 
 #include "snd_sp_local.h"
+#include "snd_sp_worker.h"
 #include "snd_tracer.h"
 
 #define SP_FIELD_LATE		0.08f		// s: the tail's energy from here on is the field's
 #define SP_FIELD_MAX_BINS	300			// s_reflectionDuration's 3 s
 #define SP_FIELD_SEED		0x5eed2u	// the same rays for every room
 #define SP_FIELD_LN_1E6		13.8155106f	// ln 10^6: 60 dB of energy
+// rays a slice, when serving (#293): about 0.8 ms at the reflections
+// profile's 2048 rays and 8 bounces. Slices that start on chunks' starts add
+// up to the whole trace exactly
+#define SP_FIELD_SLICE_RAYS	256
+#if SP_FIELD_SLICE_RAYS % TR_CHUNK_RAYS
+#error SP_FIELD_SLICE_RAYS must be a multiple of TR_CHUNK_RAYS
+#endif
 // the level's calibration against Steam Audio's reflections, by the
 // estimate's method (#189): the median of 40 places in the source's room on
 // q3dm1, q3dm6 and q3dm7, the late energy 23.0 dB under Steam Audio's on
@@ -67,7 +80,7 @@ static void SP_RoomFieldModel( const spRoomScene_t *scene, const spRoomSettings_
 	trSettings_t ts;
 	trField_t field;
 	trStats_t stats;
-	int b, i;
+	int b, i, first, slice;
 
 	// the points that show the room, and whether there is one
 	sp_roomEstimate.Estimate( scene, set, origin, room );
@@ -93,7 +106,15 @@ static void SP_RoomFieldModel( const spRoomScene_t *scene, const spRoomSettings_
 	ts.seed = SP_FIELD_SEED;
 	ts.threads = MAX( set->threads, 1 );
 	VectorCopy( origin, source );
-	TR_TraceOver( SP_RoomSceneTracer( scene ), SP_RoomSceneMovers( scene ), &ts, origin, (const vec3_t *)&source, 1, &field, &stats );
+	// serving, in slices with the early fill's turn before each
+	slice = set->serve ? SP_FIELD_SLICE_RAYS : ts.rays;
+	TR_FieldClear( &field );
+	for ( first = 0; first < ts.rays; first += slice ) {
+		if ( set->serve )
+			SP_WorkerServe();
+		TR_TraceOverRays( SP_RoomSceneTracer( scene ), SP_RoomSceneMovers( scene ), &ts, origin, (const vec3_t *)&source, 1, &field, &stats,
+			first, first + slice );
+	}
 
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		double after = 0.0;

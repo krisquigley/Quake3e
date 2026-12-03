@@ -27,6 +27,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * job sets, so a job starts at once and an idle worker costs nothing. A
  * post isn't lost (a semaphore counts, an event stays set), so the wait's
  * timeout is only for seeing the quit flag, and stopping posts too.
+ *
+ * A job can let an asked kept job run inside it, between its parts
+ * (SP_WorkerServe, #293), so the kept job needn't wait for its end.
  */
 
 #include "snd_sp_worker.h"
@@ -44,6 +47,8 @@ static struct {
 	spJob_t		*kept;			// the kept jobs, in the order kept
 	qboolean	keptLast;		// the worker's: the job it ran last was a kept one
 	sndAtomic_t	asked;			// the jobs asked for and not yet taken (SP_WorkerSetAsk): SP_WorkerAsked's, with no lock
+	qboolean	inKept;			// the worker's: the job it is running is a kept one, served or not
+	int64_t		servedUs;		// the worker's: the time of kept jobs run inside others (SP_WorkerServe), all told (SP_WorkerJobClock)
 
 	// under the lock, for s_spatialProfile: since the last SP_WorkerDescribe
 	int			runs;
@@ -79,24 +84,42 @@ static qboolean SP_WorkerTakeAsk( spJob_t *job ) {
 }
 
 
+// whether a kept job has been asked for and waits; no lock
+static qboolean SP_WorkerAsked( void ) {
+	return Snd_AtomicGet( &sp_worker.asked ) > 0;
+}
+
+
+// the first kept job that was asked for, under the lock, or NULL. Taking it
+// clears its ask, so an ask from then on runs it again. The kept jobs are
+// looked at first-come-first-served, from the first kept, so one that is
+// always asked for would starve those kept after it. With one kept job (the
+// early fill's, #253) that can't happen; a second would need its turn
+static spJob_t *SP_WorkerTakeKept( void ) {
+	spJob_t *job;
+	for ( job = sp_worker.kept; job; job = job->next ) {
+		if ( SP_WorkerTakeAsk( job ) ) {
+			Snd_AtomicSet( &job->done, 0 );		// running: SP_WorkerRelease waits for it
+			return job;
+		}
+	}
+	return NULL;
+}
+
+
 // the next job, under the lock: a kept job that was asked for, before the
 // queue's first, but not twice running while the queue waits, so that
 // neither starves the other when the kept job is asked for faster than it
-// runs. Taking a kept job clears its ask, so an ask from then on runs it again.
-// The kept jobs are looked at first-come-first-served, from the first kept,
-// so one that is always asked for would starve those kept after it. With
-// one kept job (the early fill's, #253) that can't happen; a second would
-// need its turn
+// runs. A kept job served inside a queued one (SP_WorkerServe) doesn't
+// count: the queued job goes on after it
 static spJob_t *SP_WorkerNext( qboolean *kept ) {
 	spJob_t *job;
 	*kept = qtrue;
 	if ( !sp_worker.keptLast || !sp_worker.head ) {
-		for ( job = sp_worker.kept; job; job = job->next ) {
-			if ( SP_WorkerTakeAsk( job ) ) {
-				Snd_AtomicSet( &job->done, 0 );		// running: SP_WorkerRelease waits for it
-				sp_worker.keptLast = qtrue;
-				return job;
-			}
+		job = SP_WorkerTakeKept();
+		if ( job ) {
+			sp_worker.keptLast = qtrue;
+			return job;
 		}
 	}
 	*kept = qfalse;
@@ -111,12 +134,32 @@ static spJob_t *SP_WorkerNext( qboolean *kept ) {
 }
 
 
+// runs job on the worker and counts it for s_spatialProfile, with its own
+// time: the kept jobs it served (SP_WorkerServe) count as runs of their own,
+// and their time as theirs. Returns all the time it took
+static int64_t SP_WorkerRunCounted( spJob_t *job, qboolean kept ) {
+	const int64_t t0 = Sys_Microseconds(), own = SP_WorkerJobClock();
+	int64_t took;
+	int us;
+	sp_worker.inKept = kept;
+	SP_WorkerRun( job );		// the job may be posted again from here on: not read after
+	sp_worker.inKept = qfalse;		// a kept job is never served inside a kept one
+	took = Sys_Microseconds() - t0;
+	us = (int)( SP_WorkerJobClock() - own );
+	Snd_Lock( &sp_worker.lock );
+	sp_worker.runs++;
+	sp_worker.keptRuns += kept;
+	sp_worker.busyUs += us;
+	sp_worker.maxUs = MAX( sp_worker.maxUs, us );
+	Snd_Unlock( &sp_worker.lock );
+	return took;
+}
+
+
 static void SP_WorkerMain( void ) {
 	while ( !Snd_AtomicGet( &sp_worker.quit ) ) {
 		spJob_t *job;
 		qboolean kept;
-		int64_t t0;
-		int us;
 		Snd_Lock( &sp_worker.lock );
 		job = SP_WorkerNext( &kept );
 		Snd_Unlock( &sp_worker.lock );
@@ -124,15 +167,7 @@ static void SP_WorkerMain( void ) {
 			Snd_SignalWait( &sp_worker.wake, SP_WORKER_WAIT_MS );
 			continue;
 		}
-		t0 = Sys_Microseconds();
-		SP_WorkerRun( job );		// the job may be posted again from here on: not read after
-		us = (int)( Sys_Microseconds() - t0 );
-		Snd_Lock( &sp_worker.lock );
-		sp_worker.runs++;
-		sp_worker.keptRuns += kept;
-		sp_worker.busyUs += us;
-		sp_worker.maxUs = MAX( sp_worker.maxUs, us );
-		Snd_Unlock( &sp_worker.lock );
+		SP_WorkerRunCounted( job, kept );
 	}
 }
 
@@ -202,6 +237,13 @@ qboolean SP_WorkerDone( spJob_t *job ) {
 }
 
 
+// Sys_Microseconds without the time of the kept jobs served so far (#293):
+// a job's own time across its run, as only the job running serves them
+int64_t SP_WorkerJobClock( void ) {
+	return Sys_Microseconds() - sp_worker.servedUs;
+}
+
+
 // =======================================================================
 // Kept jobs (#253)
 // =======================================================================
@@ -260,10 +302,27 @@ void SP_WorkerRunAsked( spJob_t *job ) {
 }
 
 
-// lock-free, so that a long job can check it often: the asks not yet taken,
-// which while the worker runs are its kept jobs'
-qboolean SP_WorkerAsked( void ) {
-	return sp_worker.running && Snd_AtomicGet( &sp_worker.asked ) > 0;
+/*
+================
+SP_WorkerServe
+
+On the worker, between the parts of the job it is running: the first kept
+job that was asked for runs now, inside it, so it needn't wait for the
+job's end (#293). One a call, so that neither starves the other when the
+kept job is asked for faster than it runs: a part of the job comes between
+two. Not inside a kept job's run. Without an ask it takes no lock, so a job
+can call it often.
+================
+*/
+void SP_WorkerServe( void ) {
+	spJob_t *job;
+	if ( !sp_worker.running || sp_worker.inKept || !SP_WorkerAsked() )
+		return;
+	Snd_Lock( &sp_worker.lock );
+	job = SP_WorkerTakeKept();
+	Snd_Unlock( &sp_worker.lock );
+	if ( job )
+		sp_worker.servedUs += SP_WorkerRunCounted( job, qtrue );
 }
 
 
