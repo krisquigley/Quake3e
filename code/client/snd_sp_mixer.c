@@ -55,7 +55,9 @@ int			sp_stageStart;		// first undelivered frame in sp_stage
 int			sp_stageEnd;		// frames valid in sp_stage
 spStats_t	sp_stats;			// the render side's and the drive's, published with SP_PublishStats
 int			sp_statsResetsSeen;
-// s_spatialProfile (#148): this block's microseconds per stage
+// s_spatialProfile (#148): this block's microseconds per stage. A test command
+// that mixes on the main thread while it is on (s_spatialTest and the others)
+// adds its laps here too, and the next real block reports them
 static int64_t	sp_stageNow[SPS_COUNT];
 
 
@@ -1404,6 +1406,7 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		if ( t ) t = SP_Lap( &sp_stageNow[SPS_READ], t );
 		if ( sp_rs.slotsActive && sp->reflKey ) {
 			float m[SP_MAX_BLOCK];
+			m[0] = 0.0f;		// for gcc, which can't see sp_block > 0 and calls m maybe uninitialised
 			for ( i = 0; i < sp_block; i++ )
 				m[i] = 0.5f * ( a[i] + b[i] );
 			SP_ReflSend( sp, m );

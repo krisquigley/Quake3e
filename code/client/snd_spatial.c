@@ -1425,14 +1425,13 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	spSnapshot_t *b = &sp_snapBuild;
 	spCmd_t cmd;
 	int i;
+	int64_t t;
 
 	if ( !sp_started || sp_muted )
 		return;
 	if ( entityNum < 0 || entityNum >= MAX_GENTITIES ) {
 		Com_Error( ERR_DROP, "S_Respatialize: bad entitynum %i", entityNum );
 	}
-
-	int64_t t;
 
 	SP_CheckRestart();
 	SP_SyncSettings();
@@ -3933,12 +3932,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" nearest  - the nearest measured direction; keeps the time difference between the ears and steps between directions (small steps with dense sets such as SADIE II; tools/audio/hrtf_cook.py smooths their spectra)\n"
 		" bilinear - blend of the four nearest; Steam Audio 4.8.1 then keeps little of the time difference between the ears\n"
 		"Takes effect at once." );
-	// 2 by default: as smooth as 1 in #4's motion test and ahead of 0 instead of behind (quake3e-engine-plan.md)
 	s_spatialProfile = Cvar_Get( "s_spatialProfile", "0", 0 );
 	Cvar_CheckRange( s_spatialProfile, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_spatialProfile, "Spatial backend: time each stage of the mix (the voices' reading, sends, filters and renderer, "
 		"the bus, the reflections and the rest) and of the game side's work each frame, and print the times with s_info, "
 		"since the last s_info. Off, each stage costs one test. Takes effect at once." );
+	// 2 by default: as smooth as 1 in #4's motion test and ahead of 0 instead of behind (quake3e-engine-plan.md)
 	s_spatialGlide = Cvar_Get( "s_spatialGlide", "2", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_spatialGlide, "0", "2", CV_INTEGER );
 	Cvar_SetDescription( s_spatialGlide, "Spatial backend: how a sound's direction and gains move between the game's updates.\n"
