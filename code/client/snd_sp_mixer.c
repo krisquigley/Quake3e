@@ -1204,17 +1204,11 @@ static int SP_ReadBetween( const spSfx_t *sfx, double *phase, double rate, float
 		const double pos = *phase + rate * i;
 		const float *k;
 		float l = 0.0f, r = 0.0f;
-		int c, ph, first, j0, j1;
+		int c, first, j0, j1;
 
 		if ( pos >= frames )
 			break;
-		c = (int)floor( pos );
-		ph = (int)( ( pos - c ) * SND_FD_PHASES + 0.5 );
-		if ( ph >= SND_FD_PHASES ) {
-			ph -= SND_FD_PHASES;
-			c++;
-		}
-		k = sp_fdKernel + ph * taps;
+		k = SND_KernelRow( sp_fdKernel, SND_FD_PHASES, SND_FD_HALF, pos, &c );
 		first = c - SND_FD_HALF + 1;		// the sample that tap 0 weights
 		j0 = MAX( 0, -first );
 		j1 = MIN( taps, frames - first );
