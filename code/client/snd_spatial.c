@@ -155,6 +155,7 @@ static cvar_t		*s_reflectionEarly;
 static cvar_t		*s_imageSourceMaxPaths;
 static cvar_t		*s_imageSourceEdge;
 static cvar_t		*s_imageSourceFade;
+static cvar_t		*s_imageSourceMaxTaps;
 static cvar_t		*s_imageSourceMinArea;
 static cvar_t		*s_imageSourceInterval;
 static cvar_t		*s_imageSourceHandOver;
@@ -1022,6 +1023,7 @@ static void SP_SyncSettings( void ) {
 		isSettings_t is;
 		s.imageDest = SP_ImageDest( &why );
 		s.imageFade = s_imageSourceFade->value;
+		s.imageMaxTaps = s_imageSourceMaxTaps->integer;
 		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
 			if ( why )
@@ -3629,6 +3631,10 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_imageSourceFade = Cvar_Get( "s_imageSourceFade", "20", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceFade, "1", "500", CV_FLOAT );
 	Cvar_SetDescription( s_imageSourceFade, "Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears." );
+	s_imageSourceMaxTaps = Cvar_Get( "s_imageSourceMaxTaps", "128", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_imageSourceMaxTaps, "0", "2048", CV_INTEGER );
+	Cvar_SetDescription( s_imageSourceMaxTaps, "Spatial backend: with s_reflectionEarly imagesource, the most reflections rendered in a mix block, over all sounds; 0 for no limit. "
+		"A block's cost goes with them, so this bounds it. The loudest play; one over the limit fades out over s_imageSourceFade, and a new one starts only when one has finished. Takes effect at once." );
 	s_imageSourceMinArea = Cvar_Get( "s_imageSourceMinArea", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceMinArea, "0", "100", CV_FLOAT );
 	Cvar_SetDescription( s_imageSourceMinArea, "Spatial backend: with s_reflectionEarly imagesource, square metres a flat face needs to reflect (1 m is 32 game units). Applies from the next level." );
