@@ -263,17 +263,25 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - The harness's reflection test (128 units ahead): level −1.7 and −4.9 dB against the direct sound (Steam Audio through MagLS: +0.4 and −5.6, early reflections included), T60 1.00 and 1.49 s (0.94 and 1.19), coherence 0.11 and 0.10 RMS from the HRTF's diffuse field (0.26 and 0.29).
     - **Cost**: q3dm1 with three bots, 128-frame period, Core Audio: the callback at 3.8% of its period on average, 7.8% at most, no underruns.
     - Still to do: the default by ear; early reflections (#16), without which the engine's sound is drier than Steam Audio's in its first 80 ms; the tracer (#17 step 1) to give the estimate real materials.
-  - **The engine's own tracer and energy fields (#17 step 1, #186, PR #188).** `snd_tracer.c` traces from the listener over `snd_geometry.c`'s triangles (Steam Audio's scene, with its materials) through the BVH of #16, which now reports the triangle hit, with a shadow ray to each source at each hit (diffuse rain: Lambert by the scattering, a specular lobe for the rest, Steam Audio's default air absorption). It fills energy fields in Steam Audio's layout (channels × 3 bands × 10 ms bins, order 0–2) and computes EDT, T20 and T30 per band by Schroeder's backward integration. It is deterministic and runs on a worker. `s_reflectionTest` prints it beside Steam Audio's response at the same places. That response is band-split and taken back to field units through Steam Audio's own reconstructor (`SPH_ReflectionsEnergyTest`). The live tail still uses `RM_Estimate`. Feeding it from the fields is for steps 2–3.
+  - **The engine's own tracer and energy fields (#17 step 1, #186, PR #188).**
+    - **The tracer** (`snd_tracer.c`) traces from the listener over `snd_geometry.c`'s triangles (Steam Audio's scene, with its materials) through the BVH of #16, which now reports the triangle hit. At each hit a shadow ray goes to each source: diffuse rain on Steam Audio's surface model (`reflection_simulator.cpp`, matched rule for rule), with its default air absorption.
+      - It fills energy fields in Steam Audio's layout: channels × 3 bands × 10 ms bins, order 0–2, in game axes.
+      - It computes EDT, T20 and T30 per band by Schroeder's backward integration.
+      - It is deterministic and runs on a worker.
+    - **`s_reflectionTest`** prints the tracer's fields beside Steam Audio's at the same places (`SPH_ReflectionsEnergyTest`).
+      - Steam Audio's field is recovered from its response by fitting each 10 ms bin, in amplitude, to the shapes its reconstructor gives each band, ramps between bins included (`SA_EnergyFit`). The fit leaves 0.01% of the energy and a round trip on a known field comes back within 0.01 dB RMS.
+      - The bands can't be split by energy, because every band of its reconstructor uses the same noise.
+    - The live tail still uses `RM_Estimate`; feeding it from the fields is for steps 2–3.
     - **Against Steam Audio** (`run_audio_tests.py --only field`, Linux x86-64, Ryzen AI Max+ 395; q3dm1, q3dm6, q3dm7, q3dm17, q3tourney2, three spawn points each with the source 5 m ahead):
-      - At the live settings (2,048 rays, 8 bounces, 1 s), the energy per band agrees within 1 dB in the low and high bands. Steam Audio's mid band reads 2–3 dB under its own low and high everywhere, which its materials don't explain.
-      - EDT: the geometric mean ratio is 1.00 over 45 place-bands. T30: 0.92, but each place scatters by up to ×2.5 because both are ray-noise and bounce-limited.
-      - At 8,192 rays and 32 bounces, T30 agrees per place within about 10–20% (mean ratio 1.06), so the two converge on the same field.
-    - **Cost**, one worker against Steam Audio's 2 threads with Embree, at the live settings:
-      - The tracer takes 16–21 ms for one source and 23–32 ms for 4 on the big maps (2 ms on q3dm17), and 80–105 ms for 32. Steam Audio takes about 5 ms for 4 sources.
-      - At 8,192 rays and 32 bounces the gap grows: 200–350 ms for 4 sources against 25–28 ms.
-      - Memory: the scene takes 0.8–3.8 MB and a field 4.7 kB per source (order 1).
-      - So the fields match, but the tracer is about 5× slower per update than Steam Audio's (about 2.5× per thread). Vectorised traversal or packets, and more threads, are open.
-    - Not yet: movers refitting the hierarchy; feeding the live tail (shared worker with the room estimate, #186); the `darwin-aarch64` golden (q3e-coord #15).
+      - At the live settings (2,048 rays, 8 bounces, 1 s), the energy per band is within −0.6 to +0.5 dB everywhere, −0.01 dB on average. The first 50 ms are within ±0.8 dB.
+      - EDT: the geometric mean ratio is 1.01. T30: 0.91, but single places range from 0.34 to 2.6× because both are ray-noise and bounce-limited.
+      - At 8,192 rays and 32 bounces, EDT is within 25% at all 45 place-bands and T30 at 42 of 44 (mean 1.03), energy within 0.4 dB. The rest are in q3dm17's open space, where the tracer runs up to 1.37× longer. So the two converge on the same field.
+    - **Cost**, one worker against Steam Audio's 2 threads with Embree:
+      - At the live settings the tracer takes 15–20 ms for one source and 22–29 ms for 4 on the big maps (1–2 ms on q3dm17), and 77–101 ms for 32. Steam Audio takes about 5 ms for 4 sources.
+      - At 8,192 rays and 32 bounces the gap grows: 175–290 ms for 4 sources against 24–28 ms.
+      - Memory: the scene takes 0.5–2.4 MB and a field 4.7 kB per source (order 1).
+    - **For step 4:** the fields match, but the tracer is about 5× slower per update than Steam Audio at the live settings (about 2.5× per thread) and about 8× at high ones. Vectorised traversal or ray packets, and more threads, would have to close that.
+    - Not yet: movers refitting the hierarchy; feeding the live tail (a worker shared with the room estimate, #186); the `darwin-aarch64` golden (q3e-coord #15).
   - **Near field in the renderers (#13 part 2): `s_nearField` (off by default) and `s_nearFieldMaxBoost` (9 dB).**
     - **The pose:** `srPose_t` gains the distance in metres, where 0 means far. The mixer sets it with `s_nearField`. The glide doesn't blend across 0, since 0 means far, not nearest.
     - **The renderers:** voice shelves each ear's output (`NF_Begin`, `NF_Process`). hoa5 sends a near voice's shelved copy for each ear to a bus of that ear's own, decoded for that ear only; the ear buses cost nothing while no near voice feeds them. A voice that starts near starts with its shelves; one that comes near while playing glides in from flat.

@@ -2840,15 +2840,15 @@ turns a field into noise shaped per bin by the square root of each band's
 energy, band-filters it and sums the bands; every band's noise comes from
 one default-seeded generator, so they are the same noise and the bands are
 correlated where the filters overlap, and band energies can't be taken
-apart. So the response is fitted in amplitude instead: for each 10 ms bin,
-by least squares against the three responses to a field of 1 in one band
-(reconstructed through the public reconstructor, the same noise), whose
-weights squared are the field's energies. The reconstructor's air
+apart. So the response is fitted in amplitude instead, by least squares,
+to the shapes the public reconstructor (the same noise) gives each band's
+amplitude in each bin, which ramps in from the bin before (SA_FitBins);
+the weights squared are the field's energies. The reconstructor's air
 absorption is in both and cancels; it is put back afterwards, so the
 energies are the field as heard, as the tracer's are.
 
 A round trip checks the fit: a field decaying at a different rate in each
-band, reconstructed and fitted, must come back (roundTripRms, roundTripMax:
+band, with a spike every seventh bin, reconstructed and fitted, must come back (roundTripRms, roundTripMax:
 dB, over the bins within 40 dB of each band's start). qfalse when the
 library lacks the functions.
 ================
@@ -2971,72 +2971,147 @@ static void SA_Reconstruct( saRecon_t *r, const float *energy[SND_BANDS], int bi
 		Com_Memset( out + m, 0, ( n - m ) * sizeof( float ) );
 }
 
-// fits x (n samples) bin by bin to the templates; energy[b][bin] the weights
-// squared. Returns the share of x's energy the fit leaves.
-static double SA_FitBins( float *const tmpl[SND_BANDS], const float *x, int n, int binSize, int bins, float energy[SND_BANDS][SPH_ENERGY_BINS] ) {
-	double total = 0.0, left = 0.0;
-	int i, a, b, k;
-
-	for ( i = 0; i < bins; i++ ) {
-		const int s0 = i * binSize, s1 = MIN( n, s0 + binSize );
-		double g[SND_BANDS][SND_BANDS], h[SND_BANDS], w[SND_BANDS], det;
-		Com_Memset( g, 0, sizeof( g ) );
-		Com_Memset( h, 0, sizeof( h ) );
-		for ( k = s0; k < s1; k++ ) {
-			for ( a = 0; a < SND_BANDS; a++ ) {
-				h[a] += (double)tmpl[a][k] * x[k];
-				for ( b = 0; b < SND_BANDS; b++ )
-					g[a][b] += (double)tmpl[a][k] * tmpl[b][k];
-			}
+// a 3 x 3 inverse; qfalse when singular
+static qboolean SA_Inverse3( const double m[3][3], double inv[3][3] ) {
+	const double det = m[0][0] * ( m[1][1] * m[2][2] - m[1][2] * m[2][1] )
+		- m[0][1] * ( m[1][0] * m[2][2] - m[1][2] * m[2][0] )
+		+ m[0][2] * ( m[1][0] * m[2][1] - m[1][1] * m[2][0] );
+	int a, b;
+	if ( det == 0.0 || fabs( det ) <= 1e-12 * fabs( m[0][0] * m[1][1] * m[2][2] ) )
+		return qfalse;
+	for ( a = 0; a < 3; a++ ) {
+		for ( b = 0; b < 3; b++ ) {
+			// the cofactor of ( b, a ), from the cyclic minors
+			const int r0 = ( b + 1 ) % 3, r1 = ( b + 2 ) % 3, c0 = ( a + 1 ) % 3, c1 = ( a + 2 ) % 3;
+			inv[a][b] = ( m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0] ) / det;
 		}
-		det = g[0][0] * ( g[1][1] * g[2][2] - g[1][2] * g[2][1] )
-			- g[0][1] * ( g[1][0] * g[2][2] - g[1][2] * g[2][0] )
-			+ g[0][2] * ( g[1][0] * g[2][1] - g[1][1] * g[2][0] );
-		for ( a = 0; a < SND_BANDS; a++ ) {
-			if ( fabs( det ) > 1e-12 * g[0][0] * g[1][1] * g[2][2] && det != 0.0 ) {
-				// Cramer's rule (g is symmetric, so its cofactors need no transposing)
-				w[a] = 0.0;
-				for ( b = 0; b < SND_BANDS; b++ ) {
-					const int r0 = ( a + 1 ) % 3, r1 = ( a + 2 ) % 3, c0 = ( b + 1 ) % 3, c1 = ( b + 2 ) % 3;
-					w[a] += ( g[r0][c0] * g[r1][c1] - g[r0][c1] * g[r1][c0] ) * h[b];
-				}
-				w[a] /= det;
-			} else {
-				w[a] = g[a][a] > 0.0 ? h[a] / g[a][a] : 0.0;
-			}
-		}
-		for ( k = s0; k < s1; k++ ) {
-			double e = x[k];
-			for ( a = 0; a < SND_BANDS; a++ )
-				e -= w[a] * tmpl[a][k];
-			left += e * e;
-			total += (double)x[k] * x[k];
-		}
-		for ( a = 0; a < SND_BANDS; a++ )
-			energy[a][i] = (float)( w[a] * w[a] );
 	}
+	return qtrue;
+}
+
+/*
+Fits x (n samples) as the reconstructor builds it: band b's amplitude in
+bin i ramps from bin i - 1's to bin i's (ReconstructionType::Linear, which
+the simulator uses; bin 0 holds its own), so weight i shapes the noise over
+bins i and i + 1. par[p][b] is the reconstruction of a field of 1 in band
+b's bins of parity p only, so over bins i and i + 1 it is weight i's shape
+exactly (filter ringing from two bins back aside). All the weights are
+solved at once by least squares: the normal equations are block
+tridiagonal, a 3 x 3 block a bin, solved by block elimination (Thomas).
+energy[b][bin] is the weights squared. Returns the share of x's energy the
+fit leaves; -1 when it can't solve.
+*/
+#define SA_SHAPE( b, i, k )	( ( k ) >= ( i ) * binSize && ( k ) < ( ( i ) + 2 ) * binSize ? par[( i ) & 1][b][k] : 0.0f )
+
+static double SA_FitBins( float *const par[2][SND_BANDS], const float *x, int n, int binSize, int bins,
+		float energy[SND_BANDS][SPH_ENERGY_BINS] ) {
+	double (*bk)[3][3], (*cp)[3][3], (*dp)[3], (*w)[3], total = 0.0, left = 0.0;
+	qboolean ok = qtrue;
+	int i, a, b, c, k;
+
+	bk = malloc( bins * sizeof( *bk ) );
+	cp = malloc( bins * sizeof( *cp ) );
+	dp = malloc( bins * sizeof( *dp ) );
+	w = malloc( bins * sizeof( *w ) );
+	if ( !bk || !cp || !dp || !w ) {
+		ok = qfalse;
+		goto done;
+	}
+	for ( i = 0; i < bins && ok; i++ ) {
+		// A: weight i's shapes with each other; bk: with weight i + 1's (they share bin i + 1); h: with x
+		double A[3][3], h[3], inv[3][3];
+		const int k0 = i * binSize, k1 = MIN( n, ( i + 2 ) * binSize );
+		Com_Memset( A, 0, sizeof( A ) );
+		Com_Memset( bk[i], 0, sizeof( bk[i] ) );
+		Com_Memset( h, 0, sizeof( h ) );
+		for ( k = k0; k < k1; k++ ) {
+			for ( a = 0; a < 3; a++ ) {
+				const double sa = SA_SHAPE( a, i, k );
+				h[a] += sa * x[k];
+				for ( b = 0; b < 3; b++ ) {
+					A[a][b] += sa * SA_SHAPE( b, i, k );
+					if ( i + 1 < bins )
+						bk[i][a][b] += sa * SA_SHAPE( b, i + 1, k );
+				}
+			}
+		}
+		// eliminate weight i - 1: A -= bk(i-1)^T cp(i-1), h -= bk(i-1)^T dp(i-1)
+		if ( i > 0 ) {
+			for ( a = 0; a < 3; a++ ) {
+				for ( c = 0; c < 3; c++ ) {
+					h[a] -= bk[i - 1][c][a] * dp[i - 1][c];
+					for ( b = 0; b < 3; b++ )
+						A[a][b] -= bk[i - 1][c][a] * cp[i - 1][c][b];
+				}
+			}
+		}
+		if ( !SA_Inverse3( (const double (*)[3])A, inv ) ) {
+			ok = qfalse;
+			break;
+		}
+		for ( a = 0; a < 3; a++ ) {
+			dp[i][a] = 0.0;
+			for ( b = 0; b < 3; b++ ) {
+				dp[i][a] += inv[a][b] * h[b];
+				cp[i][a][b] = 0.0;
+				for ( c = 0; c < 3; c++ )
+					cp[i][a][b] += inv[a][c] * bk[i][c][b];
+			}
+		}
+	}
+	if ( !ok )
+		goto done;
+	for ( i = bins - 1; i >= 0; i-- ) {
+		for ( a = 0; a < 3; a++ ) {
+			w[i][a] = dp[i][a];
+			if ( i + 1 < bins )
+				for ( b = 0; b < 3; b++ )
+					w[i][a] -= cp[i][a][b] * w[i + 1][b];
+		}
+	}
+	for ( k = 0; k < MIN( n, bins * binSize ); k++ ) {
+		const int bin = k / binSize;
+		double y = 0.0;
+		for ( i = MAX( bin - 1, 0 ); i <= bin; i++ )
+			for ( a = 0; a < 3; a++ )
+				y += w[i][a] * SA_SHAPE( a, i, k );
+		left += ( x[k] - y ) * ( x[k] - y );
+		total += (double)x[k] * x[k];
+	}
+	for ( i = 0; i < bins; i++ )
+		for ( a = 0; a < 3; a++ )
+			energy[a][i] = (float)( w[i][a] * w[i][a] );
+done:
+	free( bk );
+	free( cp );
+	free( dp );
+	free( w );
+	if ( !ok )
+		return -1.0;
 	return total > 0.0 ? left / total : 0.0;
 }
+#undef SA_SHAPE
 
 static qboolean SA_EnergyFit( const float *x, int n, sphEnergyTest_t *t ) {
 	static const float air[SND_BANDS] = { TR_AIR_LOW, TR_AIR_MID, TR_AIR_HIGH };
 	static const float decay[SND_BANDS] = { 1.0f, 0.6f, 0.3f };		// the round trip's, s to fall 60 dB
-	const int binSize = sa.audio.samplingRate * SA_TEST_BIN_MS / 1000;
+	const int binSize = (int)ceilf( t->binSeconds * sa.audio.samplingRate - 1e-3f );
 	saRecon_t r;
-	float *tmpl[SND_BANDS], *field[SND_BANDS], *trip, ones[SPH_ENERGY_BINS];
+	float *par[2][SND_BANDS], *field[SND_BANDS], *trip, ones[2][SPH_ENERGY_BINS];
 	float (*back)[SPH_ENERGY_BINS];
 	const float *in[SND_BANDS];
-	double sum = 0.0, worst = 0.0;
+	double sum = 0.0, worst = 0.0, fit;
 	qboolean ok;
-	int a, b, i, count = 0;
+	int a, b, i, p, count = 0;
 
 	if ( !SA_ReconInit( &r, t->duration ) )
 		return qfalse;
 	ok = qtrue;
 	for ( b = 0; b < SND_BANDS; b++ ) {
-		tmpl[b] = malloc( n * sizeof( float ) );
+		par[0][b] = malloc( n * sizeof( float ) );
+		par[1][b] = malloc( n * sizeof( float ) );
 		field[b] = malloc( SPH_ENERGY_BINS * sizeof( float ) );
-		ok &= tmpl[b] && field[b];
+		ok &= par[0][b] && par[1][b] && field[b];
 	}
 	trip = malloc( n * sizeof( float ) );
 	back = malloc( SND_BANDS * sizeof( *back ) );
@@ -3044,24 +3119,32 @@ static qboolean SA_EnergyFit( const float *x, int n, sphEnergyTest_t *t ) {
 		ok = qfalse;
 		goto done;
 	}
-	for ( i = 0; i < SPH_ENERGY_BINS; i++ )
-		ones[i] = 1.0f;
-
-	// the templates: a field of 1 in one band
-	for ( b = 0; b < SND_BANDS; b++ ) {
-		for ( a = 0; a < SND_BANDS; a++ )
-			in[a] = a == b ? ones : NULL;
-		SA_Reconstruct( &r, in, t->bins, tmpl[b], n );
+	for ( i = 0; i < SPH_ENERGY_BINS; i++ ) {
+		ones[0][i] = ( i & 1 ) ? 0.0f : 1.0f;
+		ones[1][i] = ( i & 1 ) ? 1.0f : 0.0f;
 	}
 
-	// the round trip
+	// the shapes: a field of 1 in one band's even or odd bins
+	for ( p = 0; p < 2; p++ ) {
+		for ( b = 0; b < SND_BANDS; b++ ) {
+			for ( a = 0; a < SND_BANDS; a++ )
+				in[a] = a == b ? ones[p] : NULL;
+			SA_Reconstruct( &r, in, t->bins, par[p][b], n );
+		}
+	}
+
+	// the round trip: each band decaying at its own rate, with a reflection
+	// 10 dB up every seventh bin, as early reflections stand out of the field
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		for ( i = 0; i < t->bins; i++ )
-			field[b][i] = 0.1f * powf( 10.0f, -6.0f * i * t->binSeconds / decay[b] );
+			field[b][i] = 0.1f * powf( 10.0f, -6.0f * i * t->binSeconds / decay[b] ) * ( i % 7 == 3 ? 10.0f : 1.0f );
 		in[b] = field[b];
 	}
 	SA_Reconstruct( &r, in, t->bins, trip, n );
-	SA_FitBins( tmpl, trip, n, binSize, t->bins, back );
+	if ( SA_FitBins( par, trip, n, binSize, t->bins, back ) < 0.0 ) {
+		ok = qfalse;
+		goto done;
+	}
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		for ( i = 0; i < t->bins - 1; i++ ) {		// the reconstructor fades the last bin
 			double d;
@@ -3077,14 +3160,20 @@ static qboolean SA_EnergyFit( const float *x, int n, sphEnergyTest_t *t ) {
 	t->roundTripMax = (float)worst;
 
 	// the response, and the air put back at each bin's middle
-	t->fitResidual = (float)SA_FitBins( tmpl, x, n, binSize, t->bins, t->energy );
+	fit = SA_FitBins( par, x, n, binSize, t->bins, t->energy );
+	if ( fit < 0.0 ) {
+		ok = qfalse;
+		goto done;
+	}
+	t->fitResidual = (float)fit;
 	for ( b = 0; b < SND_BANDS; b++ )
 		for ( i = 0; i < t->bins; i++ )
 			t->energy[b][i] *= expf( -air[b] * SND_SPEED_OF_SOUND * ( i + 0.5f ) * t->binSeconds );
 
 done:
 	for ( b = 0; b < SND_BANDS; b++ ) {
-		free( tmpl[b] );
+		free( par[0][b] );
+		free( par[1][b] );
 		free( field[b] );
 	}
 	free( trip );
@@ -3119,7 +3208,7 @@ qboolean SPH_ReflectionsEnergyTest( const vec3_t listenerOrigin, vec3_t axis[3],
 	float *inData[1], *acc[SA_MAX_CHANNELS], *mono, *ir;
 	vec3_t right;
 	const int n = sar.frame;
-	const int binSize = sa.audio.samplingRate * SA_TEST_BIN_MS / 1000;
+	const int binSize = ( sa.audio.samplingRate * SA_TEST_BIN_MS + 999 ) / 1000;	// the reconstructor's: rounded up
 	qboolean ok;
 	int c, i, b, pos, channels;
 
@@ -3197,10 +3286,11 @@ qboolean SPH_ReflectionsEnergyTest( const vec3_t listenerOrigin, vec3_t axis[3],
 	sa.ReflectionRelease( &effect );
 
 	t->bins = MIN( SPH_ENERGY_BINS, sar.irSize / binSize );
-	t->binSeconds = SA_TEST_BIN_MS / 1000.0f;
+	t->binSeconds = (float)binSize / sa.audio.samplingRate;
 	ok = SA_EnergyFit( ir, sar.irSize, t );
 	if ( !ok )
-		Com_Printf( S_COLOR_YELLOW "reflectiontest: steamaudio: its reconstructor isn't available, so its field can't be recovered\n" );
+		Com_Printf( S_COLOR_YELLOW "reflectiontest: steamaudio: couldn't recover its field from its response "
+			"(its reconstructor missing, out of memory, or no solution)\n" );
 
 	for ( c = 0; c < SA_MAX_CHANNELS; c++ )
 		free( acc[c] );

@@ -988,15 +988,15 @@ def test_local_sounds(args, work, results):
 FIELD_MAPS = ("q3dm1", "q3dm6", "q3dm7", "q3dm17", "q3tourney2")  # the tracer against Steam Audio (#17)
 FIELD_SPAWNS = (0, 2, 4)             # the listener at these spawn points, eye high
 FIELD_AHEAD = 160                    # units: the source this far ahead of it, the way the spawn point faces
-FIELD_LEVEL_DB = 6.0                 # each band's energy, tracer against Steam Audio, at most this apart (over 1 s, and over the first 50 ms)
+FIELD_LEVEL_DB = 2.0                 # each band's energy, tracer against Steam Audio, at most this apart (over 1 s, and over the first 50 ms): 0.8 at most seen
 FIELD_EARLY_BINS = 5                 # 10 ms bins: the first 50 ms
-FIELD_FIT_LEFT = 5.0                 # %: Steam Audio's response left over by the fit of its field, at most
-FIELD_ROUND_TRIP_DB = 1.0            # dB RMS: the fit's round trip on a known field, at most
+FIELD_FIT_LEFT = 1.0                 # %: Steam Audio's response left over by the fit of its field, at most (0.01 seen)
+FIELD_ROUND_TRIP_DB = 0.2            # dB RMS: the fit's round trip on a known field, at most (0.01 seen)
 # EDT, tracer over Steam Audio: the geometric mean over every place and band
 # within this factor. Steam Audio's rays are randomised and 2,048 of them in
-# 10 ms bins leave one place's EDT scattered by up to a factor of 5, so each
+# 10 ms bins leave one place's EDT scattered by up to a factor of 3.5, so each
 # place's is reported
-FIELD_EDT_RATIO = 1.5
+FIELD_EDT_RATIO = 1.2                # 1.00-1.01 seen
 FIELD_RE = re.compile(
     r"^reflectiontest: tracer: (\d+) rays, (\d+) bounces, ([\d.]+) s, order (\d+), (\d+) triangles: ([\d.]+) ms for 1 source, "
     r"([\d.]+) ms for (\d+), ([\d.]+) ms for (\d+), on (a worker thread|the main thread) \((\d+) rays and shadow rays for 1, "

@@ -328,7 +328,9 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 				if ( d <= minDist )
 					continue;		// as Steam Audio: too near to count
 				delay = ( path + d - direct[k] ) / SND_SPEED_OF_SOUND;
-				bin = (int)( MAX( delay, 0.0f ) / TR_BIN_SECONDS );
+				if ( delay < 0.0f )
+					continue;		// ahead of the direct sound (by the surface offset): as Steam Audio, not counted
+				bin = (int)( delay / TR_BIN_SECONDS );
 				if ( bin >= fields[k].bins )
 					continue;
 				VectorSubtract( toSrc, dir, half );
