@@ -56,6 +56,6 @@ extern qboolean	sp_imageSend;		// voices may take image voices; off while a test
 // level: the send's gain at the block's end, gliding from the last block's
 void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level );
 void		SP_ImageRelease( spSpatial_t *sp );
-void		SP_MixImages( void *hoaBus );
+void		SP_MixImages( srBus_t *hoaBus );
 
 #endif

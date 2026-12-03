@@ -116,7 +116,8 @@ float SR_PinkResponse( srBlockFn_t render, void *ctx, int frameSize ) {
 
 typedef struct {
 	const sndRenderer_t	*r;
-	void				*voice, *bus;
+	void				*voice;
+	srBus_t				*bus;
 } srFront_t;
 
 static void SR_FrontBlock( void *ctx, const float *in, float *outL, float *outR ) {

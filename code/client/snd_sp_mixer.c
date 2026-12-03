@@ -1120,23 +1120,23 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 
 // voices of sp_renderer; without one there is no HRTF and sounds are panned.
 // bus: the voice's mix's bus (sp_bus, or a test's own from SP_NewBus)
-void *SP_NewVoice( void *bus ) {
+void *SP_NewVoice( srBus_t *bus ) {
 	return sp_renderer ? sp_renderer->CreateVoice( bus ) : NULL;
 }
 
 // a bus for a mix of its own; NULL for a renderer without buses
-void *SP_NewBus( void ) {
+srBus_t *SP_NewBus( void ) {
 	return ( sp_renderer && sp_renderer->CreateBus ) ? sp_renderer->CreateBus() : NULL;
 }
 
-void SP_FreeBus( void **bus ) {
+void SP_FreeBus( srBus_t **bus ) {
 	if ( *bus && sp_renderer )
 		sp_renderer->ReleaseBus( bus );
 	*bus = NULL;
 }
 
 // adds a block of the bus's sound to out (interleaved stereo), after its voices
-void SP_MixBus( void *bus, float *out ) {
+void SP_MixBus( srBus_t *bus, float *out ) {
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	int64_t t0;
 	int i;

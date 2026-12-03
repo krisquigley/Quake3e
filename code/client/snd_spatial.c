@@ -60,7 +60,7 @@ int			sp_block = SP_MAX_BLOCK;	// frames per mix block (s_spatialBlock, latched)
 float		sp_hrtfGain = SP_HRTF_FRONT_LEVEL;	// direct sound, through sp_renderer
 float		sp_saGain = SP_HRTF_FRONT_LEVEL;	// reflections and paths, through Steam Audio's HRTF
 const sndRenderer_t	*sp_renderer;		// HRTF of the direct sound; NULL: stereo pan
-void			*sp_bus;				// the main mix's bus, for a renderer with buses
+srBus_t		*sp_bus;				// the main mix's bus, for a renderer with buses
 sprBus_t		*sp_spread;				// the main mix's spread bus: the diffuse share of wide sources (#88)
 qboolean		sp_reflActive;
 static qboolean	sp_tailActive;		// the engine's late tail plays the reflections (s_reflectionEngine engine, #17)
@@ -2069,7 +2069,8 @@ static void S_Spatial_Test_f( void ) {
 	spListener_t listener;
 	spSfx_t *sfx;
 	fileHandle_t f;
-	void *hrtf, *bus;
+	void *hrtf;
+	srBus_t *bus;
 	float distance, *buf;
 	short *pcm;
 	int gap, segment, total, p, i;
@@ -2210,7 +2211,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	spSpatial_t sp;
 	spOcclState_t os;
 	spSfx_t noise;
-	void *bus;
+	srBus_t *bus;
 	sprBus_t *spread = NULL;
 	sndPinkNoise_t pink;
 	fileHandle_t f;
@@ -2376,7 +2377,8 @@ static void S_Spatial_OcclusionTest_f( void ) {
 	fileHandle_t f;
 	float *buf, occl = 0.0f, loss[SP_OCCL_BANDS] = { 0.0f, 0.0f, 0.0f }, usec, worldLoss[SP_OCCL_BANDS];
 	short *pcm;
-	void *hrtf, *bus;
+	void *hrtf;
+	srBus_t *bus;
 	int segment, total, p, i;
 	const int saved = s_occlusion->integer;
 
@@ -2508,7 +2510,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	fileHandle_t f;
 	float *buf;
 	short *pcm;
-	void *hrtf, *bus;
+	void *hrtf;
+	srBus_t *bus;
 	spReflDecode_t refl;
 	rvbTail_t *tail = NULL;
 	rvbParams_t room, tuned;
@@ -2941,7 +2944,8 @@ static void S_Spatial_PathingTest_f( void ) {
 	float spread = 0.0f, pathGain = 0.0f, pathEq[3] = { 0, 0, 0 };
 	qboolean haveArrival = qfalse;
 	short *pcm;
-	void *hrtf, *bus;
+	void *hrtf;
+	srBus_t *bus;
 	spReflDecode_t refl;
 	pthPath_t paths[PTH_MAX_PATHS];
 	pthVoices_t pathVoices;
@@ -3281,7 +3285,7 @@ static void S_Spatial_CostTest_f( void ) {
 	sprBus_t *spread = NULL;
 	float width = 0.0f;
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
-	void *bus;
+	srBus_t *bus;
 	int numVoices, blocks, timed = 0, b, v;
 	int64_t us = 0;
 

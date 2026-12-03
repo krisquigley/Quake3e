@@ -51,14 +51,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define HOA_CHANNELS	SND_SH_CHANNELS( HOA_ORDER )
 #define HOA_MAX_BLOCK	1024
 
-// a mix's buses: every voice's, and each ear's for near voices
-typedef struct {
+// a mix's buses: every voice's, and each ear's for near voices; private to
+// this file, the only provider with buses (snd_renderer.h)
+struct srBus_s {
 	ambBus_t	*all;
 	ambBus_t	*ear[2];
-} hoaBus_t;
+};
 
 typedef struct {
-	hoaBus_t	*bus;
+	srBus_t	*bus;
 	qboolean	primed;				// dir and g hold the last block's end
 	vec3_t		dir;
 	float		g[HOA_CHANNELS];	// weights at dir
@@ -149,7 +150,7 @@ static void HOA_ResetVoice( void *voice ) {
 }
 
 
-static void *HOA_CreateVoice( void *bus ) {
+static void *HOA_CreateVoice( srBus_t *bus ) {
 	hoaVoice_t *v;
 	if ( !hoa.dec.h || !bus )
 		return NULL;
@@ -172,8 +173,8 @@ static void HOA_ReleaseVoice( void **voice ) {
 // Buses: decoding
 // =======================================================================
 
-static void HOA_ReleaseBus( void **bus ) {
-	hoaBus_t *b = *bus;
+static void HOA_ReleaseBus( srBus_t **bus ) {
+	srBus_t *b = *bus;
 	if ( b ) {
 		AMB_FreeBus( &b->all );
 		AMB_FreeBus( &b->ear[0] );
@@ -184,16 +185,15 @@ static void HOA_ReleaseBus( void **bus ) {
 }
 
 
-static void *HOA_CreateBus( void ) {
-	hoaBus_t *b = calloc( 1, sizeof( *b ) );
-	void *p = b;
+static srBus_t *HOA_CreateBus( void ) {
+	srBus_t *b = calloc( 1, sizeof( *b ) );
 	if ( !b )
 		return NULL;
 	b->all = AMB_CreateBus( &hoa.dec, hoa.block );
 	b->ear[0] = AMB_CreateBus( &hoa.dec, hoa.block );
 	b->ear[1] = AMB_CreateBus( &hoa.dec, hoa.block );
 	if ( !b->all || !b->ear[0] || !b->ear[1] ) {
-		HOA_ReleaseBus( &p );
+		HOA_ReleaseBus( &b );
 		return NULL;
 	}
 	return b;
@@ -202,14 +202,14 @@ static void *HOA_CreateBus( void ) {
 
 // the ambBus_t every far voice adds to, for others that feed the bus at
 // order 5 in the listener's frame (the image sources, snd_sp_image.c)
-void *HOA_FarBus( void *bus ) {
-	return bus ? ( (hoaBus_t *)bus )->all : NULL;
+ambBus_t *HOA_FarBus( srBus_t *bus ) {
+	return bus ? bus->all : NULL;
 }
 
 
 // the ears' buses cost nothing while no near voice has fed them (AMB_Decode)
-static void HOA_MixBus( void *bus, float *outL, float *outR ) {
-	hoaBus_t *b = bus;
+static void HOA_MixBus( srBus_t *bus, float *outL, float *outR ) {
+	srBus_t *b = bus;
 	float ear[HOA_MAX_BLOCK];
 	int i;
 

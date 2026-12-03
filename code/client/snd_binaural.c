@@ -412,7 +412,7 @@ static void SB_ResetVoice( void *voice ) {
 }
 
 
-static void *SB_CreateVoice( void *bus ) {
+static void *SB_CreateVoice( srBus_t *bus ) {
 	const size_t floats = 4 * sb.taps + ( sb.hist + sb.block ) + 2 * ( sb.taps - 1 + sb.block ) + sb.block;
 	sbVoice_t *v;
 	float *f;
