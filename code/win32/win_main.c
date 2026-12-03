@@ -775,7 +775,8 @@ WinMain
 */
 int WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow ) 
 {
-	static char	sys_cmdline[ MAX_STRING_CHARS ];
+	char *sys_cmdline;
+	size_t len;
 	char con_title[ MAX_CVAR_VALUE_STRING ];
 	int xpos, ypos;
 	qboolean useXYpos;
@@ -797,7 +798,15 @@ int WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 	//SetDPIAwareness();
 
 	g_wv.hInstance = hInstance;
-	Q_strncpyz( sys_cmdline, lpCmdLine, sizeof( sys_cmdline ) );
+
+	// copy the whole command line (Windows allows up to 32767 characters);
+	// it is never freed, since the parsed console lines point into it
+	len = strlen( lpCmdLine ) + 1;
+	sys_cmdline = malloc( len );
+	if ( !sys_cmdline ) {
+		return 1;
+	}
+	memcpy( sys_cmdline, lpCmdLine, len );
 
 	useXYpos = Com_EarlyParseCmdLine( sys_cmdline, con_title, sizeof( con_title ), &xpos, &ypos );
 
