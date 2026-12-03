@@ -1136,6 +1136,225 @@ static void CM_AddFacetBevels( facet_t *facet ) {
 
 }
 
+
+#ifndef BSPC
+/*
+===============================================================================
+
+FACET HULLS (#247)
+
+A capsule traced against a facet meets its polygon with rounded edges and
+corners (cm_trace.c), which needs the polygon's corners; id's planes alone
+give square ones. A facet is the intersection of its planes: its surface
+plane, the same plane turned round, and its borders (its edges, then the
+bevels), so it is a flat convex polygon with no thickness. The polygon is
+the surface plane cut by every border but the turned plane, the bevels
+too, so it lies inside all of them (id's edge bevels allow a corner up to
+0.1 in front). It is built in double precision (the build disables
+contraction), so every machine gets the same polygon, and its corners kept
+in single precision, as the brush hulls' are. A facet whose polygon comes
+out with fewer than three corners, or no area, gets none, and a capsule
+traced against it is id's code.
+
+===============================================================================
+*/
+
+#define FACET_HULL_EPSILON		0.01
+
+// the facet's polygon into verts, in order round the surface normal: the
+// number of corners, 0 for none
+static int CM_FacetPolygon( const patchCollide_t *pc, const facet_t *facet, double verts[FACET_HULL_MAX_VERTS][3] ) {
+	double poly[2][FACET_HULL_MAX_VERTS + 1][3], n[3], d, up[3], right[3], org[3], dist[FACET_HULL_MAX_VERTS + 1];
+	double area, len, l;
+	int side[FACET_HULL_MAX_VERTS + 1];
+	int i, j, k, v, count, out, cur, axis;
+	const float *plane = pc->planes[ facet->surfacePlane ].plane;
+
+	for ( i = 0; i < 3; i++ ) {
+		n[i] = plane[i];
+	}
+	d = plane[3];
+
+	// a square much larger than the world on the surface plane
+	axis = 0;
+	for ( i = 1; i < 3; i++ ) {
+		if ( fabs( n[i] ) > fabs( n[axis] ) ) {
+			axis = i;
+		}
+	}
+	up[0] = up[1] = up[2] = 0;
+	up[ axis == 2 ? 0 : 2 ] = 1;
+	l = up[0] * n[0] + up[1] * n[1] + up[2] * n[2];
+	for ( i = 0; i < 3; i++ ) {
+		up[i] -= l * n[i];
+	}
+	l = sqrt( up[0] * up[0] + up[1] * up[1] + up[2] * up[2] );
+	for ( i = 0; i < 3; i++ ) {
+		up[i] = up[i] / l * 262144.0;
+		org[i] = n[i] * d;
+	}
+	right[0] = up[1] * n[2] - up[2] * n[1];
+	right[1] = up[2] * n[0] - up[0] * n[2];
+	right[2] = up[0] * n[1] - up[1] * n[0];
+	for ( i = 0; i < 3; i++ ) {
+		poly[0][0][i] = org[i] - right[i] + up[i];
+		poly[0][1][i] = org[i] + right[i] + up[i];
+		poly[0][2][i] = org[i] + right[i] - up[i];
+		poly[0][3][i] = org[i] - right[i] - up[i];
+	}
+	count = 4;
+	cur = 0;
+
+	// cut by the borders, keeping what is behind each as the trace uses it
+	for ( j = 0; j < facet->numBorders; j++ ) {
+		double bn[3], bd;
+		const float *bp;
+		if ( facet->borderPlanes[j] == facet->surfacePlane ) {
+			continue;	// the surface plane, turned round
+		}
+		bp = pc->planes[ facet->borderPlanes[j] ].plane;
+		for ( i = 0; i < 3; i++ ) {
+			bn[i] = facet->borderInward[j] ? -bp[i] : bp[i];
+		}
+		bd = facet->borderInward[j] ? -bp[3] : bp[3];
+		for ( v = 0; v < count; v++ ) {
+			const double *x = poly[cur][v];
+			dist[v] = x[0] * bn[0] + x[1] * bn[1] + x[2] * bn[2] - bd;
+			side[v] = dist[v] > 1e-9 ? 1 : dist[v] < -1e-9 ? -1 : 0;
+		}
+		dist[count] = dist[0];
+		side[count] = side[0];
+		VectorCopy( poly[cur][0], poly[cur][count] );
+		out = 0;
+		for ( v = 0; v < count; v++ ) {
+			const double *x = poly[cur][v], *y = poly[cur][v + 1];
+			if ( side[v] <= 0 ) {
+				if ( out == FACET_HULL_MAX_VERTS ) {
+					return 0;
+				}
+				VectorCopy( x, poly[!cur][out] );
+				out++;
+			}
+			if ( side[v] && side[v + 1] && side[v] != side[v + 1] ) {
+				const double f = dist[v] / ( dist[v] - dist[v + 1] );
+				if ( out == FACET_HULL_MAX_VERTS ) {
+					return 0;
+				}
+				for ( i = 0; i < 3; i++ ) {
+					poly[!cur][out][i] = x[i] + f * ( y[i] - x[i] );
+				}
+				out++;
+			}
+		}
+		cur = !cur;
+		count = out;
+		if ( count < 3 ) {
+			return 0;
+		}
+	}
+
+	// weld corners that came out the same
+	out = 0;
+	for ( v = 0; v < count; v++ ) {
+		const double *x = poly[cur][v];
+		if ( out ) {
+			const double *y = verts[out - 1];
+			if ( ( x[0] - y[0] ) * ( x[0] - y[0] ) + ( x[1] - y[1] ) * ( x[1] - y[1] ) + ( x[2] - y[2] ) * ( x[2] - y[2] )
+				< FACET_HULL_EPSILON * FACET_HULL_EPSILON ) {
+				continue;
+			}
+		}
+		VectorCopy( x, verts[out] );
+		out++;
+	}
+	while ( out > 1 ) {
+		const double *x = verts[out - 1], *y = verts[0];
+		if ( ( x[0] - y[0] ) * ( x[0] - y[0] ) + ( x[1] - y[1] ) * ( x[1] - y[1] ) + ( x[2] - y[2] ) * ( x[2] - y[2] )
+			>= FACET_HULL_EPSILON * FACET_HULL_EPSILON ) {
+			break;
+		}
+		out--;
+	}
+	if ( out < 3 ) {
+		return 0;
+	}
+
+	// twice its area round the normal, against its size squared: in order
+	// round the normal, and not a sliver
+	area = len = 0;
+	for ( v = 0; v < out; v++ ) {
+		const double *x = verts[v], *y = verts[( v + 1 ) % out];
+		double c[3];
+		c[0] = x[1] * y[2] - x[2] * y[1];
+		c[1] = x[2] * y[0] - x[0] * y[2];
+		c[2] = x[0] * y[1] - x[1] * y[0];
+		area += c[0] * n[0] + c[1] * n[1] + c[2] * n[2];
+		l = 0;
+		for ( k = 0; k < 3; k++ ) {
+			l += ( x[k] - verts[0][k] ) * ( x[k] - verts[0][k] );
+		}
+		len = l > len ? l : len;
+	}
+	if ( area < 0 ) {
+		for ( v = 0; v < out / 2; v++ ) {
+			double t[3];
+			VectorCopy( verts[v], t );
+			VectorCopy( verts[out - 1 - v], verts[v] );
+			VectorCopy( t, verts[out - 1 - v] );
+		}
+		area = -area;
+	}
+	if ( area < 1e-3 * len ) {
+		return 0;
+	}
+	return out;
+}
+
+
+/*
+==================
+CM_BuildFacetHulls
+
+Every facet's polygon (see above), for capsules
+==================
+*/
+static void CM_BuildFacetHulls( patchCollide_t *pc ) {
+	static double verts[MAX_FACETS][FACET_HULL_MAX_VERTS][3];
+	static int counts[MAX_FACETS];
+	int i, v, k, total = 0;
+
+	for ( i = 0; i < pc->numFacets; i++ ) {
+		const facet_t *facet = &pc->facets[i];
+		counts[i] = 0;
+		// the surface plane turned round must be there: the back of the facet
+		for ( k = 0; k < facet->numBorders; k++ ) {
+			if ( facet->borderPlanes[k] == facet->surfacePlane && facet->borderInward[k] ) {
+				break;
+			}
+		}
+		if ( k < facet->numBorders ) {
+			counts[i] = CM_FacetPolygon( pc, facet, verts[i] );
+		}
+		total += counts[i];
+	}
+
+	pc->hulls = Hunk_Alloc( ( pc->numFacets ? pc->numFacets : 1 ) * sizeof( *pc->hulls ), h_current );
+	pc->hullVerts = Hunk_Alloc( ( total ? total : 1 ) * sizeof( *pc->hullVerts ), h_current );
+	total = 0;
+	for ( i = 0; i < pc->numFacets; i++ ) {
+		facetHull_t *h = &pc->hulls[i];
+		h->firstVert = total;
+		h->numVerts = counts[i];
+		ClearBounds( h->bounds[0], h->bounds[1] );
+		for ( v = 0; v < counts[i]; v++ ) {
+			VectorCopy( verts[i][v], pc->hullVerts[total + v] );
+			AddPointToBounds( pc->hullVerts[total + v], h->bounds[0], h->bounds[1] );
+		}
+		total += counts[i];
+	}
+}
+#endif // BSPC
+
 typedef enum {
 	EN_TOP,
 	EN_RIGHT,
@@ -1155,6 +1374,7 @@ static void CM_PatchCollideFromGrid( const cGrid_t *grid, patchCollide_t *pf ) {
 	facet_t			*facet;
 	int				borders[4];
 	qboolean		noAdjust[4];
+	qboolean		fromGrid[4];	// the border is the neighbouring facet's plane
 
 	numPlanes = 0;
 	numFacets = 0;
@@ -1185,6 +1405,7 @@ static void CM_PatchCollideFromGrid( const cGrid_t *grid, patchCollide_t *pf ) {
 				borders[EN_TOP] = gridPlanes[i][grid->height-2][1];
 			}
 			noAdjust[EN_TOP] = ( borders[EN_TOP] == gridPlanes[i][j][0] );
+			fromGrid[EN_TOP] = borders[EN_TOP] != -1 && !noAdjust[EN_TOP];
 			if ( borders[EN_TOP] == -1 || noAdjust[EN_TOP] ) {
 				borders[EN_TOP] = CM_EdgePlaneNum( grid, gridPlanes, i, j, 0 );
 			}
@@ -1196,6 +1417,7 @@ static void CM_PatchCollideFromGrid( const cGrid_t *grid, patchCollide_t *pf ) {
 				borders[EN_BOTTOM] = gridPlanes[i][0][0];
 			}
 			noAdjust[EN_BOTTOM] = ( borders[EN_BOTTOM] == gridPlanes[i][j][1] );
+			fromGrid[EN_BOTTOM] = borders[EN_BOTTOM] != -1 && !noAdjust[EN_BOTTOM];
 			if ( borders[EN_BOTTOM] == -1 || noAdjust[EN_BOTTOM] ) {
 				borders[EN_BOTTOM] = CM_EdgePlaneNum( grid, gridPlanes, i, j, 2 );
 			}
@@ -1207,6 +1429,7 @@ static void CM_PatchCollideFromGrid( const cGrid_t *grid, patchCollide_t *pf ) {
 				borders[EN_LEFT] = gridPlanes[grid->width-2][j][0];
 			}
 			noAdjust[EN_LEFT] = ( borders[EN_LEFT] == gridPlanes[i][j][1] );
+			fromGrid[EN_LEFT] = borders[EN_LEFT] != -1 && !noAdjust[EN_LEFT];
 			if ( borders[EN_LEFT] == -1 || noAdjust[EN_LEFT] ) {
 				borders[EN_LEFT] = CM_EdgePlaneNum( grid, gridPlanes, i, j, 3 );
 			}
@@ -1218,6 +1441,7 @@ static void CM_PatchCollideFromGrid( const cGrid_t *grid, patchCollide_t *pf ) {
 				borders[EN_RIGHT] = gridPlanes[0][j][1];
 			}
 			noAdjust[EN_RIGHT] = ( borders[EN_RIGHT] == gridPlanes[i][j][0] );
+			fromGrid[EN_RIGHT] = borders[EN_RIGHT] != -1 && !noAdjust[EN_RIGHT];
 			if ( borders[EN_RIGHT] == -1 || noAdjust[EN_RIGHT] ) {
 				borders[EN_RIGHT] = CM_EdgePlaneNum( grid, gridPlanes, i, j, 1 );
 			}
@@ -1242,6 +1466,8 @@ static void CM_PatchCollideFromGrid( const cGrid_t *grid, patchCollide_t *pf ) {
 				facet->borderNoAdjust[2] = noAdjust[EN_BOTTOM];
 				facet->borderPlanes[3] = borders[EN_LEFT];
 				facet->borderNoAdjust[3] = noAdjust[EN_LEFT];
+				facet->neighbours = fromGrid[EN_TOP] | ( fromGrid[EN_RIGHT] << 1 ) | ( fromGrid[EN_BOTTOM] << 2 )
+					| ( fromGrid[EN_LEFT] << 3 );
 				CM_SetBorderInward( facet, grid, gridPlanes, i, j, -1 );
 				if ( CM_ValidateFacet( facet ) ) {
 					CM_AddFacetBevels( facet );
@@ -1256,6 +1482,7 @@ static void CM_PatchCollideFromGrid( const cGrid_t *grid, patchCollide_t *pf ) {
 				facet->borderPlanes[1] = borders[EN_RIGHT];
 				facet->borderNoAdjust[1] = noAdjust[EN_RIGHT];
 				facet->borderPlanes[2] = gridPlanes[i][j][1];
+				facet->neighbours = fromGrid[EN_TOP] | ( fromGrid[EN_RIGHT] << 1 ) | ( ( facet->borderPlanes[2] != -1 ) << 2 );
 				if ( facet->borderPlanes[2] == -1 ) {
 					facet->borderPlanes[2] = borders[EN_BOTTOM];
 					if ( facet->borderPlanes[2] == -1 ) {
@@ -1281,6 +1508,7 @@ static void CM_PatchCollideFromGrid( const cGrid_t *grid, patchCollide_t *pf ) {
 				facet->borderPlanes[1] = borders[EN_LEFT];
 				facet->borderNoAdjust[1] = noAdjust[EN_LEFT];
 				facet->borderPlanes[2] = gridPlanes[i][j][0];
+				facet->neighbours = fromGrid[EN_BOTTOM] | ( fromGrid[EN_LEFT] << 1 ) | ( ( facet->borderPlanes[2] != -1 ) << 2 );
 				if ( facet->borderPlanes[2] == -1 ) {
 					facet->borderPlanes[2] = borders[EN_TOP];
 					if ( facet->borderPlanes[2] == -1 ) {
@@ -1303,6 +1531,12 @@ static void CM_PatchCollideFromGrid( const cGrid_t *grid, patchCollide_t *pf ) {
 	Com_Memcpy( pf->facets, facets, numFacets * sizeof( *pf->facets ) );
 	pf->planes = Hunk_Alloc( numPlanes * sizeof( *pf->planes ), h_current );
 	Com_Memcpy( pf->planes, planes, numPlanes * sizeof( *pf->planes ) );
+
+	pf->hulls = NULL;
+	pf->hullVerts = NULL;
+#ifndef BSPC
+	CM_BuildFacetHulls( pf );
+#endif
 }
 
 
@@ -1581,6 +1815,11 @@ void CM_TraceThroughPatchCollide( traceWork_t *tw, const struct patchCollide_s *
 
 	facet = pc->facets;
 	for ( i = 0 ; i < pc->numFacets ; i++, facet++ ) {
+		if ( tw->sphere.use && pc->hulls && pc->hulls[i].numVerts ) {
+			// exact, with the polygon's edges and corners rounded (#247)
+			CM_TraceCapsuleThroughFacet( tw, pc, i );
+			continue;
+		}
 		enterFrac = -1.0;
 		leaveFrac = 1.0;
 		hitnum = -1;
@@ -1713,6 +1952,13 @@ qboolean CM_PositionTestInPatchCollide( traceWork_t *tw, const struct patchColli
 	//
 	facet = pc->facets;
 	for ( i = 0 ; i < pc->numFacets ; i++, facet++ ) {
+		if ( tw->sphere.use && pc->hulls && pc->hulls[i].numVerts ) {
+			// exact, with the polygon's edges and corners rounded (#247)
+			if ( CM_CapsuleInFacet( tw, pc, i ) ) {
+				return qtrue;
+			}
+			continue;
+		}
 		pp = &pc->planes[ facet->surfacePlane ];
 		VectorCopy(pp->plane, plane);
 		plane[3] = pp->plane[3];
@@ -2029,4 +2275,30 @@ int CM_PatchFacetSlab( const struct patchCollide_s *pc, int facetNum, float thic
 	}
 	FreeWinding( w );
 	return n;
+}
+
+
+/*
+==================
+CM_PatchCollideFacetPolygon
+
+A facet's polygon, as capsules meet it (#247): its corners in order round
+the surface normal. 0 for none, -1 if more than maxVerts.
+==================
+*/
+int CM_PatchCollideFacetPolygon( const struct patchCollide_s *pc, int facetNum, vec3_t *verts, int maxVerts ) {
+	const facetHull_t *h;
+	int i;
+
+	if ( !pc || !pc->hulls || facetNum < 0 || facetNum >= pc->numFacets ) {
+		return 0;
+	}
+	h = &pc->hulls[facetNum];
+	if ( h->numVerts > maxVerts ) {
+		return -1;
+	}
+	for ( i = 0; i < h->numVerts; i++ ) {
+		VectorCopy( pc->hullVerts[h->firstVert + i], verts[i] );
+	}
+	return h->numVerts;
 }

@@ -70,6 +70,7 @@ typedef enum {
 	PB_HASH_STATE,			/* pbHeader_t -> pbHashResult_t */
 	PB_ADD_MAP_MODEL,		/* pbAddMapModel_t -> pbMapModelResult_t */
 	PB_ADD_MAP_GEOMETRY,	/* pbAddMapGeometry_t -> pbMapGeometryResult_t */
+	PB_SET_MAP_MATERIALS,	/* pbSetMapMaterials_t + pbMapMaterial_t[] -> pbResult_t (value = materials set) */
 	PB_NUM_OPS
 } pbOp_t;
 
@@ -225,6 +226,44 @@ typedef struct {
 	int			mask;
 	int			userData;
 } pbAddMapGeometry_t;
+
+/*
+PB_SET_MAP_MATERIALS: per-surface materials for the map geometry this world
+adds from now on with PB_ADD_MAP_GEOMETRY (not PB_ADD_MAP_MODEL). Each brush
+and each curve piece takes the first material that matches its surface
+(the shader BSP keeps for the brush, which is the one that gave it its
+contents, or the curve's shader) and gets that friction and restitution;
+one that matches none keeps the add's own. A material matches when its
+shader pattern does (case ignored; '*' matches any run of characters, and
+an empty pattern any shader) and the surface has all of its surfaceFlags.
+Where two bodies touch, the frictions combine as their geometric mean and
+the restitutions as the larger, each side's taken from the part it touches
+with. A level's materials come from its manifest (tools/assets/cook_level.py,
+the "surfaces" key). The table is the world's until the next
+PB_SET_MAP_MATERIALS or PB_RESET_WORLD; numMaterials 0 clears it. Bodies
+keep the materials they were added with. Each table set (not an empty one)
+is folded into the world's state hash (PB_HASH_STATE) and into the layout
+its saved states carry, until PB_RESET_WORLD: peers whose tables differ
+hash differently, and a state saved before a table was set is refused
+after it. A world that never had a table hashes as it would without this
+op. The value is the number of
+materials set; 0 for none, or a bad count (more than PB_MAX_MAP_MATERIALS),
+which leaves the table empty.
+*/
+#define PB_MAX_MAP_MATERIALS	256
+#define PB_MATERIAL_PATTERN		64
+
+typedef struct {
+	char		shader[ PB_MATERIAL_PATTERN ];	/* pattern, NUL-terminated */
+	int			surfaceFlags;		/* all of these must be set; 0 = any */
+	float		friction;			/* 0 and up; 0 is frictionless */
+	float		restitution;		/* 0 to 1 */
+} pbMapMaterial_t;
+
+typedef struct {
+	pbHeader_t	hdr;
+	int			numMaterials;		/* this many pbMapMaterial_t follow */
+} pbSetMapMaterials_t;
 
 /* ---- results, one per command, in command order ---- */
 

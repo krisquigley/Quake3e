@@ -101,6 +101,23 @@ typedef struct {
 	unsigned int		userData;
 } physBodyDesc_t;
 
+/* a surface material for one hull of a compound (Phys_AddCompoundMaterials) */
+typedef struct {
+	float			friction;		/* 0 and up; 0 is frictionless */
+	float			restitution;	/* 0 to 1 */
+} physMaterial_t;
+
+/* one entry of a surface-material table, as the engine's map materials
+   (PB_SET_MAP_MATERIALS) are: a shader pattern, the surface flags it needs,
+   and the material a matching surface gets. Only for hashing the table
+   (Phys_HashSurfaceRules): the wrapper itself never matches surfaces. */
+typedef struct {
+	const char		*pattern;		/* NUL-terminated; case is ignored */
+	unsigned int	surfaceFlags;
+	float			friction;
+	float			restitution;
+} physSurfaceRule_t;
+
 typedef struct {
 	float			origin[3];
 	float			quat[4];
@@ -149,6 +166,19 @@ physBody_t		Phys_AddBodyAt( physWorld_t *world, const physBodyDesc_t *desc, int 
    index as Phys_AddBodyAt, or -1 for any. */
 physBody_t		Phys_AddCompound( physWorld_t *world, const physBodyDesc_t *desc, int index,
 					const float *points, const int *hullCounts, int numHulls, int *numSkipped );
+/* the same, with a material per hull: hullMaterials[i] indexes materials,
+   or is -1 for the body's own friction and restitution (desc). Where two
+   bodies touch, friction combines as the geometric mean and restitution as
+   the larger, each side's taken from the hull it touches with: Jolt's own
+   rule, per hull instead of per body. hullMaterials may be NULL. A
+   material's friction is used as given (0 is frictionless; clamped to
+   0..1000), unlike a body's, where 0 means the default 0.2. Where a body
+   rests across two hulls with different materials, Jolt merges the
+   contacts and one hull's material applies to them all (the same one on
+   every machine). */
+physBody_t		Phys_AddCompoundMaterials( physWorld_t *world, const physBodyDesc_t *desc, int index,
+					const float *points, const int *hullCounts, int numHulls,
+					const physMaterial_t *materials, int numMaterials, const int *hullMaterials, int *numSkipped );
 void			Phys_RemoveBody( physWorld_t *world, physBody_t body );
 int				Phys_NumBodies( const physWorld_t *world );
 
@@ -177,6 +207,21 @@ int				Phys_SaveState( const physWorld_t *world, void *buf, int bufSize );
 int				Phys_RestoreState( physWorld_t *world, const void *buf, int size );
 /* 64-bit FNV-1a of the saved state: equal hashes mean equal worlds */
 unsigned long long	Phys_HashState( const physWorld_t *world );
+
+/* Layout keys: what decides how a world simulates without being in its
+   bodies' state, such as the surface-material table its map geometry was
+   built with. Each nonzero key is folded into the world's own, which is
+   0 when the world is created and stays until it is destroyed. A nonzero
+   world key is folded into the layout hash a saved state carries, so a
+   state is refused by a world with another key, and into Phys_HashState,
+   so two worlds with different keys never hash equal. With no key, both
+   are exactly as without this call. key 0 does nothing. */
+void			Phys_AddLayoutKey( physWorld_t *world, unsigned long long key );
+/* a canonical 64-bit hash of a surface-material table, for
+   Phys_AddLayoutKey: entry order, each pattern lower-cased, its surface
+   flags, and its friction and restitution as exact bit patterns. 0 for an
+   empty table, never 0 for any other. */
+unsigned long long	Phys_HashSurfaceRules( const physSurfaceRule_t *rules, int numRules );
 
 #ifdef __cplusplus
 }

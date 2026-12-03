@@ -414,6 +414,139 @@ static void CheckCompound( void )
 }
 
 /*
+Per-hull materials: one compound of three floor slabs, the first
+frictionless, the second with the body's own friction (1) and restitution
+(0), the third bouncy. A box slid along each and a sphere dropped on each
+must feel its own slab's material.
+*/
+static void SlabHull( float *p, float x0, float x1 )
+{
+	int i;
+	for ( i = 0; i < 8; i++ ) {
+		p[i * 3 + 0] = ( i & 1 ) ? x1 : x0;
+		p[i * 3 + 1] = ( i & 2 ) ? 512.0f : -512.0f;
+		p[i * 3 + 2] = ( i & 4 ) ? 0.0f : -16.0f;
+	}
+}
+
+static const float slabX[3] = { -256.0f, 0.0f, 256.0f };
+
+/* the slabs, a box sliding and a ball dropped on each: boxes[i], balls[i] */
+static physWorld_t *MaterialsWorld( physBody_t *floor, int *skipped, physBody_t *boxes, physBody_t *balls )
+{
+	static const physMaterial_t materials[] = { { 0.0f, 0.0f }, { 0.5f, 0.9f } };
+	static const int hullMaterials[] = { 0, -1, 1 };
+	static const int counts[] = { 8, 8, 8 };
+	float points[3 * 8 * 3];
+	physWorldDesc_t wd;
+	physBodyDesc_t d;
+	physWorld_t *w;
+	int i;
+
+	for ( i = 0; i < 3; i++ )
+		SlabHull( points + i * 24, slabX[i] - 128.0f, slabX[i] + 128.0f );
+
+	memset( &wd, 0, sizeof( wd ) );
+	w = Phys_CreateWorld( &wd );
+	memset( &d, 0, sizeof( d ) );
+	d.motion = PHYS_MOTION_STATIC;
+	d.friction = 1.0f;
+	*floor = Phys_AddCompoundMaterials( w, &d, -1, points, counts, 3, materials, 2, hullMaterials, skipped );
+
+	for ( i = 0; i < 3; i++ ) {
+		memset( &d, 0, sizeof( d ) );
+		d.shape = PHYS_SHAPE_BOX;
+		d.motion = PHYS_MOTION_DYNAMIC;
+		d.halfExtents[0] = d.halfExtents[1] = d.halfExtents[2] = 8.0f;
+		d.origin[0] = slabX[i];
+		d.origin[1] = -400.0f;
+		d.origin[2] = 8.0f;
+		d.linearVelocity[1] = 300.0f;
+		d.friction = 1.0f;
+		boxes[i] = Phys_AddBody( w, &d );
+
+		memset( &d, 0, sizeof( d ) );
+		d.shape = PHYS_SHAPE_SPHERE;
+		d.motion = PHYS_MOTION_DYNAMIC;
+		d.radius = 8.0f;
+		d.origin[0] = slabX[i];
+		d.origin[1] = 300.0f;
+		d.origin[2] = 72.0f;
+		balls[i] = Phys_AddBody( w, &d );
+	}
+	return w;
+}
+
+/* per-frame hashes of the materials world, which run_physics_tests.py compares across builds */
+static int MaterialHashes( int frames )
+{
+	physBody_t floor, boxes[3], balls[3];
+	int skipped, f;
+	physWorld_t *w = MaterialsWorld( &floor, &skipped, boxes, balls );
+
+	for ( f = 1; f <= frames; f++ ) {
+		Phys_Step( w, FRAME_TIME, 1 );
+		printf( "%d %016llx\n", f, Phys_HashState( w ) );
+	}
+	Phys_DestroyWorld( w );
+	return 0;
+}
+
+static void CheckMaterials( void )
+{
+	physBodyState_t st;
+	physWorld_t *w;
+	physBody_t floor, boxes[3], balls[3];
+	float slid[3], bounce[3];
+	unsigned long long first[40];
+	int i, f, size, skipped = -1, same;
+	void *buf;
+
+	w = MaterialsWorld( &floor, &skipped, boxes, balls );
+	Check( floor != PHYS_INVALID_BODY && skipped == 0, "a compound with a material per hull" );
+	for ( i = 0; i < 3; i++ )
+		bounce[i] = 0.0f;
+
+	for ( f = 0; f < 90; f++ ) {
+		Phys_Step( w, FRAME_TIME, 1 );
+		for ( i = 0; i < 3; i++ ) {
+			/* the highest the ball gets after its first bounce (it lands near frame 24) */
+			if ( f > 30 && Phys_GetBodyState( w, balls[i], &st ) && st.origin[2] > bounce[i] )
+				bounce[i] = st.origin[2];
+		}
+	}
+	for ( i = 0; i < 3; i++ ) {
+		slid[i] = Phys_GetBodyState( w, boxes[i], &st ) ? st.origin[1] + 400.0f : -1.0f;
+	}
+	printf( "  slid %.0f %.0f %.0f, bounced to %.0f %.0f %.0f\n", slid[0], slid[1], slid[2], bounce[0], bounce[1], bounce[2] );
+	Check( slid[0] > 300.0f && slid[1] < 100.0f && slid[2] > slid[1] && slid[2] < slid[0],
+		"  ...a box slides furthest on the frictionless hull, least on the body's own friction" );
+	Check( bounce[2] > 40.0f && bounce[0] < 16.0f && bounce[1] < 16.0f,
+		"  ...and a ball bounces only off the bouncy hull" );
+	Phys_DestroyWorld( w );
+
+	/* rollback across material contacts: save at frame 20, run 40, restore, run 40 again */
+	w = MaterialsWorld( &floor, &skipped, boxes, balls );
+	for ( f = 0; f < 20; f++ )
+		Phys_Step( w, FRAME_TIME, 1 );
+	size = -Phys_SaveState( w, NULL, 0 );
+	buf = malloc( (size_t)size );
+	Phys_SaveState( w, buf, size );
+	for ( f = 0; f < 40; f++ ) {
+		Phys_Step( w, FRAME_TIME, 1 );
+		first[f] = Phys_HashState( w );
+	}
+	same = Phys_RestoreState( w, buf, size );
+	for ( f = 0; f < 40 && same; f++ ) {
+		Phys_Step( w, FRAME_TIME, 1 );
+		same = Phys_HashState( w ) == first[f];
+	}
+	Check( same, "  ...and a rollback across those contacts re-simulates the same (40 frames)" );
+	free( buf );
+	Phys_DestroyWorld( w );
+}
+
+/*
 A rollback that crosses a frame where a body was added: the peer removes the
 body, restores, and re-simulates, which adds it again. It must end up in
 exactly the same state as a peer that never rolled back.
@@ -463,9 +596,112 @@ static void CheckRollbackAcrossAdd( void )
 	SceneFree( &b );
 }
 
+/*
+A surface-material table (PB_SET_MAP_MATERIALS) is a layout key: its hash
+follows the table in canonical form, and a world given it hashes apart from
+one without, while a world never given a key hashes as before (#260).
+*/
+static void CheckLayoutKey( void )
+{
+	physSurfaceRule_t a[3] = {
+		{ "textures/base_floor/*", 0, 0.0f, 0.0f },
+		{ "textures/gothic_block/*", 0x4000, 1.0f, 0.0f },
+		{ "*", 0, 0.5f, 0.9f }
+	};
+	physSurfaceRule_t b[3];
+	unsigned long long h, plain, keyed;
+	scene_t s, t;
+	void *buf;
+	int size, i;
+
+	h = Phys_HashSurfaceRules( a, 3 );
+	memcpy( b, a, sizeof( a ) );
+	Check( h != 0 && Phys_HashSurfaceRules( b, 3 ) == h, "the same material table gives the same hash" );
+	Check( Phys_HashSurfaceRules( a, 0 ) == 0 && Phys_HashSurfaceRules( NULL, 3 ) == 0, "  ...and an empty table 0" );
+	b[0].pattern = "TEXTURES/Base_Floor/*";
+	Check( Phys_HashSurfaceRules( b, 3 ) == h, "  ...and a pattern in other case the same" );
+	memcpy( b, a, sizeof( a ) );
+	b[1].friction = nextafterf( b[1].friction, 2.0f );
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "a friction one bit apart gives another hash" );
+	memcpy( b, a, sizeof( a ) );
+	b[2].restitution = nextafterf( b[2].restitution, 0.0f );
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and a restitution one bit apart" );
+	memcpy( b, a, sizeof( a ) );
+	b[0].friction = -0.0f;
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and -0 for 0" );
+	b[0] = a[1]; b[1] = a[0]; b[2] = a[2];
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and two entries swapped" );
+	memcpy( b, a, sizeof( a ) );
+	b[0].pattern = "textures/base_wall/*";
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and a changed pattern" );
+	memcpy( b, a, sizeof( a ) );
+	b[1].surfaceFlags = 0;
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and changed surface flags" );
+	Check( Phys_HashSurfaceRules( a, 2 ) != h, "  ...and an entry left off" );
+	memcpy( b, a, sizeof( a ) );
+	b[0].pattern = "textures/base_floor/";
+	b[1].pattern = "*textures/gothic_block/*";
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and a character moved from one pattern to the next" );
+
+	/* a key in a world */
+	SceneInit( &s );
+	SceneInit( &t );
+	for ( i = 0; i < 120; i++ ) {
+		SceneFrame( &s );
+		SceneFrame( &t );
+	}
+	plain = Phys_HashState( s.world );
+	Phys_AddLayoutKey( s.world, 0 );
+	Check( Phys_HashState( s.world ) == plain && Phys_HashState( t.world ) == plain,
+		"with no layout key a world hashes as before" );
+
+	size = -Phys_SaveState( s.world, NULL, 0 );
+	buf = malloc( (size_t)size );
+	Phys_SaveState( s.world, buf, size );
+
+	Phys_AddLayoutKey( s.world, h );
+	keyed = Phys_HashState( s.world );
+	Check( keyed != plain, "a layout key changes the state hash" );
+	Check( !Phys_RestoreState( s.world, buf, size ) && Phys_HashState( s.world ) == keyed,
+		"  ...and a state saved before it is refused" );
+
+	b[0] = a[1]; b[1] = a[0]; b[2] = a[2];
+	Phys_AddLayoutKey( t.world, Phys_HashSurfaceRules( b, 3 ) );
+	Check( Phys_HashState( t.world ) != keyed, "peers with different tables hash apart" );
+	SceneFree( &t );
+
+	SceneInit( &t );
+	for ( i = 0; i < 120; i++ )
+		SceneFrame( &t );
+	Phys_AddLayoutKey( t.world, Phys_HashSurfaceRules( a, 3 ) );
+	Check( Phys_HashState( t.world ) == keyed, "peers with the same table hash the same" );
+	free( buf );
+	size = -Phys_SaveState( t.world, NULL, 0 );
+	buf = malloc( (size_t)size );
+	Phys_SaveState( t.world, buf, size );
+	for ( i = 0; i < 30; i++ ) {
+		SceneFrame( &s );
+		SceneFrame( &t );
+	}
+	Check( Phys_RestoreState( s.world, buf, size ) && Phys_HashState( s.world ) == keyed,
+		"  ...and take each other's saved states" );
+	Phys_AddLayoutKey( t.world, h );
+	Check( Phys_HashState( t.world ) != Phys_HashState( s.world ), "every table set counts, the same one again too" );
+
+	free( buf );
+	SceneFree( &s );
+	SceneFree( &t );
+}
+
 int main( int argc, char **argv )
 {
 	Phys_Init( Print );
+
+	if ( argc >= 3 && !strcmp( argv[1], "materials" ) ) {
+		MaterialHashes( atoi( argv[2] ) );
+		Phys_Shutdown();
+		return 0;
+	}
 
 	if ( argc >= 3 && !strcmp( argv[1], "hashes" ) ) {
 		Hashes( atoi( argv[2] ) );
@@ -480,11 +716,13 @@ int main( int argc, char **argv )
 		CheckRollback();
 		CheckRollbackAcrossAdd();
 		CheckCompound();
+		CheckMaterials();
+		CheckLayoutKey();
 		Phys_Shutdown();
 		printf( "%s\n", failures ? "FAILED" : "all passed" );
 		return failures ? 1 : 0;
 	}
 
-	fprintf( stderr, "usage: %s check | hashes <frames>\n", argv[0] );
+	fprintf( stderr, "usage: %s check | hashes <frames> | materials <frames>\n", argv[0] );
 	return 2;
 }

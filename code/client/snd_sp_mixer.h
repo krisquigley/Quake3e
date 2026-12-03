@@ -50,7 +50,7 @@ typedef struct {
 	rvbTail_t	*tail;
 	qboolean	roomKnown;
 	vec3_t		roomAt;				// where the room was estimated
-	rvbParams_t	room;				// as estimated (SP_TailRoom makes the tail's)
+	spRoomParams_t	room;			// as its model made it (SP_TailRoom makes the tail's)
 	float		coupling;			// the gain at which the listener hears it (SP_TailHeard of SPC_ROOM's share)
 	float		couplingNow;		// gliding to it
 } spReflSlot_t;
@@ -97,7 +97,7 @@ void SP_TailsInit( void );
 void SP_TailsFree( void );
 void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r );
 void			SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );	// the image sources (#16) over it, or over the lane
-void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail );
+void SP_TailRoom( const spRoomParams_t *room, rvbParams_t *tail );
 float SP_TailHeard( float share );
 void SP_TailsRetune( void );
 void SP_ReflDecodeShutdown( void );

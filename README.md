@@ -48,6 +48,7 @@ It needs Python 3 and nothing else on Linux and macOS. On Windows, install curse
 * **Found automatically:** engine builds under `build/`, renderer libraries next to the binary, mods in the game data folder, and the maps inside their pk3 files.
 * **Feature detection:** an option shows as "not in this build" when its cvar or command isn't in the engine binary.
 * **Before launching**, the bottom of the screen shows the exact command line and any problem that would stop the game starting, such as no engine build, no `baseq3/pak0.pk3`, or a missing file.
+* **The settings file:** the engine runs only the first 32 `+` commands of its command line. So the launcher writes the options' cvars to `q3e-launcher.cfg` in the engine's home, under `baseq3/` (`~/.q3a` on Linux, `~/Library/Application Support/Quake3` on macOS, the game data folder on Windows), and the command line runs it with `+exec` before the sound profile, the map and the bots. Only the cvars the engine reads while it starts stay `+set`s. `--print` shows the command line and the file.
 * **Settings** are saved to `~/.config/quake3e/launcher.json` (`%APPDATA%\quake3e\launcher.json` on Windows).
 
 The game data folder defaults to `~/Downloads/q3a`; it must contain `baseq3/` with the retail pak files.
@@ -56,7 +57,7 @@ The game data folder defaults to `~/Downloads/q3a`; it must contain `baseq3/` wi
 
 ```
 python3 launch.py --features                 # what this build supports
-python3 launch.py --print                    # the command line the saved settings give
+python3 launch.py --print                    # the command line the saved settings give, and its settings file
 python3 launch.py --launch                   # start with the saved settings
 python3 launch.py --set mod=cpma --set map=cpm22 --set bots=arQon,rat --launch
 python3 launch.py --set sound_profile=hrtf --save   # change a saved default
@@ -66,7 +67,7 @@ Option ids for `--set` are in `tools/launcher/features.json`. For a headless cli
 
 **Spatial sound** (sound profiles `pan` and above): [docs/spatial-audio.md](docs/spatial-audio.md) says what each stage does, what it needs (the engine's own renderers need only HRTF tables cooked by `tools/audio/hrtf_cook.py`; Steam Audio is optional), and lists every sound cvar.
 
-**Adding an engine feature to the launcher:** add an entry to `tools/launcher/features.json` with the cvar it sets (`set`) or the command it runs (`cmd`), and a `probe` string to look for in the engine binary (usually the cvar's name). No launcher code changes are needed; the format is described at the top of the file.
+**Adding an engine feature to the launcher:** add an entry to `tools/launcher/features.json` with the cvar it sets (`set`) or the command it runs (`cmd`), and a `probe` string to look for in the engine binary (usually the cvar's name). Add `"startup": true` if the engine reads the cvar while it starts, before it runs any command (the file system, window, renderer or UI). No launcher code changes are needed; the format is described at the top of the file. `tests/launcher/run_launcher_tests.py` checks that every option still reaches the engine.
 
 ## Vulkan renderer
 

@@ -109,6 +109,31 @@ static void SP_FieldPrint( const char *who, const float *energy[SND_BANDS], int 
 
 /*
 ================
+SP_TracerScene
+
+The tracer's scene of a level's geometry, each triangle with its material's
+acoustics (spg_acoustics); NULL without triangles. The field test's, and
+the rooms' (snd_sp_room.c, #216).
+================
+*/
+trScene_t *SP_TracerScene( const spGeometry_t *geom ) {
+	float absorption[SP_NUM_MATERIALS][SND_BANDS], scattering[SP_NUM_MATERIALS];
+	int i, b;
+
+	if ( !geom )
+		return NULL;
+	for ( i = 0; i < SP_NUM_MATERIALS; i++ ) {
+		for ( b = 0; b < SND_BANDS; b++ )
+			absorption[i][b] = spg_acoustics[i].absorption[b];
+		scattering[i] = spg_acoustics[i].scattering;
+	}
+	return TR_BuildScene( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->materials, geom->numTris,
+		(const float (*)[SND_BANDS])absorption, scattering, SP_NUM_MATERIALS );
+}
+
+
+/*
+================
 SP_FieldTest
 
 map: the level loaded ("" for none). rays, bounces, duration and order as
@@ -117,7 +142,6 @@ the live reflections'. Main thread; the trace itself on a worker.
 */
 void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const vec3_t source,
 		int rays, int bounces, float duration, int order ) {
-	float absorption[SP_NUM_MATERIALS][SND_BANDS], scattering[SP_NUM_MATERIALS];
 	trField_t fields[SP_REFL_SLOTS];
 	const float *energy[SND_BANDS];
 	float omni[SND_BANDS][SPH_ENERGY_BINS];
@@ -135,14 +159,8 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 		Com_Printf( "reflectiontest: tracer: no level geometry\n" );
 		return;
 	}
-	for ( i = 0; i < SP_NUM_MATERIALS; i++ ) {
-		for ( b = 0; b < SND_BANDS; b++ )
-			absorption[i][b] = spg_acoustics[i].absorption[b];
-		scattering[i] = spg_acoustics[i].scattering;
-	}
 	t0 = Sys_Microseconds();
-	scene = TR_BuildScene( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->materials, geom->numTris,
-		(const float (*)[SND_BANDS])absorption, scattering, SP_NUM_MATERIALS );
+	scene = SP_TracerScene( geom );
 	buildUs = Sys_Microseconds() - t0;
 	SP_FreeGeometry( geom );
 	if ( !scene ) {

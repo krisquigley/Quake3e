@@ -196,6 +196,9 @@ jobs:
       - name: Rollback (30 s of play per row)
         if: success() || failure()
         run: python3 tests/rollback/run_rollback.py --seconds 30 --build-dir "$RUNNER_TEMP/native/rollback" 2>&1 | tee -a results.txt
+      - name: Launcher
+        if: success() || failure()
+        run: python3 tests/launcher/run_launcher_tests.py 2>&1 | tee -a results.txt
 
       - uses: actions/upload-artifact@v7
         if: failure()
@@ -268,6 +271,8 @@ jobs:
           msbuild code\win32\msvc2017\renderervk.vcxproj -m -nologo -v:m -p:Configuration=Release -p:Platform=x64 || exit /b 1
           msbuild code\win32\msvc2017\quake3e.vcxproj -m -nologo -v:m -p:Configuration=Release -p:Platform=x64 || exit /b 1
           dir code\win32\msvc2017\output\*.exe
+      - name: Launcher (Windows paths and command line)
+        run: python tests/launcher/run_launcher_tests.py
 
   windows-mingw:
     name: Windows MinGW x64

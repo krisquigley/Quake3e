@@ -27,9 +27,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *
  * A room model makes the tail's input from the level's scene: each slot's
  * room as a decay time and a level per band, and the share of it the
- * listener hears (spRoomModel_t; the tail takes them as SPC_ROOM). The model
- * now is the estimate (RM_Estimate, snd_room.c); the tracer's fields (#17
- * steps 2-3) can be another, without the tail changing.
+ * listener hears (spRoomModel_t; the tail takes them as SPC_ROOM, with the
+ * model's own calibration). s_reflectionTail chooses the model: the
+ * estimate (RM_Estimate, snd_room.c), here, or the tracer's fields
+ * (snd_sp_roomfield.c, #216).
  *
  * A slot's room is estimated where the slot sits when it is new or has
  * moved SP_ROOM_MOVE since; its coupling is the share of the points its
@@ -52,18 +53,24 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_mixer.h"
 #include "snd_sp_worker.h"
 #include "snd_sp_bvh.h"
+#include "snd_tracer.h"
 
 #define SP_ROOM_MOVE			64.0f		// a slot moved this far (2 m) is estimated again
-#define SP_ROOM_ESTIMATES		2			// rooms estimated in one job, at most (about 0.8 ms each)
+#define SP_ROOM_ESTIMATES		2			// rooms made in one job, at most (about 0.8 ms each estimated, 7 to 9 ms traced)
 #define SP_ROOM_LISTENER_MOVE	32.0f		// the listener moved this far (1 m): a slot's coupling is measured again
 #define SP_ROOM_COUPLINGS		8			// couplings measured in one job, at most (RM_RAYS traces each)
+// the tracer's threads on the worker, for a model that traces, the worker's
+// own included. One: TR_DefaultThreads made each room about 3 times faster,
+// but the process took 4 to 12 s more CPU over a 65 s demo, its threads
+// beside the lane's and the callback's (#216)
+#define SP_ROOM_THREADS			1
 
+// the level's triangles: the tracer's scene (its hierarchy, and each
+// triangle's normal and material), which the field test also traces
 struct spRoomScene_s {
 	char		map[MAX_QPATH];				// its file, for the messages
 	char		key[MAX_QPATH + 16];		// the level it was built for, as SP_LevelKey tells levels apart (#159)
-	bvhTree_t	*bvh;
-	vec3_t		*normal;					// each triangle's, out of its surface
-	float		( *absorption )[SND_BANDS];	// each triangle's material's
+	trScene_t	*tracer;
 	int			numTris;
 	int			buildMs;					// building it, at level load
 };
@@ -79,6 +86,8 @@ typedef struct {
 	spJob_t					job;
 	const spRoomScene_t		*scene;
 	const spRoomModel_t		*model;
+	spRoomSettings_t		settings;
+	int						generation;		// sp_roomGeneration's when posted
 	vec3_t					listener;
 	int						count;
 	struct {
@@ -99,6 +108,10 @@ static qboolean			sp_roomPendingSet;
 static spRoomJob_t		sp_roomJob;
 static qboolean			sp_roomJobOut;				// posted, its results not yet sent
 
+static const spRoomModel_t	*sp_roomModel = &sp_roomEstimate;	// s_reflectionTail's
+static spRoomSettings_t		sp_roomSettings;
+static int					sp_roomGeneration;		// moves on when the model or its settings change: older jobs' rooms are dropped
+
 static vec3_t		sp_roomAt[SP_REFL_SLOTS];		// where each slot's room was last estimated
 static qboolean		sp_roomKnown[SP_REFL_SLOTS];
 static spRoom_t		sp_roomOf[SP_REFL_SLOTS];		// each slot's room, for its couplings
@@ -116,9 +129,7 @@ static int			sp_roomBehind;					// rays that first met a triangle from behind (m
 static void SP_RoomFreeScene( spRoomScene_t **scene ) {
 	if ( !*scene )
 		return;
-	BVH_Free( &( *scene )->bvh );
-	free( ( *scene )->normal );
-	free( ( *scene )->absorption );
+	TR_FreeScene( &( *scene )->tracer );
 	free( *scene );
 	*scene = NULL;
 }
@@ -127,7 +138,6 @@ static void SP_RoomFreeScene( spRoomScene_t **scene ) {
 static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom, const char *key ) {
 	const int64_t t0 = Sys_Microseconds();
 	spRoomScene_t *s;
-	int t, b;
 
 	if ( !geom || geom->numTris <= 0 )
 		return NULL;
@@ -137,23 +147,10 @@ static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom, const char *k
 	Q_strncpyz( s->map, geom->name, sizeof( s->map ) );
 	Q_strncpyz( s->key, key, sizeof( s->key ) );
 	s->numTris = geom->numTris;
-	s->bvh = BVH_Build( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->numTris );
-	s->normal = malloc( sizeof( vec3_t ) * geom->numTris );
-	s->absorption = malloc( sizeof( *s->absorption ) * geom->numTris );
-	if ( !s->bvh || !s->normal || !s->absorption ) {
+	s->tracer = SP_TracerScene( geom );
+	if ( !s->tracer ) {
 		SP_RoomFreeScene( &s );
 		return NULL;
-	}
-	for ( t = 0; t < geom->numTris; t++ ) {
-		const float *v0 = geom->verts[geom->tris[t][0]], *v1 = geom->verts[geom->tris[t][1]], *v2 = geom->verts[geom->tris[t][2]];
-		const spAcoustics_t *m = &spg_acoustics[geom->materials[t]];
-		vec3_t e1, e2;
-		VectorSubtract( v1, v0, e1 );
-		VectorSubtract( v2, v0, e2 );
-		CrossProduct( e1, e2, s->normal[t] );
-		VectorNormalize( s->normal[t] );
-		for ( b = 0; b < SND_BANDS; b++ )
-			s->absorption[t][b] = m->absorption[b];
 	}
 	s->buildMs = (int)( ( Sys_Microseconds() - t0 ) / 1000 );
 	return s;
@@ -205,11 +202,13 @@ static void SP_RoomTakePending( void ) {
 // rmTrace_t on the scene; ctx is an spRoomTraceCtx_t
 static void SP_RoomTrace( void *ctx, const vec3_t start, const vec3_t end, rmHit_t *hit ) {
 	spRoomTraceCtx_t *c = ctx;
-	const spRoomScene_t *s = c->scene;
+	const trScene_t *s = c->scene->tracer;
+	const float *normal;
+	const spAcoustics_t *m;
 	vec3_t dir;
 	int tri, b;
 
-	hit->fraction = BVH_TraceTri( s->bvh, start, end, &tri );
+	hit->fraction = BVH_TraceTri( TR_SceneTree( s ), start, end, &tri );
 	hit->open = tri < 0;
 	if ( tri < 0 ) {
 		VectorClear( hit->normal );
@@ -217,20 +216,22 @@ static void SP_RoomTrace( void *ctx, const vec3_t start, const vec3_t end, rmHit
 			hit->absorption[b] = 1.0f;
 		return;
 	}
+	normal = TR_SceneNormal( s, tri );
 	VectorSubtract( end, start, dir );
-	if ( DotProduct( s->normal[tri], dir ) > 0.0f ) {
+	if ( DotProduct( normal, dir ) > 0.0f ) {
 		// met from behind: the ray started behind a surface, as in a solid
 		hit->fraction = 0.0f;
 		c->behind++;
 		return;
 	}
-	VectorCopy( s->normal[tri], hit->normal );
+	VectorCopy( normal, hit->normal );
+	m = &spg_acoustics[TR_SceneMaterial( s, tri )];
 	for ( b = 0; b < SND_BANDS; b++ )
-		hit->absorption[b] = s->absorption[tri][b];
+		hit->absorption[b] = m->absorption[b];
 }
 
 
-static void SP_RoomEstimateModel( const spRoomScene_t *scene, const vec3_t origin, spRoom_t *out ) {
+static void SP_RoomEstimateModel( const spRoomScene_t *scene, const spRoomSettings_t *settings, const vec3_t origin, spRoom_t *out ) {
 	spRoomTraceCtx_t ctx = { scene, 0 };
 	rmRoom_t room;
 	int b;
@@ -252,15 +253,43 @@ static float SP_RoomHeardModel( const spRoomScene_t *scene, const vec3_t listene
 	if ( !room->walls )
 		return 1.0f;
 	for ( i = 0; i < room->walls; i++ ) {
-		if ( !BVH_Blocked( scene->bvh, listener, room->wall[i], 0.0f ) )
+		if ( !BVH_Blocked( TR_SceneTree( scene->tracer ), listener, room->wall[i], 0.0f ) )
 			seen++;
 	}
 	return (float)seen / room->walls;
 }
 
-static const spRoomModel_t sp_roomEstimate = { "the room estimate (RM_Estimate) on the level's triangles",
-	SP_RoomEstimateModel, SP_RoomHeardModel };
-static const spRoomModel_t *sp_roomModel = &sp_roomEstimate;
+/*
+The estimate's calibration against Steam Audio's reflections (#17,
+quake3e-engine-plan.md). Its decay times are scaled by
+s_reflectionDecayScale and its level by the scale's inverse. That is how
+Steam Audio's late reverb compares with the room's (about 1 s in q3dm1's
+halls against the 3 to 5 s their stone gives, and 7.7 dB above the room's
+level at a fifth of its decay), and SP_TAIL_LEVEL is what is left over.
+Fitted again for the rooms on the level's triangles (#189), on q3dm1, q3dm6
+and q3dm7, as the median of 40 places in the source's room (it was 1.2 on
+the collision model, fitted on q3dm1).
+*/
+#define SP_TAIL_LEVEL		3.08f			// the tail's level over the room's, past the decay's scale
+
+const spRoomModel_t sp_roomEstimate = { "estimate", "the room estimate (RM_Estimate) on the level's triangles",
+	qtrue, SP_TAIL_LEVEL, SP_RoomEstimateModel, SP_RoomHeardModel };
+
+// s_reflectionTail's choices
+static const spRoomModel_t *const sp_roomModels[] = { &sp_roomEstimate, &sp_roomField };
+
+
+const trScene_t *SP_RoomSceneTracer( const spRoomScene_t *scene ) {
+	return scene->tracer;
+}
+
+
+// a room of the model, with the model's calibration, as the tail takes it
+static void SP_RoomParams( const spRoomModel_t *model, const spRoom_t *room, spRoomParams_t *p ) {
+	p->room = room->params;
+	p->decayScaled = model->decayScaled;
+	p->levelScale = model->levelScale;
+}
 
 
 // =======================================================================
@@ -275,7 +304,7 @@ static void SP_RoomRunJob( spJob_t *job ) {
 	j->behind = 0;
 	for ( i = 0; i < j->count; i++ ) {
 		if ( j->item[i].newRoom ) {
-			j->model->Estimate( j->scene, j->item[i].at, &j->item[i].room );
+			j->model->Estimate( j->scene, &j->settings, j->item[i].at, &j->item[i].room );
 			j->estimates++;
 			j->behind += j->item[i].room.behind;
 		}
@@ -285,8 +314,9 @@ static void SP_RoomRunJob( spJob_t *job ) {
 }
 
 
-// the slots that need a room or a coupling, into the job; qfalse for none
-static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int couplings ) {
+// the slots that need a room or a coupling, into the job; qfalse for none.
+// threads: the tracer's, for a model that traces
+static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int couplings, int threads ) {
 	static int next;
 	const spSlotView_t *view = SP_SlotView();
 	spRoomJob_t *j = &sp_roomJob;
@@ -295,6 +325,9 @@ static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int coupli
 	j->job.run = SP_RoomRunJob;
 	j->scene = sp_roomScene;
 	j->model = sp_roomModel;
+	j->settings = sp_roomSettings;
+	j->settings.threads = threads;
+	j->generation = sp_roomGeneration;
 	VectorCopy( listener, j->listener );
 	j->count = 0;
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
@@ -338,13 +371,15 @@ static void SP_RoomApply( void ) {
 	sp_roomUs += j->us;
 	if ( !j->scene || Q_stricmp( j->scene->key, sp_roomLevel ) )
 		return;		// of a level gone since
+	if ( j->generation != sp_roomGeneration )
+		return;		// of a model or settings changed since: its slots are done again
 	cmd.type = SPC_ROOM;
 	for ( i = 0; i < j->count; i++ ) {
 		const int s = j->item[i].slot;
 		cmd.u.room.slot = s;
 		cmd.u.room.room = j->item[i].newRoom;
 		VectorCopy( j->item[i].at, cmd.u.room.at );
-		cmd.u.room.params = j->item[i].room.params;
+		SP_RoomParams( j->model, &j->item[i].room, &cmd.u.room.params );
 		cmd.u.room.coupling = j->item[i].coupling;
 		if ( !SP_Push( &cmd ) )
 			continue;		// the queue is full: done again by a later job
@@ -400,14 +435,16 @@ void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 	if ( !level[0] || !sp_roomScene || Q_stricmp( sp_roomScene->key, level ) )
 		return;		// no scene of this level yet
 	if ( capture ) {
-		// all of this frame's at once, here, so a capture is the same every time
-		if ( SP_RoomCollect( listener, SP_REFL_SLOTS, SP_REFL_SLOTS ) ) {
+		// all of this frame's at once, here, so a capture is the same every
+		// time: the tracer on this thread alone, whatever its floating-point
+		// mode and the machine's cores
+		if ( SP_RoomCollect( listener, SP_REFL_SLOTS, SP_REFL_SLOTS, 1 ) ) {
 			SP_WorkerRun( &sp_roomJob.job );
 			SP_RoomApply();
 		}
 		return;
 	}
-	if ( SP_RoomCollect( listener, SP_ROOM_ESTIMATES, SP_ROOM_COUPLINGS ) ) {
+	if ( SP_RoomCollect( listener, SP_ROOM_ESTIMATES, SP_ROOM_COUPLINGS, SP_ROOM_THREADS ) ) {
 		SP_WorkerPost( &sp_roomJob.job );
 		sp_roomJobOut = !SP_WorkerDone( &sp_roomJob.job );
 		if ( !sp_roomJobOut )
@@ -417,9 +454,10 @@ void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 
 
 // for s_reflectionTest: the room at origin on the level loaded (map, whose key
-// is level), and how much of it listener hears; a level of 0 without a scene.
-// Main thread
-float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, rvbParams_t *p ) {
+// is level), with its model's calibration, and how much of it listener hears;
+// a level of 0 without a scene. Main thread
+float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p ) {
+	spRoomSettings_t settings = sp_roomSettings;
 	spRoom_t room;
 	SP_RoomSettle();
 	SP_RoomTakePending();
@@ -428,12 +466,46 @@ float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t ori
 		SP_RoomSetLevel( geom, level );
 		SP_FreeGeometry( geom );
 	}
-	Com_Memset( p, 0, sizeof( *p ) );
+	Com_Memset( &room, 0, sizeof( room ) );
+	SP_RoomParams( sp_roomModel, &room, p );
 	if ( !sp_roomScene )
 		return 0.0f;
-	sp_roomModel->Estimate( sp_roomScene, origin, &room );
-	*p = room.params;
+	settings.threads = 1;		// repeatable, as a capture's
+	sp_roomModel->Estimate( sp_roomScene, &settings, origin, &room );
+	SP_RoomParams( sp_roomModel, &room, p );
 	return sp_roomModel->Heard( sp_roomScene, listener, &room );
+}
+
+
+/*
+================
+SP_RoomSetModel
+
+s_reflectionTail's model (key), and the live reflections' settings it may
+trace with. A change drops the job in flight and has every slot's room made
+again; until then each tail plays the room it has. qfalse for a key no
+model has: the estimate then. Main thread.
+================
+*/
+qboolean SP_RoomSetModel( const char *key, const spRoomSettings_t *settings ) {
+	const spRoomModel_t *model = &sp_roomEstimate;
+	qboolean found = qfalse;
+	int i;
+
+	for ( i = 0; i < ARRAY_LEN( sp_roomModels ); i++ ) {
+		if ( !Q_stricmp( key, sp_roomModels[i]->key ) ) {
+			model = sp_roomModels[i];
+			found = qtrue;
+		}
+	}
+	if ( model != sp_roomModel || settings->rays != sp_roomSettings.rays || settings->bounces != sp_roomSettings.bounces
+			|| settings->duration != sp_roomSettings.duration ) {
+		sp_roomModel = model;
+		sp_roomSettings = *settings;
+		sp_roomGeneration++;
+		Com_Memset( sp_roomKnown, 0, sizeof( sp_roomKnown ) );
+	}
+	return found;
 }
 
 

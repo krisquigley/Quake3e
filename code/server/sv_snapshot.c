@@ -635,6 +635,7 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	for ( i = 0 ; i < entityNumbers.numSnapshotEntities ; i++ )	{
 		frame->ents[ i ] = svs.currFrame->ents[ entityNumbers.snapshotEntities[ i ] ];
 	}
+	SV_InterestSnapshotStates( cl, frame );
 	SV_HashSnapshot( cl, frame );
 }
 

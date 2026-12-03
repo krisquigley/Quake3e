@@ -29,11 +29,17 @@ driver opens a 320x240 window for each run. Checks:
               same at s_reflectionOrder 3 ("spatial-refl3-magls", with
               --hrtf-data), and with the engine's own late tail and no Steam
               Audio ("spatial-refl-engine", with --hrtf-data, #17), whose
-              coherence must follow the tables' diffuse field as MagLS's does.
+              coherence must follow the tables' diffuse field as MagLS's does;
+              and that tail with its rooms from the engine's tracer
+              ("spatial-refl-field", s_reflectionTail field, #216).
               Steam Audio's own decoder at order 3 ("spatial-refl3", #124)
               must be in use and keep order 1's early level and tail
               correlation, measured against "spatial-refl" on the same
-              machine rather than against a fixed limit (#135).
+              machine rather than against a fixed limit (#135). With a
+              source beside the listener, on the right at one place and on
+              the left at another, its early part must lean to the source's
+              side at least as far as order 1's does, and the source on the
+              right must be heard further right than the one on the left.
               Then s_reflectionOrderTest (#12) at order 3: the
               split (order 3 for s_reflectionEarlyTime, order 1 after) must
               equal single effects to float rounding (no early part: order 1;
@@ -217,6 +223,13 @@ build's own baseq3 (make qvm-pk3's QVMs) isn't read either.
 
 Example:
   tests/audio/run_audio_tests.py --basepath ~/Downloads/q3a
+
+Without the retail data (tests/audio/run_retail_free.py, CI): --basegame
+runs another base game folder of --basepath (fs_basegame), --sound plays
+another sound from it in place of the retail footstep, and --no-golden leaves
+the golden hashes unchecked, as they are renders of the retail sound. The
+image-source A/B half is skipped when the game data has no q3dm1. --json
+writes every result row.
 """
 
 import argparse
@@ -245,8 +258,9 @@ from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine'
 import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
 import hrtf_tables  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(HERE, "golden.json")
+BASEGAME = "baseq3"     # the game data's folder under basepath (--basegame)
 
 POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
 DEMO = "four"
@@ -257,7 +271,9 @@ REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
 REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12): the reflection test, and the demo test for its cost
 REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder 3: Steam Audio's own decoder at order 3 (#124), the reflection test only
 REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17), no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
-REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT, REFL_ENGINE_VARIANT)  # decoded by the tables' MagLS decoders
+REFL_FIELD_VARIANT = "spatial-refl-field"    # that tail with its rooms from the tracer's fields (#216); repeatable too
+ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT)
+REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT) + ENGINE_TAIL_VARIANTS  # decoded by the tables' MagLS decoders
 REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
 PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
 PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no Steam Audio (#87, --hrtf-data)
@@ -316,7 +332,40 @@ REFL_REPEAT_EDT = 0.2                # relative
 REFL_REPEAT_T30 = 0.6                # the T30s' ratio, larger over smaller, at most 1 + this
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
-REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
+# ...and the tail's ear correlation above 1 kHz, at most this much above
+# order 1's (#258). Each side is the mean of two renders, and order 3's are
+# separate simulations from order 1's, so Steam Audio's random rays move it.
+# Over 20 linux-x86_64 runs per HRTF, order 3 minus order 1:
+#   Steam Audio's own HRTF: spawn 0 +0.001 .. +0.030 (sd 0.008), spawn 3
+#     +0.020 .. +0.061 (sd 0.009, 3 of 20 past the old 0.05); the two
+#     spawns' mean +0.019 .. +0.035 (sd 0.005)
+#   SADIE II D1: spawn 0 -0.056 .. -0.011, spawn 3 -0.005 .. +0.023; the
+#     mean -0.026 .. 0.000
+# Spawn 3 sits near +0.04 with Steam Audio's HRTF, so one row's limit has
+# little room over the noise: each spawn is allowed 0.09 (the largest, 0.061,
+# plus three sd), and the two spawns' mean 0.05 (0.035 plus three sd).
+# With order 3's early part pulled toward one plane wave from straight up
+# (a temporary build, 3 runs per HRTF and strength), the mean failed every
+# run at full and at 3/4 strength with both HRTFs, at half strength every
+# run with Steam Audio's HRTF and 1 of 3 with SADIE II's (its mean +0.045:
+# SADIE's sits lower, so it has more room). The whole order-3 response
+# pulled a quarter of the way failed every row. Unaltered, none failed.
+# Linux only so far: darwin-aarch64's spread is to come on #258.
+REFL3_SA_CORR = 0.09                 # each spawn
+REFL3_SA_CORR_MEAN = 0.05            # the mean over the spawns
+# ...and left and right: s_reflectionTest's listener faces +x, so a source
+# along -y is on the right and along +y on the left. At most of q3dm1's spawn
+# points one side is in a wall within 128 units, which leaves the reflections
+# silent; spawn 0 is open on the right and spawn 4 on the left. The early
+# part's lean toward the source's side (its ILD, positive when the right ear is
+# louder, times the side), on darwin-aarch64 at order 1 and order 3: with the
+# SOFA, 2.0 and 2.7-2.9 dB at spawn 0, 3.0-3.1 and 4.3-4.4 dB at spawn 4; with
+# Steam Audio's own HRTF, -0.9 and -0.5 dB (it leans left), 1.8 and 2.4 dB.
+# Repeat runs agreed within 0.2 dB.
+REFL3_SA_SIDES = ((0, 1), (4, -1))   # (spawn, side): 1 on the right, -1 on the left
+REFL3_SA_SIDE_UNITS = 128            # the source's distance from the listener
+REFL3_SA_LEAN_DB = 1.0               # order 3's lean toward the source's side, at least order 1's less this
+REFL3_SA_APART_DB = 0.5              # order 3: the right place's ILD over the left place's, at least
 # the reflection lane (#14): s_reflectionTest with s_reflectionBlock 0 (no
 # lane) against each lane block; the reflections must come the lane's delay
 # later, at the same level and decay (separate simulations: randomised rays)
@@ -438,6 +487,10 @@ class Results:
     def __init__(self):
         self.rows = []
 
+    def write_json(self, path):
+        with open(path, "w") as f:
+            json.dump([dict(name=n, status=s, detail=d) for n, s, d in self.rows], f, indent=1)
+
     def add(self, name, status, detail=""):
         self.rows.append((name, status, detail))
         print(f"  [{status}] {name}" + (f": {detail}" if detail else ""), flush=True)
@@ -507,7 +560,13 @@ def choose_video_driver(args, work):
 
 
 def run_engine(args, home, extra, audio_device=False, timeout=None):
-    env = dict(os.environ)
+    if BASEGAME != "baseq3":
+        # the engine writes to <home>/<fs_basegame>; the tests read <home>/baseq3
+        os.makedirs(os.path.join(home, "baseq3"), exist_ok=True)
+        if not os.path.lexists(os.path.join(home, BASEGAME)):
+            os.symlink("baseq3", os.path.join(home, BASEGAME))
+        extra = ["+set", "fs_basegame", BASEGAME] + extra
+    env = engine_env()
     if not audio_device:
         env["SDL_AUDIODRIVER"] = "dummy"
     if args.video_driver:
@@ -623,6 +682,10 @@ def envelope(a, rate, win=0.02):
     return np.sqrt((a[:m * n].reshape(m, n, a.shape[1]) ** 2).mean(axis=1))
 
 
+class NoGolden(dict):
+    """The golden table under --no-golden: empty, and never written."""
+
+
 def load_golden(build):
     """(whole file, this build's table); the table is created if missing."""
     data = {}
@@ -636,6 +699,8 @@ def check_golden(results, golden, key, digest, update):
     if update:
         golden[key] = digest
         results.add(f"golden {key}", "UPDATED", digest)
+    elif isinstance(golden, NoGolden):
+        results.add(f"golden {key}", "SKIP", "not checked (--no-golden)")
     elif key not in golden:
         results.add(f"golden {key}", "SKIP", "no golden yet (run with --update-golden)")
     elif golden[key] == digest:
@@ -763,10 +828,10 @@ def retail_base(basepath, work):
 
 
 def game_file(basepath, name):
-    """A file from baseq3's pk3s, the later pak first, as the game reads it."""
-    for pk3 in sorted(os.listdir(os.path.join(basepath, "baseq3")), reverse=True):
+    """A file from the base game's pk3s, the later pak first, as the game reads it."""
+    for pk3 in sorted(os.listdir(os.path.join(basepath, BASEGAME)), reverse=True):
         if pk3.endswith(".pk3"):
-            with zipfile.ZipFile(os.path.join(basepath, "baseq3", pk3)) as z:
+            with zipfile.ZipFile(os.path.join(basepath, BASEGAME, pk3)) as z:
                 if name in z.namelist():
                     return z.read(name)
     raise FileNotFoundError(name)
@@ -836,11 +901,11 @@ def check_placements(args, results, variant, audio, rate, names):
 
 
 def map_entities(basepath, mapname):
-    """The entities (key/value dicts) of a map inside baseq3 pk3s."""
-    for pk3 in sorted(os.listdir(os.path.join(basepath, "baseq3")), reverse=True):
+    """The entities (key/value dicts) of a map inside the base game's pk3s."""
+    for pk3 in sorted(os.listdir(os.path.join(basepath, BASEGAME)), reverse=True):
         if not pk3.endswith(".pk3"):
             continue
-        with zipfile.ZipFile(os.path.join(basepath, "baseq3", pk3)) as z:
+        with zipfile.ZipFile(os.path.join(basepath, BASEGAME, pk3)) as z:
             name = f"maps/{mapname}.bsp"
             if name not in z.namelist():
                 continue
@@ -852,7 +917,7 @@ def map_entities(basepath, mapname):
 
 
 def spawn_points(basepath, mapname):
-    """info_player_deathmatch origins from a map inside baseq3 pk3s."""
+    """info_player_deathmatch origins from a map inside the base game's pk3s."""
     return [tuple(float(v) for v in kv["origin"].split()) for kv in map_entities(basepath, mapname)
             if kv.get("classname") == "info_player_deathmatch" and "origin" in kv]
 
@@ -1143,6 +1208,7 @@ def test_steam_decoder_order3(work, results):
         results.add(f"[{REFL3_SA_VARIANT}] against order 1", "SKIP", "renders missing (see the reflection test's rows): " + ", ".join(missing))
         return
 
+    rises = []
     for i in REFL_SPAWNS:
         (e1, c1), (e3, c3) = measure(REFL_VARIANT, i), measure(REFL3_SA_VARIANT, i)
         ok(f"spawn {i}: the early part keeps order 1's level", abs(e3 - e1) <= REFL3_SA_EARLY_DB,
@@ -1150,6 +1216,74 @@ def test_steam_decoder_order3(work, results):
         # one-sided: less correlated is more diffuse, which is no fault
         ok(f"spawn {i}: the tail is as diffuse as at order 1", c3 - c1 <= REFL3_SA_CORR,
            "ear correlation above 1 kHz %.3f, order 1 %.3f (at most %.2f above it)" % (c3, c1, REFL3_SA_CORR))
+        rises.append(c3 - c1)
+    rise = float(np.mean(rises))
+    ok("the tail is as diffuse as at order 1, over the spawns", rise <= REFL3_SA_CORR_MEAN,
+       "ear correlation above 1 kHz %+.3f against order 1's, the mean of %d spawns (at most %.2f)" % (rise, len(rises), REFL3_SA_CORR_MEAN))
+
+
+def early_ild(path):
+    """The reflections-only segment's ILD over its first REFL3_EARLY s, in dB,
+    positive when the right ear is louder; None when an ear is silent."""
+    audio, rate = read_wav(path)
+    seg = len(audio) // 3
+    e = (audio[2 * seg:2 * seg + int(REFL3_EARLY * rate)].astype(np.float64) ** 2).sum(axis=0)
+    return float(10 * np.log10(e[1] / e[0])) if e.min() > 0 else None
+
+
+def test_steam_decoder_sides(args, work, results):
+    """Steam Audio's own decoder at s_reflectionOrder 3 (#124), left and right:
+    s_reflectionTest with a source beside the listener at REFL3_SA_SIDES'
+    places, at order 1 ("spatial-refl") and order 3 ("spatial-refl3"). The
+    first REFL3_EARLY s of the reflections, which order 3 decodes at order 3,
+    must lean toward the source's side at least as far as order 1's, less
+    REFL3_SA_LEAN_DB; and at order 3 the source on the right must be heard
+    further right than the one on the left. The level and diffuseness checks
+    (test_steam_decoder_order3) sum the ears or are symmetric in them, so they
+    can't see the ears swapped."""
+    print("reflection test, a source on either side (Steam Audio's decoder at order 3)")
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    ild = {}
+    for variant in (REFL_VARIANT, REFL3_SA_VARIANT):
+        home = os.path.join(work, f"reflection-sides-{variant}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        cmds = []
+        for i, side in REFL3_SA_SIDES:
+            x, y, z = spawns[i]
+            pos = (x, y, z + EYE_HEIGHT, x, y - side * REFL3_SA_SIDE_UNITS, z + EYE_HEIGHT)
+            cmds.append(f"+s_reflectionTest {POSITIONAL_SOUND} side-{i}.wav " + " ".join("%g" % v for v in pos))
+        out = run_engine(args, home, VARIANTS[variant] + ["+map", OCCLUSION_MAP] + cmds + ["+quit"])
+        if out.count("reflectiontest: wrote") != len(cmds):
+            results.add(f"[{REFL3_SA_VARIANT}] either side: {variant}'s render", "FAIL", "missing output; engine log:\n" + out[-2000:])
+            return
+        for i, _ in REFL3_SA_SIDES:
+            ild[variant, i] = early_ild(os.path.join(home, "baseq3", f"side-{i}.wav"))
+
+    def ok(name, cond, detail):
+        results.add(f"[{REFL3_SA_VARIANT}] {name}", "PASS" if cond else "FAIL", detail)
+
+    def db(v, none="silent"):
+        return none if v is None else "%+.2f dB" % v
+
+    for i, side in REFL3_SA_SIDES:
+        where = "right" if side > 0 else "left"
+        i1, i3 = ild[REFL_VARIANT, i], ild[REFL3_SA_VARIANT, i]
+        ok(f"spawn {i}, a source on the {where}: the early part leans to the {where} as far as at order 1",
+           i1 is not None and i3 is not None and side * i3 >= side * i1 - REFL3_SA_LEAN_DB,
+           "ILD of the first %g s of the reflections %s, order 1 %s (positive: the right ear louder; at most %.1f dB less to the %s)"
+           % (REFL3_EARLY, db(i3), db(i1), REFL3_SA_LEAN_DB, where))
+    right = next(i for i, side in REFL3_SA_SIDES if side > 0)
+    left = next(i for i, side in REFL3_SA_SIDES if side < 0)
+
+    def apart(variant):
+        r, l = ild[variant, right], ild[variant, left]
+        return None if r is None or l is None else r - l
+    a3 = apart(REFL3_SA_VARIANT)
+    ok("a source on the right is heard further right than one on the left", a3 is not None and a3 >= REFL3_SA_APART_DB,
+       "early ILD %s on the right (spawn %d), %s on the left (spawn %d): %s apart, order 1 %s (at least %.1f dB)"
+       % (db(ild[REFL3_SA_VARIANT, right]), right, db(ild[REFL3_SA_VARIANT, left]), left,
+          db(a3, "n/a"), db(apart(REFL_VARIANT), "n/a"), REFL3_SA_APART_DB))
 
 
 def refl_envelope(path, seconds=0.4):
@@ -1502,6 +1636,9 @@ def early_late(path, early, late_from):
 def test_imagesource_ab(args, work, results):
     """s_reflectionTest with s_reflectionEarly steamaudio and imagesource (#16)."""
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if not spawns and BASEGAME != "baseq3":
+        results.add("image sources A/B", "SKIP", f"needs {OCCLUSION_MAP}, which the game data doesn't have (retail data)")
+        return
     for case, (base, extra) in IS_AB_CASES.items():
         if base not in VARIANTS:
             results.add(f"image sources A/B: {case}", "SKIP", f"needs the {base} variant (--steamaudio, --hrtf-data)")
@@ -1802,13 +1939,14 @@ def test_imagesource_door(args, work, results):
     home = os.path.join(work, "imagesource-door")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    cmds = [f"s_reflectionTest {POSITIONAL_SOUND} {name}.wav " + " ".join("%g" % v for v in pos)
-            for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
+    # the view commands go in the script too, to stay within the engine's 32 command-line commands
+    cmds = ["wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500"] + [
+        f"s_reflectionTest {POSITIONAL_SOUND} {name}.wav " + " ".join("%g" % v for v in pos)
+        for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
     out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
         "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
         "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
-        "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500"]
-        + exec_script(home, "door", cmds) + ["+quit"])
+        "+devmap", DOOR_MAP] + exec_script(home, "door", cmds) + ["+quit"])
     paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
                        r"(\d+) paths, (\d+) of them off movers", out)
     fills = re.findall(r"reflectiontest: early fill band 1 \(dB per 10 ms\):(.*)", out)
@@ -3237,7 +3375,8 @@ def test_pull(args, work, results, golden):
             results.add(f"[pull] demo capture with pull on is the push golden ({variant})",
                         "PASS" if digest == want else "FAIL", "" if digest == want else f"{digest} != {want}")
         else:
-            results.add(f"[pull] demo capture ({variant})", "SKIP", "no golden for this build")
+            results.add(f"[pull] demo capture ({variant})", "SKIP",
+                        "not checked (--no-golden)" if isinstance(golden, NoGolden) else "no golden for this build")
     except Exception as e:  # noqa: BLE001 - report and continue
         results.add(f"[pull] demo capture ({variant})", "FAIL", str(e))
 
@@ -3363,6 +3502,7 @@ def test_demo(args, work, results, golden):
 # ---------------------------------------------------------------------------
 
 def main():
+    global BASEGAME, POSITIONAL_SOUND
     build, engine = host_build()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", default=engine, help=f"client binary (default: this host's release build, {engine})")
@@ -3373,6 +3513,13 @@ def main():
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
+    ap.add_argument("--no-golden", action="store_true",
+                    help="don't check the golden hashes (renders of the retail sound): for other game data")
+    ap.add_argument("--basegame", default=BASEGAME,
+                    help="the base game folder under --basepath (fs_basegame); other than baseq3, the data is used as it is")
+    ap.add_argument("--sound", default=POSITIONAL_SOUND,
+                    help="the sound the tests play, a path in the game data (default the retail footstep, %(default)s)")
+    ap.add_argument("--json", help="write every result row here (name, status, detail)")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"),
                     help="path to libphonon.so, libphonon.dylib or phonon.dll; adds the spatial-hrtf variant (env STEAMAUDIO_LIB)")
     ap.add_argument("--hrtf-data", default=os.environ.get("HRTF_DATA"),
@@ -3384,17 +3531,26 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--lead-seconds", type=int, default=300, help="measured play per setting in the lead test")
     args = ap.parse_args()
+    BASEGAME, POSITIONAL_SOUND = args.basegame, args.sound
 
     if not os.path.exists(args.engine):
         sys.exit(f"engine not found: {args.engine} (build it with make)")
-    if not os.path.exists(os.path.join(args.basepath, "baseq3", "pak0.pk3")):
-        sys.exit(f"no baseq3/pak0.pk3 under {args.basepath}")
+    if args.update_golden and (args.no_golden or BASEGAME != "baseq3" or POSITIONAL_SOUND != ap.get_default("sound")):
+        sys.exit("--update-golden records the retail data's renders: not with --no-golden, --basegame or --sound")
+    if BASEGAME == "baseq3":
+        if not os.path.exists(os.path.join(args.basepath, "baseq3", "pak0.pk3")):
+            sys.exit(f"no baseq3/pak0.pk3 under {args.basepath}")
+    else:
+        game = os.path.join(args.basepath, BASEGAME)
+        if not os.path.isdir(game) or not any(f.endswith(".pk3") for f in os.listdir(game)):
+            sys.exit(f"no pk3 in {game}")
 
     work = args.workdir or tempfile.mkdtemp(prefix="q3e-audio-")
     os.makedirs(work, exist_ok=True)
     print(f"work dir: {work}")
     print(f"build: {build} (golden table)")
-    args.basepath = retail_base(args.basepath, work)
+    if BASEGAME == "baseq3":
+        args.basepath = retail_base(args.basepath, work)
     args.video_driver = choose_video_driver(args, work)
 
     if args.steamaudio:
@@ -3433,8 +3589,9 @@ def main():
         VARIANTS[PATHS_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_pathing", "1", "+set", "s_pathingEngine", "engine"]
         # Steam-free reflections: the engine's late tail (#17)
         VARIANTS[REFL_ENGINE_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
+        VARIANTS[REFL_FIELD_VARIANT] = VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionTail", "field"]
 
-    golden_file, golden = load_golden(build)
+    golden_file, golden = ({}, NoGolden()) if args.no_golden else load_golden(build)
     results = Results()
     if args.hrtf_data:
         # the own renderers' goldens hold only for these tables: when they differ, so do those
@@ -3442,8 +3599,8 @@ def main():
     # reflections don't change the direct path these test
     # spatial-paths differs from spatial-hoa5 only by its pathing, which the
     # direct-sound tests don't run: it has the demo and the pathing test;
-    # spatial-refl-engine likewise by its reflections: the demo and the reflection test
-    direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT, REFL_ENGINE_VARIANT) + NOT_GOLDEN]
+    # the engine's tails (spatial-refl-engine, -field) likewise by their reflections: the demo and the reflection test
+    direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT) + ENGINE_TAIL_VARIANTS + NOT_GOLDEN]
     if args.only in (None, "positional"):
         for variant in direct_variants:
             test_positional(args, work, results, golden, variant)
@@ -3460,10 +3617,11 @@ def main():
         test_door(args, work, results, "spatial")
     refl_variants = [v for v in REFL_VARIANTS if v in VARIANTS]
     if args.only in (None, "reflection"):
-        for variant in refl_variants + [v for v in (REFL3_SA_VARIANT, REFL3_VARIANT, REFL_ENGINE_VARIANT) if v in VARIANTS]:
+        for variant in refl_variants + [v for v in (REFL3_SA_VARIANT, REFL3_VARIANT) + ENGINE_TAIL_VARIANTS if v in VARIANTS]:
             test_reflections(args, work, results, variant)
         if REFL_VARIANT in VARIANTS and REFL3_SA_VARIANT in VARIANTS:
             test_steam_decoder_order3(work, results)
+            test_steam_decoder_sides(args, work, results)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
             test_reflection_borrow(args, work, results)
@@ -3508,6 +3666,8 @@ def main():
             json.dump(golden_file, f, indent=2, sort_keys=True)
             f.write("\n")
 
+    if args.json:
+        results.write_json(args.json)
     failed = results.failed
     print(f"\n{len(results.rows) - len(failed)} ok, {len(failed)} failed")
     if not args.workdir:

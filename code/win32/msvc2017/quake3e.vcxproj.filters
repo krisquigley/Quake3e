@@ -214,6 +214,9 @@
     <ClCompile Include="..\..\client\snd_sp_room.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\client\snd_sp_roomfield.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\client\snd_sp_worker.c">
       <Filter>Source Files</Filter>
     </ClCompile>

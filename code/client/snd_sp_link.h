@@ -63,13 +63,13 @@ typedef struct {
 	float		gain[PTH_MAX_PATHS][PTH_BANDS];
 } spPathsCmd_t;
 
-// a slot's room (SP_RoomUpdate): the tail's parameters and where they were
-// estimated, when room is set; and how much of it the listener hears
+// a slot's room (SP_RoomUpdate): the room, with its model's calibration, and
+// where it was estimated, when room is set; and how much of it the listener hears
 typedef struct {
 	int			slot;
 	qboolean	room;
 	vec3_t		at;
-	rvbParams_t	params;
+	spRoomParams_t	params;
 	float		coupling;			// the share of the room's surfaces the listener sees, 0 to 1
 } spRoomCmd_t;
 

@@ -282,6 +282,178 @@ static float MT_Random( float range ) {
 	return ( (float)( mt_seed >> 8 ) / 16777216.0f * 2.0f - 1.0f ) * range;
 }
 
+/*
+Per-surface materials on the map (PB_SET_MAP_MATERIALS): find a flat stretch
+of floor with room above it, then slide a box along it (friction 1, 300 u/s,
+half a second) on the map's geometry added with friction 1, under five
+tables. Every retail shader is under textures/, so "*", "TEXTURES/*" (case
+ignored) and an empty pattern (any shader) make all of it frictionless and
+the box slides much further; "nonesuch/*" and a surface-flags rule nothing
+has match nothing, and the box slides exactly as far as with no table. Each
+table is in the world's state hash (#260): after the slide, no two of the
+six worlds hash the same, though some slid exactly alike.
+*/
+#define MM_CASES		6
+#define MM_SLIDE		220.0f
+#define MM_FRAMES		30
+
+// the last two have empty patterns: with a flag nothing has, and with none (any shader)
+static const char *const mm_patterns[MM_CASES] = { NULL, "*", "TEXTURES/*", "nonesuch/*", "", "" };
+
+static qboolean MM_Ray( const float *start, const float *end, pbRayResult_t *out ) {
+	pbBuffer_t b;
+	pbCastRay_t *ray;
+	const pbRayResult_t *rr;
+
+	BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+	ray = BG_PB_Add( &b, PB_CAST_RAY, sizeof( *ray ) );
+	VectorCopy( start, ray->start );
+	VectorCopy( end, ray->end );
+	if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) != 1 ) {
+		return qfalse;
+	}
+	rr = (const pbRayResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 );
+	*out = *rr;
+	return rr->hit ? qtrue : qfalse;
+}
+
+// a stretch of floor MM_SLIDE long along +x, flat, with 64 units of room above
+static qboolean MM_FindFloor( float *floorPos ) {
+	pbRayResult_t r, r2;
+	float start[3], end[3];
+	int i;
+
+	mt_seed = 777;
+	for ( i = 0; i < 4000; i++ ) {
+		VectorSet( start, MT_Random( 2048 ), MT_Random( 2048 ), MT_Random( 1024 ) );
+		VectorSet( end, start[0], start[1], start[2] - 2048 );
+		if ( !MM_Ray( start, end, &r ) || r.normal[2] < 0.999f || r.fraction <= 0.0f ) {
+			continue;
+		}
+		// room above, and along
+		VectorSet( start, r.endpos[0], r.endpos[1], r.endpos[2] + 12 );
+		VectorSet( end, start[0], start[1], start[2] + 64 );
+		if ( MM_Ray( start, end, &r2 ) ) {
+			continue;
+		}
+		VectorSet( end, start[0] + MM_SLIDE + 16, start[1], start[2] );
+		if ( MM_Ray( start, end, &r2 ) ) {
+			continue;
+		}
+		// floor at the far end, at the same height
+		VectorSet( start, r.endpos[0] + MM_SLIDE, r.endpos[1], r.endpos[2] + 12 );
+		VectorSet( end, start[0], start[1], start[2] - 24 );
+		if ( !MM_Ray( start, end, &r2 ) || fabs( r2.endpos[2] - r.endpos[2] ) > 0.5f ) {
+			continue;
+		}
+		VectorCopy( r.endpos, floorPos );
+		return qtrue;
+	}
+	return qfalse;
+}
+
+static void ST_MaterialTest( void (*print)( const char *msg ) ) {
+	pbBuffer_t b;
+	pbResetWorld_t *rw;
+	pbSetMapMaterials_t *sm;
+	pbMapMaterial_t *mat;
+	pbAddMapGeometry_t *mg;
+	pbAddBody_t *box;
+	pbStep_t *st;
+	pbGetStates_t *gs;
+	const pbStatesResult_t *sr;
+	const pbResult_t *res;
+	const pbHashResult_t *hr;
+	float floorPos[3], slid[MM_CASES];
+	int k, j, f, set[MM_CASES], hashLow[MM_CASES], hashHigh[MM_CASES];
+	qboolean hashesOk = qtrue;
+	qboolean bodiesOk = qtrue;
+	qboolean found = qfalse, ok;
+	char line[256];
+
+	for ( k = 0; k < MM_CASES; k++ ) {
+		BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+		rw = BG_PB_Add( &b, PB_RESET_WORLD, sizeof( *rw ) );
+		rw->maxBodies = 16;
+		sm = BG_PB_Add( &b, PB_SET_MAP_MATERIALS, sizeof( *sm ) + ( mm_patterns[k] ? sizeof( *mat ) : 0 ) );
+		sm->numMaterials = mm_patterns[k] ? 1 : 0;
+		if ( mm_patterns[k] ) {
+			mat = (pbMapMaterial_t *)( sm + 1 );
+			Q_strncpyz( mat->shader, mm_patterns[k], sizeof( mat->shader ) );
+			mat->surfaceFlags = k == 4 ? 0x40000000 : 0;	// no shader has this flag
+			mat->friction = 0.0f;
+			mat->restitution = 0.0f;
+		}
+		mg = BG_PB_Add( &b, PB_ADD_MAP_GEOMETRY, sizeof( *mg ) );
+		mg->index = -1;
+		mg->model = 0;
+		mg->motion = PB_MOTION_STATIC;
+		mg->friction = 1.0f;
+		if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) != 3 ) {
+			print( "physmat: FAILED to run\n" );
+			return;
+		}
+		res = (const pbResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 1 );
+		set[k] = res ? res->value : -1;
+
+		if ( !found ) {
+			if ( !MM_FindFloor( floorPos ) ) {
+				print( "physmat: no flat floor found\n" );
+				return;
+			}
+			found = qtrue;
+		}
+
+		BG_PB_Init( &b, st_cmds, sizeof( st_cmds ) );
+		box = BG_PB_Add( &b, PB_ADD_BODY, sizeof( *box ) );
+		box->index = 8;
+		box->shape = PB_SHAPE_BOX;
+		box->motion = PB_MOTION_DYNAMIC;
+		VectorSet( box->halfExtents, 8, 8, 8 );
+		VectorSet( box->origin, floorPos[0], floorPos[1], floorPos[2] + 8.25f );
+		box->linearVelocity[0] = 300.0f;
+		box->friction = 1.0f;
+		for ( f = 0; f < MM_FRAMES; f++ ) {
+			st = BG_PB_Add( &b, PB_STEP, sizeof( *st ) );
+			st->deltaTime = 1.0f / 60.0f;
+		}
+		gs = BG_PB_Add( &b, PB_GET_STATES, sizeof( *gs ) + sizeof( int ) );
+		gs->numBodies = 1;
+		( (int *)( gs + 1 ) )[0] = 8;
+		BG_PB_Add( &b, PB_HASH_STATE, sizeof( pbHeader_t ) );
+		if ( BG_PB_Run( &b, st_results, sizeof( st_results ) ) != MM_FRAMES + 3 ) {
+			print( "physmat: FAILED to slide\n" );
+			return;
+		}
+		if ( ( (const pbResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 ) )->value == PB_INVALID_BODY ) {
+			bodiesOk = qfalse;
+		}
+		sr = (const pbStatesResult_t *)BG_PB_Result( st_results, sizeof( st_results ), MM_FRAMES + 1 );
+		slid[k] = ( sr && sr->numBodies == 1 && ( (const pbBodyState_t *)( sr + 1 ) )->valid )
+			? ( (const pbBodyState_t *)( sr + 1 ) )->origin[0] - floorPos[0] : -1.0f;
+		hr = (const pbHashResult_t *)BG_PB_Result( st_results, sizeof( st_results ), MM_FRAMES + 2 );
+		if ( !hr || hr->hdr.op != PB_HASH_STATE ) {
+			hashesOk = qfalse;
+			continue;
+		}
+		hashLow[k] = hr->low;
+		hashHigh[k] = hr->high;
+		for ( j = 0; j < k; j++ ) {
+			if ( hashLow[j] == hashLow[k] && hashHigh[j] == hashHigh[k] ) {
+				hashesOk = qfalse;
+			}
+		}
+	}
+
+	ok = bodiesOk && hashesOk && set[0] == 0 && set[1] == 1 && set[2] == 1 && set[3] == 1 && set[4] == 1 && set[5] == 1
+		&& slid[0] > 0.0f && slid[1] > 2.0f * slid[0] && slid[2] == slid[1] && slid[3] == slid[0] && slid[4] == slid[0]
+		&& slid[5] == slid[1];
+	Com_sprintf( line, sizeof( line ), "physmat: floor %.0f %.0f %.0f slid none %.2f all %.2f case %.2f unmatched %.2f flags %.2f any %.2f, hashes %s %s\n",
+		floorPos[0], floorPos[1], floorPos[2], slid[0], slid[1], slid[2], slid[3], slid[4], slid[5],
+		hashesOk ? "distinct" : "NOT distinct", ok ? "ok" : "FAILED" );
+	print( line );
+}
+
 static void ST_MapTest( void (*print)( const char *msg ), bgTraceFunc_t trace, bgOutsideFunc_t outsideFunc ) {
 	static float starts[ MT_BATCH ][3], ends[ MT_BATCH ][3];
 	pbBuffer_t b;
@@ -402,6 +574,8 @@ static void ST_MapTest( void (*print)( const char *msg ), bgTraceFunc_t trace, b
 		numBrushes, numCurves, numPieces, numSkipped, used, hits, agree, missed, behind, outsideFunc ? outside : -1, extra,
 		fingerprint, budgetOk ? "ok" : "FAILED" );
 	print( line );
+
+	ST_MaterialTest( print );
 }
 
 void BG_PhysicsSelfTest( void (*print)( const char *msg ), bgTraceFunc_t trace, bgOutsideFunc_t outside ) {
