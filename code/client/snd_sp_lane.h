@@ -72,6 +72,7 @@ typedef struct {
 	int			block;				// frames in a lane block
 	double		blockUs;			// its duration
 	qboolean	threaded;			// on a thread of its own; else processed on the render side
+	qboolean	raised;				// that thread at a raised priority (Snd_ThreadRaise)
 	int			blocks;				// processed since the restart
 	double		meanUs;				// their mean processing time
 	int			maxUs;				// the longest

@@ -410,6 +410,7 @@ void SP_LaneStats( spLane_t *lane, spLaneStats_t *out ) {
 	out->block = lane->block;
 	out->blockUs = lane->block * 1e6 / dma.speed;
 	out->threaded = lane->threaded;
+	out->raised = lane->threaded && Snd_AtomicGet( &lane->raised );
 	out->blocks = blocks - lane->seenBlocks;
 	out->meanUs = out->blocks > 0 ? (double)(unsigned int)( usSum - lane->seenUs ) / out->blocks : 0.0;
 	out->maxUs = Snd_AtomicGet( &lane->usMax );
@@ -425,8 +426,8 @@ void SP_LaneDescribe( spLane_t *lane ) {
 	Com_Printf( "reflection lane: blocks of %i frames, %.1f ms after their sends (%i frames), %s\n",
 		lane->block, lane->delay * 1000.0 / dma.speed, lane->delay,
 		lane->threaded ? "on a thread of its own" : "processed on the render side" );
-	if ( lane->threaded )
-		Com_Printf( "reflection lane: its thread at %s priority\n", Snd_AtomicGet( &lane->raised ) ? "a raised" : "the usual" );
+	if ( st.threaded )
+		Com_Printf( "reflection lane: its thread at %s priority\n", st.raised ? "a raised" : "the usual" );
 	Com_Printf( "reflection lane: since the last s_info, %i blocks, mean %.0f us (%.1f%% of a block), longest %i us (%.1f%%); "
 		"%i underruns, %i blocks dropped\n", st.blocks, st.meanUs, 100.0 * st.meanUs / st.blockUs, st.maxUs, 100.0 * st.maxUs / st.blockUs,
 		st.underruns, st.drops );
