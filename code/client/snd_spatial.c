@@ -536,6 +536,14 @@ static void SP_PathGraphForLevel( const char *map ) {
 }
 
 /*
+The level being played, as the level-change paths go by it: "" until the
+client is primed, so that a level loading or left is no level.
+*/
+static const char *SP_LevelName( void ) {
+	return ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
+}
+
+/*
 Keeps the engine's graph on the level being played and bakes it a slice per
 frame. Main thread, without the mixer's lock (the graph is the main
 thread's).
@@ -1087,7 +1095,18 @@ static void S_Spatial_StopAllSounds( void ) {
 }
 
 
-static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfxHandle ) {
+/*
+================
+SP_StartSound
+
+local: started by S_StartLocalSound. A local sound (#155) plays head-locked
+and sends nothing to the reflections: the UI's and the announcer's (also
+CHAN_ANNOUNCER through S_StartSound), CHAN_LOCAL_SOUND's (hit beeps, chat),
+and any sound started with no level loaded (the menus). The listener's own
+sounds in the world, on its other channels, keep their reflections.
+================
+*/
+static void SP_StartSound( const vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfxHandle, qboolean local ) {
 	spGameChannel_t *ch;
 	spOcclState_t occl;
 	spSfx_t *sfx;
@@ -1193,7 +1212,8 @@ static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entcha
 	cmd.u.start.fixedOrigin = origin != NULL;
 	VectorCopy( origin ? origin : sp_gameEntities[entityNum].origin, cmd.u.start.origin );
 	cmd.u.start.masterVol = SP_MASTER_VOL;
-	cmd.u.start.headLocked = entityNum == sp_gameListener.entnum;
+	cmd.u.start.local = local || entchannel == CHAN_ANNOUNCER || entchannel == CHAN_LOCAL_SOUND || !SP_LevelName()[0];
+	cmd.u.start.headLocked = cmd.u.start.local || entityNum == sp_gameListener.entnum;
 
 	ch = &sp_gameChannels[chosen];
 	occl = ch->occl;
@@ -1210,9 +1230,15 @@ static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entcha
 	ch->entnum = entityNum;
 	ch->entchannel = entchannel;
 	ch->fixedOrigin = origin != NULL;
+	ch->local = cmd.u.start.local;
 	if ( origin )
 		VectorCopy( origin, ch->origin );
 	SP_Flush();
+}
+
+
+static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfxHandle ) {
+	SP_StartSound( origin, entityNum, entchannel, sfxHandle, qfalse );
 }
 
 
@@ -1223,7 +1249,7 @@ static void S_Spatial_StartLocalSound( sfxHandle_t sfxHandle, int channelNum ) {
 		Com_Printf( S_COLOR_YELLOW "S_StartLocalSound: handle %i out of range\n", sfxHandle );
 		return;
 	}
-	S_Spatial_StartSound( NULL, sp_gameListener.entnum, channelNum, sfxHandle );
+	SP_StartSound( NULL, sp_gameListener.entnum, channelNum, sfxHandle, qtrue );
 }
 
 
@@ -1389,7 +1415,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		}
 		in->seq = ch->seq;
 		VectorCopy( ch->fixedOrigin ? ch->origin : sp_gameEntities[ch->entnum].origin, in->origin );
-		in->headLocked = ch->entnum == entityNum;
+		in->headLocked = ch->local || ch->entnum == entityNum;
 		SP_OcclUpdate( &ch->occl, qfalse, in->headLocked, sp_gameListener.origin, in->origin );
 		in->occl = ch->occl.occl;
 	}
@@ -1878,6 +1904,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
 	Cmd_RemoveCommand( "s_reflectionOrderTest" );
+	Cmd_RemoveCommand( "s_localSoundTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
 	Cmd_RemoveCommand( "s_imageSourceTest" );
 	Cmd_RemoveCommand( "s_latencyTest" );
@@ -2736,6 +2763,76 @@ static void S_Spatial_ReflectionOrderTest_f( void ) {
 		Q_strcat( line, sizeof( line ), va( " %.0f/%.0f", t.total[b] > 0.0f && totalMax > 0.0f ? 10.0f * log10f( t.total[b] / totalMax ) : -999.0f,
 			t.total[b] > 0.0f ? 100.0f * t.high[b] / t.total[b] : 0.0f ) );
 	Com_Printf( "reflectionordertest: per %.0f ms, dB/%%orders 2-3:%s\n", t.binSeconds * 1000.0f, line );
+}
+
+/*
+================
+S_Spatial_LocalSoundTest_f
+
+s_localSoundTest <sound>: starts <sound> through the game side as the
+cgame and the UI do (#155), and reports whether it plays as a local sound
+and how many reflection slots its voice feeds in SP_LOCAL_TEST_BLOCKS
+blocks: by S_StartLocalSound, on CHAN_ANNOUNCER, on CHAN_LOCAL_SOUND, and
+on the listener's own CHAN_BODY. Run with no level loaded (the menus), all
+four are local and feed no slot; with a level, only the last one feeds a
+slot. Stops every sound.
+================
+*/
+#define SP_LOCAL_TEST_BLOCKS	8
+
+static void S_Spatial_LocalSoundTest_f( void ) {
+	static const char *const names[4] = { "S_StartLocalSound", "CHAN_ANNOUNCER", "CHAN_LOCAL_SOUND", "own CHAN_BODY" };
+	static const int chans[4] = { CHAN_LOCAL_SOUND, CHAN_ANNOUNCER, CHAN_LOCAL_SOUND, CHAN_BODY };
+	float buf[SP_MAX_BLOCK * 2];
+	sfxHandle_t sfx;
+	int k, i, b;
+
+	if ( Cmd_Argc() < 2 ) {
+		Com_Printf( "usage: s_localSoundTest <sound>\n" );
+		return;
+	}
+	if ( !sp_started ) {
+		Com_Printf( "s_localSoundTest: sound system not started\n" );
+		return;
+	}
+	sfx = S_Spatial_RegisterSound( Cmd_Argv( 1 ), qfalse );
+	SP_TestBegin();
+	for ( k = 0; k < 4; k++ ) {
+		spChannel_t *ch = NULL;
+		double phase = 0.0;
+		int fed = 0;
+
+		S_Spatial_ClearSoundBuffer();
+		if ( k == 0 )
+			S_Spatial_StartLocalSound( sfx, chans[k] );
+		else
+			S_Spatial_StartSound( NULL, sp_gameListener.entnum, chans[k], sfx );
+		SP_Drain();		// the START reaches the render side
+		for ( i = 0; i < MAX_CHANNELS; i++ ) {
+			if ( sp_channels[i].sfx && sp_channels[i].seq == sp_startSeq )
+				ch = &sp_channels[i];
+		}
+		if ( !ch ) {
+			Com_Printf( "localsoundtest: %s: didn't start\n", names[k] );
+			continue;
+		}
+		// what its voice feeds; the slots' own processing doesn't run here
+		for ( i = 0; i < SP_REFL_SLOTS; i++ )
+			sp_refl[i].fed = qfalse;
+		for ( b = 0; b < SP_LOCAL_TEST_BLOCKS; b++ ) {
+			Com_Memset( buf, 0, sizeof( buf ) );
+			SP_MixVoice( ch->sfx, &phase, 1.0, qfalse, &ch->spatial, NULL, buf );
+		}
+		for ( i = 0; i < SP_REFL_SLOTS; i++ )
+			fed += sp_refl[i].fed ? 1 : 0;
+		Com_Printf( "localsoundtest: %s: local %i, head-locked %i, reflection slots fed %i (level %s, slots %s)\n",
+			names[k], ch->spatial.reflKey == 0, ch->spatial.headLocked, fed,
+			SP_LevelName()[0] ? SP_LevelName() : "none", sp_rs.slotsActive ? "running" : "off" );
+	}
+	S_Spatial_ClearSoundBuffer();
+	SP_Drain();
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		sp_refl[i].fed = qfalse;
 }
 
 /*
@@ -3675,6 +3772,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
 	Cmd_AddCommand( "s_reflectionOrderTest", S_Spatial_ReflectionOrderTest_f );
+	Cmd_AddCommand( "s_localSoundTest", S_Spatial_LocalSoundTest_f );
 	Cmd_AddCommand( "s_pathingTest", S_Spatial_PathingTest_f );
 	Cmd_AddCommand( "s_imageSourceTest", S_Spatial_ImageSourceTest_f );
 	Cmd_AddCommand( "s_latencyTest", S_Spatial_LatencyTest_f );
