@@ -31,6 +31,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   bus (the order-5 bus of hoa5, or the order-3 early reflections). No
  *   block convolution, so no latency is added. A tap fades in and out over
  *   s_imageSourceFade ms; its delay glides.
+ *   A block's cost goes with its taps, so at most s_imageSourceMaxTaps
+ *   render (#190): the loudest. A tap over the limit fades out, and a new
+ *   one starts only where a tap has finished, so no block renders more. A
+ *   tap whose read lies wholly in its voice's silence is not rendered and
+ *   takes no place.
  * - worker: validity. Every s_imageSourceInterval ms it takes the image
  *   voices' positions as the render side last published them, finds each
  *   one's valid paths (IS_Validate: pruning, reflection points, legs on the
@@ -47,6 +52,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_IMAGE_TAPS		( 2 * IS_MAX_PATHS )	// the valid paths and those fading out
 #define SP_IMAGE_SPEED		( SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE )	// units per second
 #define SP_IMAGE_IDLE		0.25f		// s: a bound image voice not sent to for this long is let go
+#define SP_IMAGE_SETTLE		0.01f		// s: a tap's split rings this long on silence before the tap is skipped
+#define SP_IMAGE_KEEP		2.0f		// a playing tap ranks as this much louder, so the taps at the limit don't swap back and forth
 
 typedef struct {
 	qboolean	used;
@@ -54,6 +61,10 @@ typedef struct {
 	qboolean	live;				// in the latest valid set
 	qboolean	stale;				// of a level before this one: only fades out
 	qboolean	primed;				// the values below are the last block's end
+	qboolean	on;					// renders this block: counts against s_imageSourceMaxTaps
+	qboolean	muted;				// over s_imageSourceMaxTaps: fades out though live
+	qboolean	silent;				// reads only silence this block: not rendered, nor started
+	float		rank;				// this block's loudness for the limit
 	float		fade;
 	float		delay;				// samples after the direct sound, the kernel's SND_FD_HALF included
 	float		gain[SND_BANDS];	// fade and bus gain included
@@ -112,6 +123,7 @@ static struct {
 	int				refused;		// of those, the ones that found every image voice in use
 	int				fullBlocks;		// blocks with every image voice in use
 	int				dest;			// where the taps go: sp_rs.imageDest, kept while they fade out after it is 0
+	float			ranks[SP_IMAGE_VOICES * SP_IMAGE_TAPS];		// scratch for the tap limit
 	// the tests (SP_ImageSync): validity on the render side's thread
 	const isLevel_t	*syncLevel;
 	isSettings_t	syncSettings;
@@ -408,6 +420,10 @@ void SP_ImageDescribe( const spStats_t *st ) {
 		Com_Printf( "image sources: render %.2f us per block, %.4f%% of a core (%i blocks), %.1f voices and %.1f taps a block; %i of %i voices found no free image voice, every one in use in %i blocks\n",
 			(double)st->imageUs / st->imageBlocks, (double)st->imageUs / st->imageBlocks * sp_img.rate / sp_block * 1e-4, st->imageBlocks,
 			(double)st->imageVoices / st->imageBlocks, (double)st->imageTaps / st->imageBlocks, st->imageRefused, st->imageAsked, st->imageFull );
+	if ( st->imageBlocks )
+		Com_Printf( "image sources: at most %i taps in a block (s_imageSourceMaxTaps %i); the limit held taps back in %i blocks, "
+			"%.2f taps a block fading out for it; %.1f taps a block not rendered as their sound had stopped\n",
+			st->imageTapsMax, Cvar_VariableIntegerValue( "s_imageSourceMaxTaps" ), st->imageCapped, (double)st->imageMuted / st->imageBlocks, (double)st->imageSilent / st->imageBlocks );
 }
 
 
@@ -579,6 +595,118 @@ static void SP_ImageApplyResult( const spImageResult_t *res ) {
 }
 
 
+// a tap stops rendering: a path no longer valid is let go; a valid one
+// waits, silent, to be heard again, and then starts afresh
+static void SP_ImageTapOff( spImageTap_t *tap ) {
+	tap->on = qfalse;
+	tap->muted = qfalse;
+	tap->primed = qfalse;
+	tap->fade = 0.0f;
+	tap->split.lp1 = tap->split.lp2 = 0.0f;
+	if ( !tap->live )
+		tap->used = qfalse;
+}
+
+
+// the k-th largest of a[0..n-1] (k from 1 to n); reorders a
+static float SP_ImageKth( float *a, int n, int k ) {
+	int lo = 0, hi = n - 1;
+	k--;
+	while ( lo < hi ) {
+		const float pivot = a[( lo + hi ) >> 1];
+		int i = lo, j = hi;
+		while ( i <= j ) {
+			while ( a[i] > pivot )
+				i++;
+			while ( a[j] < pivot )
+				j--;
+			if ( i <= j ) {
+				const float t = a[i];
+				a[i] = a[j];
+				a[j] = t;
+				i++;
+				j--;
+			}
+		}
+		if ( k <= j )
+			hi = j;
+		else if ( k >= i )
+			lo = i;
+		else
+			break;
+	}
+	return a[k];
+}
+
+
+/*
+================
+SP_ImageTapSilent
+
+Whether all of this block's read of the tap, and the split's ringing before
+it, lies in the voice's silence: the last v->quiet samples of its line.
+================
+*/
+static qboolean SP_ImageTapSilent( const spImageTap_t *tap, const spImageVoice_t *v ) {
+	vec3_t image;
+	float delay;
+	IS_PathImage( &tap->path, v->origin, image );
+	delay = ( Distance( image, sp_listener.origin ) - Distance( v->origin, sp_listener.origin ) ) / SP_IMAGE_SPEED * sp_img.rate;
+	delay = MAX( delay, tap->primed ? tap->delay : 0.0f ) + sp_block;		// it glides at most a block a block
+	return v->quiet >= delay + sp_block + 2 * SND_FD_HALF + SP_IMAGE_SETTLE * sp_img.rate;
+}
+
+
+/*
+================
+SP_ImageSplit
+
+x into Steam Audio's three bands, weighted by gains gliding from g by dg a
+sample, summed back into x. PTH_Split's arithmetic exactly, with its two
+recursions in registers and the weighting in a loop of its own that
+vectorises (#190).
+================
+*/
+static void SP_ImageSplit( pthSplit_t *split, float *__restrict x, const float *g, const float *dg, int n ) {
+	float lo[SP_MAX_BLOCK], mid[SP_MAX_BLOCK];
+	const float a1 = split->a1, a2 = split->a2;
+	const float g0 = g[0], g1 = g[1], g2 = g[2], dg0 = dg[0], dg1 = dg[1], dg2 = dg[2];
+	float lp1 = split->lp1, lp2 = split->lp2;
+	int i;
+
+	for ( i = 0; i < n; i++ ) {
+		lp1 += a1 * ( x[i] - lp1 );
+		lp2 += a2 * ( ( x[i] - lp1 ) - lp2 );
+		lo[i] = lp1;
+		mid[i] = lp2;
+	}
+	// on silence the recursions decay into denormals and stay there (lp1 ends
+	// a few steps above zero, its step rounding to nothing), which some
+	// processors take a hundred times longer over: below any sound, flush them
+	split->lp1 = fabsf( lp1 ) < 1e-20f ? 0.0f : lp1;
+	split->lp2 = fabsf( lp2 ) < 1e-20f ? 0.0f : lp2;
+	for ( i = 0; i < n; i++ ) {
+		const float rest = x[i] - lo[i];
+		x[i] = ( g0 + dg0 * (float)( i + 1 ) ) * lo[i] + ( g1 + dg1 * (float)( i + 1 ) ) * mid[i] + ( g2 + dg2 * (float)( i + 1 ) ) * ( rest - mid[i] );
+	}
+}
+
+
+/*
+================
+SP_ImageEncode
+
+out += x times a gain gliding from a by da a sample. A function of its own,
+with both arrays restrict, so that GCC vectorises it as Clang does (#190).
+================
+*/
+static void SP_ImageEncode( float *__restrict out, const float *__restrict x, float a, float da, int n ) {
+	int i;
+	for ( i = 0; i < n; i++ )
+		out[i] += x[i] * ( a + da * (float)( i + 1 ) );
+}
+
+
 /*
 ================
 SP_ImageRenderTap
@@ -595,14 +723,14 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 	float x[SP_MAX_BLOCK], sh[AMB_MAX_CHANNELS], gain[SND_BANDS], g[SND_BANDS], dg[SND_BANDS];
 	vec3_t image, d, dir;
 	float len, delay, fade, law;
-	int b, c, i;
+	int b, c;
 
 	IS_PathImage( &tap->path, origin, image );
 	VectorSubtract( image, sp_listener.origin, d );
 	len = VectorLength( d );
 	delay = ( len - Distance( origin, sp_listener.origin ) ) / SP_IMAGE_SPEED * sp_img.rate;
 	delay = Com_Clamp( 0.0f, sp_img.maxDelay, delay );
-	fade = tap->live ? MIN( tap->fade + fadeStep, 1.0f ) : MAX( tap->fade - fadeStep, 0.0f );
+	fade = tap->live && !tap->muted ? MIN( tap->fade + fadeStep, 1.0f ) : MAX( tap->fade - fadeStep, 0.0f );
 	law = IS_DistanceGain( len ) * fade * busGain;
 	for ( b = 0; b < SND_BANDS; b++ )
 		gain[b] = tap->path.gain[b] * law;
@@ -630,24 +758,16 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 		g[b] = tap->gain[b];
 		dg[b] = ( gain[b] - g[b] ) / n;
 	}
-	for ( i = 0; i < n; i++ ) {
-		float bands[SND_BANDS];
-		PTH_Split( &tap->split, x[i], bands );
-		x[i] = ( g[0] + dg[0] * ( i + 1 ) ) * bands[0] + ( g[1] + dg[1] * ( i + 1 ) ) * bands[1] + ( g[2] + dg[2] * ( i + 1 ) ) * bands[2];
-	}
-	for ( c = 0; c < channels; c++ ) {
-		float *__restrict out = bus[c];
-		const float a = tap->sh[c], da = ( sh[c] - tap->sh[c] ) / n;
-		for ( i = 0; i < n; i++ )
-			out[i] += x[i] * ( a + da * ( i + 1 ) );
-	}
+	SP_ImageSplit( &tap->split, x, g, dg, n );
+	for ( c = 0; c < channels; c++ )
+		SP_ImageEncode( bus[c], x, tap->sh[c], ( sh[c] - tap->sh[c] ) / n, n );
 
 	tap->delay = delay;
 	tap->fade = fade;
 	Com_Memcpy( tap->gain, gain, sizeof( tap->gain ) );
 	Com_Memcpy( tap->sh, sh, channels * sizeof( float ) );
-	if ( !tap->live && fade <= 0.0f )
-		tap->used = qfalse;
+	if ( fade <= 0.0f && ( !tap->live || tap->muted ) )
+		SP_ImageTapOff( tap );
 }
 
 
@@ -666,8 +786,9 @@ void SP_MixImages( void *hoaBus ) {
 	const spImageResult_t *res;
 	spImageRequest_t *req;
 	float *bus[AMB_MAX_CHANNELS];
-	float busGain, fadeStep;
-	int order, i, t, voices = 0, taps = 0;
+	float busGain, fadeStep, wantRank, startRank;
+	int order, i, t, voices = 0, taps = 0, muted = 0, silent = 0, numOn, numRank, maxTaps, room;
+	qboolean capped = qfalse;
 
 	if ( !sp_img.active )
 		return;
@@ -735,11 +856,11 @@ void SP_MixImages( void *hoaBus ) {
 	}
 	fadeStep = (float)sp_block / ( MAX( sp_rs.imageFade, 1.0f ) * 0.001f * sp_img.rate );
 
+	// the voices' lines, and which taps can be heard
+	numOn = numRank = 0;
 	for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
 		spImageVoice_t *v = &sp_img.v[i];
 		float *line = SP_ImageLine( i );
-		const float *in;
-		qboolean any = qfalse;
 		if ( !v->id )
 			continue;
 		if ( !v->fed ) {
@@ -754,17 +875,104 @@ void SP_MixImages( void *hoaBus ) {
 			if ( v->bound && v->quiet > SP_IMAGE_IDLE * sp_img.rate )
 				v->bound = qfalse;
 		}
-		// this block, with lineLen - sp_block samples of history before it
-		in = line + ( ( v->pos + sp_block ) & ( sp_img.lineLen - 1 ) ) + sp_img.lineLen - sp_block;
 		for ( t = 0; t < SP_IMAGE_TAPS; t++ ) {
 			spImageTap_t *tap = &v->taps[t];
 			if ( !tap->used )
 				continue;
 			if ( !v->bound && v->quiet > sp_img.maxDelay + 2 * SND_FD_HALF + sp_block )
 				tap->live = qfalse;		// rung out: let it go
+			tap->silent = v->quiet && SP_ImageTapSilent( tap, v );
+			if ( tap->silent ) {
+				silent++;
+				if ( !tap->on || tap->muted || !tap->live ) {
+					// nothing to hear: one fading out stops, and none starts
+					if ( tap->on )
+						SP_ImageTapOff( tap );
+					continue;
+				}
+				// a playing tap keeps its place and its fade, so its echo comes
+				// back at once with its sound; it starts again from where the
+				// path is then (primed afresh), and the split's state has rung out
+				tap->primed = qfalse;
+				tap->split.lp1 = tap->split.lp2 = 0.0f;
+			}
+			if ( tap->on )
+				numOn++;
+			if ( tap->live ) {
+				// loudness: the send's level over the path, with the playing taps ahead
+				vec3_t image;
+				IS_PathImage( &tap->path, v->origin, image );
+				tap->rank = v->gain * IS_DistanceGain( Distance( image, sp_listener.origin ) )
+					* MAX( tap->path.gain[0], MAX( tap->path.gain[1], tap->path.gain[2] ) ) * ( tap->on ? SP_IMAGE_KEEP : 1.0f );
+				sp_img.ranks[numRank++] = tap->rank;
+			}
+		}
+	}
+
+	// at most maxTaps render (0: no limit): the loudest are wanted; a
+	// playing tap not wanted fades out, and a wanted one not playing starts
+	// only where a place is free, the loudest first
+	maxTaps = sp_rs.imageMaxTaps;
+	wantRank = -1.0f;
+	startRank = -1.0f;
+	room = SP_IMAGE_VOICES * SP_IMAGE_TAPS;
+	if ( maxTaps > 0 ) {
+		int numStart = 0;
+		if ( numRank > maxTaps ) {
+			wantRank = SP_ImageKth( sp_img.ranks, numRank, maxTaps );
+			capped = qtrue;
+		}
+		for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
+			if ( !sp_img.v[i].id )
+				continue;
+			for ( t = 0; t < SP_IMAGE_TAPS; t++ ) {
+				const spImageTap_t *tap = &sp_img.v[i].taps[t];
+				if ( tap->used && tap->live && !tap->on && !tap->silent && tap->rank >= wantRank )
+					sp_img.ranks[numStart++] = tap->rank;
+			}
+		}
+		room = maxTaps - numOn;
+		if ( numStart > room ) {
+			startRank = room > 0 ? SP_ImageKth( sp_img.ranks, numStart, room ) : 1e30f;
+			capped = qtrue;
+		}
+	}
+
+	for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
+		spImageVoice_t *v = &sp_img.v[i];
+		float *line = SP_ImageLine( i );
+		const float *in;
+		qboolean any = qfalse;
+		if ( !v->id )
+			continue;
+		// this block, with lineLen - sp_block samples of history before it
+		in = line + ( ( v->pos + sp_block ) & ( sp_img.lineLen - 1 ) ) + sp_img.lineLen - sp_block;
+		for ( t = 0; t < SP_IMAGE_TAPS; t++ ) {
+			spImageTap_t *tap = &v->taps[t];
+			if ( !tap->used )
+				continue;
+			if ( !tap->live && !tap->on ) {
+				tap->used = qfalse;		// gone before it was heard
+				continue;
+			}
+			any = qtrue;
+			if ( tap->silent && !tap->on )
+				continue;
+			if ( tap->live ) {
+				const qboolean wanted = tap->rank >= wantRank;
+				if ( tap->on ) {
+					tap->muted = !wanted;
+				} else if ( wanted && room > 0 && tap->rank >= startRank ) {
+					tap->on = qtrue;
+					tap->muted = qfalse;
+					room--;
+				}
+			}
+			if ( !tap->on || tap->silent )
+				continue;
+			muted += tap->muted;
 			SP_ImageRenderTap( tap, in, v->origin, order, order == 5 ? sp_listener.axis : NULL, busGain, fadeStep, bus );
 			taps++;
-			any = qtrue;
 		}
 		voices++;
 		v->fed = qfalse;
@@ -785,6 +993,10 @@ void SP_MixImages( void *hoaBus ) {
 	sp_stats.imageBlocks++;
 	sp_stats.imageVoices += voices;
 	sp_stats.imageTaps += taps;
+	sp_stats.imageTapsMax = MAX( sp_stats.imageTapsMax, taps );
+	sp_stats.imageMuted += muted;
+	sp_stats.imageSilent += silent;
+	sp_stats.imageCapped += capped;
 	sp_stats.imageRefused = sp_img.refused;
 	sp_stats.imageAsked = sp_img.sends;
 	if ( voices == SP_IMAGE_VOICES )
