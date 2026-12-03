@@ -3461,7 +3461,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_spatialDriver = Cvar_Get( "s_spatialDriver", "auto", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_spatialDriver, "Spatial backend: how audio reaches the device.\n"
 		" auto - rendered in the device's callback where that is measured to work (SDL, PipeWire, Core Audio), otherwise push; push also with\n"
-		"        reflections heavier than s_profile reflections, or after the callback runs late repeatedly (until snd_restart)\n"
+		"        reflections heavier than s_profile reflections with no lane (s_reflectionBlock 0), or after the callback runs late repeatedly (until snd_restart)\n"
 		" pull - rendered in the device's callback with any driver that can (SDL; WASAPI, experimental: not yet tested on Windows)\n"
 		" push - mixed ahead into the device's buffer, on the mixer thread (s_spatialThread) or the main thread\n"
 		"Requires snd_restart." );

@@ -216,6 +216,10 @@ REFL_REPEAT_T60 = 0.2                # relative
 LANE_BLOCKS = (256, 512)
 LANE_LAG_MS = 1.5                    # the envelope's lag against no lane's, within this of the lane's delay
 LANE_LAG_RANGE = 0.05                # seconds searched
+# T60 against no lane's, relative: two separate simulations, each scattered
+# by the randomised rays (spawn 3 over 8 runs: no lane 1.13 to 1.36 s, lane
+# 512 1.09 to 1.35 s, means 1.24 and 1.28), so wider than REFL_REPEAT_T60
+LANE_T60 = 0.3
 # s_imageSourceTest box (#16): room size, source, listener
 IS_BOXES = (((320, 256, 192), (100, 80, 60), (230, 170, 120)),
             ((500, 300, 200), (37, 250, 21), (400, 41, 177)),
@@ -936,8 +940,9 @@ def test_reflection_lane(args, work, results):
                         "PASS" if abs(lag_ms - delay_ms) <= LANE_LAG_MS else "FAIL",
                         "envelope %+.1f ms against no lane's, the lane's delay %.1f ms (within %.1f)" % (lag_ms, delay_ms, LANE_LAG_MS))
             results.add(f"{where}: s_reflectionBlock {block}, the same level and decay",
-                        "PASS" if abs(m[0] - base[0]) <= REFL_REPEAT_DB and abs(m[1] - base[1]) <= REFL_REPEAT_T60 * base[1] else "FAIL",
-                        "%+.1f dB, T60 %.2f s; no lane %+.1f dB, T60 %.2f s" % (m[0], m[1], base[0], base[1]))
+                        "PASS" if abs(m[0] - base[0]) <= REFL_REPEAT_DB and abs(m[1] - base[1]) <= LANE_T60 * base[1] else "FAIL",
+                        "%+.1f dB, T60 %.2f s; no lane %+.1f dB, T60 %.2f s (within %.1f dB, %.0f%%)" % (
+                            m[0], m[1], base[0], base[1], REFL_REPEAT_DB, LANE_T60 * 100))
         results.add(f"{where}: the reflections' onset (within %.0f dB of their peak)" % IS_AB_ONSET_DB, "INFO", ", ".join(onsets))
 
 
