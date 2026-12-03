@@ -376,9 +376,6 @@ bvhTree_t *BVH_Build( const vec3_t *verts, const int (*tris)[3], int numTris ) {
 	// the wide tree, with the triangles in leaf order in packets
 	tree->depth = 0;
 	BVH_Collapse( &b, 0, 0 );
-	free( tree->nodes );
-	tree->nodes = NULL;
-	tree->numNodes = 0;
 	{
 		bvhWide_t *wide = BVH_Aligned( tree->numWide, sizeof( *wide ), &tree->wideMem );
 		bvhPacket_t *packets = BVH_Aligned( tree->numPackets, sizeof( *packets ), &tree->packetMem );
@@ -394,6 +391,9 @@ bvhTree_t *BVH_Build( const vec3_t *verts, const int (*tris)[3], int numTris ) {
 		tree->wide = wide;
 		tree->packets = packets;
 	}
+	free( tree->nodes );
+	tree->nodes = NULL;
+	tree->numNodes = 0;
 	free( b.order );
 	free( b.centroid );
 	free( b.bmin );
@@ -409,14 +409,13 @@ bvhTree_t *BVH_Build( const vec3_t *verts, const int (*tris)[3], int numTris ) {
 void BVH_Free( bvhTree_t **tree ) {
 	if ( !*tree )
 		return;
-	free( ( *tree )->nodes );
-	if ( ( *tree )->wideMem ) {
-		free( ( *tree )->wideMem );		// aligned copies
-		free( ( *tree )->packetMem );
-	} else {
-		free( ( *tree )->wide );		// still building
+	if ( ( *tree )->nodes ) {
+		free( ( *tree )->wide );		// still building: not yet aligned copies
 		free( ( *tree )->packets );
 	}
+	free( ( *tree )->nodes );
+	free( ( *tree )->wideMem );			// the aligned copies, either of which may have failed
+	free( ( *tree )->packetMem );
 	free( ( *tree )->index );
 	free( *tree );
 	*tree = NULL;

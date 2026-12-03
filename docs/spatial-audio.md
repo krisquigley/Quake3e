@@ -129,7 +129,7 @@ What each costs is timed for 1, 4 and 32 sources at the same place (#198):
 - the tracer on the machine's workers (half its logical processors, `TR_DefaultThreads`), on 2 and on 1. All three must give the same fields, and the line prints the field's hash;
 - Steam Audio's simulation alone, on its live 2 threads and on as many as the tracer.
 
-The tracer's hierarchy (`snd_sp_bvh.c`) is 4 wide and tests four boxes or four triangles at once, with SSE2 on x86, NEON on arm64, or plain C elsewhere. All three give the same answers; define `BVH_SCALAR` to build the plain C one.
+The tracer's hierarchy (`snd_sp_bvh.c`) is 4 wide and tests four boxes or four triangles at once, with SSE2 on x86, NEON on arm64, or plain C elsewhere. All three give the same answers; define `BVH_SCALAR` to build the plain C one. MinGW builds the engine with `-ffast-math`, which may reorder the sums, so there they agree only within rounding.
 
 ## Cvar reference
 

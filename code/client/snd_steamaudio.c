@@ -2579,7 +2579,7 @@ static qboolean SA_TestSimOn( saTestSim_t *t, int order, float duration, IPLVect
 	Com_Memset( t, 0, sizeof( *t ) );
 	t->order = order;
 	t->duration = duration;
-	t->numSources = numSources = Com_Clamp( 1, SA_TEST_MAX_SOURCES, numSources );
+	t->numSources = numSources = (int)Com_Clamp( 1, SA_TEST_MAX_SOURCES, numSources );
 	Com_Memset( &sim, 0, sizeof( sim ) );
 	sim.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
 	sim.sceneType = sar.embree ? IPL_SCENETYPE_EMBREE : IPL_SCENETYPE_DEFAULT;

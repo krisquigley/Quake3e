@@ -120,7 +120,10 @@ void		TR_FieldOmni( const trField_t *field, int band, float *energy );
 // traces from listener to numSources sources (game units, at most
 // TR_MAX_SOURCES) into fields[i], which must have been allocated at
 // settings' order and duration; clears them first. The calling thread and
-// settings->threads - 1 more share the rays.
+// settings->threads - 1 more share the rays. The new threads run in the
+// default floating-point mode; a caller that sets flush-to-zero would make
+// its own chunks differ, so the field is the same on any number of threads
+// only from a caller in the default mode (as SP_FieldTest's worker is).
 void		TR_Trace( const trScene_t *scene, const trSettings_t *settings, const vec3_t listener,
 				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
 

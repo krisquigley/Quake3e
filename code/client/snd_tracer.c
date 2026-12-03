@@ -416,7 +416,9 @@ static void TR_Work( void *arg ) {
 	trWorker_t *me = (trWorker_t *)arg;
 	trWork_t *w = me->work;
 	const int rays = w->set->rays;
+	trStats_t stats;		// its own, off the shared cache lines
 
+	Com_Memset( &stats, 0, sizeof( stats ) );
 	for ( ;; ) {
 		const int chunk = Snd_AtomicAdd( &w->next, 1 );
 		int s = -1, r, last;
@@ -439,7 +441,7 @@ static void TR_Work( void *arg ) {
 		Com_Memset( me->buf[s], 0, (size_t)w->numSources * w->size * sizeof( float ) );
 		last = MIN( rays, ( chunk + 1 ) * TR_CHUNK_RAYS );
 		for ( r = chunk * TR_CHUNK_RAYS; r < last; r++ )
-			TR_Ray( w, r, me->buf[s], &me->stats );
+			TR_Ray( w, r, me->buf[s], &stats );
 
 		Snd_Lock( &w->lock );
 		w->done[chunk] = me->buf[s];
@@ -447,11 +449,12 @@ static void TR_Work( void *arg ) {
 		TR_Commit( w );
 		Snd_Unlock( &w->lock );
 	}
+	me->stats = stats;
 }
 
 
 int TR_DefaultThreads( void ) {
-	return Com_Clamp( 1, TR_MAX_THREADS, Snd_NumCPUs() / 2 );
+	return (int)Com_Clamp( 1, TR_MAX_THREADS, Snd_NumCPUs() / 2 );
 }
 
 
@@ -491,7 +494,7 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 	w.bins = fields[0].bins;
 	w.size = w.channels * SND_BANDS * w.bins;
 	w.numChunks = ( set->rays + TR_CHUNK_RAYS - 1 ) / TR_CHUNK_RAYS;
-	numWorkers = Com_Clamp( 1, MIN( TR_MAX_THREADS, w.numChunks ), set->threads );
+	numWorkers = (int)Com_Clamp( 1, MIN( TR_MAX_THREADS, w.numChunks ), set->threads );
 
 	w.done = calloc( w.numChunks, sizeof( *w.done ) );
 	w.doneSlot = calloc( w.numChunks, sizeof( *w.doneSlot ) );
@@ -546,7 +549,11 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 		free( workers[i].buf[1] );
 	}
 	if ( stats )
-		stats->threads = numWorkers;
+		stats->threads = 1;
+	for ( i = 1; i < numWorkers; i++ ) {
+		if ( stats && workers[i].started )
+			stats->threads++;
+	}
 	free( w.done );
 	free( w.doneSlot );
 	free( workers );
