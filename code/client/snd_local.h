@@ -293,6 +293,7 @@ typedef enum {
 // a material's acoustic values, per band (SND_BANDS): Steam Audio's presets,
 // for its scene and for the engine's own room estimate (#17)
 typedef struct {
+	const char	*name;			// its sound class, as a level's materials name it (tools/assets/cook_level.py)
 	float	absorption[SND_BANDS];
 	float	scattering;
 	float	transmission[SND_BANDS];

@@ -48,6 +48,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_sp_mixer.h"
 #include "snd_sp_speakers.h"
+#include "snd_sp_surfaces.h"
 #include "snd_noise.h"
 #include "snd_sinc.h"
 #include "snd_sp_image.h"
@@ -190,6 +191,8 @@ static cvar_t		*s_reflectionDecoder;
 static cvar_t		*s_reflectionEngine;
 static cvar_t		*s_reflectionDecayScale;
 static cvar_t		*s_reflectionTail;
+static cvar_t		*s_reflectionTailHighDecay;
+static cvar_t		*s_reflectionTailLevel;
 static cvar_t		*s_pathingEngine;
 static cvar_t		*s_reflectionType;
 static cvar_t		*s_reflectionRays;
@@ -1110,6 +1113,8 @@ static void SP_SyncSettings( void ) {
 	s.reflMagLS = !Q_stricmp( s_reflectionDecoder->string, "magls" );
 	s.reflTail = sp_tailActive;
 	s.tailDecay = s_reflectionDecayScale->value;
+	s.tailHighDecay = s_reflectionTailHighDecay->value;
+	s.tailLevel = s_reflectionTailLevel->value;
 	s.enginePathing = SP_EnginePathing();
 	s.slotsActive = sp_reflActive || sp_tailActive || s.enginePathing;
 	s.pathing = ( s.enginePathing ? PTH_Ready() : sp_pathReady ) && s_pathing->integer;
@@ -2294,6 +2299,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialCostTest" );
 	Cmd_RemoveCommand( "s_spatialWidthTest" );
 	Cmd_RemoveCommand( "s_mapSpeakers" );
+	Cmd_RemoveCommand( "s_surfaceMaterials" );
 	Cmd_RemoveCommand( "s_levelKeyTest" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_nearFieldTest" );
@@ -4050,6 +4056,33 @@ static void S_Spatial_SpeakerKindsCheck( void ) {
 		gTried, gLocal, gOff, gTried - narration, narrationOff, narration, gChannel, gEntity, others, othersTried );
 }
 
+/*
+================
+S_Spatial_SurfaceMaterials_f
+
+s_surfaceMaterials [map]: the material each shader of the level loaded (or
+maps/<map>.bsp) gives its surfaces in the sound geometry, and where from:
+the level's own (#257) or the guess from flags and name.
+================
+*/
+static void S_Spatial_SurfaceMaterials_f( void ) {
+	char map[MAX_QPATH];
+	if ( Cmd_Argc() > 1 ) {
+		const char *arg = Cmd_Argv( 1 );
+		if ( strchr( arg, '/' ) )
+			Q_strncpyz( map, arg, sizeof( map ) );
+		else
+			Com_sprintf( map, sizeof( map ), "maps/%s.bsp", arg );
+	} else {
+		SP_LoadedMap( map, sizeof( map ) );
+	}
+	if ( !map[0] ) {
+		Com_Printf( "usage: s_surfaceMaterials [map]; with no map, the level loaded\n" );
+		return;
+	}
+	SP_PrintSurfaceMaterials( map );
+}
+
 static void S_Spatial_MapSpeakers_f( void ) {
 	int i, n, real = 0, realMatched = 0, other = 0, otherMatched = 0;
 
@@ -4535,11 +4568,23 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionDecayScale = Cvar_Get( "s_reflectionDecayScale", "0.2", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionDecayScale, "0.05", "2", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionDecayScale, "Spatial backend, with s_reflectionEngine engine and s_reflectionTail estimate: the reverb's decay times over those the room estimate gives; 1 is the estimate's own. The reverb keeps its energy, so a shorter one starts louder. 0.2 (the default) is about as long as Steam Audio's. Takes effect at once." );
-	s_reflectionTail = Cvar_Get( "s_reflectionTail", "estimate", CVAR_ARCHIVE_ND );
+	// field by default, chosen by ear over the estimate on q3dm1, q3dm6, q3dm7 and cpm22 (#267)
+	s_reflectionTail = Cvar_Get( "s_reflectionTail", "field", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_reflectionTail, "Spatial backend, with s_reflectionEngine engine: where the late reverb's room comes from, at each sound position (#216).\n"
-		" estimate - estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), scaled by s_reflectionDecayScale (default)\n"
-		" field    - the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, and the level of its late part. Costs more on the sound worker\n"
+		" estimate - estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 0.3 ms a room on the sound worker\n"
+		" field    - the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. "
+		"About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)\n"
 		"Takes effect at once: each position's room is made again." );
+	// 1 and 0: the tail as calibrated against Steam Audio's, until a listen (#261)
+	s_reflectionTailHighDecay = Cvar_Get( "s_reflectionTailHighDecay", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionTailHighDecay, "0.1", "1", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionTailHighDecay, "Spatial backend, with s_reflectionEngine engine: the late reverb's tone (#261). Its decay time above 8 kHz as a share of the room's; "
+		"from 800 Hz to 8 kHz the share's square root, and below 800 Hz as the room gives, as air and soft surfaces take more of the highs. "
+		"Each band starts as loud and dies sooner, so lower is duller. 1 (the default) is the room's. With either s_reflectionTail; the image sources and the early fill have their own, s_reflectionEarlyTone. Takes effect at once." );
+	s_reflectionTailLevel = Cvar_Get( "s_reflectionTailLevel", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionTailLevel, "-12", "12", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionTailLevel, "Spatial backend, with s_reflectionEngine engine: the late reverb's strength (#261), its level in dB, apart from its length. "
+		"0 (the default) is as calibrated against Steam Audio's. With either s_reflectionTail; the image sources and the early fill have their own, s_reflectionEarlyLevel (s_reflectionGain sets all of them). Takes effect at once." );
 	s_reflectionType = Cvar_Get( "s_reflectionType", "convolution", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionType, "Spatial backend: \"convolution\" convolves each whole reflection response; \"hybrid\" convolves the first 0.2 s and models the rest (usually slower with few positions). Requires snd_restart." );
 	s_reflectionRays = Cvar_Get( "s_reflectionRays", "2048", CVAR_ARCHIVE_ND | CVAR_LATCH );
@@ -4890,6 +4935,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_spatialCostTest", S_Spatial_CostTest_f );
 	Cmd_AddCommand( "s_spatialWidthTest", S_Spatial_WidthTest_f );
 	Cmd_AddCommand( "s_mapSpeakers", S_Spatial_MapSpeakers_f );
+	Cmd_AddCommand( "s_surfaceMaterials", S_Spatial_SurfaceMaterials_f );
 	Cmd_AddCommand( "s_levelKeyTest", S_Spatial_LevelKeyTest_f );
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
 	Cmd_AddCommand( "s_nearFieldTest", S_Spatial_NearFieldTest_f );

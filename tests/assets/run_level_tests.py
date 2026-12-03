@@ -27,6 +27,19 @@ Groups:
            setviewpos): the AAS must load and the screenshot must show the
            red panel, square and centred. A control run of kqcook1 from the
            same view must show no red panel.
+  sound    the client's sound geometry on kqprops1 (#257), with the spatial
+           backend and SDL's dummy audio: s_surfaceMaterials must list
+           each shader of its surfaces with the sound class of the first
+           manifest surface whose pattern matches it ('*' any run of
+           characters, case ignored), and a shader no pattern matches with
+           the guess from its flags and name. kqprops1 has a shader that
+           two patterns match (the first must win), one that takes a class
+           its name wouldn't, and one that matches none. kqcook1, whose
+           props file has no surfaces, and its BSP under a name with no
+           props file, must give every shader the guess, as a retail map
+           does. A props file of another format is refused, and an entry
+           whose sound is no known class still takes its shaders, which
+           keep the guess.
   stale    cooks kqprops1 from a copy of the content (the prop's buffer in a
            file of its own), then changes the manifest, the .map, the glTF
            file, its buffer, a shader, and the cooked BSP, props file and
@@ -40,8 +53,9 @@ Groups:
            unknown sound class or material, a moving body, a bad level name,
            a skinned model (by the model cook alone).
 
-load needs the engine (make release) and the retail data (--basepath, default
-~/Downloads/q3a) for the game code; nothing from it is copied into the repo.
+load and sound need the engine (make release) and the retail data
+(--basepath, default ~/Downloads/q3a) for the game code; nothing from it is
+copied into the repo.
 Every group but refuse needs the pinned map tools
 (tools/assets/build_maptools.py).
 
@@ -53,6 +67,7 @@ import base64
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import sys
@@ -71,6 +86,15 @@ import run_model_tests as models  # noqa: E402
 CONTENT = os.path.join(HERE, "content")
 MAPS = os.path.join(CONTENT, "baseq3", "maps")
 PLAIN, PROPS = "kqcook1", "kqprops1"
+BARE = "kqbare"         # kqcook1's BSP under a name with no props file (sound)
+# kqcook1's BSP under other names, with props files the cook wouldn't write (sound): the level's
+# format must be the engine's, and an entry whose sound is no known class keeps its place (as for
+# the physics) and leaves its surfaces the guess
+ODD_PROPS = {
+    "kqformat2": {"format": 2, "surfaces": [{"shader": "*", "material": {"sound": "metal"}}]},
+    "kqjelly": {"format": 1, "surfaces": [{"shader": "textures/kqcook/wall", "material": {"sound": "jelly"}},
+                                          {"shader": "*", "material": {"sound": "metal"}}]},
+}
 # where load looks from: kqcook1's spawn at -256 448, looking along +x at the prop 256 units away
 VIEW = (-256, 448, 24, 0)
 
@@ -305,6 +329,156 @@ def test_load(args, work, results):
                         "log": os.path.join(home, "console.log")})
 
 
+# the engine's output when SDL's offscreen video driver is missing (the SDL
+# bundled for macOS has none) or can't make an OpenGL context
+OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
+# s_surfaceMaterials (code/client/snd_sp_surfaces.c): a header per map, then a line per shader
+SOUND_HEAD = re.compile(r"^s_surfaceMaterials: maps/(\S+)\.bsp: (?:(\d+) surface entries in|no) ")
+SOUND_GEOMETRY = re.compile(r"^s_surfaceMaterials: maps/(\S+)\.bsp: the sound geometry's \d+ triangles: (.*)$")
+SOUND_LINE = re.compile(r"^\s+(\S+): (\w+), (?:from surfaces\[(\d+)\] \(([^)]*)\)"
+                        r"(?:, whose sound is unknown: by its flags and name)?|by its flags and name), \d+ surfaces?$")
+# what SPG_Material guesses for the test map's shaders: none has a word it knows, nor SURF_METALSTEPS
+GUESS = "stone"
+
+
+def pattern_matches(pattern, name):
+    """The level's rule (Com_ShaderPatternMatch): '*' any run of characters, case ignored, "" any name."""
+    regex = "".join(".*" if c == "*" else re.escape(c) for c in pattern)
+    return re.fullmatch(regex, name, re.IGNORECASE | re.DOTALL) is not None
+
+
+def sound_listing(text):
+    """{level: (entries or None for no props file, {shader: (class, entry index or None)},
+    {class: the sound geometry's triangles})} from the engine's output."""
+    out, level = {}, None
+    for line in text.splitlines():
+        head, geom = SOUND_HEAD.match(line), SOUND_GEOMETRY.match(line)
+        if head:
+            level = head.group(1)
+            out[level] = (int(head.group(2)) if head.group(2) is not None else None, {}, {})
+            continue
+        if geom and geom.group(1) in out:
+            out[geom.group(1)][2].update((c, int(n)) for c, n in (p.split() for p in geom.group(2).split(", ")))
+            level = None
+            continue
+        m = SOUND_LINE.match(line)
+        if m and level:
+            out[level][1][m.group(1)] = (m.group(2), int(m.group(3)) if m.group(3) is not None else None)
+        elif not line.startswith("  "):
+            level = None
+    return out
+
+
+def test_sound(args, work, results):
+    engine = harness.find_engine(dedicated=False)
+    if not engine:
+        results.append({"case": "sound", "pass": False, "detail": "no client build; run make release"})
+        return
+    os.makedirs(work, exist_ok=True)
+    cooked = {PROPS: os.path.join(work, "props"), PLAIN: os.path.join(work, "plain")}
+    cook_level.cook(CONTENT, PROPS, cooked[PROPS], args.tools, args.bspc)
+    cook_level.cook(CONTENT, PLAIN, cooked[PLAIN], args.tools, args.bspc)
+    home = stage_home(work, "sound", cooked[PROPS], PROPS)
+    maps = os.path.join(home, "baseq3", "maps")
+    for name in (PROPS + ".props.json", PLAIN + ".props.json", PLAIN + ".bsp"):
+        shutil.copy(os.path.join(cooked[PROPS if name.startswith(PROPS) else PLAIN], "maps", name), maps)
+    # kqcook1 again, with no props file at all, as a retail map has none, and with odd ones
+    for level in [BARE] + list(ODD_PROPS):
+        shutil.copy(os.path.join(cooked[PLAIN], "maps", PLAIN + ".bsp"), os.path.join(maps, level + ".bsp"))
+    for level, doc in ODD_PROPS.items():
+        with open(os.path.join(maps, level + ".props.json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+    with open(os.path.join(home, "baseq3", "kqsound.cfg"), "w", encoding="utf-8") as f:
+        f.write("".join(f"s_surfaceMaterials {level}\n" for level in [PROPS, PLAIN, BARE] + list(ODD_PROPS)) + "quit\n")
+    cmd = harness.engine_cmd(args, engine, home) + [
+        "+set", "s_initsound", "1", "+set", "s_backend", "spatial", "+set", "r_mode", "-1",
+        "+set", "r_customwidth", "320", "+set", "r_customheight", "240", "+set", "r_fullscreen", "0",
+        "+set", "in_nograb", "1", "+exec", "kqsound.cfg"]
+    log = os.path.join(home, "console.log")
+    for video in ("offscreen", None):
+        env = dict(os.environ, SDL_AUDIODRIVER="dummy")
+        if video:
+            env["SDL_VIDEODRIVER"] = video
+        text, timed_out, status = harness.run_engine(cmd, log, args.timeout, env=env,
+                                                     stop=lambda line: "ERROR:" in line)
+        if not any(s in text for s in OFFSCREEN_FAILED):
+            break       # else SDL's default video driver: a window, for the moment the run takes
+    problems = harness.engine_errors(text)
+    if timed_out:
+        problems.append(f"timed out after {args.timeout} s")
+    elif status != 0:
+        problems.append(f"exit status {status}")
+    listing = sound_listing(text)
+    for level in [PROPS, PLAIN, BARE] + list(ODD_PROPS):
+        if level not in listing or not listing[level][1]:
+            problems.append(f"no s_surfaceMaterials listing for {level}")
+    if problems:
+        results.append({"case": "sound", "pass": False, "detail": "; ".join(problems), "log": log})
+        return
+
+    # the sound geometry's triangles are of the classes its shaders give
+    for level in (PROPS, PLAIN, BARE):
+        listed, made = {c for c, _ in listing[level][1].values()}, listing[level][2]
+        results.append({"case": f"sound/{level}/geometry", "pass": set(made) == listed,
+                        "detail": ", ".join(f"{c} {n}" for c, n in sorted(made.items())) + " triangles" +
+                                  ("" if set(made) == listed else f"; its shaders give {sorted(listed)}")})
+
+    # kqprops1: each shader as its manifest says
+    man = manifest(PROPS)
+    entries, shaders, _ = listing[PROPS]
+    results.append({"case": f"sound/{PROPS}/entries", "pass": entries == len(man["surfaces"]),
+                    "detail": f"{entries} entries read from {PROPS}.props.json, the manifest has {len(man['surfaces'])}"})
+    kinds = set()
+    for shader, (got, entry) in sorted(shaders.items()):
+        matches = [k for k, s in enumerate(man["surfaces"]) if pattern_matches(s["shader"], shader)]
+        if matches:
+            first = man["surfaces"][matches[0]]
+            want = (man["materials"][first["material"]]["sound"], matches[0])
+            later = {man["materials"][man["surfaces"][k]["material"]]["sound"] for k in matches[1:]}
+            if later - {want[0]}:
+                kinds.add("first of two")
+            elif want[0] != GUESS:
+                kinds.add("its material")
+            how = f"surfaces[{matches[0]}] ({first['shader']}: {first['material']}, {want[0]})" + \
+                (f", the first of {len(matches)} that match" if len(matches) > 1 else "")
+        else:
+            want = (GUESS, None)
+            kinds.add("the guess")
+            how = f"no pattern matches, so the guess from its flags and name ({GUESS})"
+        source = f"surfaces[{entry}]" if entry is not None else "the guess"
+        results.append({"case": f"sound/{PROPS}/{shader}", "pass": (got, entry) == want,
+                        "detail": f"{got} from {source}" + ("; " if (got, entry) == want else "; expected ") + how})
+    need = {"first of two", "its material", "the guess"}
+    results.append({"case": f"sound/{PROPS}/coverage", "pass": need <= kinds,
+                    "detail": "shaders that take " + ", ".join(sorted(kinds)) +
+                              ("" if need <= kinds else f"; none takes {', '.join(sorted(need - kinds))}")})
+
+    # kqcook1, whose props file has no surfaces, and the same with no props
+    # file: every shader the guess, as on a retail map
+    for level, want, what in ((PLAIN, 0, "a props file with no surfaces"), (BARE, None, "no props file")):
+        entries, shaders, _ = listing[level]
+        wrong = {k: v for k, v in shaders.items() if v != (GUESS, None)}
+        results.append({"case": f"sound/{level}/{what}", "pass": entries == want and not wrong,
+                        "detail": f"{len(shaders)} shaders, all {GUESS} from the guess" if entries == want and not wrong
+                        else f"entries {entries}, expected {want}; {wrong or 'all the guess'}"})
+
+    # another format: refused, with a warning, and every shader the guess
+    entries, shaders, _ = listing["kqformat2"]
+    wrong = {k: v for k, v in shaders.items() if v != (GUESS, None)}
+    warned = "kqformat2.props.json: not format 1" in text
+    results.append({"case": "sound/kqformat2/another format", "pass": entries == 0 and not wrong and warned,
+                    "detail": f"entries {entries}, " + (f"{wrong}" if wrong else "all the guess") +
+                              ("" if warned else "; no warning")})
+    # an unknown sound: its entry still takes the wall, which keeps the guess; the rest the next entry
+    entries, shaders, _ = listing["kqjelly"]
+    want = {k: ((GUESS, 0) if k == "textures/kqcook/wall" else ("metal", 1)) for k in shaders}
+    warned = "surfaces[0] (textures/kqcook/wall) has no sound class known here" in text
+    results.append({"case": "sound/kqjelly/an unknown sound", "pass": entries == 2 and shaders == want and warned,
+                    "detail": f"entries {entries}; " + ", ".join(f"{k}: {c} from surfaces[{e}]" for k, (c, e) in
+                                                                 sorted(shaders.items())) +
+                              ("" if warned else "; no warning")})
+
+
 def test_stale(args, work, results):
     content = os.path.join(work, "content")
     shutil.copytree(CONTENT, content)
@@ -478,8 +652,8 @@ def test_refuse(args, work, results):
         results.append({"case": "refuse/a repeated key", "pass": "twice" in str(e), "detail": str(e)})
 
 
-GROUPS = {"noprops": test_noprops, "props": test_props, "load": test_load, "stale": test_stale,
-          "refuse": test_refuse}
+GROUPS = {"noprops": test_noprops, "props": test_props, "load": test_load, "sound": test_sound,
+          "stale": test_stale, "refuse": test_refuse}
 
 
 def main():
@@ -489,7 +663,7 @@ def main():
     ap.add_argument("--bspc", choices=cook_map.BSPC_CHOICES, default="upstream",
                     help="the pinned upstream bspc, or the engine repo's (make bspc)")
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", "~/Downloads/q3a"),
-                    help="retail data, for the game code (load)")
+                    help="retail data, for the game code (load, sound)")
     ap.add_argument("--renderers", default="opengl,vulkan", help="comma-separated, for load")
     ap.add_argument("--timeout", type=int, default=120, help="real seconds allowed per engine run")
     ap.add_argument("--json", help="write the results here")
@@ -502,13 +676,13 @@ def main():
         except (FileNotFoundError, cook_map.CookError) as e:
             print(f"{e} (or run --only refuse)", file=sys.stderr)
             return 2
-    if args.only in (None, "load"):
+    if args.only in (None, "load", "sound"):
         if not os.path.isfile(os.path.join(args.basepath, "baseq3", "pak0.pk3")):
-            print(f"No baseq3/pak0.pk3 in {args.basepath}; pass --basepath, or skip load with --only.",
+            print(f"No baseq3/pak0.pk3 in {args.basepath}; pass --basepath, or skip load and sound with --only.",
                   file=sys.stderr)
             return 2
         if not harness.find_engine(dedicated=False):
-            print("No client build for load; run make release.", file=sys.stderr)
+            print("No client build for load and sound; run make release.", file=sys.stderr)
             return 2
 
     work = tempfile.mkdtemp(prefix="q3levels-")
