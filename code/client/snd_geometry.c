@@ -783,15 +783,16 @@ static const dheader_t *SPG_ReadBSP( const char *bspName, void **buf ) {
 
 /*
 ================
-SP_LoadMapGeometry
+SP_LoadMapGeometryWith
 
 Returns NULL if the map can't be read or has no usable surfaces. The world
 model's surfaces are the geometry; each inline model's (doors, platforms and
 other brush entities, #229) are a geometry of its own in geom->models, in
-the model's frame.
+the model's frame. Each shader's material is the level's own from table
+(#257) or guessed.
 ================
 */
-spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
+spGeometry_t *SP_LoadMapGeometryWith( const char *bspName, const spSurfaceTable_t *table ) {
 	void *buf;
 	const dheader_t *header;
 	const dmodel_t *models;
@@ -804,7 +805,6 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	int numPlanes, numNodes, numLeafs, numLeafSurfaces, visLen;
 	int first, count;
 	int *shaderMaterials;
-	spSurfaceTable_t table;
 	spgLumps_t l;
 	spgBuild_t b;
 	spGeometry_t *geom;
@@ -828,10 +828,8 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	}
 
 	// each shader's material, the level's own (#257) or guessed
-	SP_LoadSurfaceTable( &table, bspName );
 	shaderMaterials = malloc( MAX( l.numShaders, 1 ) * sizeof( *shaderMaterials ) );
-	SPG_ShaderMaterials( l.shaders, l.numShaders, &table, shaderMaterials, NULL );
-	SP_FreeSurfaceTable( &table );
+	SPG_ShaderMaterials( l.shaders, l.numShaders, table, shaderMaterials, NULL );
 	l.shaderMaterials = shaderMaterials;
 
 	// the world model
@@ -863,6 +861,24 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	}
 	free( shaderMaterials );
 	FS_FreeFile( buf );
+	return geom;
+}
+
+
+/*
+================
+SP_LoadMapGeometry
+
+SP_LoadMapGeometryWith the level's surfaces from its props file.
+================
+*/
+spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
+	spSurfaceTable_t table;
+	spGeometry_t *geom;
+
+	SP_LoadSurfaceTable( &table, bspName );
+	geom = SP_LoadMapGeometryWith( bspName, &table );
+	SP_FreeSurfaceTable( &table );
 	return geom;
 }
 

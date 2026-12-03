@@ -37,9 +37,11 @@ Groups:
            its name wouldn't, and one that matches none. kqcook1, whose
            props file has no surfaces, and its BSP under a name with no
            props file, must give every shader the guess, as a retail map
-           does. A props file of another format is refused, and an entry
-           whose sound is no known class still takes its shaders, which
-           keep the guess.
+           does. A props file of another format is refused, and so is one
+           with more surfaces than the engine takes (cook_level.py's
+           MAX_SURFACES, PB_MAX_MAP_MATERIALS), while one with that many is
+           read; an entry whose sound is no known class still takes its
+           shaders, which keep the guess. Each warning prints once.
   stale    cooks kqprops1 from a copy of the content (the prop's buffer in a
            file of its own), then changes the manifest, the .map, the glTF
            file, its buffer, a shader, and the cooked BSP, props file and
@@ -51,7 +53,8 @@ Groups:
            repeated keys, wrong types, numbers out of range, missing,
            escaping or unsafe paths, two models with one cooked name, an
            unknown sound class or material, a moving body, a bad level name,
-           a skinned model (by the model cook alone).
+           more surfaces than the engine takes, a skinned model (by the
+           model cook alone). MAX_SURFACES must be PB_MAX_MAP_MATERIALS.
 
 load and sound need the engine (make release) and the retail data
 (--basepath, default ~/Downloads/q3a) for the game code; nothing from it is
@@ -88,13 +91,17 @@ MAPS = os.path.join(CONTENT, "baseq3", "maps")
 PLAIN, PROPS = "kqcook1", "kqprops1"
 BARE = "kqbare"         # kqcook1's BSP under a name with no props file (sound)
 # kqcook1's BSP under other names, with props files the cook wouldn't write (sound): the level's
-# format must be the engine's, and an entry whose sound is no known class keeps its place (as for
-# the physics) and leaves its surfaces the guess
+# format must be the engine's, it may have no more surfaces than the engine takes, and an entry whose
+# sound is no known class keeps its place (as for the physics) and leaves its surfaces the guess
+ANY_METAL = {"shader": "*", "material": {"sound": "metal"}}
 ODD_PROPS = {
-    "kqformat2": {"format": 2, "surfaces": [{"shader": "*", "material": {"sound": "metal"}}]},
+    "kqformat2": {"format": 2, "surfaces": [ANY_METAL]},
     "kqjelly": {"format": 1, "surfaces": [{"shader": "textures/kqcook/wall", "material": {"sound": "jelly"}},
-                                          {"shader": "*", "material": {"sound": "metal"}}]},
+                                          ANY_METAL]},
+    "kqmost": {"format": 1, "surfaces": [ANY_METAL] * cook_level.MAX_SURFACES},
+    "kqmany": {"format": 1, "surfaces": [ANY_METAL] * (cook_level.MAX_SURFACES + 1)},
 }
+PHYS_BATCH = os.path.join(HERE, "..", "..", "code", "physics", "phys_batch.h")
 # where load looks from: kqcook1's spawn at -256 448, looking along +x at the prop 256 units away
 VIEW = (-256, 448, 24, 0)
 
@@ -393,7 +400,7 @@ def test_sound(args, work, results):
     cmd = harness.engine_cmd(args, engine, home) + [
         "+set", "s_initsound", "1", "+set", "s_backend", "spatial", "+set", "r_mode", "-1",
         "+set", "r_customwidth", "320", "+set", "r_customheight", "240", "+set", "r_fullscreen", "0",
-        "+set", "in_nograb", "1", "+exec", "kqsound.cfg"]
+        "+set", "in_nograb", "1", "+set", "s_volume", "0", "+exec", "kqsound.cfg"]
     log = os.path.join(home, "console.log")
     for video in ("offscreen", None):
         env = dict(os.environ, SDL_AUDIODRIVER="dummy")
@@ -462,21 +469,32 @@ def test_sound(args, work, results):
                         "detail": f"{len(shaders)} shaders, all {GUESS} from the guess" if entries == want and not wrong
                         else f"entries {entries}, expected {want}; {wrong or 'all the guess'}"})
 
-    # another format: refused, with a warning, and every shader the guess
-    entries, shaders, _ = listing["kqformat2"]
-    wrong = {k: v for k, v in shaders.items() if v != (GUESS, None)}
-    warned = "kqformat2.props.json: not format 1" in text
-    results.append({"case": "sound/kqformat2/another format", "pass": entries == 0 and not wrong and warned,
-                    "detail": f"entries {entries}, " + (f"{wrong}" if wrong else "all the guess") +
-                              ("" if warned else "; no warning")})
+    # a file refused, with a warning (once: s_surfaceMaterials reads the file once), and every shader the guess
+    many = cook_level.MAX_SURFACES + 1
+    for level, what, warning in (
+            ("kqformat2", "another format", "kqformat2.props.json: not format 1"),
+            ("kqmany", f"{many} surfaces",
+             f"kqmany.props.json: {many} surfaces, more than the {cook_level.MAX_SURFACES} the physics takes")):
+        entries, shaders, _ = listing[level]
+        wrong = {k: v for k, v in shaders.items() if v != (GUESS, None)}
+        warned = text.count(warning)
+        results.append({"case": f"sound/{level}/{what}", "pass": entries == 0 and not wrong and warned == 1,
+                        "detail": f"entries {entries}, " + (f"{wrong}" if wrong else "all the guess") +
+                                  ("" if warned == 1 else f"; warned {warned} times")})
+    # as many as the engine takes: read, and every shader from the first
+    entries, shaders, _ = listing["kqmost"]
+    wrong = {k: v for k, v in shaders.items() if v != ("metal", 0)}
+    results.append({"case": f"sound/kqmost/{cook_level.MAX_SURFACES} surfaces",
+                    "pass": entries == cook_level.MAX_SURFACES and not wrong,
+                    "detail": f"entries {entries}, " + (f"{wrong}" if wrong else "all metal from surfaces[0]")})
     # an unknown sound: its entry still takes the wall, which keeps the guess; the rest the next entry
     entries, shaders, _ = listing["kqjelly"]
     want = {k: ((GUESS, 0) if k == "textures/kqcook/wall" else ("metal", 1)) for k in shaders}
-    warned = "surfaces[0] (textures/kqcook/wall) has no sound class known here" in text
-    results.append({"case": "sound/kqjelly/an unknown sound", "pass": entries == 2 and shaders == want and warned,
+    warned = text.count("surfaces[0] (textures/kqcook/wall) has no sound class known here")
+    results.append({"case": "sound/kqjelly/an unknown sound", "pass": entries == 2 and shaders == want and warned == 1,
                     "detail": f"entries {entries}; " + ", ".join(f"{k}: {c} from surfaces[{e}]" for k, (c, e) in
                                                                  sorted(shaders.items())) +
-                              ("" if warned else "; no warning")})
+                              ("" if warned == 1 else f"; warned {warned} times")})
 
 
 def test_stale(args, work, results):
@@ -599,6 +617,9 @@ REFUSALS = [
     ("surfaces as an object", {"surfaces": {"textures/*": "m"}}, "surfaces must be a list"),
     ("a surface with an extra key", {"surfaces": [{"shader": "textures/*", "material": "m", "flags": 1}]},
      "unknown key 'flags'"),
+    ("more surfaces than the engine takes",
+     {"surfaces": [{"shader": "textures/*", "material": "m"}] * (cook_level.MAX_SURFACES + 1)},
+     f"{cook_level.MAX_SURFACES + 1} surfaces; the engine takes at most {cook_level.MAX_SURFACES}"),
 ]
 MATERIAL = {"m": {"friction": 1, "restitution": 0, "density": 1, "sound": "wood"}}
 
@@ -650,6 +671,25 @@ def test_refuse(args, work, results):
         results.append({"case": "refuse/a repeated key", "pass": False, "detail": "accepted"})
     except cook_level.ManifestError as e:
         results.append({"case": "refuse/a repeated key", "pass": "twice" in str(e), "detail": str(e)})
+    # as many surfaces as the engine takes are fine, and that is the engine's own number
+    doc = {"format": 1, "map": f"{PLAIN}.map", "materials": MATERIAL,
+           "surfaces": [{"shader": "textures/*", "material": "m"}] * cook_level.MAX_SURFACES}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(doc, f)
+    try:
+        n = len(cook_level.load_manifest(content, "kqrefuse")["surfaces"])
+        results.append({"case": f"refuse/{cook_level.MAX_SURFACES} surfaces accepted",
+                        "pass": n == cook_level.MAX_SURFACES, "detail": f"{n} surfaces"})
+    except cook_level.ManifestError as e:
+        results.append({"case": f"refuse/{cook_level.MAX_SURFACES} surfaces accepted", "pass": False,
+                        "detail": str(e)})
+    if os.path.isfile(PHYS_BATCH):     # tools/assets may be used without the engine's source
+        with open(PHYS_BATCH, encoding="utf-8") as f:
+            m = re.search(r"^#define\s+PB_MAX_MAP_MATERIALS\s+(\d+)", f.read(), re.MULTILINE)
+        engine = int(m.group(1)) if m else None
+        results.append({"case": "refuse/MAX_SURFACES is the engine's", "pass": engine == cook_level.MAX_SURFACES,
+                        "detail": f"cook_level.MAX_SURFACES {cook_level.MAX_SURFACES}, "
+                                  f"PB_MAX_MAP_MATERIALS {engine}"})
 
 
 GROUPS = {"noprops": test_noprops, "props": test_props, "load": test_load, "sound": test_sound,
