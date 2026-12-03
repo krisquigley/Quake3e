@@ -57,5 +57,7 @@ extern qboolean	sp_imageSend;		// voices may take image voices; off while a test
 void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level );
 void		SP_ImageRelease( spSpatial_t *sp );
 void		SP_MixImages( void *hoaBus );
+// s_imageSourceTest air (#218): one tap's render with air absorption off and on, frames samples of each
+qboolean	SP_ImageAirTest( float height, int frames, float *off, float *on );
 
 #endif

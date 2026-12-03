@@ -73,6 +73,9 @@ driver opens a 320x240 window for each run. Checks:
               part must stay as it was; over the engine's tail the image
               sources must add to the early part and be repeatable. The
               early parts' levels and the lag between them are reported.
+              s_imageSourceTest air (#218): one tap off a floor, with
+              s_airAbsorption off and on; its loss per band must follow ISO
+              9613-1 at the tap's path length (500 and 1,000 units).
   field       The engine's tracer (#17, step 1): s_reflectionTest's energy
               fields on q3dm1, q3dm6, q3dm7, q3dm17 and q3tourney2, at three
               spawn points a map, the source 5 m ahead of each. The tracer must run
@@ -457,6 +460,27 @@ def exec_script(home, name, lines):
     with open(os.path.join(home, "baseq3", name + ".cfg"), "w") as f:
         f.write("\n".join(lines) + "\n")
     return ["+exec", name + ".cfg"]
+
+
+def air_band_losses(dry, wet, rate, units):
+    """Air absorption's loss in each of AIR_BANDS, wet against dry (frames, or
+    frames x channels, whose power adds), against ISO 9613-1's at units
+    (#15): ISO's loss weighted by the render's own spectrum in the band.
+    (largest difference in dB, a report row)."""
+    def power(x):
+        p = np.abs(np.fft.rfft(x, axis=0)) ** 2
+        return p.sum(axis=1) if p.ndim > 1 else p
+    p0, p1 = power(dry), power(wet)
+    f = np.fft.rfftfreq(len(dry), 1 / rate)
+    iso = 10 ** (-iso9613_db_per_m(f) * units / UNITS_PER_METRE / 10)
+    worst, row = 0.0, []
+    for lo, hi in AIR_BANDS:
+        sel = (f >= lo) & (f < hi)
+        got = 10 * np.log10(p1[sel].sum() / p0[sel].sum())
+        want = 10 * np.log10((p0[sel] * iso[sel]).sum() / p0[sel].sum())
+        worst = max(worst, abs(got - want))
+        row.append("%.1f-%.1f kHz %+.2f dB (ISO %+.2f)" % (lo / 1000, hi / 1000, got, want))
+    return worst, "%d units (%.0f m): %s" % (units, units / UNITS_PER_METRE, ", ".join(row))
 
 
 def read_wav(path):
@@ -1458,6 +1482,40 @@ def onset_ms(env, rate):
     return int(np.argmax(sm >= sm.max() * 10 ** (-IS_AB_ONSET_DB / 10))) / rate * 1000
 
 
+IS_AIR_PATHS = (500, 1000)      # units: a tap's path for s_imageSourceTest air, off the floor under the listener (#218)
+IS_AIR_SKIP = 0.1               # s: the start, while the tap's gains glide up from 0
+
+
+def test_imagesource_air(args, work, results):
+    """s_imageSourceTest air (#218): air absorption (#15) on the image
+    sources' taps. One tap of order 1 off a floor under the listener and the
+    source, rendered by SP_ImageRenderTap with s_airAbsorption off and on:
+    the loss per band must follow ISO 9613-1 at the tap's path length, as
+    the direct sound's does at its distance (AIR_TOLERANCE_DB)."""
+    if "spatial-hoa5" not in VARIANTS:
+        results.add("image sources: air on the taps", "SKIP", "needs --hrtf-data (spatial-hoa5's image sources)")
+        return
+    home = os.path.join(work, "imagesource-air")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    cmds = [f"+s_imageSourceTest air {p / 2:g} istap-air-{p}.wav" for p in IS_AIR_PATHS]
+    out = run_engine(args, home, VARIANTS["spatial-hoa5"] + cmds + ["+quit"])
+    worst, rows = 0.0, []
+    for p in IS_AIR_PATHS:
+        path = os.path.join(home, "baseq3", f"istap-air-{p}.wav")
+        if not os.path.exists(path):
+            results.add("image sources: air on the taps", "FAIL", f"no render of {p} units; engine log:\n" + out[-2000:])
+            return
+        x, rate = read_wav(path)
+        x = x[int(IS_AIR_SKIP * rate):]
+        w, row = air_band_losses(x[:, 0], x[:, 1], rate, p)
+        worst = max(worst, w)
+        rows.append(row)
+    results.add("image sources: air on a tap follows ISO 9613-1 at its path length",
+                "PASS" if worst <= AIR_TOLERANCE_DB else "FAIL",
+                "largest difference %.2f dB (at most %.1f); %s" % (worst, AIR_TOLERANCE_DB, "; ".join(rows)))
+
+
 def test_imagesource_box(args, work, results):
     """s_imageSourceTest box (#16): paths of orders 1 and 2 in shoebox rooms
     built in code against Allen and Berkley's images."""
@@ -2180,25 +2238,15 @@ def test_distance(args, work, results, variant):
     def ok(name, cond, detail):
         results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
 
-    # air absorption: the front placement, both ears, with it against without;
-    # ISO's loss weighted by the render's own spectrum in each band
+    # air absorption: the front placement, both ears, with it against without
     worst, rows = 0.0, []
     for d in AIR_DISTANCES:
         dry, rate = read_wav(wav(f"air0-{d}"))
         wet, _ = read_wav(wav(f"air1-{d}"))
         seg = len(dry) // len(PLACEMENT_DIRS)
-        p0 = (np.abs(np.fft.rfft(dry[:seg], axis=0)) ** 2).sum(axis=1)
-        p1 = (np.abs(np.fft.rfft(wet[:seg], axis=0)) ** 2).sum(axis=1)
-        f = np.fft.rfftfreq(seg, 1 / rate)
-        iso = 10 ** (-iso9613_db_per_m(f) * d / UNITS_PER_METRE / 10)
-        row = []
-        for lo, hi in AIR_BANDS:
-            sel = (f >= lo) & (f < hi)
-            got = 10 * np.log10(p1[sel].sum() / p0[sel].sum())
-            want = 10 * np.log10((p0[sel] * iso[sel]).sum() / p0[sel].sum())
-            worst = max(worst, abs(got - want))
-            row.append("%.1f-%.1f kHz %+.2f dB (ISO %+.2f)" % (lo / 1000, hi / 1000, got, want))
-        rows.append("%d units (%.0f m): %s" % (d, d / UNITS_PER_METRE, ", ".join(row)))
+        w, row = air_band_losses(dry[:seg], wet[:seg], rate, d)
+        worst = max(worst, w)
+        rows.append(row)
     ok("air absorption: the loss per band follows ISO 9613-1", worst <= AIR_TOLERANCE_DB,
        "largest difference %.2f dB (at most %.1f); %s" % (worst, AIR_TOLERANCE_DB, "; ".join(rows)))
 
@@ -2894,6 +2942,7 @@ def main():
         test_reflection_field(args, work, results, golden)
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
+        test_imagesource_air(args, work, results)
         test_imagesource_ab(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
