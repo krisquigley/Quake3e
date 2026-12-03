@@ -181,6 +181,8 @@ the FFT decode in frames, or 0 for the direct FIR.
 - Otherwise the smallest power of two that holds the taps: one partition per
   filter. A block shorter than the taps takes partitions of the block (two
   for 128 taps at 64 frames).
+- At most FFT_MAX_SIZE / 2, as each partition's transform is of 2P points:
+  a filter longer than that takes more than one partition.
 - The direct FIR below AMB_FFT_MIN_TAPS taps or FFT_LANES channels.
 
 Measured on macOS arm64 (#194), per block of 64 to 256 frames: from 64 taps
@@ -198,6 +200,8 @@ int AMB_Partition( int taps, int channels, int block ) {
 		return 0;
 	while ( p < taps )
 		p *= 2;
+	while ( 2 * p > FFT_MAX_SIZE )
+		p /= 2;
 	while ( p > block || block % p )
 		p /= 2;
 	return ( 2 * p >= FFT_MIN_SIZE ) ? p : 0;
@@ -350,6 +354,12 @@ Each partition of P frames: the channels' last 2P samples into the ring as
 spectra, then each ear's sum of ring spectra times filter spectra. Both
 ears share one inverse transform: lanes 0 and 1 carry the left ear's sum of
 lanes 0 + 2 and 1 + 3, lanes 2 and 3 the right's. One ear takes all four.
+
+Once the input stops, the samples past the filters' end in the last blocks
+this decodes are rounding noise (up to about 1.5e-7 of the peak), where the
+direct FIR gives exact zeros. Blocks wholly past the end are still exact
+zeros, as AMB_Decode skips them; a test that finds where a tail ends
+shouldn't look for the first exact zero.
 */
 static void AMB_DecodeFFT( ambBus_t *bus, float *const out[2] ) {
 	const ambDecoder_t *d = bus->dec;
