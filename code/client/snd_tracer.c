@@ -118,6 +118,21 @@ int TR_SceneTris( const trScene_t *s ) {
 }
 
 
+const bvhTree_t *TR_SceneTree( const trScene_t *s ) {
+	return s->bvh;
+}
+
+
+const float *TR_SceneNormal( const trScene_t *s, int tri ) {
+	return s->normals[tri];
+}
+
+
+int TR_SceneMaterial( const trScene_t *s, int tri ) {
+	return s->materials[tri];
+}
+
+
 qboolean TR_FieldAlloc( trField_t *f, int order, float duration ) {
 	Com_Memset( f, 0, sizeof( *f ) );
 	if ( order < 0 || order > TR_MAX_ORDER || duration <= 0.0f )

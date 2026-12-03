@@ -52,17 +52,18 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_mixer.h"
 #include "snd_sp_worker.h"
 #include "snd_sp_bvh.h"
+#include "snd_tracer.h"
 
 #define SP_ROOM_MOVE			64.0f		// a slot moved this far (2 m) is estimated again
 #define SP_ROOM_ESTIMATES		2			// rooms estimated in one job, at most (about 0.8 ms each)
 #define SP_ROOM_LISTENER_MOVE	32.0f		// the listener moved this far (1 m): a slot's coupling is measured again
 #define SP_ROOM_COUPLINGS		8			// couplings measured in one job, at most (RM_RAYS traces each)
 
+// the level's triangles: the tracer's scene (its hierarchy, and each
+// triangle's normal and material), which the field test also traces
 struct spRoomScene_s {
 	char		map[MAX_QPATH];
-	bvhTree_t	*bvh;
-	vec3_t		*normal;					// each triangle's, out of its surface
-	float		( *absorption )[SND_BANDS];	// each triangle's material's
+	trScene_t	*tracer;
 	int			numTris;
 	int			buildMs;					// building it, at level load
 };
@@ -115,9 +116,7 @@ static int			sp_roomBehind;					// rays that first met a triangle from behind (m
 static void SP_RoomFreeScene( spRoomScene_t **scene ) {
 	if ( !*scene )
 		return;
-	BVH_Free( &( *scene )->bvh );
-	free( ( *scene )->normal );
-	free( ( *scene )->absorption );
+	TR_FreeScene( &( *scene )->tracer );
 	free( *scene );
 	*scene = NULL;
 }
@@ -126,7 +125,6 @@ static void SP_RoomFreeScene( spRoomScene_t **scene ) {
 static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom ) {
 	const int64_t t0 = Sys_Microseconds();
 	spRoomScene_t *s;
-	int t, b;
 
 	if ( !geom || geom->numTris <= 0 )
 		return NULL;
@@ -135,23 +133,10 @@ static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom ) {
 		return NULL;
 	Q_strncpyz( s->map, geom->name, sizeof( s->map ) );
 	s->numTris = geom->numTris;
-	s->bvh = BVH_Build( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->numTris );
-	s->normal = malloc( sizeof( vec3_t ) * geom->numTris );
-	s->absorption = malloc( sizeof( *s->absorption ) * geom->numTris );
-	if ( !s->bvh || !s->normal || !s->absorption ) {
+	s->tracer = SP_TracerScene( geom );
+	if ( !s->tracer ) {
 		SP_RoomFreeScene( &s );
 		return NULL;
-	}
-	for ( t = 0; t < geom->numTris; t++ ) {
-		const float *v0 = geom->verts[geom->tris[t][0]], *v1 = geom->verts[geom->tris[t][1]], *v2 = geom->verts[geom->tris[t][2]];
-		const spAcoustics_t *m = &spg_acoustics[geom->materials[t]];
-		vec3_t e1, e2;
-		VectorSubtract( v1, v0, e1 );
-		VectorSubtract( v2, v0, e2 );
-		CrossProduct( e1, e2, s->normal[t] );
-		VectorNormalize( s->normal[t] );
-		for ( b = 0; b < SND_BANDS; b++ )
-			s->absorption[t][b] = m->absorption[b];
 	}
 	s->buildMs = (int)( ( Sys_Microseconds() - t0 ) / 1000 );
 	return s;
@@ -201,11 +186,13 @@ static void SP_RoomTakePending( void ) {
 // rmTrace_t on the scene; ctx is an spRoomTraceCtx_t
 static void SP_RoomTrace( void *ctx, const vec3_t start, const vec3_t end, rmHit_t *hit ) {
 	spRoomTraceCtx_t *c = ctx;
-	const spRoomScene_t *s = c->scene;
+	const trScene_t *s = c->scene->tracer;
+	const float *normal;
+	const spAcoustics_t *m;
 	vec3_t dir;
 	int tri, b;
 
-	hit->fraction = BVH_TraceTri( s->bvh, start, end, &tri );
+	hit->fraction = BVH_TraceTri( TR_SceneTree( s ), start, end, &tri );
 	hit->open = tri < 0;
 	if ( tri < 0 ) {
 		VectorClear( hit->normal );
@@ -213,16 +200,18 @@ static void SP_RoomTrace( void *ctx, const vec3_t start, const vec3_t end, rmHit
 			hit->absorption[b] = 1.0f;
 		return;
 	}
+	normal = TR_SceneNormal( s, tri );
 	VectorSubtract( end, start, dir );
-	if ( DotProduct( s->normal[tri], dir ) > 0.0f ) {
+	if ( DotProduct( normal, dir ) > 0.0f ) {
 		// met from behind: the ray started behind a surface, as in a solid
 		hit->fraction = 0.0f;
 		c->behind++;
 		return;
 	}
-	VectorCopy( s->normal[tri], hit->normal );
+	VectorCopy( normal, hit->normal );
+	m = &spg_acoustics[TR_SceneMaterial( s, tri )];
 	for ( b = 0; b < SND_BANDS; b++ )
-		hit->absorption[b] = s->absorption[tri][b];
+		hit->absorption[b] = m->absorption[b];
 }
 
 
@@ -248,7 +237,7 @@ static float SP_RoomHeardModel( const spRoomScene_t *scene, const vec3_t listene
 	if ( !room->walls )
 		return 1.0f;
 	for ( i = 0; i < room->walls; i++ ) {
-		if ( !BVH_Blocked( scene->bvh, listener, room->wall[i], 0.0f ) )
+		if ( !BVH_Blocked( TR_SceneTree( scene->tracer ), listener, room->wall[i], 0.0f ) )
 			seen++;
 	}
 	return (float)seen / room->walls;

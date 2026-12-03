@@ -109,6 +109,12 @@ trScene_t	*TR_BuildScene( const vec3_t *verts, const int (*tris)[3], const int *
 void		TR_FreeScene( trScene_t **scene );
 size_t		TR_SceneBytes( const trScene_t *scene );
 int			TR_SceneTris( const trScene_t *scene );
+// read only, for other users of the level's triangles (the rooms, #216): the
+// hierarchy, and a triangle's unit normal and material (an index of those
+// TR_BuildScene was given)
+const bvhTree_t	*TR_SceneTree( const trScene_t *scene );
+const float		*TR_SceneNormal( const trScene_t *scene, int tri );
+int				TR_SceneMaterial( const trScene_t *scene, int tri );
 
 qboolean	TR_FieldAlloc( trField_t *field, int order, float duration );
 void		TR_FieldFree( trField_t *field );

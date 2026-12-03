@@ -379,6 +379,9 @@ void SP_RoomInfo( void );
 // snd_sp_field.c (game side)
 // =======================================================================
 
+struct trScene_s;		// snd_tracer.h
+// the tracer's scene of a level's geometry, with the materials' acoustics
+struct trScene_s *SP_TracerScene( const spGeometry_t *geom );
 void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const vec3_t source,
 	int rays, int bounces, float duration, int order );
 
