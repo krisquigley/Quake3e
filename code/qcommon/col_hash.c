@@ -15,6 +15,10 @@ and prints one 64-bit hash per kind of query, and one over them all:
   contents  point contents, world and moved inline models
   tempbox   box and capsule traces against a temporary box model on the
             trace's path, as the server clips entities
+  tempcapsule  point, box and capsule traces, and point contents, against a
+            temporary capsule model on the trace's path, as the server
+            clips an SVF_CAPSULE entity (#174). They run after the others,
+            so the others' queries are as they were before it.
   geometry  every inline model's solids and curve pieces, as physics
             imports them (curve pieces as COLH_CURVE_THICKNESS slabs), with
             the surface each is made of
@@ -58,9 +62,10 @@ tests/collision/run_collision_hash.py runs it.
 #define COLH_MAX_VERTS	1024
 #define COLH_CURVE_THICKNESS	8.0f	// PB_ADD_MAP_GEOMETRY's default
 
-enum { CH_POINT, CH_BOX, CH_CAPSULE, CH_POSITION, CH_MODEL, CH_ROTATED, CH_CONTENTS, CH_TEMPBOX, CH_KINDS };
+enum { CH_POINT, CH_BOX, CH_CAPSULE, CH_POSITION, CH_MODEL, CH_ROTATED, CH_CONTENTS, CH_TEMPBOX, CH_TEMPCAPSULE, CH_KINDS };
+#define CH_MIXED	CH_TEMPCAPSULE	// the kinds the first loop takes in turn
 static const char *colh_kindNames[CH_KINDS] = {
-	"point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox"
+	"point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "tempcapsule"
 };
 
 static uint64_t colh_state;
@@ -244,7 +249,7 @@ static void Col_Hash_f( void ) {
 	mismatch = startsolid = 0;
 
 	for ( i = 0; i < count; i++ ) {
-		const int kind = i % CH_KINDS;
+		const int kind = i % CH_MIXED;
 		const int mask = colh_masks[ ColH_Int( (int)ARRAY_LEN( colh_masks ) ) ];
 		trace_t tp, tc;
 		vec3_t start, end, mins, maxs, origin, angles;
@@ -332,10 +337,7 @@ static void Col_Hash_f( void ) {
 			ColH_Box( bmins, bmaxs );
 			ColH_OnPath( origin, start, end, 32.0f );
 			// a temporary model lasts until the next one, so trace each in
-			// turn. Only boxes: tracing against a temporary capsule model
-			// (CAPSULE_MODEL_HANDLE) drops with "bad handle" in
-			// CM_ClipHandleToModel, as in id's code (#174). The moving shape
-			// may be a box or a capsule.
+			// turn. The moving shape may be a box or a capsule.
 			col->TransformedBoxTrace( &tp, start, end, mins, maxs, col->TempBoxModel( bmins, bmaxs, qfalse ),
 				mask, origin, vec3_origin, capsule );
 			CM_TransformedBoxTrace( &tc, start, end, mins, maxs, CM_TempBoxModel( bmins, bmaxs, qfalse ),
@@ -352,6 +354,46 @@ static void Col_Hash_f( void ) {
 		}
 		startsolid += tp.startsolid ? 1 : 0;
 		if ( ColH_Trace( COLH_FNV_OFFSET, &tp ) != ColH_Trace( COLH_FNV_OFFSET, &tc ) ) {
+			mismatch++;
+		}
+	}
+
+	// temporary capsules, as many as each kind above has
+	for ( i = 0; i < count / CH_MIXED; i++ ) {
+		const int kind = CH_TEMPCAPSULE;
+		const int mask = colh_masks[ ColH_Int( (int)ARRAY_LEN( colh_masks ) ) ];
+		const int shape = ColH_Int( 3 );	// a point, a box or a capsule
+		trace_t tp, tc;
+		vec3_t start, end, mins, maxs, origin, cmins, cmaxs;
+		int j, pc, cc;
+
+		ColH_Point( start, lo, hi );
+		for ( j = 0; j < 3; j++ ) {
+			end[j] = start[j] + ColH_Range( -1024.0f, 1024.0f );
+		}
+		ColH_Box( mins, maxs );
+		if ( shape == 0 ) {
+			VectorClear( mins );
+			VectorClear( maxs );
+		}
+		ColH_Box( cmins, cmaxs );
+		ColH_OnPath( origin, start, end, 32.0f );
+		// half of them stay put, near the capsule (position tests)
+		if ( ColH_Int( 2 ) ) {
+			ColH_OnPath( start, origin, origin, 24.0f );
+			VectorCopy( start, end );
+		}
+		col->TransformedBoxTrace( &tp, start, end, mins, maxs, col->TempBoxModel( cmins, cmaxs, qtrue ),
+			mask, origin, vec3_origin, shape == 2 );
+		CM_TransformedBoxTrace( &tc, start, end, mins, maxs, CM_TempBoxModel( cmins, cmaxs, qtrue ),
+			mask, origin, vec3_origin, shape == 2 );
+		pc = col->TransformedPointContents( end, col->TempBoxModel( cmins, cmaxs, qtrue ), origin, vec3_origin );
+		cc = CM_TransformedPointContents( end, CM_TempBoxModel( cmins, cmaxs, qtrue ), origin, vec3_origin );
+
+		kinds[kind] = ColH_Int32( ColH_Trace( kinds[kind], &tp ), pc );
+		hits[kind] += ( tp.fraction < 1.0f && !tp.startsolid ) + ( pc != 0 );
+		startsolid += tp.startsolid ? 1 : 0;
+		if ( ColH_Trace( COLH_FNV_OFFSET, &tp ) != ColH_Trace( COLH_FNV_OFFSET, &tc ) || pc != cc ) {
 			mismatch++;
 		}
 	}

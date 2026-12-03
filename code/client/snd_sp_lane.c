@@ -107,6 +107,7 @@ struct spLane_s {
 	sndThread_t		thread;
 	sndAtomic_t		quit;
 	sndSignal_t		wake;
+	sndAtomic_t		raised;					// 1: the thread's priority was raised (Snd_ThreadRaise)
 	int				seenBlocks, seenUs;		// s_info's view at its last report
 };
 
@@ -228,6 +229,9 @@ static void SP_LaneCatchUp( spLane_t *lane ) {
 
 static void SP_LaneThreadMain( void ) {
 	spLane_t *lane = sp_laneThreaded;
+	// a block that runs late plays silence: ahead of the game's threads where
+	// the platform allows it
+	Snd_AtomicSet( &lane->raised, Snd_ThreadRaise() ? 1 : 0 );
 	while ( !Snd_AtomicGet( &lane->quit ) ) {
 		SP_LaneCatchUp( lane );
 		Snd_SignalWait( &lane->wake, SP_LANE_WAIT_MS );
@@ -265,6 +269,7 @@ void SP_LaneThread( spLane_t *lane, qboolean run ) {
 	}
 	sp_laneThreaded = lane;
 	Snd_AtomicSet( &lane->quit, 0 );
+	Snd_AtomicSet( &lane->raised, 0 );
 	lane->threaded = Snd_ThreadStart( &lane->thread, SP_LaneThreadMain );
 	if ( !lane->threaded ) {
 		Snd_SignalDestroy( &lane->wake );
@@ -405,6 +410,7 @@ void SP_LaneStats( spLane_t *lane, spLaneStats_t *out ) {
 	out->block = lane->block;
 	out->blockUs = lane->block * 1e6 / dma.speed;
 	out->threaded = lane->threaded;
+	out->raised = lane->threaded && Snd_AtomicGet( &lane->raised );
 	out->blocks = blocks - lane->seenBlocks;
 	out->meanUs = out->blocks > 0 ? (double)(unsigned int)( usSum - lane->seenUs ) / out->blocks : 0.0;
 	out->maxUs = Snd_AtomicGet( &lane->usMax );
@@ -420,6 +426,8 @@ void SP_LaneDescribe( spLane_t *lane ) {
 	Com_Printf( "reflection lane: blocks of %i frames, %.1f ms after their sends (%i frames), %s\n",
 		lane->block, lane->delay * 1000.0 / dma.speed, lane->delay,
 		lane->threaded ? "on a thread of its own" : "processed on the render side" );
+	if ( st.threaded )
+		Com_Printf( "reflection lane: its thread at %s priority\n", st.raised ? "a raised" : "the usual" );
 	Com_Printf( "reflection lane: since the last s_info, %i blocks, mean %.0f us (%.1f%% of a block), longest %i us (%.1f%%); "
 		"%i underruns, %i blocks dropped\n", st.blocks, st.meanUs, 100.0 * st.meanUs / st.blockUs, st.maxUs, 100.0 * st.maxUs / st.blockUs,
 		st.underruns, st.drops );

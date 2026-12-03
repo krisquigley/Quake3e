@@ -186,6 +186,7 @@ typedef struct {
 	int				imageRefused;	// of those, the ones that found none free
 	int				imageFull;		// blocks with every image voice in use
 	int				imageStolen;	// image voices given up for a louder sound (#212)
+	int				imageLapsed;	// claims on one found it taken by another sound (#226)
 	float			imageLoudShare;	// of the sends' loudness, the share of the sounds with an image voice (#212)
 	int				imageTapsMax;	// most taps in a block
 	int				imageCapped;	// blocks in which s_imageSourceMaxTaps held taps back
@@ -194,6 +195,10 @@ typedef struct {
 	int				imageFirst;		// image voices whose first paths have come (#212)
 	int64_t			imageFirstFrames;	// summed: frames from a voice's first send to its first paths
 	int				imageFirstMax;	// the longest of those
+	int				imageAnswers;	// the worker's answers for a sound it had answered before (#229 item 9)
+	int64_t			imageHeld;		// summed over them: the paths valid both before and after
+	int64_t			imageAppeared;	// paths new in them
+	int64_t			imageWent;		// paths no longer valid in them
 	// the early fill (#212): SP_FillMix
 	int64_t			fillUs;
 	int				fillUsMax;		// longest block

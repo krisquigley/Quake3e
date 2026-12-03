@@ -75,7 +75,7 @@
  },
  "linux-x86_64 seed 1 count 50000": {
   "kqcook1": {
-   "all": "919896f578fd5054",
+   "all": "ddb5d238a5c95eed",
    "box": "e24d00a38704f049",
    "capsule": "f1838ec6519ac1c4",
    "contents": "1bbd866bb4726ee4",
@@ -84,10 +84,11 @@
    "point": "02c98b7644d90d5b",
    "position": "5db4e887e5a8e5bf",
    "rotated": "885830dc6ff05014",
-   "tempbox": "2ddfbf9a10202e98"
+   "tempbox": "9936dfc19e31d674",
+   "tempcapsule": "beda2cf6763b5e09"
   },
   "q3ctf2": {
-   "all": "640454a18febdbe8",
+   "all": "24cbd3db37b37fc0",
    "box": "4c9a73070cb0d199",
    "capsule": "f142527c9c6c5390",
    "contents": "3ccc7a3d1923d8bd",
@@ -96,10 +97,11 @@
    "point": "ea06938b1f364021",
    "position": "67d5fa64558a6a1b",
    "rotated": "78d23d03b0156332",
-   "tempbox": "d033582f65bc39ae"
+   "tempbox": "24e0223053d301f4",
+   "tempcapsule": "325f5779e0e505c6"
   },
   "q3dm11": {
-   "all": "1e6036e92823afa3",
+   "all": "4420c75794daad66",
    "box": "2635a58df2767242",
    "capsule": "3493fd865913038b",
    "contents": "e317f5df40b6a2fd",
@@ -108,10 +110,11 @@
    "point": "6c2099ffc3b3ee16",
    "position": "c918e4060a87bf2b",
    "rotated": "a45ab2733db2af0c",
-   "tempbox": "e82927914f4037d3"
+   "tempbox": "4eb53c40f4526bf1",
+   "tempcapsule": "30004df4957cc5d1"
   },
   "q3dm17": {
-   "all": "a32c52a2afb1fd6b",
+   "all": "8db38cfc54f32a34",
    "box": "935d5799954b1835",
    "capsule": "633444f98140a556",
    "contents": "8634195fda95d765",
@@ -120,10 +123,11 @@
    "point": "83d9006ee473e4e9",
    "position": "be7b3a871c9f213a",
    "rotated": "9a35ab2ac03992ab",
-   "tempbox": "582921e7a303051f"
+   "tempbox": "35d022a352af8515",
+   "tempcapsule": "c83c60db7da5a400"
   },
   "q3dm7": {
-   "all": "5a8813c74a5cea7f",
+   "all": "a73f3dfbfcc96c22",
    "box": "cfcc44dca6c1d01a",
    "capsule": "bf45c15a2c9be4e8",
    "contents": "eaf0e113216eb73c",
@@ -132,10 +136,11 @@
    "point": "5960c6f7a79b2a92",
    "position": "9b9e9cff7aed5cdd",
    "rotated": "4f5d7cb7c53b9050",
-   "tempbox": "172ca77b4dfc4260"
+   "tempbox": "ae2278584cf86699",
+   "tempcapsule": "41954f318a8dcff8"
   },
   "q3tourney2": {
-   "all": "e62202af6a0dc300",
+   "all": "0548b2704e82a5d9",
    "box": "9bd517d462c2c373",
    "capsule": "4dcb4782015fb7f7",
    "contents": "0f2d2556a06f87c4",
@@ -144,7 +149,8 @@
    "point": "a9deb1f01f88f32d",
    "position": "77f3a73bef486d6f",
    "rotated": "b6388c2b46b3349f",
-   "tempbox": "d7ee6654b2b77699"
+   "tempbox": "0cfb00374bd1c8c7",
+   "tempcapsule": "4757fdced7fe6cf9"
   }
  }
 }
