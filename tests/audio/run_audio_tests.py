@@ -260,13 +260,30 @@ REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0
 #        percentiles 1.9-7.8%
 #   T30  20.5% (refl3, spawn 0), else at most 16%; 90th percentiles 5.5-12%
 #   (the crossings' T60: 47.5%, lane 256 spawn 3)
-# The limits are 1.8 times the largest EDT and 1.5 times the largest T30. The
-# EDT's fit starts where the reflections segment does, so the lane's delay adds
-# about 1% to the lane's EDT.
+# The EDT's limit is 1.8 times the largest EDT. The EDT's fit starts where the
+# reflections segment does, so the lane's delay adds about 1% to the lane's EDT.
 # spatial-refl-engine's two runs are identical (0 in each).
+# T30, measured again for spatial-refl3 (#224), which failed at 30% on both
+# builds. The curve has two slopes (EDT about 1.3 s, T30 about 0.9-1.2 s) with
+# the knee inside T30's fit, so a run's T30 falls on one side of the knee or the
+# other. Largest difference of any pair, against the first run's T30:
+#   linux-x86_64, 20 more runs (each variant's two runs and each lane block):
+#     refl3 23.2% (spawn 3), else at most 15.7%; no failures; level at most
+#     0.60 dB (lane 512), EDT at most 9.8% (lane 512), refl3's 4.4%
+#   darwin-aarch64, 10 runs (Matt, #224; from the printed figures, about +-1%):
+#     refl3 34.4% (spawn 0, 0.90 s against 1.21 s: a failure), else at most
+#     24.8%; level at most 0.3 dB, EDT at most 4.5%
+# At refl3's spawn 0 on darwin the T30 has two modes, 0.90-1.08 s and
+# 1.18-1.30 s, so a pair can differ by up to 44% (1.30 s against 0.90 s). The
+# other variants run the same simulation and reach 25%, so one T30 limit of 50%
+# covers every pair. The EDT does most of the work of catching a change in decay:
+# over the 240 pairs of the 20 runs, with the second render altered, the T30
+# limit's change from 30% to 50% lets through 8 more of 240 at an extra 15 dB/s
+# of decay (202 of 240 still fail), and 13 more at 10 dB/s slower (101 fail).
+# At least 238 of 240 fail at +2 dB, +20 dB/s or -15 dB/s, at either limit.
 REFL_REPEAT_DB = 1.5                 # dB
 REFL_REPEAT_EDT = 0.2                # relative
-REFL_REPEAT_T30 = 0.3                # relative
+REFL_REPEAT_T30 = 0.5                # relative
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
 REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
