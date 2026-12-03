@@ -175,6 +175,7 @@ void PTHV_Render( pthVoices_t *pv, const float *mono, vec3_t axis[3], int n, flo
 			VectorCopy( start, ps.dir );
 			VectorCopy( end, pe.dir );
 			ps.width = pe.width = 0.0f;
+			ps.distance = pe.distance = 0.0f;	// round corners: never near
 			pv->renderer->Process( v->voice, in, &ps, &pe, l, r );
 			for ( i = 0; i < n; i++ ) {
 				outL[i] += l[i];
