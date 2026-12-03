@@ -73,7 +73,11 @@ driver opens a 320x240 window for each run. Checks:
               and q3dm6, s_pathingCompare between spawn points whose straight
               line is blocked: the engine's own pathing (#87) against Steam
               Audio's, reported (who finds a way round, and the angle between
-              the arrivals).
+              the arrivals). At q3dm2's closed door, s_pathingDoorTest (#277):
+              without the movers a path goes through the doorway; with the
+              door standing, none that short; raised clear, it is back, at
+              half halfway through its links' fade. The movers' updates'
+              cost is reported.
   imagesource The image sources (#16). s_imageSourceTest box builds shoebox rooms
               in code, each wall of another material: the faces must come out
               as the six walls, and the paths of orders 1 and 2 must be Allen
@@ -2063,6 +2067,66 @@ def unit(az, el):
     return np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
 
 
+PATH_DOOR_DETOUR = 64.0         # units: with the door shut, no path within this of the doorway's (#277)
+PATH_DOOR_HALF = (0.35, 0.65)   # a link's openness halfway through its fade
+
+
+def test_pathing_door(args, work, results):
+    """s_pathingDoorTest at q3dm2's closed door (#277), with the engine's
+    pathing: the listener and the source on either side of it. Without the
+    movers a path goes through the doorway; with the door standing shut, its
+    links are shut and no path is as short; with it raised clear, the path is
+    back, at about half halfway through the links' fade, then whole; standing
+    again, shut again. The cost of a mover's update is reported."""
+    variant = PATHS_VARIANT
+    if not map_entities(args.basepath, DOOR_MAP):
+        results.add(f"[{variant}] pathing: a door", "SKIP", f"needs {DOOR_MAP} (retail data)")
+        return
+    print(f"pathing door test ({variant})")
+    home = os.path.join(work, "pathing-door")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+                     "+devmap", DOOR_MAP] + exec_script(home, "pathdoor", [
+                         "wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500",
+                         "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE), "quit"]))
+    cases = {m[0]: (int(m[1]), float(m[2]) if m[2] else None, float(m[3]) if m[3] else None, int(m[4])) for m in re.findall(
+        r"pathingdoortest: (.+?): (\d+) paths(?:, the shortest (\d+) units, its least open link ([\d.]+))?; (\d+) links closed", out)}
+    costs = re.findall(r"pathingdoortest: (.+?): (\d+) movers updated, ([\d.]+) us each on average, (\d+) link traces; the call (\d+) us", out)
+    summary = re.search(r"pathingdoortest: (\d+) poses, (\d+) solid movers, (\d+) links they can cover; the movers' calls (\d+) us at most", out)
+    names = ("without the movers", "as they stand", "raised, halfway through the fade", "raised", "back as they stand")
+    if any(n not in cases for n in names) or not summary:
+        results.add(f"[{variant}] pathing: a door", "FAIL", "missing s_pathingDoorTest output; engine log:\n" + out[-2000:])
+        return
+
+    def show(name):
+        n, shortest, open_, closed = cases[name]
+        return f"{n} paths" + (f", the shortest {shortest:.0f} units at {open_:.2f} open" if n else "") + f"; {closed} links shut"
+
+    free = cases["without the movers"]
+    results.add(f"[{variant}] pathing: a door: without the movers, a path goes through the doorway",
+                "PASS" if free[0] > 0 else "FAIL", show("without the movers"))
+    if not free[0]:
+        return
+    through = free[1]
+    for name in ("as they stand", "back as they stand"):
+        n, shortest, open_, closed = cases[name]
+        results.add(f"[{variant}] pathing: a door: {name}, it shuts the path through the doorway",
+                    "PASS" if closed > 0 and ( n == 0 or shortest >= through + PATH_DOOR_DETOUR ) else "FAIL",
+                    show(name) + f" (none within {PATH_DOOR_DETOUR:.0f} units of the doorway's {through:.0f})")
+    n, shortest, open_, closed = cases["raised, halfway through the fade"]
+    results.add(f"[{variant}] pathing: a door: raised, the path through the doorway fades back in",
+                "PASS" if n and abs(shortest - through) <= 1.0 and PATH_DOOR_HALF[0] <= open_ <= PATH_DOOR_HALF[1] else "FAIL",
+                show("raised, halfway through the fade") + f" halfway through the fade (open {PATH_DOOR_HALF[0]} to {PATH_DOOR_HALF[1]})")
+    n, shortest, open_, closed = cases["raised"]
+    results.add(f"[{variant}] pathing: a door: raised clear, the path through the doorway is back",
+                "PASS" if n and abs(shortest - through) <= 1.0 and open_ >= 0.999 and closed == 0 else "FAIL", show("raised"))
+    results.add(f"[{variant}] pathing: a door: the movers' updates", "INFO",
+                f"{summary[1]} poses, {summary[2]} solid movers, {summary[3]} links they can cover; "
+                + "; ".join(f"{what}: {upd} updated, {us} us each, {tests} traces" for what, upd, us, tests, call in costs)
+                + f"; a frame's call at most {summary[4]} us")
+
+
 def test_path_compare(args, work, results):
     """s_pathingCompare between spawn points whose straight line is blocked:
     whether the engine's pathing and Steam Audio's find a way round, how far
@@ -3737,6 +3801,7 @@ def main():
             test_pathing(args, work, results, variant)
         if PATHS_VARIANT in VARIANTS:
             test_pathing_demo(args, work, results, PATHS_VARIANT)
+            test_pathing_door(args, work, results)
         if REFL_VARIANT in VARIANTS:
             test_path_compare(args, work, results)
     if args.only in (None, "width"):
