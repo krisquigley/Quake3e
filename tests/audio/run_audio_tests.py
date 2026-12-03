@@ -342,24 +342,39 @@ REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's l
 # ...and the tail's ear correlation above 1 kHz, at most this much above
 # order 1's (#258). Each side is the mean of two renders, and order 3's are
 # separate simulations from order 1's, so Steam Audio's random rays move it.
-# Over 20 linux-x86_64 runs per HRTF, order 3 minus order 1:
-#   Steam Audio's own HRTF: spawn 0 +0.001 .. +0.030 (sd 0.008), spawn 3
-#     +0.020 .. +0.061 (sd 0.009, 3 of 20 past the old 0.05); the two
-#     spawns' mean +0.019 .. +0.035 (sd 0.005)
-#   SADIE II D1: spawn 0 -0.056 .. -0.011, spawn 3 -0.005 .. +0.023; the
-#     mean -0.026 .. 0.000
-# Spawn 3 sits near +0.04 with Steam Audio's HRTF, so one row's limit has
-# little room over the noise: each spawn is allowed 0.09 (the largest, 0.061,
-# plus three sd), and the two spawns' mean 0.05 (0.035 plus three sd).
+# Order 3 minus order 1, per build (each the golden table's name, host_build):
+#   linux-x86_64, 20 runs per HRTF (#259):
+#     Steam Audio's own HRTF: spawn 0 +0.001 .. +0.030 (sd 0.008), spawn 3
+#       +0.020 .. +0.061 (sd 0.009, 3 of 20 past the old 0.05); the two
+#       spawns' mean +0.019 .. +0.035 (sd 0.005)
+#     SADIE II D1: spawn 0 -0.056 .. -0.011, spawn 3 -0.005 .. +0.023; the
+#       mean -0.026 .. 0.000
+#   darwin-aarch64, M4 Max (#258, #281):
+#     Steam Audio's own HRTF, 20 runs: spawn 0 -0.036 .. -0.004 (sd 0.008),
+#       spawn 3 +0.057 .. +0.110 (sd 0.014, mean +0.076 against linux's
+#       +0.042); the two spawns' mean +0.016 .. +0.052 (sd 0.009)
+#     SADIE II D1, 10 runs: spawn 0 -0.015 .. -0.011, spawn 3 -0.005 ..
+#       +0.003; the mean -0.010 .. -0.005
+# Spawn 3 sits well above zero with Steam Audio's HRTF, so one row's limit has
+# little room over the noise. Each build's limits are the largest rise seen
+# plus three sd, to two places: linux each spawn 0.09 (0.061 + 0.027) and the
+# mean 0.05 (0.035 + 0.015); darwin each spawn 0.15 (0.110 + 0.042) and the
+# mean 0.08 (0.052 + 0.027). At linux's limits, 2 of darwin's 20 runs failed.
+# Per build, so linux stays as sensitive as it was; a build with no data
+# of its own gets the wider of each.
 # With order 3's early part pulled toward one plane wave from straight up
-# (a temporary build, 3 runs per HRTF and strength), the mean failed every
-# run at full and at 3/4 strength with both HRTFs, at half strength every
-# run with Steam Audio's HRTF and 1 of 3 with SADIE II's (its mean +0.045:
-# SADIE's sits lower, so it has more room). The whole order-3 response
-# pulled a quarter of the way failed every row. Unaltered, none failed.
-# Linux only so far: darwin-aarch64's spread is to come on #258.
-REFL3_SA_CORR = 0.09                 # each spawn
-REFL3_SA_CORR_MEAN = 0.05            # the mean over the spawns
+# (a temporary linux build, 3 runs per HRTF and strength), the mean failed
+# every run at full and at 3/4 strength with both HRTFs, at half strength
+# every run with Steam Audio's HRTF and 1 of 3 with SADIE II's (its mean
+# +0.045: SADIE's sits lower, so it has more room). The whole order-3
+# response pulled a quarter of the way failed every row. Unaltered, none
+# failed. Again on linux with this split (#281), the whole response pulled
+# half way: rises +0.31 and +0.36, the mean +0.33, every row failed twice,
+# well past darwin's limits too. Not yet run on darwin itself.
+REFL3_SA_CORR = {                    # build: (each spawn, the mean over the spawns)
+    "linux-x86_64": (0.09, 0.05),
+    "darwin-aarch64": (0.15, 0.08),
+}
 # ...and left and right: s_reflectionTest's listener faces +x, so a source
 # along -y is on the right and along +y on the left. At most of q3dm1's spawn
 # points one side is in a wall within 128 units, which leaves the reflections
@@ -1185,7 +1200,7 @@ def test_reflection_borrow(args, work, results):
                 f"{kept.group(1)} silent blocks: {kept.group(2)}" if kept else "missing output")
 
 
-def test_steam_decoder_order3(work, results):
+def test_steam_decoder_order3(work, results, build):
     """Steam Audio's own decoder at s_reflectionOrder 3 (#124), against itself
     at order 1, from test_reflections' renders of both variants: the same
     spawns, on the same machine, each the mean of its two runs. The first
@@ -1194,7 +1209,10 @@ def test_steam_decoder_order3(work, results):
     0.15 s in, past REFL3_EARLY, but the footstep's own length carries some of
     the order-3 early part into it, so a fault in that decode shows there too.
     Relative, so a platform's own difference in Steam Audio's tail (#135,
-    macOS arm64) cancels."""
+    macOS arm64) cancels; the diffuseness limits are still per build
+    (REFL3_SA_CORR, #281), as the rise's spread differs."""
+    corr_max, corr_mean_max = REFL3_SA_CORR.get(
+        build, tuple(max(lim) for lim in zip(*REFL3_SA_CORR.values())))
     def measure(variant, i):
         early, corr = [], []
         for run in (1, 2):
@@ -1221,12 +1239,12 @@ def test_steam_decoder_order3(work, results):
         ok(f"spawn {i}: the early part keeps order 1's level", abs(e3 - e1) <= REFL3_SA_EARLY_DB,
            "first %g s of the reflections %+.2f dB against order 1 (within %.1f)" % (REFL3_EARLY, e3 - e1, REFL3_SA_EARLY_DB))
         # one-sided: less correlated is more diffuse, which is no fault
-        ok(f"spawn {i}: the tail is as diffuse as at order 1", c3 - c1 <= REFL3_SA_CORR,
-           "ear correlation above 1 kHz %.3f, order 1 %.3f (at most %.2f above it)" % (c3, c1, REFL3_SA_CORR))
+        ok(f"spawn {i}: the tail is as diffuse as at order 1", c3 - c1 <= corr_max,
+           "ear correlation above 1 kHz %.3f, order 1 %.3f (at most %.2f above it)" % (c3, c1, corr_max))
         rises.append(c3 - c1)
     rise = float(np.mean(rises))
-    ok("the tail is as diffuse as at order 1, over the spawns", rise <= REFL3_SA_CORR_MEAN,
-       "ear correlation above 1 kHz %+.3f against order 1's, the mean of %d spawns (at most %.2f)" % (rise, len(rises), REFL3_SA_CORR_MEAN))
+    ok("the tail is as diffuse as at order 1, over the spawns", rise <= corr_mean_max,
+       "ear correlation above 1 kHz %+.3f against order 1's, the mean of %d spawns (at most %.2f, %s)" % (rise, len(rises), corr_mean_max, build))
 
 
 def early_ild(path):
@@ -3689,7 +3707,7 @@ def main():
         for variant in refl_variants + [v for v in (REFL3_SA_VARIANT, REFL3_VARIANT) + ENGINE_TAIL_VARIANTS if v in VARIANTS]:
             test_reflections(args, work, results, variant)
         if REFL_VARIANT in VARIANTS and REFL3_SA_VARIANT in VARIANTS:
-            test_steam_decoder_order3(work, results)
+            test_steam_decoder_order3(work, results, build)
             test_steam_decoder_sides(args, work, results)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
