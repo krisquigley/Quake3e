@@ -269,8 +269,8 @@ REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0
 # Largest difference of any pair, against the first run's T30:
 #   linux-x86_64, 25 more runs (each variant's two runs and each lane block):
 #     refl3 23.2% (spawn 3, one render at 0.92 s against 1.04-1.21 s), else
-#     at most 17.0% (lane 512); no failures; level at most 0.60 dB (lane 512), EDT at
-#     most 9.8% (lane 512), refl3's 4.7%
+#     at most 17.0% (lane 512); no failures; level at most 0.60 dB (lane
+#     512), EDT at most 9.8% (lane 512), refl3's 4.7%
 #   darwin-aarch64, 10 runs (Matt, #224; from the printed figures, about +-1%;
 #     no lane rows): refl3 34.4% (spawn 0, 0.90 s against 1.21 s: a
 #     failure), else at most 24.8%; level at most 0.3 dB, EDT at most 4.5%
