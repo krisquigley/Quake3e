@@ -52,7 +52,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 HASH_FILE = "determinism.hash"
 
 
@@ -121,7 +121,7 @@ def run_once(args, seed, workdir, label, engine=None, relevance=None):
         cmd += ["+addbot", b, str(args.skill)]
     log = open(os.path.join(home, "console.log"), "w")
     start = time.time()
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=engine_env())
     frames = 0
     try:
         while time.time() - start < args.timeout:

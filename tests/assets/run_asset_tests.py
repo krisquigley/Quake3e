@@ -159,8 +159,9 @@ def stage_home(args, work, name, cooked):
 
 
 def engine_cmd(args, engine, home):
+    # in_mouse 0: the engine never takes the mouse (#270), as in tests/common/engine_launch.py
     return [engine, "+set", "fs_basepath", args.basepath, "+set", "fs_homepath", home,
-            "+set", "sv_pure", "0", "+set", "net_enabled", "0", "+set", "s_initsound", "0"]
+            "+set", "sv_pure", "0", "+set", "net_enabled", "0", "+set", "s_initsound", "0", "+set", "in_mouse", "0"]
 
 
 def run_engine(cmd, log_path, timeout, env=None, stop=None, deadline=None):
@@ -168,6 +169,11 @@ def run_engine(cmd, log_path, timeout, env=None, stop=None, deadline=None):
 
     deadline: a threading.Timer that stop() may start; the run ends when it fires.
     Returns (log text, timed out, exit status)."""
+    env = dict(os.environ if env is None else env)
+    if sys.platform == "darwin":
+        # the window opens without coming to the front or taking the keyboard (#270),
+        # as in tests/common/engine_launch.py
+        env.setdefault("SDL_MAC_BACKGROUND_APP", "1")
     lines = []
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             env=env, text=True, errors="replace")

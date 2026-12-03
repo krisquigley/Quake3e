@@ -241,7 +241,12 @@ the restitutions as the larger, each side's taken from the part it touches
 with. A level's materials come from its manifest (tools/assets/cook_level.py,
 the "surfaces" key). The table is the world's until the next
 PB_SET_MAP_MATERIALS or PB_RESET_WORLD; numMaterials 0 clears it. Bodies
-keep the materials they were added with. The value is the number of
+keep the materials they were added with. Each table set (not an empty one)
+is folded into the world's state hash (PB_HASH_STATE) and into the layout
+its saved states carry, until PB_RESET_WORLD: peers whose tables differ
+hash differently, and a state saved before a table was set is refused
+after it. A world that never had a table hashes as it would without this
+op. The value is the number of
 materials set; 0 for none, or a bad count (more than PB_MAX_MAP_MATERIALS),
 which leaves the table empty.
 */

@@ -50,7 +50,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 DOOR_MAPS = ["q3dm2", "q3dm8", "q3dm12", "q3dm14"]
 PORTALS = re.compile(r"relevance_test: portals (\S+)(.*)")
 VIEW = re.compile(r"relevance_test: view (\S+) client (\d+) relevant (\d+) of (\d+) linked")
@@ -71,7 +71,8 @@ def engine_run(args, work, label, extra, timeout=90):
     cmd = engine_command(args.engine, args.basepath, home) + [
            "+set", "sv_pure", "0", "+set", "dedicated", "1", "+set", "net_enabled", "0"] + extra + ["+quit"]
     try:
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+                           env=engine_env())
         return r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         return "TIMEOUT"
@@ -135,7 +136,7 @@ def check_client(args, work):
         "+map", "q3dm17", "+addbot", "sarge", "3", "+addbot", "doom", "3", "+addbot", "major", "3", "+addbot", "keel", "3"]
     slog_path = os.path.join(work, "client-server.log")
     slog = open(slog_path, "w")
-    sp = subprocess.Popen(scmd, stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT)
+    sp = subprocess.Popen(scmd, stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT, env=engine_env())
     try:
         time.sleep(3)
         ccmd = engine_command(client, args.basepath, chome) + [
@@ -144,7 +145,7 @@ def check_client(args, work):
             "+set", "activeAction", "wait 2500; quit", "+connect", f"127.0.0.1:{port}"]
         try:
             r = subprocess.run(ccmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                               timeout=90, env=dict(os.environ, SDL_VIDEODRIVER="offscreen"))
+                               timeout=90, env=engine_env(SDL_VIDEODRIVER="offscreen"))
             out = r.stdout + r.stderr
         except subprocess.TimeoutExpired:
             out = "TIMEOUT"
