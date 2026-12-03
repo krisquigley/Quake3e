@@ -217,7 +217,7 @@ typedef struct {
 	int			motion;				/* PB_MOTION_STATIC or PB_MOTION_KINEMATIC */
 	int			contents;			/* contents to include; 0 = CONTENTS_SOLID */
 	int			parts;				/* PB_MAP_BRUSHES | PB_MAP_CURVES; 0 = both */
-	float		curveThickness;		/* 0 = 8; at most 64 */
+	float		curveThickness;		/* 0 = 8; 1 to 64 */
 	float		origin[3];
 	float		friction;
 	float		restitution;

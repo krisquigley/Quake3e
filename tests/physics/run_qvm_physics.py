@@ -21,8 +21,10 @@ fingerprint of the physics results.
 Physics may stop a ray early, and that's fine, at the back of a curved surface
 (traces pass through curves from behind; physics makes them slabs) and at a curve
 in the void outside the map (traces miss it there, because no leaf there lists
-it). The game module can test for the void; the cgame can't, so only the game's
-runs are judged for extra geometry, and every map needs one.
+it). The game module can test for the void; the cgame can't, so the game's runs
+must have no extra geometry (and every map needs one), and the cgame's at most
+1% of the hitting rays, void hits included. Back-of-curve hits may be at most
+5% (hollow curved pillars give a few).
 
     make release qvm-pk3
     tests/physics/run_qvm_physics.py [--basepath ~/Downloads/q3a]
@@ -137,8 +139,22 @@ def main():
                                        f"{extra + max(outside, 0)} curve hits in the void or extra")
             if outside >= 0:
                 maps[brushes]["strict"].add(outside)
+            elif extra > 0.01 * hits:
+                # the cgame's extras are the void hits; more than a few means
+                # geometry where the game's traces don't look (behind a mover)
+                print(f"FAIL {name}: map with {brushes} brushes: {extra} of {hits} hitting rays hit "
+                      f"geometry that isn't there or in the void (at most 1%)")
+                failed = True
+                extra = 0
             else:
-                extra = 0  # judged by the game's line on the same map
+                extra = 0  # the void hits: judged by the game's line on the same map
+            if int(behind) > 0.05 * hits:
+                # a slab behind a curve, or a start inside one, is rare: up to 0.6% on
+                # the stock maps, 2% on cpm32_b1 with its hollow curved pillars. Many
+                # more would mean slabs poking through thin walls into the playable space
+                print(f"FAIL {name}: map with {brushes} brushes: {behind} of {hits} hitting rays "
+                      f"hit the back of a curve (at most 5%)")
+                failed = True
             if budget != "ok":
                 print(f"FAIL {name}: map with {brushes} brushes: the map model budget didn't hold")
                 failed = True

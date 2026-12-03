@@ -262,7 +262,8 @@ than the collision map does. A ray it stops clearly earlier has hit one of:
   outside  a curved surface in the void outside the map (cluster -1), where
            traces miss it because no leaf there lists it; needs the
            module's outside test, without one these count as extra
-  extra    geometry that isn't there: should be none The fingerprint hashes every physics ray
+  extra    geometry that isn't there: should be none.
+The fingerprint hashes every physics ray
 result, so all runs must print the same one. The budget check adds the
 world's brushes again with PB_ADD_MAP_MODEL.
 

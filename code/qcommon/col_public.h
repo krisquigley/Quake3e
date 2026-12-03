@@ -80,8 +80,8 @@ typedef struct colProvider_s {
 	// physics, each piece becomes a convex slab: its face, its edges, and a
 	// back face thickness units behind it.
 	// numbers of the model's curves with contents in contentsMask, as
-	// ModelSolids; the world's are those its leaves list, which are the
-	// ones traces can find
+	// ModelSolids; the world's are those its leaves list and no submodel
+	// owns, which are the ones traces can find
 	int				(*ModelCurves)( clipHandle_t model, int contentsMask, int *curves, int maxCurves );
 	// how many pieces a curve has (0 for no such curve)
 	int				(*CurvePieces)( int curve );

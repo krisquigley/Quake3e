@@ -197,6 +197,7 @@ multiply-add, so every machine builds the same shape.
 */
 #define PB_MAX_BRUSH_VERTS		1024	// stock and Team Arena maps reach 108
 #define PB_CURVE_THICKNESS		8.0f
+#define PB_MIN_CURVE_THICKNESS	1.0f
 #define PB_MAX_CURVE_THICKNESS	64.0f
 
 typedef struct {
@@ -310,7 +311,8 @@ static void PB_AddMapHulls( pbModule_t *m, physWorld_t *world, const pbMapReques
 	// by adding them in a loop
 	if ( m->mapBrushes + r->numBrushes > 2 * col->NumSolids() + 64 ||
 		( r->numPieces && m->mapPieces + r->numPieces > 2 * PB_MapCurvePieces( col ) + 64 ) ) {
-		Com_DPrintf( "PB_ADD_MAP_MODEL: map geometry budget for this world used up\n" );
+		Com_DPrintf( "%s: map geometry budget for this world used up\n",
+			( c->parts & PB_MAP_CURVES ) ? "PB_ADD_MAP_GEOMETRY" : "PB_ADD_MAP_MODEL" );
 		goto done;
 	}
 	m->mapBrushes += r->numBrushes;
@@ -379,6 +381,8 @@ static void PB_AddMapGeometry( pbModule_t *m, physWorld_t *world, const pbAddMap
 	q.curveThickness = c->curveThickness > 0.0f ? c->curveThickness : PB_CURVE_THICKNESS;
 	if ( q.curveThickness > PB_MAX_CURVE_THICKNESS ) {	// NaN took the default above
 		q.curveThickness = PB_MAX_CURVE_THICKNESS;
+	} else if ( q.curveThickness < PB_MIN_CURVE_THICKNESS ) {
+		q.curveThickness = PB_MIN_CURVE_THICKNESS;	// thinner slabs have no volume to Jolt
 	}
 	VectorCopy( c->origin, q.origin );
 	q.friction = c->friction;
@@ -393,6 +397,8 @@ static void PB_AddMapGeometry( pbModule_t *m, physWorld_t *world, const pbAddMap
 	r->numPieces = mr.numPieces;
 	r->numSkipped = mr.numSkipped;
 }
+
+
 static void PB_WriteResult( byte *out, int op, int size, int value ) {
 	pbResult_t r;
 

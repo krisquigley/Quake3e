@@ -1145,8 +1145,9 @@ CM_ModelPatches
 
 The curved surfaces (patches) of an inline model whose contents match
 contentsMask, written to patches (which may be NULL, to count) as surface
-numbers. The world (model 0) gets the patches its leaves reference, which
-are the ones traces against it can find. Returns how many there are.
+numbers. The world (model 0) gets the patches its leaves reference and no
+submodel owns, which are the ones traces against it find (cm_noCurves
+aside). Returns how many there are.
 ===================
 */
 int CM_ModelPatches( clipHandle_t model, int contentsMask, int *patches, int maxPatches ) {
@@ -1171,13 +1172,21 @@ int CM_ModelPatches( clipHandle_t model, int contentsMask, int *patches, int max
 		return count;
 	}
 
-	// the world: every patch a leaf of the world's tree references (traces
-	// find no other); submodels' patches are in their own leaf only
+	// the world: every patch a leaf references (traces find no other),
+	// less the submodels' own. q3map writes each submodel's leaves into the
+	// leafs lump too, out of reach of the world's tree, so a patch listed
+	// there belongs to the submodel (a door or platform) and not the world.
 	inWorld = Z_Malloc( cm.numSurfaces ? cm.numSurfaces : 1 );
 	for ( i = 0; i < cm.numLeafs; i++ ) {
 		const cLeaf_t *leaf = &cm.leafs[i];
 		for ( j = 0; j < leaf->numLeafSurfaces; j++ ) {
 			inWorld[ cm.leafsurfaces[ leaf->firstLeafSurface + j ] ] = 1;
+		}
+	}
+	for ( i = 1; i < cm.numSubModels; i++ ) {
+		const cLeaf_t *leaf = &cm.cmodels[i].leaf;
+		for ( j = 0; j < leaf->numLeafSurfaces; j++ ) {
+			inWorld[ cm.leafsurfaces[ leaf->firstLeafSurface + j ] ] = 0;
 		}
 	}
 	for ( i = 0; i < cm.numSurfaces; i++ ) {
