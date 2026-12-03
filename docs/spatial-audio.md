@@ -66,7 +66,15 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
 - **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16) give the early reflections.
   - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
   - **Validity:** each path is checked for a clear line on a thread of its own, every [`s_imageSourceInterval`](#s_imagesourceinterval) ms.
+  - **A new sound's attack** (#212): its paths are found within a few ms of its start, not at the next check (1.3 ms on average on `four`, against 19 ms), and they start whole while what they read is still the silence before the sound, so the first reflections of a gunshot or a footstep are heard rather than faded in.
+  - **Doors and platforms** (#229): the faces of the level's brush entities (doors, platforms, `func_static` and the rest) reflect too, and their triangles block the paths' legs and the early fill's rays. Each is read in its own frame and placed where the latest snapshot has it, for the entities the snapshot holds. The worker places them at each check, building a small hierarchy of their triangles anew only when one has moved, and a reflection off a moving door follows it every block. On q3dm2, a closed door gives a path to a listener in front of it, and the paths and the fill through its doorway are gone. `s_imageSourceTest mover` checks a panel placed as a mover against the same panel built in place.
   - **Hand-over:** over Steam Audio's reflections, [`s_imageSourceHandOver`](#s_imagesourcehandover) sets what Steam Audio keeps. With the engine's reverb, they are its early part.
+  - **The pool of image voices** (64, #212). When every one is in use, a sound 6 dB louder than the quietest (its send level over its distance) takes that one: the quiet sound's reflections fade out, and the voice is held 50 ms for the loud one. A sound whose image voice a louder one took takes only a free one for a second, so one loud sound displaces one quiet one rather than a chain. In play the pool is rarely full: never on `four` or `cpma65`. With 8 voices on `four`, in the blocks where a sound found none free, the sounds with image voices carried 54% of the sends' loudness, against 28% before. `s_info` shows the share and the count.
+  - **The early fill** ([`s_reflectionFill`](#s_reflectionfill), #212), with the engine's reverb. The image sources play only specular paths off one or two faces. Steam Audio's early response carries much more: higher orders and the walls' diffuse share. The fill plays that energy:
+    - **Its source:** the engine's tracer (`snd_tracer.c`, #188), on a thread of its own every [`s_reflectionInterval`](#s_reflectioninterval) ms, over the first [`s_reflectionEarlyTime`](#s_reflectionearlytime). It leaves out the specular paths the image sources play.
+    - **How it plays:** as sparse noise from all round, about 140 taps for each sound position, with no added latency. At most [`s_reflectionFillMaxTaps`](#s_reflectionfillmaxtaps) play in a block, the loudest positions'.
+    - **The reverb:** it then starts at the end of the early part, lowered by its own decay over the delay, so it is as before from there on.
+    - **Measured:** with an impulse at six places on q3dm1 and q3dm6, the first 100 ms come within −5.3 to −0.1 dB of Steam Audio's (−8.8 to −0.1 without the fill), and the first 10 ms within −4.5 to −0.2 dB (−11.8 to −5.6). At three places 10–20 ms stays 9–12 dB under Steam Audio's: its reconstructor ramps each 10 ms bin's amplitude in from the bin before, which carries part of a strong bin into the next (8–9 dB of the gap where checked, #229). The fill plays the energy in the bin where it arrived.
   - **Cost:** each reflection is a tap, and a mix block costs about as much as the taps it renders. At most [`s_imageSourceMaxTaps`](#s_imagesourcemaxtaps) play in a block, the loudest (#190). A reflection of a sound that has stopped isn't rendered once its echo has passed.
   - **Order:** first by default; [`s_imageSourceOrder`](#s_imagesourceorder) 2 adds reflections off two faces (#154). A pair is traced only when both reflection points lie within their faces' bounds, and a source's pairs are searched every third update (and at once for a new sound); in between, its paths off two faces are checked again. On `four` that costs the worker about 2.3 ms an update against 0.3 ms at first order. Measured with `s_reflectionTest` on six places in q3dm1 and q3dm6, the second order raises the image sources' first 100 ms by up to 2.4 dB (up to 5.6 dB in the 10 to 20 ms before the engine's tail starts) and shortens their early decay, but with the tail the whole 100 ms changes by 0.2 dB at most, so it stays off by default.
 
@@ -257,7 +265,13 @@ Amount of memory (RAM) assigned to the sound buffer (in MB).
 
 Default `0`; archived; 0 to 1, integer.
 
-Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. Takes effect at once.
+Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. The image sources' reflections (s_reflectionEarly imagesource) lose it over their own, longer paths. Takes effect at once.
+
+#### `s_ambientOneShots`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: 1 gives the one-shot sounds of the map's target_speakers (growls, choirs, bubbles: triggered by the map, or on the speaker's timer) the width of s_ambientRadius, as the looping ones have; their level stays the classic one-shot level. 0 plays them as points, as before (#159). For sounds started after it is set.
 
 #### `s_ambientRadius`
 
@@ -265,11 +279,23 @@ Default `192`; archived; 0 to 1024, number.
 
 Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. Below 500 Hz, and for the share ((1 + cos w) / 2)^2 of the power above, a wide sound plays as a point at its direction; the rest is decorrelated over the directions its width w covers (snd_spread.c). Needs the HRTF tables (s_hrtfData); without them, and at 0, the sounds play as point sources. Takes effect at once.
 
+#### `s_ambientSizes`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: 1 sizes each of the map's speakers by its own source (#159): the entity's radius key when the map sets one, else the measured size of its sound's source (fires 24 to 40 units, lava 64), else s_ambientRadius (wind, drones and other areas). 0 gives every speaker s_ambientRadius, as before. Takes effect at once for the loops, and for one-shots started after it is set.
+
 #### `s_dopplerOneShot`
 
 Default `0`; archived; 0 to 1, integer.
 
 Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls and lower while it grows, by the speed at which the distance changes over the speed of sound (a player running past at 320 units/s: 3%, half a semitone). Adds no delay. Looping sounds keep the game's own Doppler (s_doppler).
+
+#### `s_globalSpeakersLocal`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: 1 plays the atmosphere of the map's global target_speakers (drones, klaxons, a gong), which the game plays as if from the player's head, as local sounds: nothing to the reflections. 0 lets it send reflections from the player's position, as before (#159). Their narration (q3dm0's, sound/feedback/) is always local, like the announcer; the powerups' global pickup and respawn sounds aren't changed. For sounds started after it is set.
 
 #### `s_hrtfFile`
 
@@ -310,7 +336,7 @@ Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at
 
 Default `20`; archived; 1 to 500, number.
 
-Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears.
+Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears. A new sound's reflections don't fade in: they start with it, as its direct sound does (#212).
 
 #### `s_imageSourceHandOver`
 
@@ -322,7 +348,7 @@ Spatial backend: with s_reflectionEarly imagesource over Steam Audio's reflectio
 
 Default `33`; archived; 5 to 500, integer.
 
-Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block.
+Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block, and a new sound's paths are found within a few ms rather than at the next check (#212).
 
 #### `s_imageSourceMaxPaths`
 
@@ -505,6 +531,18 @@ Spatial backend, with s_reflections: what makes the reflections and reverb.
 
 Requires snd_restart.
 
+#### `s_reflectionFill`
+
+Default `1`; archived; 0 to 2, integer.
+
+Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesource, the early fill (#212): the energy of the first s_reflectionEarlyTime that the image sources' specular paths leave out (higher orders and the walls' diffuse share), from the engine's tracer (traced every s_reflectionInterval ms on a thread of its own) and played as sparse noise from all round, with no added latency; the engine's tail then starts at the early part's end. 0: the image sources and the tail alone; 2: the whole field, the image sources' specular share too. Takes effect at the next trace.
+
+#### `s_reflectionFillMaxTaps`
+
+Default `1024`; archived; 0 to 8192, integer.
+
+Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions (each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. The engine's tail starts after the early part for every position, its fill playing or not, so a position over the limit has the image sources alone until then. Takes effect at once.
+
 #### `s_reflectionGain`
 
 Default `0.5`; archived; 0 to 4, number.
@@ -600,6 +638,12 @@ Spatial backend: seconds of audio mixed ahead of the playback position. 0 picks 
 Default `0`; archived, latched.
 
 Spatial backend: the device period in frames when rendering in the device's callback (s_spatialDriver), 64 to 1024, a power of two; 0 picks 128, or 256 with Steam Audio's reflections (s_reflections). The mix block is made no larger. Requires snd_restart.
+
+#### `s_spatialProfile`
+
+Default `0`; 0 to 1, integer.
+
+Spatial backend: time each stage of the mix (the voices' reading, sends, filters and renderer, the bus, the reflections and the rest) and of the game side's work each frame, and print the times with s_info, since the last s_info. Off, each stage costs one test. Takes effect at once.
 
 #### `s_spatialShow`
 

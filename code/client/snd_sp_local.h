@@ -41,6 +41,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_renderer.h"
 #include "snd_ambisonics.h"
 #include "snd_reverb.h"
+#include "snd_room.h"
 #include "snd_air.h"
 #include "snd_hrtfdata.h"
 #include "snd_pathing.h"
@@ -180,8 +181,11 @@ typedef struct {
 	float		imageFade;			// s_imageSourceFade, ms
 	int			imageMaxTaps;		// s_imageSourceMaxTaps: the most taps rendered in a block, 0 = no limit
 	int			imageHandOver;		// s_imageSourceHandOver: SPH_IMAGES_CUT or SPH_IMAGES_KEEP
+	qboolean	fill;				// s_reflectionFill: the early fill over the engine's tail (#212), and the tail starts after it
+	int			fillMaxTaps;		// s_reflectionFillMaxTaps: the most fill taps in a block, 0 = no limit
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
+	qboolean	profile;			// s_spatialProfile: time each stage (#148)
 	qboolean	airAbsorption;		// s_airAbsorption (#15)
 	qboolean	dopplerOneShot;		// s_dopplerOneShot (#15), for one-shot sounds that start after it is set
 	qboolean	nearField;			// s_nearField (#13)
@@ -249,6 +253,8 @@ typedef struct {
 	spSfx_t		*sfx;				// NULL: the slot is free
 	int			seq;				// the START that put it there
 	float		masterVol;			// 0..255 before spatialization
+	qboolean	ambient;			// one of the map's one-shot speakers (#159): s_ambientRadius's width
+	float		ambientSize;		// its own size with s_ambientSizes (#159 item 3); 0: s_ambientRadius
 	double		pos;				// next frame to play; between frames with one-shot Doppler (#15)
 	spSpatial_t	spatial;
 } spChannel_t;
@@ -297,12 +303,20 @@ typedef struct {
 	const spSfx_t	*matchSfx;
 	vec3_t		matchOrigin;
 	int			matchGeneration;
+	float		matchSize;			// the matched speaker's own size (spkSpeaker_t), 0 for none
 	qboolean	doppler;
 	float		dopplerScale;
 	void		*voice;				// its loop's renderer voice, made at its first loop
 	spOcclState_t	occl;
 } spGameEntity_t;
 
+
+// s_spatialProfile (#148): adds the time since t to *acc, and returns now
+static ID_INLINE int64_t SP_Lap( int64_t *acc, int64_t t ) {
+	const int64_t now = Sys_Microseconds();
+	*acc += now - t;
+	return now;
+}
 
 // =======================================================================
 // snd_spatial.c
@@ -312,7 +326,7 @@ extern int			sp_block;
 extern float		sp_hrtfGain;
 extern float		sp_saGain;
 extern const sndRenderer_t	*sp_renderer;
-extern void			*sp_bus;
+extern srBus_t		*sp_bus;
 extern sprBus_t		*sp_spread;
 extern qboolean		sp_reflActive;
 extern spSfx_t		sp_sfx[SP_MAX_SFX];
@@ -327,6 +341,7 @@ extern cvar_t		*s_occlusionMovers;
 
 // doors, platforms and other brush entities, traced for occlusion
 typedef struct {
+	int				index;				// the inline model's number
 	clipHandle_t	model;
 	vec3_t			origin;
 	vec3_t			angles;
@@ -336,6 +351,7 @@ typedef struct {
 extern spMover_t	sp_movers[SP_MAX_MOVERS];
 extern int			sp_numMovers;
 void SP_UpdateMovers( void );
+void SP_MoverPoses( spPoseSet_t *out );
 float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OCCL_BANDS] );
 qboolean SP_OcclOff( spOcclState_t *os, qboolean headLocked );
 int SP_OcclDue( const spOcclState_t *os, int now, int perSecond );
@@ -347,9 +363,29 @@ void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, cons
 // snd_sp_room.c (game side)
 // =======================================================================
 
-void SP_RoomEstimate( const vec3_t origin, rvbParams_t *p );
-float SP_RoomCoupling( const vec3_t listener, int walls, const vec3_t *wall );
-float SP_RoomEstimateHeard( const vec3_t origin, const vec3_t listener, rvbParams_t *p );
+// The engine tail's input (#17): each slot's room, as a decay time and a
+// level per band, and the share of it the listener hears; the tail takes them
+// as SPC_ROOM. A room model makes them from the level's scene, on the sound
+// worker (#189). The room estimate is the model now; the tracer's fields can
+// be another (#17 steps 2-3).
+typedef struct spRoomScene_s spRoomScene_t;		// the level's triangles (snd_sp_room.c)
+typedef struct {
+	rvbParams_t	params;				// decay (s) and level per band
+	int			walls;				// points that show the room, for Heard
+	vec3_t		wall[RM_RAYS];
+	int			behind;				// the estimate's rays that started behind a surface, for s_info
+} spRoom_t;
+typedef struct {
+	const char	*name;
+	void		( *Estimate )( const spRoomScene_t *scene, const vec3_t origin, spRoom_t *room );
+	float		( *Heard )( const spRoomScene_t *scene, const vec3_t listener, const spRoom_t *room );	// 0 to 1
+} spRoomModel_t;
+
+void SP_RoomInit( void );
+void SP_RoomShutdown( void );
+void SP_RoomSetLevel( const spGeometry_t *geom );
+const char *SP_RoomLevel( void );
+float SP_RoomEstimateHeard( const char *map, const vec3_t origin, const vec3_t listener, rvbParams_t *p );
 void SP_RoomUpdate( const char *map, const vec3_t listener );
 void SP_RoomClear( void );
 void SP_RoomInfo( void );

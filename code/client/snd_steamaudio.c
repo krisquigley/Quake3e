@@ -393,7 +393,7 @@ void SPH_SetInterpolation( qboolean nearest ) {
 }
 
 
-static void *SA_CreateVoice( void *bus ) {
+static void *SA_CreateVoice( srBus_t *bus ) {
 	IPLBinauralEffectSettings es;
 	IPLBinauralEffect effect = NULL;
 	if ( !sa.hrtf )

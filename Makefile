@@ -1098,6 +1098,7 @@ Q3OBJ = \
   $(B)/client/snd_geometry.o \
   $(B)/client/snd_imagesource.o \
   $(B)/client/snd_sp_bvh.o \
+  $(B)/client/snd_sp_fill.o \
   $(B)/client/snd_sp_image.o \
   $(B)/client/snd_steamaudio.o \
   $(B)/client/snd_noise.o \
@@ -1115,6 +1116,7 @@ Q3OBJ = \
   $(B)/client/snd_pathvoice.o \
   $(B)/client/snd_room.o \
   $(B)/client/snd_sp_room.o \
+  $(B)/client/snd_sp_worker.o \
   $(B)/client/snd_tracer.o \
   $(B)/client/snd_sp_field.o \
   $(B)/client/snd_reverb.o \

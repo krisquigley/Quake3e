@@ -48,14 +48,26 @@ void		SP_ImageDescribe( const spStats_t *st );
 // of the worker's (with settings, or NULL for the live ones); level NULL
 // goes back to the worker. Either way every image voice stops.
 void		SP_ImageSync( const isLevel_t *level, const isSettings_t *settings );
+// the tests: the source's paths in level now, with the live settings; returns how many
+int			SP_ImageTestPaths( const isLevel_t *level, const vec3_t listener, const vec3_t source, isCounts_t *counts );
 
 // render side
 extern float	sp_imageEarly[SND_SH_CHANNELS( 3 )][SP_MAX_BLOCK];	// the taps, for SP_ReflectionsOut
 extern qboolean	sp_imageEarlyFed;
 extern qboolean	sp_imageSend;		// voices may take image voices; off while a test renders
-// level: the send's gain at the block's end, gliding from the last block's
-void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level );
+// level: the send's gain at the block's end, gliding from the last block's.
+// fresh: src is the sound's first block (it starts at its beginning), so
+// nothing comes before it: an image voice taken for it starts at its level,
+// and its taps at theirs while what they read is still the line's silence
+void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean fresh );
 void		SP_ImageRelease( spSpatial_t *sp );
-void		SP_MixImages( void *hoaBus );
+void		SP_MixImages( srBus_t *hoaBus );
+// the movers' poses (#229), as of the latest snapshot: for the taps' paths
+// off their faces, and the image sources' and the early fill's workers
+extern spPoseSet_t		sp_moverPoses;
+extern const spPose_t	*sp_moverByModel[SP_MAX_MODELS];		// NULL: not placed
+void		SP_SetMoverPoses( const spPoseSet_t *set );
+// s_imageSourceTest air (#218): one tap's render with air absorption off and on, frames samples of each
+qboolean	SP_ImageAirTest( float height, int frames, float *off, float *on );
 
 #endif

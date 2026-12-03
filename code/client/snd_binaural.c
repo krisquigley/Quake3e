@@ -261,61 +261,6 @@ static void SB_Blend( int tri, const float w[3], float *h, float *d ) {
 // Rendering
 // =======================================================================
 
-/*
-================
-SB_DelayRead
-
-n samples of the input in (in[0] is this block's first sample; negative
-indices are history) delayed by SB_DELAY_HALF plus a delay that moves from
-d0 to d1 over the block, reaching d1 at the last sample.
-================
-*/
-static void SB_DelayRead( const float *in, float d0, float d1, int n, float *__restrict out ) {
-	const int taps = SB_DELAY_HALF * 2;
-	int i, j;
-
-	if ( d0 == d1 ) {
-		// one kernel for the block: taps outside, so the samples vectorise
-		const double pos = -SB_DELAY_HALF - (double)d1;
-		int c = (int)floor( pos );
-		int ph = (int)( ( pos - c ) * SB_DELAY_PHASES + 0.5 );
-		const float *k;
-		if ( ph >= SB_DELAY_PHASES ) {
-			ph -= SB_DELAY_PHASES;
-			c++;
-		}
-		k = sb.kernel + ph * taps;
-		for ( i = 0; i < n; i++ )
-			out[i] = 0.0f;
-		for ( j = 0; j < taps; j++ ) {
-			const float kj = k[j];
-			const float *x = in + c - SB_DELAY_HALF + 1 + j;
-			for ( i = 0; i < n; i++ )
-				out[i] += kj * x[i];
-		}
-		return;
-	}
-
-	for ( i = 0; i < n; i++ ) {
-		const float dl = d0 + ( d1 - d0 ) * (float)( i + 1 ) / n;
-		const double pos = i - SB_DELAY_HALF - (double)dl;
-		int c = (int)floor( pos );
-		int ph = (int)( ( pos - c ) * SB_DELAY_PHASES + 0.5 );
-		const float *k, *x;
-		float acc = 0.0f;
-		if ( ph >= SB_DELAY_PHASES ) {
-			ph -= SB_DELAY_PHASES;
-			c++;
-		}
-		k = sb.kernel + ph * taps;
-		x = in + c - SB_DELAY_HALF + 1 - i;
-		for ( j = 0; j < taps; j++ )
-			acc += k[j] * x[i + j];
-		out[i] = acc;
-	}
-}
-
-
 static void SB_Process( void *voice, const float *mono, const srPose_t *start, const srPose_t *end, float *outL, float *outR ) {
 	sbVoice_t *v = voice;
 	const float *dirStart = start->dir, *dirEnd = end->dir;
@@ -347,7 +292,7 @@ static void SB_Process( void *voice, const float *mono, const srPose_t *start, c
 	near = NF_Begin( &sb.nf, &v->near, dirEnd, end->distance, coef );
 	for ( e = 0; e < 2; e++ ) {
 		float *x = v->ear[e] + taps - 1;
-		SB_DelayRead( in, v->d[e], dEnd[e], n, x );
+		SND_DelayRead( sb.kernel, SB_DELAY_PHASES, SB_DELAY_HALF, in, v->d[e], dEnd[e], n, x );
 		SND_FIR( v->h + e * taps, taps, x, out[e], n );
 		if ( moves ) {
 			// the coefficients move from the start HRIR to the end HRIR
@@ -412,7 +357,7 @@ static void SB_ResetVoice( void *voice ) {
 }
 
 
-static void *SB_CreateVoice( void *bus ) {
+static void *SB_CreateVoice( srBus_t *bus ) {
 	const size_t floats = 4 * sb.taps + ( sb.hist + sb.block ) + 2 * ( sb.taps - 1 + sb.block ) + sb.block;
 	sbVoice_t *v;
 	float *f;

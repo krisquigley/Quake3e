@@ -73,6 +73,24 @@ driver opens a 320x240 window for each run. Checks:
               part must stay as it was; over the engine's tail the image
               sources must add to the early part and be repeatable. The
               early parts' levels and the lag between them are reported.
+              s_imageSourceTest mover (#229) places a panel as an inline
+              model by poses (moved, turned, tilted): its paths must be those
+              of the same panel built in place, it must block a wall's path,
+              keep its paths' faces as it moves less than the edge, and go
+              with no pose. At q3dm2's door, s_reflectionTest: the closed
+              door must reflect, and block the paths and the early fill
+              through the doorway.
+              A one-sample click over the engine's tail checks that a new
+              sound's attack keeps its reflections (#212): its image sources'
+              first 10 ms must be heard, not faded in. Then the early fill
+              (#212): a click at the same places through Steam Audio's
+              order-1 reflections and through the engine's tail with the
+              image sources, with s_reflectionFill 1 and 0. The fill must
+              bring the first 100 ms near Steam Audio's and raise the first
+              20 ms, and leave the tail after the early part as it was.
+              s_imageSourceTest air (#218): one tap off a floor, with
+              s_airAbsorption off and on; its loss per band must follow ISO
+              9613-1 at the tap's path length (500 and 1,000 units).
   field       The engine's tracer (#17, step 1): s_reflectionTest's energy
               fields on q3dm1, q3dm6, q3dm7, q3dm17 and q3tourney2, at three
               spawn points a map, the source 5 m ahead of each. The tracer must run
@@ -134,7 +152,11 @@ driver opens a 320x240 window for each run. Checks:
               adds with S_AddRealLoopingSound must match a speaker, and no
               other loop. With check, a loop of S_AddLoopingSound's kind
               (CPMA's speakers) must match at each speaker's origin, and
-              not just off it.
+              not just off it. On q3dm0 and q3dm17 (#159): the one-shot
+              speakers' sounds take the width with s_ambientOneShots 1, and
+              the global speakers' play local with s_globalSpeakersLocal 1;
+              neither with 0, except the narration (sound/feedback/), which
+              is always local; nor anything else.
   cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
@@ -181,7 +203,8 @@ where directly below must also differ from 45 degrees below.
 
 Needs: python3, numpy, retail Quake 3 data (pak0.pk3 ... pak8.pk3). Other
 pk3s in the data folder's baseq3 (higher-quality sounds, mods) are left out:
-the tests run on a folder of links to pak0-pak8 in the work dir.
+the tests run on a folder of links to pak0-pak8 in the work dir. A macOS
+build's own baseq3 (make qvm-pk3's QVMs) isn't read either.
 
 Example:
   tests/audio/run_audio_tests.py --basepath ~/Downloads/q3a
@@ -211,6 +234,8 @@ from erb import erb_bands  # noqa: E402  (tools/audio, shared with the HRTF cook
 from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine's air absorption filter)
 import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
 import hrtf_tables  # noqa: E402
+sys.path.insert(0, os.path.join(REPO, "tests", "common"))
+from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(HERE, "golden.json")
 
 POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
@@ -252,13 +277,33 @@ REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0
 #        percentiles 1.9-7.8%
 #   T30  20.5% (refl3, spawn 0), else at most 16%; 90th percentiles 5.5-12%
 #   (the crossings' T60: 47.5%, lane 256 spawn 3)
-# The limits are 1.8 times the largest EDT and 1.5 times the largest T30. The
-# EDT's fit starts where the reflections segment does, so the lane's delay adds
-# about 1% to the lane's EDT.
+# The EDT's limit is 1.8 times the largest EDT. The EDT's fit starts where the
+# reflections segment does, so the lane's delay adds about 1% to the lane's EDT.
 # spatial-refl-engine's two runs are identical (0 in each).
+# T30, measured again for spatial-refl3 (#224), which failed at 30% on both
+# builds. The decay has two slopes (EDT about 1.2-1.6 s, T30 about 0.9-1.3 s),
+# and the knee lies inside T30's fit, which makes T30 the noisiest of the three.
+# Largest difference of any pair, against the first run's T30:
+#   linux-x86_64, 25 more runs (each variant's two runs and each lane block):
+#     refl3 23.2% (spawn 3, one render at 0.92 s against 1.04-1.21 s), else
+#     at most 17.0% (lane 512); no failures; level at most 0.60 dB (lane
+#     512), EDT at most 9.8% (lane 512), refl3's 4.7%
+#   darwin-aarch64, 10 runs (Matt, #224; from the printed figures, about +-1%;
+#     no lane rows): refl3 34.4% (spawn 0, 0.90 s against 1.21 s: a
+#     failure), else at most 24.8%; level at most 0.3 dB, EDT at most 4.5%
+# At refl3's spawn 0 on darwin the T30 has two modes, 0.90-1.08 s and
+# 1.18-1.30 s (on linux it stays 0.86-1.02 s), so a pair can be 1.44 times
+# apart (1.30 s against 0.90 s). So T30 is checked as the ratio of the two,
+# either way round, at most 1.6: the modes' ends seen so far, with room for
+# their real ends being wider. The other variants and the lane rows share it:
+# they run the same simulation, and darwin's reach 25%. The EDT does most of the
+# work of catching a change in decay. Over the 300 pairs of the 25 linux runs,
+# with the second render altered, the old 30% against the first run's T30 and
+# this ratio fail: +15 dB/s of decay 266 and 255; 10 dB/s slower 136 and 121;
+# +2 dB, +20 dB/s or 15 dB/s slower at least 297 each; nothing altered, none.
 REFL_REPEAT_DB = 1.5                 # dB
 REFL_REPEAT_EDT = 0.2                # relative
-REFL_REPEAT_T30 = 0.3                # relative
+REFL_REPEAT_T30 = 0.6                # the T30s' ratio, larger over smaller, at most 1 + this
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
 REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
@@ -291,6 +336,9 @@ IS_AB_AHEAD = (128, 64)              # units from the listener to the source: th
 IS_AB_UNITS_PER_S = 340.0 * 32       # the speed of sound in units
 IS_AB_ONSET_DB = 20.0                # an early part's onset: its envelope within this of its peak
 IS_AB_REPEAT = 1e-4                  # the engine's tail with the image sources is repeatable: largest difference, of the peak
+IS_CLICK = "sound/test/click.wav"     # written by the A/B: one sample at full scale, then 100 ms of silence
+IS_CLICK_FIRST = 0.01                # s: the attack's window
+IS_CLICK_MIN_DB = -30.0              # the image sources' energy in it over the direct sound's, at least (#212: about -16; faded in, -45)
 AB_REFL_MIN_ENVELOPE_CORR = 0.75
 AB_REFL_MAX_LEVEL_DIFF_DB = 3.0
 EYE_HEIGHT = 26
@@ -433,10 +481,8 @@ def run_engine(args, home, extra, audio_device=False, timeout=None):
         env["SDL_AUDIODRIVER"] = "dummy"
     if args.video_driver:
         env["SDL_VIDEODRIVER"] = args.video_driver
-    cmd = [
-        args.engine,
-        "+set", "fs_basepath", args.basepath,
-        "+set", "fs_homepath", home,
+    # only basepath's data (retail_base), nothing from beside a macOS build
+    cmd = engine_command(args.engine, args.basepath, home) + [
         "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240",
         "+set", "r_fullscreen", "0", "+set", "in_nograb", "1", "+set", "com_skipIdLogo", "1",
         # the goldens and the block-boundary measurements are for 256-frame
@@ -457,6 +503,27 @@ def exec_script(home, name, lines):
     with open(os.path.join(home, "baseq3", name + ".cfg"), "w") as f:
         f.write("\n".join(lines) + "\n")
     return ["+exec", name + ".cfg"]
+
+
+def air_band_losses(dry, wet, rate, units):
+    """Air absorption's loss in each of AIR_BANDS, wet against dry (frames, or
+    frames x channels, whose power adds), against ISO 9613-1's at units
+    (#15): ISO's loss weighted by the render's own spectrum in the band.
+    (largest difference in dB, a report row)."""
+    def power(x):
+        p = np.abs(np.fft.rfft(x, axis=0)) ** 2
+        return p.sum(axis=1) if p.ndim > 1 else p
+    p0, p1 = power(dry), power(wet)
+    f = np.fft.rfftfreq(len(dry), 1 / rate)
+    iso = 10 ** (-iso9613_db_per_m(f) * units / UNITS_PER_METRE / 10)
+    worst, row = 0.0, []
+    for lo, hi in AIR_BANDS:
+        sel = (f >= lo) & (f < hi)
+        got = 10 * np.log10(p1[sel].sum() / p0[sel].sum())
+        want = 10 * np.log10((p0[sel] * iso[sel]).sum() / p0[sel].sum())
+        worst = max(worst, abs(got - want))
+        row.append("%.1f-%.1f kHz %+.2f dB (ISO %+.2f)" % (lo / 1000, hi / 1000, got, want))
+    return worst, "%d units (%.0f m): %s" % (units, units / UNITS_PER_METRE, ", ".join(row))
 
 
 def read_wav(path):
@@ -879,12 +946,15 @@ def decay_times(path):
 
 
 def same_decay(a, b):
-    """(within REFL_REPEAT_*, detail) for two reflection renders' level, EDT and T30."""
+    """(within REFL_REPEAT_*, detail) for two reflection renders' level, EDT and
+    T30: the T30s' ratio either way round, so the order of the renders doesn't
+    matter (a nan fails)."""
     la, lb = reflection_metrics(a)[0], reflection_metrics(b)[0]
     (ea, ta), (eb, tb) = decay_times(a), decay_times(b)
-    ok = abs(lb - la) <= REFL_REPEAT_DB and abs(eb - ea) <= REFL_REPEAT_EDT * ea and abs(tb - ta) <= REFL_REPEAT_T30 * ta
-    return ok, "%+.1f dB, EDT %.2f s, T30 %.2f s; against %+.1f dB, EDT %.2f s, T30 %.2f s (within %.1f dB, %.0f%%, %.0f%%)" % (
-        lb, eb, tb, la, ea, ta, REFL_REPEAT_DB, REFL_REPEAT_EDT * 100, REFL_REPEAT_T30 * 100)
+    ok = (abs(lb - la) <= REFL_REPEAT_DB and abs(eb - ea) <= REFL_REPEAT_EDT * ea
+          and ta > 0 and tb > 0 and max(ta / tb, tb / ta) <= 1 + REFL_REPEAT_T30)
+    return ok, "%+.1f dB, EDT %.2f s, T30 %.2f s; against %+.1f dB, EDT %.2f s, T30 %.2f s (within %.1f dB, %.0f%%, T30s' ratio %.2f)" % (
+        lb, eb, tb, la, ea, ta, REFL_REPEAT_DB, REFL_REPEAT_EDT * 100, 1 + REFL_REPEAT_T30)
 
 
 def band_coherence(x, rate, bands, seg=4096):
@@ -1091,10 +1161,20 @@ def test_reflection_lane(args, work, results):
         results.add(f"{where}: the reflections' onset (within %.0f dB of their peak)" % IS_AB_ONSET_DB, "INFO", ", ".join(onsets))
 
 
+LOCAL_SOUND_CASES = 5      # s_localSoundTest's starts: local, announcer, CHAN_LOCAL_SOUND, own CHAN_BODY, own CHAN_AUTO
+
+
+def local_sound_rows(out):
+    """s_localSoundTest's rows: (case, local, head-locked, slots fed, level, slots)."""
+    return re.findall(r"localsoundtest: (.+?): local (\d), head-locked (\d), reflection slots fed (\d+) \(level (\S+), slots (\S+)\)", out)
+
+
 def test_local_sounds(args, work, results):
     """s_localSoundTest (#155): local sounds (the UI's, the announcer's,
     CHAN_LOCAL_SOUND's) feed no reflection slot, nor does any sound with no
-    level loaded, while the listener's own sounds in the world still do.
+    level loaded, while the listener's own sounds in the world still do, on
+    CHAN_BODY and on CHAN_AUTO (where a global speaker's could play local,
+    #159; the footstep isn't one).
     With the engine's late tail where the tables allow (no Steam Audio),
     else Steam Audio's reflections."""
     print("local sound test")
@@ -1104,13 +1184,13 @@ def test_local_sounds(args, work, results):
     os.makedirs(home)
     out = run_engine(args, home, VARIANTS[variant] + [f"+s_localSoundTest {POSITIONAL_SOUND}",
                      "+devmap", OCCLUSION_MAP, "+wait 250", f"+s_localSoundTest {POSITIONAL_SOUND}", "+quit"])
-    rows = re.findall(r"localsoundtest: (.+?): local (\d), head-locked (\d), reflection slots fed (\d+) \(level (\S+), slots (\S+)\)", out)
-    if len(rows) != 8:
+    rows = local_sound_rows(out)
+    if len(rows) != 2 * LOCAL_SOUND_CASES:
         results.add(f"[{variant}] local sounds", "FAIL", "missing s_localSoundTest output; engine log:\n" + out[-2000:])
         return
-    for when, part in (("no level", rows[:4]), ("in " + OCCLUSION_MAP, rows[4:])):
+    for when, part in (("no level", rows[:LOCAL_SOUND_CASES]), ("in " + OCCLUSION_MAP, rows[LOCAL_SOUND_CASES:])):
         for name, local, locked, fed, level, slots in part:
-            own = name == "own CHAN_BODY" and when != "no level"
+            own = name.startswith("own ") and when != "no level"
             want_local, want_fed = ("0", int(fed) >= 1) if own else ("1", fed == "0")
             ok = local == want_local and locked == "1" and want_fed
             results.add(f"[{variant}] local sounds, {when}: {name} "
@@ -1379,6 +1459,7 @@ def test_imagesource_ab(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         tail = base == "spatial-refl-engine"
+        write_click(home)
         # renders: Steam Audio's early part, then the image sources' (with
         # Steam Audio, keeping its response, then cutting it at the early time).
         # The second run repeats the first over the engine's tail; with Steam
@@ -1396,6 +1477,10 @@ def test_imagesource_ab(args, work, results):
                     pos = (x, y, z + EYE_HEIGHT, x + ahead, y, z + EYE_HEIGHT)
                     names.append(f"ab-{tag}-{i}-{run}.wav")
                     cmds.append(f"s_reflectionTest {POSITIONAL_SOUND} {names[-1]} " + " ".join("%g" % v for v in pos))
+                    if tail and tag == "imagesource" and run == 1:
+                        # a click: the attack's reflections (#212)
+                        names.append(f"ab-click-{i}.wav")
+                        cmds.append(f"s_reflectionTest {IS_CLICK} {names[-1]} " + " ".join("%g" % v for v in pos))
         out = run_engine(args, home, VARIANTS[base] + extra + ["+set", "s_reflectionOrder", "3", "+map", OCCLUSION_MAP]
                          + exec_script(home, "ab", cmds) + ["+quit"])
         wrote = re.findall(r"^reflectiontest: wrote (\S+) \((.*)\)$", out, re.M)
@@ -1427,6 +1512,16 @@ def test_imagesource_ab(args, work, results):
                 diff = np.abs(im[3] - again).max() / max(np.abs(im[3]).max(), 1e-12)
                 results.add(f"{where}: repeatable", "PASS" if diff <= IS_AB_REPEAT else "FAIL",
                             "largest difference between two runs %.2g of the peak (at most %g)" % (diff, IS_AB_REPEAT))
+                # the click: the direct sound plus its reflections, less the
+                # direct sound alone, in its first 10 ms (the tail starts at 20)
+                audio, rate = read_wav(os.path.join(home, "baseq3", f"ab-click-{i}.wav"))
+                seg = len(audio) // 3
+                dry = audio[:seg].astype(np.float64)
+                refl = audio[seg:2 * seg].astype(np.float64) - dry
+                first = (refl[:int(IS_CLICK_FIRST * rate)] ** 2).sum()
+                results.add(f"{where}: a new sound's attack keeps its reflections", "PASS" if db(first, (dry ** 2).sum()) >= IS_CLICK_MIN_DB else "FAIL",
+                            "a click's reflections in its first %.0f ms %+.1f dB over its direct sound (at least %+.0f)" % (
+                                IS_CLICK_FIRST * 1000, db(first, (dry ** 2).sum()), IS_CLICK_MIN_DB))
                 continue
             keep, cut = f("keep", 1), f("cut", 1)
             results.add(f"{where}: keep, the early part's level stays", "PASS" if abs(db(keep[0], sa[0])) <= IS_AB_KEEP_DB else "FAIL",
@@ -1449,6 +1544,79 @@ def test_imagesource_ab(args, work, results):
             results.add(f"{where}: cut, onsets", "INFO", "at -%.0f dB, " % IS_AB_ONSET_DB + "; ".join(onsets))
 
 
+IS_FILL_SA_DB = 4.0                  # with the fill, the first 100 ms against Steam Audio's, within (measured -5.3 to -0.1 dB at six places, -1.1 and -0.1 here)
+IS_FILL_RAISE_DB = 3.0               # the fill raises the first 20 ms by at least this (measured 9 to 27 dB)
+IS_FILL_LATE_DB = 1.0                # the tail from 100 to 500 ms with the fill against without it, within (measured +0.1 to +0.2)
+
+
+def test_imagesource_fill(args, work, results):
+    """The early fill (#212): a click's first 100 ms in 10 ms bins, the engine's
+    tail and image sources with and without it, against Steam Audio's."""
+    if REFL_MAGLS_VARIANT not in VARIANTS or REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("early fill", "SKIP", "needs --steamaudio and --hrtf-data")
+        return
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if len(spawns) <= max(REFL_SPAWNS):
+        results.add("early fill", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    print("early fill")
+    runs = {"sa": VARIANTS[REFL_MAGLS_VARIANT] + ["+set", "s_reflectionBlock", "0", "+set", "s_hrtfRenderer", "hoa5"],
+            "fill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
+            "nofill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "0"]}
+    energy = {}
+    for tag, extra in runs.items():
+        home = os.path.join(work, "fill-" + tag)
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        write_click(home)
+        cmds = []
+        for i in REFL_SPAWNS:
+            x, y, z = spawns[i]
+            pos = (x, y, z + EYE_HEIGHT, x + IS_AB_AHEAD[0], y, z + EYE_HEIGHT)
+            cmds.append(f"s_reflectionTest {IS_CLICK} fill-{i}.wav " + " ".join("%g" % v for v in pos))
+        out = run_engine(args, home, extra + ["+map", OCCLUSION_MAP] + exec_script(home, "fill", cmds) + ["+quit"])
+        # one "wrote ..., the early fill" a render: each place had its field
+        filled = len(re.findall(r"wrote .*the early fill", out))
+        for i in REFL_SPAWNS:
+            path = os.path.join(home, "baseq3", f"fill-{i}.wav")
+            if not os.path.exists(path) or (tag == "fill" and filled != len(REFL_SPAWNS)):
+                results.add(f"early fill: {tag}", "FAIL", "no render with the fill; engine log:\n" + out[-2000:])
+                return
+            audio, rate = read_wav(path)
+            seg = len(audio) // 3
+            dry = audio[:seg].astype(np.float64)
+            m = ((audio[seg:2 * seg].astype(np.float64) - dry) ** 2).sum(axis=1)
+            w = int(0.01 * rate)
+            energy[(tag, i)] = [m[k * w:(k + 1) * w].sum() for k in range(50)]
+    db = lambda a, b: 10 * np.log10(a / b) if a > 0 and b > 0 else float("nan")
+    for i in REFL_SPAWNS:
+        where = f"early fill: spawn {i}"
+        sa, on, off = (np.array(energy[(t, i)]) for t in ("sa", "fill", "nofill"))
+        bins = " ".join("%+.1f" % db(on[k], sa[k]) for k in range(10))
+        d = db(on[:10].sum(), sa[:10].sum())
+        results.add(f"{where}: the first 100 ms near Steam Audio's", "PASS" if abs(d) <= IS_FILL_SA_DB else "FAIL",
+                    "%+.1f dB (within %.0f), without the fill %+.1f; per 10 ms with it: %s" % (d, IS_FILL_SA_DB, db(off[:10].sum(), sa[:10].sum()), bins))
+        r = db(on[:2].sum(), off[:2].sum())
+        results.add(f"{where}: it raises the first 20 ms", "PASS" if r >= IS_FILL_RAISE_DB else "FAIL",
+                    "%+.1f dB (at least %+.0f); against Steam Audio's %+.1f with it, %+.1f without" % (
+                        r, IS_FILL_RAISE_DB, db(on[:2].sum(), sa[:2].sum()), db(off[:2].sum(), sa[:2].sum())))
+        late = db(on[10:].sum(), off[10:].sum())
+        results.add(f"{where}: the tail after the early part stays", "PASS" if abs(late) <= IS_FILL_LATE_DB else "FAIL",
+                    "100 to 500 ms %+.2f dB with the fill (within %.1f)" % (late, IS_FILL_LATE_DB))
+
+
+def write_click(home):
+    """IS_CLICK under home's baseq3: 48 kHz, one sample at full scale, then silence."""
+    path = os.path.join(home, "baseq3", IS_CLICK)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    rate, n = 48000, 4800
+    data = np.zeros(n, "<i2")
+    data[0] = 32767
+    with open(path, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", 36 + 2 * n) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+                + b"data" + struct.pack("<I", 2 * n) + data.tobytes())
+
+
 def onset_ms(env, rate):
     """When a 1 ms smoothed energy envelope first comes within IS_AB_ONSET_DB of its peak."""
     k = max(int(rate / 1000), 1)
@@ -1456,6 +1624,40 @@ def onset_ms(env, rate):
     if sm.max() <= 0:
         return float("nan")
     return int(np.argmax(sm >= sm.max() * 10 ** (-IS_AB_ONSET_DB / 10))) / rate * 1000
+
+
+IS_AIR_PATHS = (500, 1000)      # units: a tap's path for s_imageSourceTest air, off the floor under the listener (#218)
+IS_AIR_SKIP = 0.1               # s: the start, while the tap's gains glide up from 0
+
+
+def test_imagesource_air(args, work, results):
+    """s_imageSourceTest air (#218): air absorption (#15) on the image
+    sources' taps. One tap of order 1 off a floor under the listener and the
+    source, rendered by SP_ImageRenderTap with s_airAbsorption off and on:
+    the loss per band must follow ISO 9613-1 at the tap's path length, as
+    the direct sound's does at its distance (AIR_TOLERANCE_DB)."""
+    if "spatial-hoa5" not in VARIANTS:
+        results.add("image sources: air on the taps", "SKIP", "needs --hrtf-data (spatial-hoa5's image sources)")
+        return
+    home = os.path.join(work, "imagesource-air")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    cmds = [f"+s_imageSourceTest air {p / 2:g} istap-air-{p}.wav" for p in IS_AIR_PATHS]
+    out = run_engine(args, home, VARIANTS["spatial-hoa5"] + cmds + ["+quit"])
+    worst, rows = 0.0, []
+    for p in IS_AIR_PATHS:
+        path = os.path.join(home, "baseq3", f"istap-air-{p}.wav")
+        if not os.path.exists(path):
+            results.add("image sources: air on the taps", "FAIL", f"no render of {p} units; engine log:\n" + out[-2000:])
+            return
+        x, rate = read_wav(path)
+        x = x[int(IS_AIR_SKIP * rate):]
+        w, row = air_band_losses(x[:, 0], x[:, 1], rate, p)
+        worst = max(worst, w)
+        rows.append(row)
+    results.add("image sources: air on a tap follows ISO 9613-1 at its path length",
+                "PASS" if worst <= AIR_TOLERANCE_DB else "FAIL",
+                "largest difference %.2f dB (at most %.1f); %s" % (worst, AIR_TOLERANCE_DB, "; ".join(rows)))
 
 
 def test_imagesource_box(args, work, results):
@@ -1497,6 +1699,74 @@ def test_imagesource_box(args, work, results):
                     else "FAIL",
                     f"{kept} paths kept of {total} (the strongest 16), {theirs} of them the search's, {missed} stronger left out; "
                     f"an update without the search kept {again}, {same} of them the same; {found} valid before the limit")
+
+
+def test_imagesource_mover(args, work, results):
+    """s_imageSourceTest mover (#229): a panel as an inline model placed by
+    poses, against the same panel built in place."""
+    print("image source test: a mover")
+    home = os.path.join(work, "imagesource-mover")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS["spatial"] + ["+s_imageSourceTest mover", "+quit"])
+    poses = re.findall(r"imagesourcetest mover: pose (\d+) .*?: (\d+) paths with the panel built in place, (\d+) with it placed, (\d+) matched, "
+                       r"largest image difference (\S+) units; (\d+) off the panel, (\d+) of the room's alone blocked", out)
+    total = re.search(r"imagesourcetest mover: (\d+) unmatched, .*: (ok|FAILED)$", out, re.M)
+    if not poses or not total:
+        results.add("image sources: a mover", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    for p in poses:
+        placed, built, matched = int(p[2]), int(p[1]), int(p[3])
+        results.add(f"image sources: a mover, pose {p[0]}: its paths are the panel's built in place",
+                    "PASS" if placed == built == matched and int(p[5]) > 0 else "FAIL",
+                    f"{built} paths with the panel built in place, {placed} with it placed, {matched} matched (largest image difference "
+                    f"{p[4]} units); {p[5]} off the panel, {p[6]} of the room's paths off one wall blocked by it")
+    line = total.group(0).split("imagesourcetest mover: ", 1)[1]
+    results.add("image sources: a mover: blocks, moves, and goes", "PASS" if total.group(2) == "ok" else "FAIL", line)
+
+
+IS_DOOR_FRONT = (-1950, -2680, 60, -1990, -2640, 60)  # q3dm2: listener and source both in front of the closed door
+IS_DOOR_THROUGH = DOOR_LISTENER + DOOR_SOURCE           # and the door between them
+
+
+def test_imagesource_door(args, work, results):
+    """s_reflectionTest at q3dm2's door (#229): its faces reflect, and it
+    blocks the paths and the early fill's rays through the doorway."""
+    if REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("image sources: a door", "SKIP", "needs --hrtf-data")
+        return
+    if not map_entities(args.basepath, DOOR_MAP):
+        results.add("image sources: a door", "SKIP", f"needs {DOOR_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    print("image sources: a door")
+    home = os.path.join(work, "imagesource-door")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    cmds = [f"s_reflectionTest {POSITIONAL_SOUND} {name}.wav " + " ".join("%g" % v for v in pos)
+            for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
+    out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
+        "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
+        "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500"]
+        + exec_script(home, "door", cmds) + ["+quit"])
+    paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
+                       r"(\d+) paths, (\d+) of them off movers", out)
+    fills = re.findall(r"reflectiontest: early fill band 1 \(dB per 10 ms\):(.*)", out)
+    if len(paths) != 2 or len(fills) != 2:
+        results.add("image sources: a door", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    front, through = paths
+    results.add("image sources: a door: the closed door reflects", "PASS" if int(front[0]) >= 1 and int(front[4]) >= 1 else "FAIL",
+                f"in front of it: {front[0]} movers placed ({front[1]} faces, {front[2]} triangles), {front[3]} paths, {front[4]} off movers")
+    energy = [sum(10 ** (float(v) / 10) for v in f.split()) for f in fills]
+    db = lambda e: 10 * np.log10(e) if e > 0 else float("-inf")
+    results.add("image sources: a door: it blocks the paths and the fill through the doorway",
+                "PASS" if int(through[3]) == 0 and energy[1] < energy[0] * 10 ** (-IS_DOOR_FILL_DB / 10) else "FAIL",
+                f"through it: {through[3]} paths; the early fill's mid band over its first 100 ms {db(energy[1]):.1f} dB, "
+                f"in front of it {db(energy[0]):.1f} dB (at least {IS_DOOR_FILL_DB:.0f} dB less)")
+
+
+IS_DOOR_FILL_DB = 20.0                # through the closed door, the fill at least this far under the one in front of it (measured: none at all)
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
@@ -2180,25 +2450,15 @@ def test_distance(args, work, results, variant):
     def ok(name, cond, detail):
         results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
 
-    # air absorption: the front placement, both ears, with it against without;
-    # ISO's loss weighted by the render's own spectrum in each band
+    # air absorption: the front placement, both ears, with it against without
     worst, rows = 0.0, []
     for d in AIR_DISTANCES:
         dry, rate = read_wav(wav(f"air0-{d}"))
         wet, _ = read_wav(wav(f"air1-{d}"))
         seg = len(dry) // len(PLACEMENT_DIRS)
-        p0 = (np.abs(np.fft.rfft(dry[:seg], axis=0)) ** 2).sum(axis=1)
-        p1 = (np.abs(np.fft.rfft(wet[:seg], axis=0)) ** 2).sum(axis=1)
-        f = np.fft.rfftfreq(seg, 1 / rate)
-        iso = 10 ** (-iso9613_db_per_m(f) * d / UNITS_PER_METRE / 10)
-        row = []
-        for lo, hi in AIR_BANDS:
-            sel = (f >= lo) & (f < hi)
-            got = 10 * np.log10(p1[sel].sum() / p0[sel].sum())
-            want = 10 * np.log10((p0[sel] * iso[sel]).sum() / p0[sel].sum())
-            worst = max(worst, abs(got - want))
-            row.append("%.1f-%.1f kHz %+.2f dB (ISO %+.2f)" % (lo / 1000, hi / 1000, got, want))
-        rows.append("%d units (%.0f m): %s" % (d, d / UNITS_PER_METRE, ", ".join(row)))
+        w, row = air_band_losses(dry[:seg], wet[:seg], rate, d)
+        worst = max(worst, w)
+        rows.append(row)
     ok("air absorption: the loss per band follows ISO 9613-1", worst <= AIR_TOLERANCE_DB,
        "largest difference %.2f dB (at most %.1f); %s" % (worst, AIR_TOLERANCE_DB, "; ".join(rows)))
 
@@ -2309,22 +2569,46 @@ def test_width(args, work, results):
 
 
 SPEAKER_MAPS = ("q3tourney1", "q3dm7")    # maps with looping target_speakers (#92)
+# maps with one-shot target_speakers (#159): q3dm0's are triggered and global, q3dm17's on the cgame's timer
+SPEAKER_KIND_MAPS = ("q3dm0", "q3dm17")
+
+
+def speaker_kind(noise, spawnflags):
+    """The kind a target_speaker plays as, in Use_Target_Speaker's order
+    (g_target.c), as SPK_KindOf (snd_sp_speakers.c) lists it: "loop" (looped on
+    or off), "global" (spawnflags 4), "one-shot" (at the speaker, triggered or
+    on a timer), or None: no noise, or played on its activator (spawnflags 8,
+    or a player sound '*')."""
+    if not noise or noise.startswith("*"):
+        return None
+    if spawnflags & 3:
+        return "loop"
+    if spawnflags & 8:
+        return None
+    return "global" if spawnflags & 4 else "one-shot"
+
+
+def map_speakers(basepath, mapname):
+    """The target_speakers of a map as the game registers them: (kind, sound
+    with ".wav" added to a noise without it, origin as s_mapSpeakers prints
+    it, radius key or 0), for the listed kinds."""
+    out = []
+    for kv in map_entities(basepath, mapname):
+        if kv.get("classname") != "target_speaker":
+            continue
+        noise = kv.get("noise", "")
+        kind = speaker_kind(noise, int(kv.get("spawnflags", "0")))
+        if not kind:
+            continue
+        origin = (kv.get("origin", "0 0 0").split() + ["0", "0", "0"])[:3]
+        out.append((kind, noise if ".wav" in noise else noise + ".wav", " ".join("%.0f" % float(v) for v in origin),
+                    float(kv.get("radius", "0") or 0)))
+    return out
 
 
 def looping_speakers(basepath, mapname):
-    """The looping target_speakers of a map as the game registers them:
-    looped on or off, not a player sound, ".wav" added to a noise without it.
-    (sound, origin as s_mapSpeakers prints it) pairs."""
-    out = []
-    for kv in map_entities(basepath, mapname):
-        noise = kv.get("noise", "")
-        if kv.get("classname") != "target_speaker" or not int(kv.get("spawnflags", "0")) & 3:
-            continue
-        if not noise or noise.startswith("*"):
-            continue
-        origin = (kv.get("origin", "0 0 0").split() + ["0", "0", "0"])[:3]
-        out.append((noise if ".wav" in noise else noise + ".wav", " ".join("%.0f" % float(v) for v in origin)))
-    return out
+    """The looping target_speakers of a map: (sound, origin) pairs."""
+    return [(sound, origin) for kind, sound, origin, _ in map_speakers(basepath, mapname) if kind == "loop"]
 
 
 def test_speakers(args, work, results):
@@ -2359,7 +2643,7 @@ def test_speakers(args, work, results):
                     "PASS" if other_matched == 0 else "FAIL", f"{other_matched} of {other}")
         # loops of S_AddLoopingSound's kind (CPMA's speakers) at each speaker and just off it
         check = re.search(r"mapspeakers: check: of (\d+) speakers, (\d+) matched by a loop at their origin, "
-                          r"(\d+) by one (\S+) units off", out)
+                          r"(\d+) by one (\S+) units off; (\d+) with their own size", out)
         if not check:
             results.add(f"[{mapname}] map speakers: check", "FAIL", "missing s_mapSpeakers check output")
             continue
@@ -2368,6 +2652,136 @@ def test_speakers(args, work, results):
                     "PASS" if tried > 0 and at == tried else "FAIL", f"{at} of {tried}")
         results.add(f"[{mapname}] map speakers: an S_AddLoopingSound loop {check.group(4)} units off matches none",
                     "PASS" if off == 0 else "FAIL", f"{off} of {tried}")
+        check_speaker_sizes(mapname, out, int(check.group(5)), tried, args, results)
+
+
+def check_speaker_sizes(mapname, out, sized, tried, args, results):
+    """s_mapSpeakers's sizes (#159 item 3): each looping speaker's must be its
+    radius key, else the engine's table's for its sound, else none; a loop
+    matched at a speaker carries that speaker's; and SPK_SizeOf's order on
+    made-up speakers is key, then table, then none."""
+    table = {sound.lower(): float(size) for sound, size in re.findall(r"^speaker size table \d+: (\S+) (\S+)$", out, re.M)}
+    got = {(sound.lower(), origin): (float(size), src) for origin, sound, size, src in
+           re.findall(r"^speaker size \d+: (\S+ \S+ \S+) (\S+) (\S+) (key|table|none)$", out, re.M)}
+    wrong, counts = [], {"key": 0, "table": 0, "none": 0}
+    for kind, sound, origin, key in map_speakers(args.basepath, mapname):
+        if kind != "loop":
+            continue
+        want = (key, "key") if key > 0 else (table[sound.lower()], "table") if sound.lower() in table else (0.0, "none")
+        have = got.get((sound.lower(), origin))
+        if have is None or abs(have[0] - want[0]) > 1e-3 or have[1] != want[1]:
+            wrong.append(f"{sound} at {origin}: {have} (want {want})")
+        else:
+            counts[want[1]] += 1
+    results.add(f"[{mapname}] map speakers: each has its radius key, else its sound's size in the table, else none",
+                "PASS" if table and got and not wrong else "FAIL",
+                "; ".join(wrong[:3]) if wrong else ", ".join(f"{n} from {k}" for k, n in counts.items()) + f"; the table has {len(table)} sounds")
+    results.add(f"[{mapname}] map speakers: a loop matched at a speaker carries its size",
+                "PASS" if tried > 0 and sized == tried else "FAIL", f"{sized} of {tried}")
+    cases = re.findall(r"mapspeakers: check sizes: (\S+) with radius key (\S+): (\S+) from (\S+) \(the table has (\S+)\)", out)
+    want = lambda key, in_table, table_size: (key, "key") if key > 0 else (table_size, "table") if in_table else (0.0, "none")
+    bad = [c for c in cases if (float(c[2]), c[3]) != want(float(c[1]), c[0].lower() in table, float(c[4]) if c[0].lower() in table else 0.0)]
+    results.add(f"[{mapname}] map speakers: a size comes from the radius key, else the table, else none",
+                "PASS" if len(cases) == 4 and not bad else "FAIL",
+                "; ".join(f"{c[0]} key {c[1]}: {c[2]} from {c[3]}" for c in (bad or cases)))
+
+
+def test_speaker_kinds(args, work, results):
+    """#159: the one-shot and global target_speakers. The engine's lists match
+    the map's entities; each one-shot speaker's sound at its origin takes the
+    width with s_ambientOneShots on, not off, not just off its origin, and a
+    loop isn't one; each global speaker's sound on the listener's CHAN_AUTO
+    plays local with s_globalSpeakersLocal on, not off, not on another channel
+    or entity, and the other speakers' sounds there don't. s_mapSpeakers check
+    calls the decisions SP_StartSound makes."""
+    variant = "spatial"
+    for mapname in SPEAKER_KIND_MAPS:
+        print(f"speaker kinds test ({mapname})")
+        home = os.path.join(work, f"speaker-kinds-{mapname}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        out = run_engine(args, home, VARIANTS[variant] + [
+            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+devmap", mapname, "+wait 250", "+s_mapSpeakers check", "+quit"])
+        counts = re.search(r"mapspeakers: (\d+) one-shot speakers, (\d+) global speakers", out)
+        one = re.search(r"mapspeakers: check one-shots: of (\d+) speakers, (\d+) wide at their origin, (\d+) with "
+                        r"s_ambientOneShots 0, (\d+) (\S+) units off; (\d+) of (\d+) loops", out)
+        glob = re.search(r"mapspeakers: check globals: of (\d+) speakers, (\d+) local on the listener's CHAN_AUTO, (\d+) of the (\d+) "
+                         r"atmosphere with s_globalSpeakersLocal 0, (\d+) of the (\d+) narration, (\d+) on CHAN_VOICE, (\d+) on the world; "
+                         r"(\d+) of (\d+) other speakers' sounds", out)
+        if not counts or not one or not glob:
+            results.add(f"[{mapname}] speaker kinds", "FAIL", "missing s_mapSpeakers output; engine log:\n" + out[-2000:])
+            continue
+        want = map_speakers(args.basepath, mapname)
+        for kind, label in (("one-shot", "one-shot"), ("global", "global")):
+            w = sorted((sound.lower(), origin) for k, sound, origin, _ in want if k == kind)
+            got = sorted((sound.lower(), origin) for origin, sound in
+                         re.findall(rf"^{label} speaker \d+: (\S+ \S+ \S+) (\S+)$", out, re.M))
+            results.add(f"[{mapname}] {kind} speakers: the list matches the map's entities, sounds and origins",
+                        "PASS" if got == w else "FAIL", f"{len(got)} listed, {len(w)} in the map")
+        tried, wide, off, away, dist, loops, loops_tried = one.groups()
+        tried, wide, off, away, loops, loops_tried = (int(v) for v in (tried, wide, off, away, loops, loops_tried))
+        if any(k == "one-shot" for k, _, _, _ in want):
+            results.add(f"[{mapname}] one-shot speakers: at its origin, each takes the width with s_ambientOneShots 1",
+                        "PASS" if tried > 0 and wide == tried else "FAIL", f"{wide} of {tried}")
+            results.add(f"[{mapname}] one-shot speakers: none takes it with s_ambientOneShots 0, nor {dist} units off",
+                        "PASS" if off == 0 and away == 0 else "FAIL", f"{off} and {away} of {tried}")
+        results.add(f"[{mapname}] one-shot speakers: a loop's sound at its speaker isn't a one-shot",
+                    "PASS" if loops == 0 else "FAIL", f"{loops} of {loops_tried}")
+        g_tried, g_local, g_off, g_atmos, n_off, n_narr, g_chan, g_world, others, others_tried = (int(v) for v in glob.groups())
+        if any(k == "global" for k, _, _, _ in want):
+            results.add(f"[{mapname}] global speakers: each plays local on the listener's CHAN_AUTO with s_globalSpeakersLocal 1",
+                        "PASS" if g_tried > 0 and g_local == g_tried else "FAIL", f"{g_local} of {g_tried}")
+            results.add(f"[{mapname}] global speakers: no atmosphere with s_globalSpeakersLocal 0, none on CHAN_VOICE or on the world",
+                        "PASS" if g_off == 0 and g_chan == 0 and g_world == 0 else "FAIL",
+                        f"{g_off} of {g_atmos}; {g_chan} and {g_world} of {g_tried}")
+        if n_narr:
+            results.add(f"[{mapname}] global speakers: the narration (sound/feedback/) is local with s_globalSpeakersLocal 0",
+                        "PASS" if n_off == n_narr else "FAIL", f"{n_off} of {n_narr}")
+        results.add(f"[{mapname}] global speakers: the other speakers' sounds on the listener's CHAN_AUTO stay as they are",
+                    "PASS" if others == 0 else "FAIL", f"{others} of {others_tried}")
+    test_global_speakers_end_to_end(args, work, results)
+
+
+def test_global_speakers_end_to_end(args, work, results):
+    """#159: through the game side's start and the voice's mix, as #155's
+    s_localSoundTest does, a global speaker's sound on the listener's
+    CHAN_AUTO with the reflections running: q3dm0's narration feeds no
+    reflection slot with s_globalSpeakersLocal 0; its atmosphere feeds one
+    with 0 and none with 1."""
+    variant = REFL_ENGINE_VARIANT if REFL_ENGINE_VARIANT in VARIANTS else REFL_VARIANT
+    if variant not in VARIANTS:
+        results.add("global speakers: end to end", "SKIP", "needs --hrtf-data or --steamaudio (the reflections)")
+        return
+    mapname = "q3dm0"
+    globs = [speaker[1] for speaker in map_speakers(args.basepath, mapname) if speaker[0] == "global"]
+    narration = next((g for g in globs if g.lower().startswith("sound/feedback/")), None)
+    atmosphere = next((g for g in globs if not g.lower().startswith("sound/feedback/")), None)
+    if not narration or not atmosphere:
+        results.add(f"[{variant}] global speakers: end to end", "FAIL", f"{mapname} lacks a narration or an atmosphere global speaker")
+        return
+    print(f"global speakers end to end ({variant}, {mapname})")
+    home = os.path.join(work, "global-speakers")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    # in a script, so that each setting comes before its tests (the command line's +set all run at startup)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125"]
+                     + exec_script(home, "globals", [
+                         f"devmap {mapname}", "wait 250",
+                         "set s_globalSpeakersLocal 0", f"s_localSoundTest {narration}", f"s_localSoundTest {atmosphere}",
+                         "set s_globalSpeakersLocal 1", f"s_localSoundTest {atmosphere}", "quit"]))
+    rows = [r for r in local_sound_rows(out) if r[0] == "own CHAN_AUTO"]
+    if len(rows) != 3 or any(r[5] != "running" for r in rows):
+        results.add(f"[{variant}] global speakers: end to end", "FAIL", "missing s_localSoundTest output, or no reflections; engine log:\n" + out[-2000:])
+        return
+    for (name, local, locked, fed, level, slots), (what, want_local) in zip(rows, (
+            (f"the narration ({narration}) with s_globalSpeakersLocal 0", True),
+            (f"the atmosphere ({atmosphere}) with s_globalSpeakersLocal 0", False),
+            (f"the atmosphere ({atmosphere}) with s_globalSpeakersLocal 1", True))):
+        ok = (local == "1" and fed == "0") if want_local else (local == "0" and int(fed) >= 1)
+        results.add(f"[{variant}] global speakers, on the listener's CHAN_AUTO: {what} "
+                    + ("feeds no reflection slot" if want_local else "keeps its reflections"),
+                    "PASS" if ok and locked == "1" else "FAIL", f"local {local}, head-locked {locked}, {fed} slots fed")
 
 
 def test_width_motion(variant, home, out, results, report):
@@ -2894,7 +3308,11 @@ def main():
         test_reflection_field(args, work, results, golden)
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
+        test_imagesource_air(args, work, results)
+        test_imagesource_mover(args, work, results)
         test_imagesource_ab(args, work, results)
+        test_imagesource_fill(args, work, results)
+        test_imagesource_door(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)
@@ -2904,6 +3322,7 @@ def main():
         test_width(args, work, results)
     if args.only in (None, "speakers"):
         test_speakers(args, work, results)
+        test_speaker_kinds(args, work, results)
     if args.only in (None, "cost"):
         test_cost(args, work, results)
     if args.only in (None, "demo"):

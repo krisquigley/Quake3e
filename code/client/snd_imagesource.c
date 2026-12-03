@@ -40,11 +40,21 @@ typedef struct {
 	int		firstEdge, numEdges;	// into edges
 	int		firstCluster, numClusters;	// into clusters
 	int		geomFace;				// the face in the spGeometry_t it was built from
+	// a mover's face (#229): its model, and where it is in the model's frame.
+	// The fields above are where IS_PlaceMovers last put it; its triangles
+	// and edges stay in the model's frame, u and v placed with it, so a
+	// point's coordinates are its own along u and v less uo and vo
+	int		model;					// 0: the world's
+	qboolean	off;				// its model has no pose: it neither reflects nor is seen
+	float	lplane[4];
+	vec3_t	lu, lv, lmins, lmaxs;
+	float	uo, vo;
 } isFace_t;
 
 struct isLevel_s {
 	isFace_t	*faces;
 	int			numFaces;
+	int			numWorldFaces;		// the world's first, then the movers'
 	float		(*tris)[6];			// u, v of three corners
 	float		(*edges)[4];		// u, v of two ends
 	int			*clusters;
@@ -52,7 +62,16 @@ struct isLevel_s {
 	bvhTree_t	*bvh;				// every triangle, for the legs
 	int			numTris;
 	int			buildMs;
-	char		desc[256];
+	char		desc[320];
+	// the movers (#229)
+	spGeometry_t	*models;		// the inline models' triangles, in their frames (SP_CopyModels)
+	int			numMovers;			// models with triangles
+	bvhTree_t	*moverBvh;			// the placed movers' triangles, for the legs; NULL: none placed
+	vec3_t		*placedVerts;		// scratch for it
+	int			(*placedTris)[3];
+	spPose_t	pose[SP_MAX_MODELS];	// where each was placed
+	byte		posed[SP_MAX_MODELS];
+	isPlaced_t	placed;
 };
 
 
@@ -78,33 +97,22 @@ static void IS_CopyVis( spVis_t *to, const spVis_t *from ) {
 }
 
 
-isLevel_t *IS_BuildLevel( const spGeometry_t *geom, float minArea ) {
-	isLevel_t *level;
-	int numFaces = 0, numTris = 0, numEdges = 0, numClusters = 0, i, j, k;
-
-	if ( !geom || !geom->numFaces )
-		return NULL;
-	for ( i = 0; i < geom->numFaces; i++ ) {
-		const spFace_t *f = &geom->faces[i];
-		if ( f->area < minArea )
-			continue;
-		numFaces++;
-		numTris += f->numTris;
-		numEdges += f->numEdges;
-		numClusters += f->numClusters;
-	}
-
-	level = calloc( 1, sizeof( *level ) );
-	level->faces = calloc( MAX( numFaces, 1 ), sizeof( *level->faces ) );
-	level->tris = malloc( MAX( numTris, 1 ) * sizeof( *level->tris ) );
-	level->edges = malloc( MAX( numEdges, 1 ) * sizeof( *level->edges ) );
-	level->clusters = malloc( MAX( numClusters, 1 ) * sizeof( *level->clusters ) );
-	numTris = numEdges = numClusters = 0;
+// the faces of geom of at least minArea after level's; with no level->faces
+// yet, only counted
+static void IS_AddFaces( isLevel_t *level, const spGeometry_t *geom, float minArea, int model, int *numTris, int *numEdges, int *numClusters ) {
+	int i, j, k;
 	for ( i = 0; i < geom->numFaces; i++ ) {
 		const spFace_t *f = &geom->faces[i];
 		isFace_t *o;
 		if ( f->area < minArea )
 			continue;
+		if ( !level->faces ) {
+			level->numFaces++;
+			*numTris += f->numTris;
+			*numEdges += f->numEdges;
+			*numClusters += f->numClusters;
+			continue;
+		}
 		o = &level->faces[level->numFaces++];
 		VectorCopy( f->normal, o->plane );
 		o->plane[3] = f->dist;
@@ -115,31 +123,64 @@ isLevel_t *IS_BuildLevel( const spGeometry_t *geom, float minArea ) {
 		PerpendicularVector( o->u, f->normal );
 		CrossProduct( f->normal, o->u, o->v );
 		o->geomFace = i;
+		o->model = model;
+		Vector4Copy( o->plane, o->lplane );
+		VectorCopy( o->u, o->lu );
+		VectorCopy( o->v, o->lv );
+		VectorCopy( o->mins, o->lmins );
+		VectorCopy( o->maxs, o->lmaxs );
+		o->off = model != 0;		// until placed
 
-		o->firstTri = numTris;
+		o->firstTri = *numTris;
 		o->numTris = f->numTris;
 		for ( j = 0; j < f->numTris; j++ ) {
 			const int *t = geom->tris[geom->faceTris[f->firstTri + j]];
 			for ( k = 0; k < 3; k++ ) {
-				level->tris[numTris][k * 2] = DotProduct( geom->verts[t[k]], o->u );
-				level->tris[numTris][k * 2 + 1] = DotProduct( geom->verts[t[k]], o->v );
+				level->tris[*numTris][k * 2] = DotProduct( geom->verts[t[k]], o->u );
+				level->tris[*numTris][k * 2 + 1] = DotProduct( geom->verts[t[k]], o->v );
 			}
-			numTris++;
+			( *numTris )++;
 		}
-		o->firstEdge = numEdges;
+		o->firstEdge = *numEdges;
 		o->numEdges = f->numEdges;
 		for ( j = 0; j < f->numEdges; j++ ) {
 			const vec3_t *e = geom->faceEdges[f->firstEdge + j];
-			level->edges[numEdges][0] = DotProduct( e[0], o->u );
-			level->edges[numEdges][1] = DotProduct( e[0], o->v );
-			level->edges[numEdges][2] = DotProduct( e[1], o->u );
-			level->edges[numEdges][3] = DotProduct( e[1], o->v );
-			numEdges++;
+			level->edges[*numEdges][0] = DotProduct( e[0], o->u );
+			level->edges[*numEdges][1] = DotProduct( e[0], o->v );
+			level->edges[*numEdges][2] = DotProduct( e[1], o->u );
+			level->edges[*numEdges][3] = DotProduct( e[1], o->v );
+			( *numEdges )++;
 		}
-		o->firstCluster = numClusters;
+		o->firstCluster = *numClusters;
 		o->numClusters = f->numClusters;
 		for ( j = 0; j < f->numClusters; j++ )
-			level->clusters[numClusters++] = geom->faceClusters[f->firstCluster + j];
+			level->clusters[( *numClusters )++] = geom->faceClusters[f->firstCluster + j];
+	}
+}
+
+
+isLevel_t *IS_BuildLevel( const spGeometry_t *geom, float minArea ) {
+	isLevel_t *level;
+	int numTris = 0, numEdges = 0, numClusters = 0, pass, m, moverVerts = 0, moverTris;
+
+	if ( !geom || !geom->numFaces )
+		return NULL;
+	level = calloc( 1, sizeof( *level ) );
+	// counted, then copied: the world's faces, then each model's
+	for ( pass = 0; pass < 2; pass++ ) {
+		if ( pass ) {
+			level->faces = calloc( MAX( level->numFaces, 1 ), sizeof( *level->faces ) );
+			level->tris = malloc( MAX( numTris, 1 ) * sizeof( *level->tris ) );
+			level->edges = malloc( MAX( numEdges, 1 ) * sizeof( *level->edges ) );
+			level->clusters = malloc( MAX( numClusters, 1 ) * sizeof( *level->clusters ) );
+			level->numFaces = numTris = numEdges = numClusters = 0;
+		}
+		IS_AddFaces( level, geom, minArea, 0, &numTris, &numEdges, &numClusters );
+		level->numWorldFaces = level->numFaces;
+		for ( m = 1; m < geom->numModels; m++ ) {
+			if ( geom->models[m] )
+				IS_AddFaces( level, geom->models[m], minArea, m, &numTris, &numEdges, &numClusters );
+		}
 	}
 	IS_CopyVis( &level->vis, &geom->vis );
 	{
@@ -148,9 +189,19 @@ isLevel_t *IS_BuildLevel( const spGeometry_t *geom, float minArea ) {
 		level->numTris = geom->numTris;
 		level->buildMs = Sys_Milliseconds() - start;
 	}
-	Com_sprintf( level->desc, sizeof( level->desc ), "%i of %i faces reflect, %i triangles in a hierarchy of %i nodes (depth %i, built in %i ms), %s",
-		level->numFaces, geom->numFaces, level->numTris, BVH_NumNodes( level->bvh ), BVH_Depth( level->bvh ), level->buildMs,
-		level->vis.vis ? va( "%i visibility clusters", level->vis.numClusters ) : "no visibility data" );
+	moverTris = SP_ModelTris( geom, &moverVerts );
+	if ( moverTris ) {
+		level->models = SP_CopyModels( geom );
+		level->placedVerts = malloc( moverVerts * sizeof( *level->placedVerts ) );
+		level->placedTris = malloc( moverTris * sizeof( *level->placedTris ) );
+		for ( m = 1; m < geom->numModels; m++ )
+			level->numMovers += geom->models[m] != NULL;
+	}
+	Com_sprintf( level->desc, sizeof( level->desc ), "%i of %i faces reflect, %i triangles in a hierarchy of %i nodes (depth %i, built in %i ms), %s; "
+		"%i inline models with %i faces that reflect and %i triangles",
+		level->numWorldFaces, geom->numFaces, level->numTris, BVH_NumNodes( level->bvh ), BVH_Depth( level->bvh ), level->buildMs,
+		level->vis.vis ? va( "%i visibility clusters", level->vis.numClusters ) : "no visibility data",
+		level->numMovers, level->numFaces - level->numWorldFaces, moverTris );
 	return level;
 }
 
@@ -165,6 +216,10 @@ void IS_FreeLevel( isLevel_t **level ) {
 	free( l->clusters );
 	SP_FreeVis( &l->vis );
 	BVH_Free( &l->bvh );
+	BVH_Free( &l->moverBvh );
+	SP_FreeGeometry( l->models );
+	free( l->placedVerts );
+	free( l->placedTris );
 	free( l );
 	*level = NULL;
 }
@@ -197,6 +252,101 @@ void IS_PathImage( const isPath_t *path, const vec3_t source, vec3_t image ) {
 	VectorCopy( source, image );
 	for ( k = 0; k < path->order; k++ )
 		IS_Mirror( path->plane[k], image, image );
+}
+
+
+void IS_PathPlace( isPath_t *path, const spPose_t *const *byModel ) {
+	int k;
+	for ( k = 0; k < path->order; k++ ) {
+		const spPose_t *p;
+		if ( !path->model[k] || !( p = byModel[path->model[k]] ) )
+			continue;
+		SP_PoseDir( p, path->local[k], path->plane[k] );
+		path->plane[k][3] = path->local[k][3] + DotProduct( path->plane[k], p->origin );
+	}
+}
+
+
+// a mover's face where p puts it
+static void IS_PlaceFace( isFace_t *f, const spPose_t *p ) {
+	int i;
+	SP_PoseDir( p, f->lplane, f->plane );
+	f->plane[3] = f->lplane[3] + DotProduct( f->plane, p->origin );
+	SP_PoseDir( p, f->lu, f->u );
+	SP_PoseDir( p, f->lv, f->v );
+	f->uo = DotProduct( p->origin, f->u );
+	f->vo = DotProduct( p->origin, f->v );
+	ClearBounds( f->mins, f->maxs );
+	for ( i = 0; i < 8; i++ ) {
+		vec3_t c;
+		c[0] = ( i & 1 ) ? f->lmaxs[0] : f->lmins[0];
+		c[1] = ( i & 2 ) ? f->lmaxs[1] : f->lmins[1];
+		c[2] = ( i & 4 ) ? f->lmaxs[2] : f->lmins[2];
+		SP_PosePoint( p, c, c );
+		AddPointToBounds( c, f->mins, f->maxs );
+	}
+	f->off = qfalse;
+}
+
+
+void IS_PlaceMovers( isLevel_t *level, const spPoseSet_t *poses, isPlaced_t *placed ) {
+	const spPose_t *byModel[SP_MAX_MODELS];
+	qboolean moved = qfalse;
+	int i, m;
+
+	if ( !level->models ) {
+		if ( placed )
+			Com_Memset( placed, 0, sizeof( *placed ) );
+		return;
+	}
+	Com_Memset( (void *)byModel, 0, sizeof( byModel ) );
+	if ( poses && poses->numModels != level->models->numModels )
+		poses = NULL;		// of another level: none placed
+	for ( i = 0; poses && i < poses->num; i++ ) {
+		const spPose_t *p = &poses->pose[i];
+		if ( p->model > 0 && p->model < level->models->numModels && level->models->models[p->model] && !byModel[p->model] )
+			byModel[p->model] = p;
+	}
+	// moved: a model placed, taken away, or placed elsewhere
+	for ( m = 1; m < level->models->numModels; m++ ) {
+		const spPose_t *p = byModel[m];
+		if ( !p != !level->posed[m] || ( p && memcmp( p, &level->pose[m], sizeof( *p ) ) ) )
+			moved = qtrue;
+		level->posed[m] = p != NULL;
+		if ( p )
+			level->pose[m] = *p;
+	}
+	if ( !moved ) {
+		level->placed.moved = qfalse;
+		if ( placed )
+			*placed = level->placed;
+		return;
+	}
+	Com_Memset( &level->placed, 0, sizeof( level->placed ) );
+	level->placed.moved = qtrue;
+	for ( i = level->numWorldFaces; i < level->numFaces; i++ ) {
+		isFace_t *f = &level->faces[i];
+		if ( byModel[f->model] ) {
+			IS_PlaceFace( f, byModel[f->model] );
+			level->placed.faces++;
+		} else {
+			f->off = qtrue;
+		}
+	}
+	for ( m = 1; m < level->models->numModels; m++ )
+		level->placed.movers += byModel[m] != NULL;
+	BVH_Free( &level->moverBvh );
+	level->placed.tris = SP_PlaceModels( level->models, poses, level->placedVerts, level->placedTris, NULL );
+	if ( level->placed.tris )
+		level->moverBvh = BVH_Build( (const vec3_t *)level->placedVerts, (const int (*)[3])level->placedTris, level->placed.tris );
+	if ( placed )
+		*placed = level->placed;
+}
+
+
+// whether the leg from a to b is blocked: by the world, or by a mover
+static qboolean IS_Blocked( const isLevel_t *level, const vec3_t a, const vec3_t b ) {
+	return BVH_Blocked( level->bvh, a, b, IS_LEG_MARGIN ) || ( level->moverBvh && BVH_Blocked( level->moverBvh, a, b, IS_LEG_MARGIN ) );
 }
 
 
@@ -248,8 +398,8 @@ static qboolean IS_InFace( const isLevel_t *level, const isFace_t *f, const vec3
 	for ( i = 0; i < 3; i++ )
 		if ( p[i] < f->mins[i] - m - 1.0f || p[i] > f->maxs[i] + m + 1.0f )
 			return qfalse;
-	x = DotProduct( p, f->u );
-	y = DotProduct( p, f->v );
+	x = DotProduct( p, f->u ) - f->uo;
+	y = DotProduct( p, f->v ) - f->vo;
 	for ( i = 0; i < f->numTris && !inside; i++ )
 		inside = IS_InTriangle( level->tris[f->firstTri + i], x, y );
 	if ( margin == 0.0f || ( margin < 0.0f && !inside ) || ( margin > 0.0f && inside ) )
@@ -283,8 +433,12 @@ qboolean IS_TracePath( const isLevel_t *level, const int *faces, int order, cons
 	VectorCopy( source, images[0] );
 	for ( k = 0; k < order; k++ ) {
 		const isFace_t *f = &level->faces[faces[k]];
+		if ( f->off )
+			return qfalse;		// a mover not placed
 		path->face[k] = faces[k];
 		Vector4Copy( f->plane, path->plane[k] );
+		path->model[k] = f->model;
+		Vector4Copy( f->lplane, path->local[k] );
 		for ( b = 0; b < SND_BANDS; b++ )
 			path->gain[b] *= f->gain[b];
 		IS_Mirror( f->plane, images[k], images[k + 1] );
@@ -341,7 +495,7 @@ void IS_BeginQuery( const isLevel_t *level, isQuery_t *query, const vec3_t liste
 	query->numLast = 0;
 	for ( i = 0; i < level->numFaces; i++ ) {
 		const isFace_t *f = &level->faces[i];
-		query->seen[i] = ( query->cluster < 0 || !level->vis.vis || !f->numClusters );
+		query->seen[i] = !f->off && ( query->cluster < 0 || !level->vis.vis || !f->numClusters );
 		for ( k = 0; k < f->numClusters && !query->seen[i]; k++ )
 			query->seen[i] = SP_ClusterSees( &level->vis, query->cluster, level->clusters[f->firstCluster + k] );
 		if ( query->seen[i] && DotProduct( f->plane, listener ) - f->plane[3] > 0.0f ) {
@@ -428,13 +582,13 @@ static void IS_TryPair( const isLevel_t *level, const isQuery_t *query, const is
 		return;
 	c->inside++;
 	c->legs++;
-	if ( BVH_Blocked( level->bvh, source, points[0], IS_LEG_MARGIN ) )
+	if ( IS_Blocked( level, source, points[0] ) )
 		return;
 	c->legs++;
-	if ( BVH_Blocked( level->bvh, points[0], points[1], IS_LEG_MARGIN ) )
+	if ( IS_Blocked( level, points[0], points[1] ) )
 		return;
 	c->legs++;
-	if ( BVH_Blocked( level->bvh, points[1], query->listener, IS_LEG_MARGIN ) )
+	if ( IS_Blocked( level, points[1], query->listener ) )
 		return;
 	c->valid++;
 	IS_Keep( out, strength, maxPaths, &path, path.gain[1] * IS_DistanceGain( len ), c );
@@ -493,7 +647,7 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 		vec3_t image, point;
 		float len;
 
-		if ( ds <= 0.0f || ( !last && !second ) )
+		if ( ds <= 0.0f || ( !last && !second ) || f->off )
 			continue;
 		// the image is 2 ds behind the face; the path is as long as it is far from the listener
 		VectorMA( source, -2.0f * ds, f->plane, image );
@@ -516,10 +670,10 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 			continue;
 		c.inside++;
 		c.legs++;
-		if ( BVH_Blocked( level->bvh, source, point, IS_LEG_MARGIN ) )
+		if ( IS_Blocked( level, source, point ) )
 			continue;
 		c.legs++;
-		if ( BVH_Blocked( level->bvh, point, query->listener, IS_LEG_MARGIN ) )
+		if ( IS_Blocked( level, point, query->listener ) )
 			continue;
 		c.valid++;
 		IS_Keep( &out, strength, maxPaths, &path, path.gain[1] * IS_DistanceGain( len ), &c );
@@ -588,6 +742,8 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 	}
 
 	*valid = out;
+	for ( i = 0; i < out.numPaths; i++ )
+		c.moverPaths += out.paths[i].model[0] || ( out.paths[i].order > 1 && out.paths[i].model[1] );
 	if ( counts ) {
 		counts->sources += c.sources;
 		counts->candidates += c.candidates;
@@ -596,6 +752,7 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 		counts->legs += c.legs;
 		counts->valid += c.valid;
 		counts->dropped += c.dropped;
+		counts->moverPaths += c.moverPaths;
 	}
 }
 
@@ -838,5 +995,334 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 	free( geom.faceTris );
 	free( geom.faceEdges );
 	free( geom.faceClusters );
+	return ok;
+}
+
+
+// =======================================================================
+// s_imageSourceTest mover
+// =======================================================================
+
+// a box's 12 triangles from 8 corners at verts[base ..], wound to face out
+// of it, or into it with inward
+static void IS_TestBox( const vec3_t mins, const vec3_t maxs, qboolean inward, vec3_t *verts, int base, int (*tris)[3] ) {
+	static const int faceCorners[6][4] = {
+		{ 0, 4, 6, 2 }, { 1, 3, 7, 5 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 2, 3, 1 }, { 4, 5, 7, 6 },
+	};
+	vec3_t centre;
+	int i, k;
+	for ( i = 0; i < 8; i++ )
+		VectorSet( verts[base + i], ( i & 1 ) ? maxs[0] : mins[0], ( i & 2 ) ? maxs[1] : mins[1], ( i & 4 ) ? maxs[2] : mins[2] );
+	VectorAdd( mins, maxs, centre );
+	VectorScale( centre, 0.5f, centre );
+	for ( i = 0; i < 12; i++ ) {
+		vec3_t e1, e2, n, out;
+		int *t = tris[i];
+		t[0] = base + faceCorners[i / 2][0];
+		t[1] = base + faceCorners[i / 2][1 + ( i & 1 )];
+		t[2] = base + faceCorners[i / 2][2 + ( i & 1 )];
+		VectorSubtract( verts[t[1]], verts[t[0]], e1 );
+		VectorSubtract( verts[t[2]], verts[t[0]], e2 );
+		CrossProduct( e1, e2, n );
+		VectorSubtract( verts[t[0]], centre, out );
+		if ( ( DotProduct( n, out ) < 0.0f ) != inward ) {
+			k = t[1];
+			t[1] = t[2];
+			t[2] = k;
+		}
+	}
+}
+
+
+// a geometry of the triangles given, with its faces; each run of two triangles a surface of its own
+static void IS_TestGeom( spGeometry_t *geom, vec3_t *verts, int numVerts, int (*tris)[3], int numTris, int *materials, int *surfaces ) {
+	int i;
+	Com_Memset( geom, 0, sizeof( *geom ) );
+	for ( i = 0; i < numTris; i++ )
+		surfaces[i] = i / 2;
+	geom->verts = verts;
+	geom->numVerts = numVerts;
+	geom->tris = tris;
+	geom->materials = materials;
+	geom->triSurface = surfaces;
+	geom->numTris = numTris;
+	SP_BuildFaces( geom );
+}
+
+
+static void IS_TestGeomFree( spGeometry_t *geom ) {
+	free( geom->faces );
+	free( geom->faceTris );
+	free( geom->faceEdges );
+	free( geom->faceClusters );
+}
+
+
+// the source's valid paths up to order in level, the strongest IS_MAX_PATHS kept
+static void IS_TestPaths( const isLevel_t *level, int order, const vec3_t source, const vec3_t listener, isValid_t *valid ) {
+	isSettings_t settings;
+	isQuery_t query;
+	Com_Memset( &settings, 0, sizeof( settings ) );
+	settings.order = order;
+	settings.window = 1e9f;
+	settings.fromEmission = qtrue;
+	settings.edge = 0.0f;
+	settings.maxPaths = IS_MAX_PATHS;
+	Com_Memset( &query, 0, sizeof( query ) );
+	valid->numPaths = 0;
+	IS_BeginQuery( level, &query, listener, qfalse );
+	IS_Validate( level, &query, &settings, source, qtrue, valid, NULL );
+	IS_FreeQuery( &query );
+}
+
+
+/*
+================
+IS_MoverTest
+
+A room 512 x 512 x 256 and a panel 8 x 128 x 128 (a door), in two levels:
+the panel built in place as part of the world, and the panel as inline
+model 1 in its own frame, placed by IS_PlaceMovers. At each pose (moved,
+turned, tilted) the two must find the same paths at order 2, with the same
+images and gains to float rounding: so the panel's faces reflect where it
+is, and its triangles block the legs. The room's path off the far wall
+must be blocked by the panel, and a path off the panel found. A path's
+planes placed anew on the render side (IS_PathPlace) must be those the
+next update finds there; a path off the panel must keep its faces as the
+panel moves less than the edge (s_imageSourceEdge's hysteresis); and
+without a pose the panel must be gone.
+================
+*/
+qboolean IS_MoverTest( void ) {
+	static const vec3_t room = { 512.0f, 512.0f, 256.0f };
+	static const vec3_t panelMins = { -4.0f, -64.0f, -64.0f }, panelMaxs = { 4.0f, 64.0f, 64.0f };
+	static const vec3_t source = { 100.0f, 240.0f, 120.0f }, listener = { 180.0f, 270.0f, 136.0f };
+	static const float poses[][6] = {		// origin, then pitch, yaw, roll
+		{ 300.0f, 256.0f, 128.0f, 0.0f, 0.0f, 0.0f },
+		{ 330.0f, 250.0f, 120.0f, 0.0f, 0.0f, 0.0f },
+		{ 300.0f, 256.0f, 128.0f, 0.0f, 30.0f, 0.0f },
+		{ 310.0f, 260.0f, 128.0f, 15.0f, -20.0f, 5.0f },
+	};
+	vec3_t worldVerts[16], panelVerts[8], roomVerts[8];
+	int worldTris[24][3], panelTris[12][3], roomTris[12][3];
+	int worldMats[24], panelMats[12], roomMats[12], worldSurfs[24], panelSurfs[12], roomSurfs[12];
+	spGeometry_t inPlace, roomGeom, panelGeom, *models[2];
+	isLevel_t *moverLevel, *roomLevel;
+	isValid_t roomAlone, absent;
+	spPoseSet_t set;
+	double worst = 0.0, worstGain = 0.0, worstPlane = 0.0;
+	int p, i, j, k, unmatched = 0, offPanel = 0, blocked = 0, placedPlanes = 0, kept = 0, keptOf = 0, absentPanel = 0, nudged = 0, nudgedOf = 0;
+	qboolean ok = qtrue;
+
+	// the room, alone and as the movers' level's world
+	IS_TestBox( vec3_origin, room, qtrue, roomVerts, 0, roomTris );
+	for ( i = 0; i < 12; i++ )
+		roomMats[i] = SP_MAT_STONE;
+	IS_TestGeom( &roomGeom, roomVerts, 8, roomTris, 12, roomMats, roomSurfs );
+	// the panel in its frame
+	IS_TestBox( panelMins, panelMaxs, qfalse, panelVerts, 0, panelTris );
+	for ( i = 0; i < 12; i++ )
+		panelMats[i] = SP_MAT_WOOD;
+	IS_TestGeom( &panelGeom, panelVerts, 8, panelTris, 12, panelMats, panelSurfs );
+	models[0] = NULL;
+	models[1] = &panelGeom;
+	roomGeom.models = models;
+	roomGeom.numModels = 2;
+	moverLevel = IS_BuildLevel( &roomGeom, 0.0f );
+	roomGeom.models = NULL;
+	roomGeom.numModels = 0;
+	roomLevel = IS_BuildLevel( &roomGeom, 0.0f );
+	if ( !moverLevel || !roomLevel ) {
+		Com_Printf( "imagesourcetest mover: no faces\n" );
+		IS_FreeLevel( &moverLevel );
+		IS_FreeLevel( &roomLevel );
+		IS_TestGeomFree( &roomGeom );
+		IS_TestGeomFree( &panelGeom );
+		return qfalse;
+	}
+	IS_TestPaths( roomLevel, 1, source, listener, &roomAlone );
+
+	for ( p = 0; p < (int)ARRAY_LEN( poses ); p++ ) {
+		spPose_t *pose = &set.pose[0];
+		isLevel_t *placedLevel;
+		isValid_t a, b;
+		isPlaced_t placed;
+		int matched = 0, panelPaths = 0, roomBlocked = 0;
+		double big = 0.0;
+
+		set.numModels = 2;
+		set.num = 1;
+		pose->model = 1;
+		VectorCopy( poses[p], pose->origin );
+		AnglesToAxis( poses[p] + 3, pose->axis );
+
+		// the panel built in place
+		for ( i = 0; i < 8; i++ ) {
+			VectorCopy( roomVerts[i], worldVerts[i] );
+			SP_PosePoint( pose, panelVerts[i], worldVerts[8 + i] );
+		}
+		for ( i = 0; i < 12; i++ ) {
+			for ( k = 0; k < 3; k++ ) {
+				worldTris[i][k] = roomTris[i][k];
+				worldTris[12 + i][k] = panelTris[i][k] + 8;
+			}
+			worldMats[i] = SP_MAT_STONE;
+			worldMats[12 + i] = SP_MAT_WOOD;
+		}
+		IS_TestGeom( &inPlace, worldVerts, 16, worldTris, 24, worldMats, worldSurfs );
+		placedLevel = IS_BuildLevel( &inPlace, 0.0f );
+		IS_TestGeomFree( &inPlace );
+		IS_PlaceMovers( moverLevel, &set, &placed );
+		if ( !placedLevel || placed.movers != 1 || placed.faces != 6 || placed.tris != 12 ) {
+			ok = qfalse;
+			IS_FreeLevel( &placedLevel );
+			continue;
+		}
+		IS_TestPaths( placedLevel, 2, source, listener, &a );
+		IS_TestPaths( moverLevel, 2, source, listener, &b );
+		IS_FreeLevel( &placedLevel );
+
+		// the same paths: each of the mover's matched by image to one in place
+		for ( i = 0; i < b.numPaths; i++ ) {
+			vec3_t ib, ia;
+			double best = 1e30;
+			int match = -1;
+			IS_PathImage( &b.paths[i], source, ib );
+			for ( j = 0; j < a.numPaths; j++ ) {
+				double d;
+				if ( a.paths[j].order != b.paths[i].order )
+					continue;
+				IS_PathImage( &a.paths[j], source, ia );
+				d = Distance( ia, ib );
+				if ( d < best ) {
+					best = d;
+					match = j;
+				}
+			}
+			if ( match < 0 || best > 0.05 ) {
+				unmatched++;
+				continue;
+			}
+			matched++;
+			big = MAX( big, best );
+			for ( k = 0; k < SND_BANDS; k++ )
+				worstGain = MAX( worstGain, fabs( a.paths[match].gain[k] - b.paths[i].gain[k] ) / a.paths[match].gain[k] );
+			panelPaths += b.paths[i].model[0] || ( b.paths[i].order > 1 && b.paths[i].model[1] );
+		}
+		unmatched += a.numPaths - matched;
+		worst = MAX( worst, big );
+		// the room's paths off one wall the panel blocks: those of the room alone gone at order 1 with it
+		{
+			isValid_t one;
+			IS_TestPaths( moverLevel, 1, source, listener, &one );
+			for ( i = 0; i < roomAlone.numPaths; i++ ) {
+				for ( j = 0; j < one.numPaths; j++ ) {
+					if ( one.paths[j].order == 1 && one.paths[j].face[0] == roomAlone.paths[i].face[0] )
+						break;
+				}
+				roomBlocked += j == one.numPaths;
+			}
+		}
+		offPanel += panelPaths;
+		blocked += roomBlocked;
+		Com_Printf( "imagesourcetest mover: pose %i (%g %g %g, angles %g %g %g): %i paths with the panel built in place, %i with it placed, %i matched, "
+			"largest image difference %.3g units; %i off the panel, %i of the room's alone blocked\n", p,
+			poses[p][0], poses[p][1], poses[p][2], poses[p][3], poses[p][4], poses[p][5], a.numPaths, b.numPaths, matched, big, panelPaths, roomBlocked );
+
+		if ( p > 0 ) {
+			// the render side's planes: the paths of the pose before placed by
+			// this one, against those this one finds over the same faces
+			isValid_t before;
+			spPoseSet_t prev;
+			const spPose_t *byModel[2];
+			prev.numModels = 2;
+			prev.num = 1;
+			prev.pose[0].model = 1;
+			VectorCopy( poses[p - 1], prev.pose[0].origin );
+			AnglesToAxis( poses[p - 1] + 3, prev.pose[0].axis );
+			IS_PlaceMovers( moverLevel, &prev, NULL );
+			IS_TestPaths( moverLevel, 2, source, listener, &before );
+			byModel[0] = NULL;
+			byModel[1] = pose;
+			for ( i = 0; i < before.numPaths; i++ ) {
+				if ( !before.paths[i].model[0] && !( before.paths[i].order > 1 && before.paths[i].model[1] ) )
+					continue;
+				keptOf++;
+				IS_PathPlace( &before.paths[i], byModel );
+				for ( j = 0; j < b.numPaths; j++ ) {
+					if ( b.paths[j].order == before.paths[i].order && !memcmp( b.paths[j].face, before.paths[i].face, b.paths[j].order * sizeof( int ) ) )
+						break;
+				}
+				if ( j == b.numPaths )
+					continue;		// not valid here
+				kept++;
+				for ( k = 0; k < before.paths[i].order; k++ ) {
+					int c;
+					for ( c = 0; c < 4; c++ )
+						worstPlane = MAX( worstPlane, fabs( before.paths[i].plane[k][c] - b.paths[j].plane[k][c] ) );
+					placedPlanes++;
+				}
+			}
+		}
+		ok = ok && matched == a.numPaths && matched == b.numPaths && panelPaths > 0 && ( p > 0 || roomBlocked > 0 );
+	}
+
+	{
+		// a small move (2 units, inside the edge) keeps the paths off the panel, by their faces
+		isValid_t v0, v1;
+		set.num = 1;
+		set.pose[0].model = 1;
+		VectorCopy( poses[0], set.pose[0].origin );
+		AnglesToAxis( poses[0] + 3, set.pose[0].axis );
+		IS_PlaceMovers( moverLevel, &set, NULL );
+		IS_TestPaths( moverLevel, 2, source, listener, &v0 );
+		set.pose[0].origin[1] += 2.0f;
+		IS_PlaceMovers( moverLevel, &set, NULL );
+		v1 = v0;
+		{
+			isSettings_t settings;
+			isQuery_t query;
+			Com_Memset( &settings, 0, sizeof( settings ) );
+			settings.order = 2;
+			settings.window = 1e9f;
+			settings.fromEmission = qtrue;
+			settings.edge = 8.0f;
+			settings.maxPaths = IS_MAX_PATHS;
+			Com_Memset( &query, 0, sizeof( query ) );
+			IS_BeginQuery( moverLevel, &query, listener, qfalse );
+			IS_Validate( moverLevel, &query, &settings, source, qfalse, &v1, NULL );
+			IS_FreeQuery( &query );
+		}
+		for ( i = 0; i < v0.numPaths; i++ ) {
+			if ( !v0.paths[i].model[0] && !( v0.paths[i].order > 1 && v0.paths[i].model[1] ) )
+				continue;
+			nudgedOf++;
+			for ( j = 0; j < v1.numPaths; j++ ) {
+				if ( v1.paths[j].order == v0.paths[i].order && !memcmp( v1.paths[j].face, v0.paths[i].face, v1.paths[j].order * sizeof( int ) ) )
+					break;
+			}
+			nudged += j < v1.numPaths;
+		}
+	}
+
+	// no pose: the panel is gone
+	set.num = 0;
+	IS_PlaceMovers( moverLevel, &set, NULL );
+	IS_TestPaths( moverLevel, 1, source, listener, &absent );
+	for ( i = 0; i < absent.numPaths; i++ )
+		absentPanel += absent.paths[i].model[0] || ( absent.paths[i].order > 1 && absent.paths[i].model[1] );
+
+	ok = ok && !unmatched && worst <= 0.05 && worstGain <= 1e-6 && placedPlanes > 0 && worstPlane <= 1e-3
+		&& nudgedOf > 0 && nudged == nudgedOf && absent.numPaths == roomAlone.numPaths && !absentPanel;
+	Com_Printf( "imagesourcetest mover: %i unmatched, largest image difference %.3g units, gain %.3g (relative); %i paths off the panel, %i of the room's blocked; "
+		"%i planes placed anew on the render side, largest difference %.3g; %i of %i paths off the panel valid at the next pose; "
+		"moved 2 units, %i of %i paths off it kept; without a pose %i paths (the room's alone %i), %i off the panel: %s\n",
+		unmatched, worst, worstGain, offPanel, blocked, placedPlanes, worstPlane, kept, keptOf, nudged, nudgedOf, absent.numPaths, roomAlone.numPaths, absentPanel,
+		ok ? "ok" : "FAILED" );
+
+	IS_FreeLevel( &moverLevel );
+	IS_FreeLevel( &roomLevel );
+	IS_TestGeomFree( &roomGeom );
+	IS_TestGeomFree( &panelGeom );
 	return ok;
 }

@@ -71,15 +71,8 @@ void SND_DelayRead( const float *table, int phases, int half, const float *in, f
 
 	if ( d0 == d1 ) {
 		// one kernel for the block: taps outside, so the samples vectorise
-		const double pos = -half - (double)d1;
-		int c = (int)floor( pos );
-		int ph = (int)( ( pos - c ) * phases + 0.5 );
-		const float *k;
-		if ( ph >= phases ) {
-			ph -= phases;
-			c++;
-		}
-		k = table + ph * taps;
+		int c;
+		const float *k = SND_KernelRow( table, phases, half, -half - (double)d1, &c );
 		for ( i = 0; i < n; i++ )
 			out[i] = 0.0f;
 		for ( j = 0; j < taps; j++ ) {
@@ -93,17 +86,10 @@ void SND_DelayRead( const float *table, int phases, int half, const float *in, f
 
 	for ( i = 0; i < n; i++ ) {
 		const float dl = d0 + ( d1 - d0 ) * (float)( i + 1 ) / n;
-		const double pos = i - half - (double)dl;
-		int c = (int)floor( pos );
-		int ph = (int)( ( pos - c ) * phases + 0.5 );
-		const float *k, *x;
+		int c;
+		const float *k = SND_KernelRow( table, phases, half, i - half - (double)dl, &c );
+		const float *x = in + c - half + 1 - i;
 		float acc = 0.0f;
-		if ( ph >= phases ) {
-			ph -= phases;
-			c++;
-		}
-		k = table + ph * taps;
-		x = in + c - half + 1 - i;
 		for ( j = 0; j < taps; j++ )
 			acc += k[j] * x[i + j];
 		out[i] = acc;

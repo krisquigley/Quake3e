@@ -34,6 +34,8 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO, "tests", "common"))
+from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 
 # lines that mean something went wrong (the engine prints these for VM faults,
 # bad syscalls, ERR_DROP / ERR_FATAL and crashes)
@@ -81,8 +83,10 @@ def run_case(case, args, workdir):
         with open(os.path.join(home, game, "compat.cfg"), "w") as f:
             f.write(case["cfg"])
     engine = args.server if case["server"] else args.client
-    cmd = [engine, "+set", "fs_basepath", os.path.expanduser(args.basepath), "+set", "fs_homepath", home,
-           "+set", "sv_pure", "0", "+set", "com_hunkMegs", "128"]
+    # the retail cases get the retail QVMs on macOS too, where ours sit beside
+    # the binary; the -ours cases have them copied into the home above
+    cmd = engine_command(engine, os.path.expanduser(args.basepath), home) + [
+        "+set", "sv_pure", "0", "+set", "com_hunkMegs", "128"]
     if game != "baseq3":
         cmd += ["+set", "fs_game", game]
     cmd += case["args"]

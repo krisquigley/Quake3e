@@ -91,6 +91,8 @@ typedef struct {
 	float	air[SND_BANDS];	// per m: the energy left after a path L m longer than the direct one is exp( -air * L ); 0 for none
 	unsigned seed;			// of the bounces' random choices
 	int		threads;		// workers, the calling thread included (1 to TR_MAX_THREADS); the field is the same for any number
+	int		specularFrom;	// the specular lobe counts from this hit on (0: every hit); 1 leaves out the first-order
+							// specular paths, which the image sources play (#212)
 } trSettings_t;
 
 typedef struct {
@@ -125,6 +127,11 @@ void		TR_FieldOmni( const trField_t *field, int band, float *energy );
 // its own chunks differ, so the field is the same on any number of threads
 // only from a caller in the default mode (as SP_FieldTest's worker is).
 void		TR_Trace( const trScene_t *scene, const trSettings_t *settings, const vec3_t listener,
+				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
+// the same over scene and a second, over (NULL for none: TR_Trace): a ray
+// hits the nearer of the two, and either blocks a shadow ray. The two share
+// the materials' numbering. For the movers (#229), placed in a scene of their own
+void		TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettings_t *settings, const vec3_t listener,
 				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
 
 // workers for this machine: half its logical processors (its cores, where

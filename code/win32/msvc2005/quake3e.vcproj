@@ -628,6 +628,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_sp_fill.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_sp_image.c"
 				>
 			</File>
@@ -673,6 +677,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sp_room.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_worker.c"
 				>
 			</File>
 			<File
@@ -1009,11 +1017,19 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_sp_fill.h"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_sp_image.h"
 				>
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sp_bvh.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_worker.h"
 				>
 			</File>
 			<File

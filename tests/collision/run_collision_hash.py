@@ -55,6 +55,8 @@ import time
 import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO, "tests", "common"))
+from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(REPO, "tests", "collision", "golden.json")
 KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "geometry", "all"]
 QUERY_KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox"]
@@ -102,8 +104,7 @@ def free_port():
 
 
 def base_cmd(engine, args, home):
-    return [engine, "+set", "fs_basepath", args.basepath, "+set", "fs_homepath", home,
-            "+set", "sv_pure", "0", "+set", "s_initsound", "0"]
+    return engine_command(engine, args.basepath, home) + ["+set", "sv_pure", "0", "+set", "s_initsound", "0"]
 
 
 def run(cmd, log, timeout, env=None):
