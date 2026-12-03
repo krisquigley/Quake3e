@@ -196,7 +196,8 @@ where directly below must also differ from 45 degrees below.
 
 Needs: python3, numpy, retail Quake 3 data (pak0.pk3 ... pak8.pk3). Other
 pk3s in the data folder's baseq3 (higher-quality sounds, mods) are left out:
-the tests run on a folder of links to pak0-pak8 in the work dir.
+the tests run on a folder of links to pak0-pak8 in the work dir. A macOS
+build's own baseq3 (make qvm-pk3's QVMs) isn't read either.
 
 Example:
   tests/audio/run_audio_tests.py --basepath ~/Downloads/q3a
@@ -475,6 +476,11 @@ def run_engine(args, home, extra, audio_device=False, timeout=None):
         args.engine,
         "+set", "fs_basepath", args.basepath,
         "+set", "fs_homepath", home,
+        # a macOS build also reads the game folder beside it (fs_apppath), where
+        # make qvm-pk3 puts this repo's QVMs over the retail ones: an empty
+        # folder instead, so the data is only basepath's (retail_base); the
+        # engine joins its arguments with spaces, so "" would not clear it
+        "+set", "fs_apppath", os.path.join(home, "no-app"),
         "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240",
         "+set", "r_fullscreen", "0", "+set", "in_nograb", "1", "+set", "com_skipIdLogo", "1",
         # the goldens and the block-boundary measurements are for 256-frame
