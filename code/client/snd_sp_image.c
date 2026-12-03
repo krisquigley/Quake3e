@@ -679,8 +679,11 @@ static void SP_ImageSplit( pthSplit_t *split, float *__restrict x, const float *
 		lo[i] = lp1;
 		mid[i] = lp2;
 	}
-	split->lp1 = lp1;
-	split->lp2 = lp2;
+	// on silence the recursions decay into denormals and stay there (lp1 ends
+	// a few steps above zero, its step rounding to nothing), which some
+	// processors take a hundred times longer over: below any sound, flush them
+	split->lp1 = fabsf( lp1 ) < 1e-20f ? 0.0f : lp1;
+	split->lp2 = fabsf( lp2 ) < 1e-20f ? 0.0f : lp2;
 	for ( i = 0; i < n; i++ ) {
 		const float rest = x[i] - lo[i];
 		x[i] = ( g0 + dg0 * (float)( i + 1 ) ) * lo[i] + ( g1 + dg1 * (float)( i + 1 ) ) * mid[i] + ( g2 + dg2 * (float)( i + 1 ) ) * ( rest - mid[i] );
