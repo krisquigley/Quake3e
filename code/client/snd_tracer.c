@@ -261,7 +261,8 @@ static qboolean TR_PassesNear( const vec3_t start, const vec3_t dir, float len, 
  * The rays are traced in chunks of TR_CHUNK_RAYS, each into a field of its
  * own, and the chunks' fields are added to the result in the chunks' order.
  * Workers take chunks as they come free, but the sums are the same for any
- * number of them, so the field is too.
+ * number of them, so the field is too. A trace in parts (TR_TraceOverRays)
+ * whose parts start on chunks' starts adds the same chunks in the same order.
  */
 
 // what one trace shares between its workers
@@ -276,7 +277,8 @@ typedef struct {
 	float				direct[TR_MAX_SOURCES];		// m from the listener to each source
 	int					channels, bins;
 	int					size;			// floats of one source's field
-	int					numChunks;
+	int					firstRay, lastRay;	// the rays traced: firstRay to lastRay - 1 of set->rays
+	int					numChunks;		// the chunks up to lastRay's, the first counted from ray 0
 	sndAtomic_t			next;			// the next chunk to take
 	sndMutex_t			lock;			// over the rest
 	int					committed;		// the chunks added to fields so far
@@ -443,7 +445,6 @@ static void TR_Commit( trWork_t *w ) {
 static void TR_Work( void *arg ) {
 	trWorker_t *me = (trWorker_t *)arg;
 	trWork_t *w = me->work;
-	const int rays = w->set->rays;
 	trStats_t stats;		// its own, off the shared cache lines
 
 	Com_Memset( &stats, 0, sizeof( stats ) );
@@ -467,8 +468,8 @@ static void TR_Work( void *arg ) {
 				Snd_SleepMs( 0 );
 		}
 		Com_Memset( me->buf[s], 0, (size_t)w->numSources * w->size * sizeof( float ) );
-		last = MIN( rays, ( chunk + 1 ) * TR_CHUNK_RAYS );
-		for ( r = chunk * TR_CHUNK_RAYS; r < last; r++ )
+		last = MIN( w->lastRay, ( chunk + 1 ) * TR_CHUNK_RAYS );
+		for ( r = MAX( w->firstRay, chunk * TR_CHUNK_RAYS ); r < last; r++ )
 			TR_Ray( w, r, me->buf[s], &stats );
 
 		Snd_Lock( &w->lock );
@@ -494,15 +495,24 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 
 void TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettings_t *set, const vec3_t listener,
 		const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats ) {
-	trWork_t w;
-	trWorker_t *workers;
-	int k, i, numWorkers;
-
+	int k;
 	for ( k = 0; k < numSources; k++ )
 		TR_FieldClear( &fields[k] );
+	TR_TraceOverRays( scene, over, set, listener, sources, numSources, fields, stats, 0, set->rays );
+}
+
+
+void TR_TraceOverRays( const trScene_t *scene, const trScene_t *over, const trSettings_t *set, const vec3_t listener,
+		const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats, int first, int last ) {
+	trWork_t w;
+	trWorker_t *workers;
+	int k, i, numWorkers, firstChunk;
+
 	if ( stats )
 		Com_Memset( stats, 0, sizeof( *stats ) );
-	if ( !scene || numSources <= 0 || set->rays <= 0 )
+	first = MAX( first, 0 );
+	last = MIN( last, set->rays );
+	if ( !scene || numSources <= 0 || first >= last )
 		return;
 	if ( numSources > TR_MAX_SOURCES ) {
 		Com_Printf( S_COLOR_YELLOW "TR_Trace: %i sources, at most %i traced\n", numSources, TR_MAX_SOURCES );
@@ -528,8 +538,13 @@ void TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettin
 	w.channels = fields[0].channels;
 	w.bins = fields[0].bins;
 	w.size = w.channels * SND_BANDS * w.bins;
-	w.numChunks = ( set->rays + TR_CHUNK_RAYS - 1 ) / TR_CHUNK_RAYS;
-	numWorkers = (int)Com_Clamp( 1, MIN( TR_MAX_THREADS, w.numChunks ), set->threads );
+	w.firstRay = first;
+	w.lastRay = last;
+	w.numChunks = ( last + TR_CHUNK_RAYS - 1 ) / TR_CHUNK_RAYS;
+	firstChunk = first / TR_CHUNK_RAYS;
+	Snd_AtomicSet( &w.next, firstChunk );
+	w.committed = firstChunk;
+	numWorkers = (int)Com_Clamp( 1, MIN( TR_MAX_THREADS, w.numChunks - firstChunk ), set->threads );
 
 	w.done = calloc( w.numChunks, sizeof( *w.done ) );
 	w.doneSlot = calloc( w.numChunks, sizeof( *w.doneSlot ) );

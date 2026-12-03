@@ -139,6 +139,12 @@ void		TR_Trace( const trScene_t *scene, const trSettings_t *settings, const vec3
 // the materials' numbering. For the movers (#229), placed in a scene of their own
 void		TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettings_t *settings, const vec3_t listener,
 				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
+// a part of TR_TraceOver's trace: rays first to last - 1 of settings->rays,
+// added to fields without clearing them, so a long trace can stop between
+// its parts (#293). Parts that start on multiples of TR_CHUNK_RAYS add up to
+// the whole trace exactly; stats are the part's
+void		TR_TraceOverRays( const trScene_t *scene, const trScene_t *over, const trSettings_t *settings, const vec3_t listener,
+				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats, int first, int last );
 
 // workers for this machine: half its logical processors (its cores, where
 // each runs two threads), 1 to TR_MAX_THREADS
