@@ -566,6 +566,29 @@ float SP_TailHeard( float share ) {
 	return sqrtf( Com_Clamp( 0.0f, 1.0f, share ) );
 }
 
+/*
+A tone over the engine's bands, as each band's energy factor: high for the
+band above 8 kHz, 1 below 800 Hz, and the band between their geometric mean
+(the square root of high), a straight line in dB across the bands
+*/
+float SP_BandTilt( float high, int band ) {
+	return powf( MAX( high, 0.05f ), (float)band / ( SND_BANDS - 1 ) );
+}
+
+/*
+The early part's gain per band, image sources and fill alike (#275): the
+tone (SP_BandTilt of tone, as amplitudes) and the strength in dB. Worked
+out on the game side when the settings change, so the render side only
+multiplies. 1 in each band at tone 1 and 0 dB, so the defaults change no
+sample.
+*/
+void SP_EarlyGains( float tone, float levelDb, float gain[SND_BANDS] ) {
+	const float strength = powf( 10.0f, levelDb / 20.0f );
+	int b;
+	for ( b = 0; b < SND_BANDS; b++ )
+		gain[b] = sqrtf( SP_BandTilt( tone, b ) ) * strength;
+}
+
 // the slots' tails to s_reflectionDecayScale, after a change
 void SP_TailsRetune( void ) {
 	int i;

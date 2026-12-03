@@ -99,6 +99,12 @@ void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r );
 void			SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );	// the image sources (#16) over it, or over the lane
 void SP_TailRoom( const spRoomParams_t *room, rvbParams_t *tail );
 float SP_TailHeard( float share );
+// a tone over the bands as an energy factor for band: high for the high
+// band, 1 for the low band, the band between on a log scale (#275)
+float SP_BandTilt( float high, int band );
+// the early part's gain per band (an amplitude) for s_reflectionEarlyTone
+// (the high band's energy factor) and s_reflectionEarlyLevel (dB), #275
+void SP_EarlyGains( float tone, float levelDb, float gain[SND_BANDS] );
 void SP_TailsRetune( void );
 void SP_ReflDecodeShutdown( void );
 // images: with the image sources' taps of the block (sp_imageEarly), when they go there

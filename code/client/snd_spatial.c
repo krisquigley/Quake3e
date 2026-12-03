@@ -208,6 +208,8 @@ static cvar_t		*s_imageSourceFade;
 static cvar_t		*s_imageSourceMaxTaps;
 static cvar_t		*s_reflectionFill;
 static cvar_t		*s_reflectionFillMaxTaps;
+static cvar_t		*s_reflectionEarlyTone;
+static cvar_t		*s_reflectionEarlyLevel;
 static cvar_t		*s_imageSourceOrder;
 static cvar_t		*s_imageSourceMinArea;
 static cvar_t		*s_imageSourceInterval;
@@ -1126,6 +1128,8 @@ static void SP_SyncSettings( void ) {
 		// the early fill (#212): over the engine's tail, with the image sources
 		s.fill = s_reflectionFill->integer && s.reflTail && s.imageDest && SP_FillActive();
 		s.fillMaxTaps = s_reflectionFillMaxTaps->integer;
+		// the early part's tone and strength, the image sources' and the fill's (#275)
+		SP_EarlyGains( s_reflectionEarlyTone->value, s_reflectionEarlyLevel->value, s.earlyGain );
 		// 1 leaves out the specular paths the image sources play; 2 plays the whole field
 		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer );
 		s.imageHandOver = SP_ImageHandOver();
@@ -4593,6 +4597,15 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionFillMaxTaps, "Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions "
 		"(each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. "
 		"The engine's tail starts after the early part for every position, its fill playing or not, so a position over the limit has the image sources alone until then. Takes effect at once." );
+	s_reflectionEarlyTone = Cvar_Get( "s_reflectionEarlyTone", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionEarlyTone, "0.1", "1", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionEarlyTone, "Spatial backend: the tone of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275): "
+		"their energy above 8 kHz as a share of what the surfaces and the air leave, 800 Hz to 8 kHz getting its square root and below 800 Hz unchanged, so lower is duller "
+		"(0.5: -3 dB above 8 kHz and -1.5 dB from 800 Hz to 8 kHz). 1 (default) is the room's. Steam Audio's own early reflections don't change. Takes effect at once." );
+	s_reflectionEarlyLevel = Cvar_Get( "s_reflectionEarlyLevel", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionEarlyLevel, "-12", "12", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionEarlyLevel, "Spatial backend: the strength in dB of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275), "
+		"apart from the late reverb. 0 (default) is as the room gives them; s_reflectionGain sets all the reflections. Takes effect at once." );
 	s_imageSourceInterval = Cvar_Get( "s_imageSourceInterval", "33", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceInterval, "5", "500", CV_INTEGER );
 	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block, and a new sound's paths are found within a few ms rather than at the next check (#212)." );
