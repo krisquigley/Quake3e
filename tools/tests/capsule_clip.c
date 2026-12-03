@@ -45,9 +45,11 @@
 
 #define TARGET_NUM	5
 #define EPSILON		0.125	// SURFACE_CLIP_EPSILON
+#define NUM_TARGETS	10	// targets[] and movers[] below
+#define NUM_MOVERS	7
 
 static int failures, checks;
-static int cur_target = -1, cur_mover = -1, pair_failures[10][7];
+static int cur_target = -1, cur_mover = -1, pair_failures[NUM_TARGETS][NUM_MOVERS];
 
 static void fail( const char *fmt, ... ) {
 	va_list ap;
@@ -285,7 +287,7 @@ static expect_t reference( const shape_t *m, const vec3_t start, const vec3_t en
 
 /* ---- the checks ---- */
 
-static const shape_t targets[] = {
+static const shape_t targets[NUM_TARGETS] = {
 	{ qtrue,  { -15, -15, -24 }, { 15, 15, 32 } },	// a player's bounds, as a capsule
 	{ qtrue,  { -10, -10, -10 }, { 10, 10, 10 } },	// a sphere
 	{ qtrue,  { -20, -20, 0 }, { 20, 20, 30 } },	// short: no straight part
@@ -300,7 +302,7 @@ static const shape_t targets[] = {
 static const char *target_names[] = { "player capsule", "sphere capsule", "squat capsule", "offset capsule",
 	"wide capsule", "flat capsule", "player box", "small cube", "plank", "post" };
 
-static const shape_t movers[] = {
+static const shape_t movers[NUM_MOVERS] = {
 	{ qfalse, { 0, 0, 0 }, { 0, 0, 0 } },			// a point
 	{ qfalse, { -8, -8, -8 }, { 8, 8, 8 } },		// a box
 	{ qfalse, { -4, -6, -2 }, { 6, 2, 12 } },		// a box off its origin
@@ -344,7 +346,7 @@ static int same_trace( const trace_t *a, const trace_t *b ) {
 		&& a->plane.dist == b->plane.dist && a->contents == b->contents && a->surfaceFlags == b->surfaceFlags;
 }
 
-static int hit_count[10][7], startsolid_count[10][7];
+static int hit_count[NUM_TARGETS][NUM_MOVERS], startsolid_count[NUM_TARGETS][NUM_MOVERS];
 
 // one trace through every path, checked against the reference
 static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, const vec3_t end, const char *what ) {
