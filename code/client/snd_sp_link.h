@@ -130,6 +130,25 @@ typedef struct {
 	int		prevSoundtime;
 } spLeadStats_t;
 
+// the stages of a mix block that s_spatialProfile times (#148)
+typedef enum {
+	SPS_DRAIN,			// commands and snapshots (SP_Drain)
+	SPS_READ,			// reading the voices' samples (SP_Read, with one-shot Doppler)
+	SPS_SEND,			// their reflection and path sends (SP_ReflSend)
+	SPS_FILTER,			// occlusion and air absorption (SP_Occlude, SP_AirAbsorb)
+	SPS_RENDER,			// the gains and the HRTF renderer's Process, or the pan
+	SPS_TAIL,			// renderers' tails after a sound ended (SP_MixTail)
+	SPS_PATHS,			// the pathed voices (SP_MixPaths)
+	SPS_IMAGES,			// the image sources' early reflections (SP_MixImages, #16)
+	SPS_BUS,			// the renderer's bus and the spread bus (SP_MixBus, SP_MixSpread)
+	SPS_REFL_SLOTS,		// each reflection slot: Steam Audio's effects, or the engine's tail
+	SPS_REFL_OUT,		// their decode, and the slots' places to the simulation
+	SPS_LANE,			// with the lane (#14), instead of those two: the slots' sends to it and its output (SP_MixLane);
+						// a lane processed on the render side is in here too, else its thread has a row of its own
+	SPS_OTHER,			// the rest: music, volume, limiter, click, the loops' upkeep
+	SPS_COUNT
+} spStage_t;
+
 // what the render side and the drive report, for s_info
 typedef struct {
 	int				underruns;
@@ -148,6 +167,13 @@ typedef struct {
 	int				pullUsMax;		// longest, since the last s_info
 	int				pullLate;		// that took longer than the audio they rendered (an underrun only if the next starts late)
 	int				pullGaps;		// that started a period or more late: underruns
+	// s_spatialProfile (#148), since the last s_info: microseconds per stage
+	// over the blocks profiled, and the most one block spent in it
+	int64_t			stageUs[SPS_COUNT];
+	int				stageMax[SPS_COUNT];
+	int64_t			blockUs;		// whole blocks
+	int				blockMax;
+	int				stageBlocks;
 	// image sources (#16): SP_MixImages
 	int64_t			imageUs;
 	int				imageBlocks;
@@ -220,6 +246,7 @@ extern sndAtomic_t	sp_chanDone[MAX_CHANNELS];
 extern sndAtomic_t	sp_loopPlaying[MAX_GENTITIES];
 extern sndAtomic_t	sp_resets;
 extern sndAtomic_t	sp_statsResets;
+extern const char *const	sp_stageNames[SPS_COUNT];	// for s_info
 extern sndAtomic_t	sp_mixAheadFrames;
 extern sndAtomic_t	sp_muteNow;
 extern sndAtomic_t	sp_pullTestDelay;

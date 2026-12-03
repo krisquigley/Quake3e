@@ -621,6 +621,12 @@ Default `0`; archived, latched.
 
 Spatial backend: the device period in frames when rendering in the device's callback (s_spatialDriver), 64 to 1024, a power of two; 0 picks 128, or 256 with Steam Audio's reflections (s_reflections). The mix block is made no larger. Requires snd_restart.
 
+#### `s_spatialProfile`
+
+Default `0`; 0 to 1, integer.
+
+Spatial backend: time each stage of the mix (the voices' reading, sends, filters and renderer, the bus, the reflections and the rest) and of the game side's work each frame, and print the times with s_info, since the last s_info. Off, each stage costs one test. Takes effect at once.
+
 #### `s_spatialShow`
 
 Default `0`.

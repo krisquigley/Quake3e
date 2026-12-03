@@ -184,6 +184,7 @@ typedef struct {
 	int			fillMaxTaps;		// s_reflectionFillMaxTaps: the most fill taps in a block, 0 = no limit
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
+	qboolean	profile;			// s_spatialProfile: time each stage (#148)
 	qboolean	airAbsorption;		// s_airAbsorption (#15)
 	qboolean	dopplerOneShot;		// s_dopplerOneShot (#15), for one-shot sounds that start after it is set
 	qboolean	nearField;			// s_nearField (#13)
@@ -305,6 +306,13 @@ typedef struct {
 	spOcclState_t	occl;
 } spGameEntity_t;
 
+
+// s_spatialProfile (#148): adds the time since t to *acc, and returns now
+static ID_INLINE int64_t SP_Lap( int64_t *acc, int64_t t ) {
+	const int64_t now = Sys_Microseconds();
+	*acc += now - t;
+	return now;
+}
 
 // =======================================================================
 // snd_spatial.c
