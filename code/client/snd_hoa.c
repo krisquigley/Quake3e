@@ -209,15 +209,14 @@ ambBus_t *HOA_FarBus( srBus_t *bus ) {
 
 // the ears' buses cost nothing while no near voice has fed them (AMB_Decode)
 static void HOA_MixBus( srBus_t *bus, float *outL, float *outR ) {
-	srBus_t *b = bus;
 	float ear[HOA_MAX_BLOCK];
 	int i;
 
-	AMB_Decode( b->all, outL, outR );
-	AMB_Decode( b->ear[0], ear, NULL );
+	AMB_Decode( bus->all, outL, outR );
+	AMB_Decode( bus->ear[0], ear, NULL );
 	for ( i = 0; i < hoa.block; i++ )
 		outL[i] += ear[i];
-	AMB_Decode( b->ear[1], NULL, ear );
+	AMB_Decode( bus->ear[1], NULL, ear );
 	for ( i = 0; i < hoa.block; i++ )
 		outR[i] += ear[i];
 }

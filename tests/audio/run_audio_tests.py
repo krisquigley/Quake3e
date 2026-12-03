@@ -29,6 +29,10 @@ driver opens a 320x240 window for each run. Checks:
               --hrtf-data), and with the engine's own late tail and no Steam
               Audio ("spatial-refl-engine", with --hrtf-data, #17), whose
               coherence must follow the tables' diffuse field as MagLS's does.
+              Steam Audio's own decoder at order 3 ("spatial-refl3", #124)
+              must be in use and keep order 1's early level and tail
+              correlation, measured against "spatial-refl" on the same
+              machine rather than against a fixed limit (#135).
               Then s_reflectionOrderTest (#12) at order 3: the
               split (order 3 for s_reflectionEarlyTime, order 1 after) must
               equal single effects to float rounding (no early part: order 1;
@@ -209,14 +213,16 @@ OCCLUSION_MAP = "q3dm1"
 REFL_VARIANT = "spatial-refl"
 REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine's MagLS decoder (--hrtf-data)
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
-REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12), the reflection test only
+REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12): the reflection test, and the demo test for its cost
+REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder 3: Steam Audio's own decoder at order 3 (#124), the reflection test only
 REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17), no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
 REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT, REFL_ENGINE_VARIANT)  # decoded by the tables' MagLS decoders
 REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
 PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
 PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no Steam Audio (#87, --hrtf-data)
 ENGINE_PATH_VARIANTS = (PATH_ENGINE_VARIANT, PATHS_VARIANT)
-NOT_GOLDEN = REFL_VARIANTS + (REFL3_VARIANT, PATH_ENGINE_VARIANT)  # ray tracing is randomised
+NOT_GOLDEN = REFL_VARIANTS + (REFL3_VARIANT, REFL3_SA_VARIANT, PATH_ENGINE_VARIANT)  # ray tracing is randomised
+REFLECTION_TEST_ONLY = (REFL3_SA_VARIANT,)   # not captured by the demo test
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
 REFL_T60 = (0.2, 3.0)                # seconds
@@ -225,6 +231,9 @@ REFL_COHERENCE_RANGE = (100.0, 8000.0)  # Hz: the tail's coherence against the t
 REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0.28 at SA_DIFFUSE_GAIN 1, 0.37-0.76 at 0.5 or less
 REFL_REPEAT_DB = 1.5                 # run-to-run tolerance (ray tracing is randomised)
 REFL_REPEAT_T60 = 0.2                # relative
+REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
+REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
+REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
 # the reflection lane (#14): s_reflectionTest with s_reflectionBlock 0 (no
 # lane) against each lane block; the reflections must come the lane's delay
 # later, at the same level and decay (separate simulations: randomised rays)
@@ -863,6 +872,11 @@ def test_reflections(args, work, results, variant):
     def ok(name, cond, detail):
         results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
 
+    if variant == REFL3_SA_VARIANT:
+        said = "order 3 for the first" in out
+        magls = "reflections: MagLS decoder" in out
+        ok("the early part at order 3, by Steam Audio's own decoder", said and not magls,
+           "the reflections' order-3 line %s; the MagLS decoder %s" % ("printed" if said else "MISSING", "IN USE" if magls else "not in use"))
     cohr = None
     if args.hrtf_data:
         import hrtf_tables
@@ -890,11 +904,50 @@ def test_reflections(args, work, results, variant):
                    detail + " (RMS at most %.2f)" % REFL_COHERENCE_RMS)
             else:
                 results.add(f"[{variant}] {where}: tail coherence against the tables' diffuse field", "INFO", detail)
-        if variant not in REFL_MAGLS_VARIANTS:
+        if variant not in REFL_MAGLS_VARIANTS + (REFL3_SA_VARIANT,):    # REFL3_SA_VARIANT's is checked against order 1's
             ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR,
                "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
         ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+
+
+def test_steam_decoder_order3(work, results):
+    """Steam Audio's own decoder at s_reflectionOrder 3 (#124), against itself
+    at order 1, from test_reflections' renders of both variants: the same
+    spawns, on the same machine, each the mean of its two runs. The first
+    REFL3_EARLY s, which order 3 decodes at order 3, keeps its level; and the
+    tail is no less diffuse. The tail's window (reflection_metrics) starts
+    0.15 s in, past REFL3_EARLY, but the footstep's own length carries some of
+    the order-3 early part into it, so a fault in that decode shows there too.
+    Relative, so a platform's own difference in Steam Audio's tail (#135,
+    macOS arm64) cancels."""
+    def measure(variant, i):
+        early, corr = [], []
+        for run in (1, 2):
+            path = os.path.join(work, f"reflection-{variant}", "baseq3", f"refl-{i}-{run}.wav")
+            env, rate = refl_envelope(path)
+            early.append(10 * np.log10(env[:int(REFL3_EARLY * rate)].sum() + 1e-30))
+            corr.append(reflection_metrics(path)[2])
+        return float(np.mean(early)), float(np.mean(corr))
+
+    def ok(name, cond, detail):
+        results.add(f"[{REFL3_SA_VARIANT}] {name}", "PASS" if cond else "FAIL", detail)
+
+    # test_reflections returns early on a setup or render failure, which it reports
+    missing = [os.path.join(f"reflection-{v}", "baseq3", f"refl-{i}-{run}.wav") for v in (REFL_VARIANT, REFL3_SA_VARIANT)
+               for i in REFL_SPAWNS for run in (1, 2)
+               if not os.path.exists(os.path.join(work, f"reflection-{v}", "baseq3", f"refl-{i}-{run}.wav"))]
+    if missing:
+        results.add(f"[{REFL3_SA_VARIANT}] against order 1", "SKIP", "renders missing (see the reflection test's rows): " + ", ".join(missing))
+        return
+
+    for i in REFL_SPAWNS:
+        (e1, c1), (e3, c3) = measure(REFL_VARIANT, i), measure(REFL3_SA_VARIANT, i)
+        ok(f"spawn {i}: the early part keeps order 1's level", abs(e3 - e1) <= REFL3_SA_EARLY_DB,
+           "first %g s of the reflections %+.2f dB against order 1 (within %.1f)" % (REFL3_EARLY, e3 - e1, REFL3_SA_EARLY_DB))
+        # one-sided: less correlated is more diffuse, which is no fault
+        ok(f"spawn {i}: the tail is as diffuse as at order 1", c3 - c1 <= REFL3_SA_CORR,
+           "ear correlation above 1 kHz %.3f, order 1 %.3f (at most %.2f above it)" % (c3, c1, REFL3_SA_CORR))
 
 
 def refl_envelope(path, seconds=0.4):
@@ -2556,7 +2609,7 @@ def test_latency(args, work, results, golden):
 
 def test_demo(args, work, results, golden):
     captures = {}
-    for backend in VARIANTS:
+    for backend in [v for v in VARIANTS if v not in REFLECTION_TEST_ONLY]:
         print(f"demo test ({backend})")
         try:
             a1, rate, d1, (cost, bus, paths) = capture_demo(args, work, backend, 1)
@@ -2666,6 +2719,7 @@ def main():
             sofa = os.path.abspath(args.hrtf_file)
             VARIANTS["spatial-sofa"] = hrtf_variant(sofa, 0)
         VARIANTS[REFL_VARIANT] = hrtf_variant(sofa, 1)
+        VARIANTS[REFL3_SA_VARIANT] = VARIANTS[REFL_VARIANT] + ["+set", "s_reflectionDecoder", "steamaudio", "+set", "s_reflectionOrder", "3"]
         VARIANTS[PATH_ENGINE_VARIANT] = VARIANTS[REFL_VARIANT] + ["+set", "s_pathingEngine", "engine"]
         if args.hrtf_data:
             VARIANTS[REFL_MAGLS_VARIANT] = VARIANTS[REFL_VARIANT] + [
@@ -2712,8 +2766,10 @@ def main():
         test_door(args, work, results, "spatial")
     refl_variants = [v for v in REFL_VARIANTS if v in VARIANTS]
     if args.only in (None, "reflection"):
-        for variant in refl_variants + [v for v in (REFL3_VARIANT, REFL_ENGINE_VARIANT) if v in VARIANTS]:
+        for variant in refl_variants + [v for v in (REFL3_SA_VARIANT, REFL3_VARIANT, REFL_ENGINE_VARIANT) if v in VARIANTS]:
             test_reflections(args, work, results, variant)
+        if REFL_VARIANT in VARIANTS and REFL3_SA_VARIANT in VARIANTS:
+            test_steam_decoder_order3(work, results)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
             test_reflection_lane(args, work, results)
