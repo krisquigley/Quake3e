@@ -22,7 +22,8 @@ driver opens a 320x240 window for each run. Checks:
               as direct sound, direct plus reflections, and reflections only
               ("spatial-refl" variant). Checks the reverb level, decay time,
               that the tail is diffuse (ears decorrelated above 1 kHz) and that
-              a second run measures the same. Steam Audio's ray tracing is
+              a second run measures the same (level, early decay time and
+              T30). Steam Audio's ray tracing is
               randomised, so this compares measurements, not hashes; the other
               HRTF variants run with s_reflections 0 to stay bit-exact. The
               same at s_reflectionOrder 3 ("spatial-refl3-magls", with
@@ -235,8 +236,26 @@ REFL_T60 = (0.2, 3.0)                # seconds
 REFL_MAX_HF_CORR = 0.75              # ear correlation of the tail above 1 kHz (diffuse field)
 REFL_COHERENCE_RANGE = (100.0, 8000.0)  # Hz: the tail's coherence against the tables' COHR (MagLS decoder)
 REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0.28 at SA_DIFFUSE_GAIN 1, 0.37-0.76 at 0.5 or less
-REFL_REPEAT_DB = 1.5                 # run-to-run tolerance (ray tracing is randomised)
-REFL_REPEAT_T60 = 0.2                # relative
+# Run to run, and the lane against no lane (separate simulations of
+# randomised rays; Steam Audio 4.8.1 takes no seed): the level, and the decay
+# as the early decay time (EDT, the energy decay curve's fit from 0 to -10 dB)
+# and T30 (its fit from -5 to -35 dB), both relative. Not the decay-time
+# check's T60, from where the curve crosses -5 and -25 dB: at spawn 3 the
+# curve bends between those, so a run's crossing lands either side of the
+# bend (0.93 s or 1.35 s), and on main 7 of 20 runs failed a 20% limit (#200).
+# Measured on linux-x86_64 over 20 runs of the group: each variant's two runs
+# (spatial-refl, -magls, refl3, refl3-magls) and each lane block against no
+# lane, at spawns 0 and 3, the largest difference of any pair:
+#   level 0.47 dB (lane 512, spawn 0), the two runs at most 0.24 dB
+#   EDT  11.2% (lane 512, spawn 3), the two runs at most 8.4%; 90th
+#        percentiles 1.9-7.8%
+#   T30  20.5% (refl3, spawn 0), else at most 16%; 90th percentiles 5.5-12%
+#   (the crossings' T60: 47.5%, lane 256 spawn 3)
+# The limits are about twice the largest EDT and 1.5 times the largest T30.
+# spatial-refl-engine's two runs are identical (0 in each).
+REFL_REPEAT_DB = 1.5                 # dB
+REFL_REPEAT_EDT = 0.2                # relative
+REFL_REPEAT_T30 = 0.3                # relative
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
 REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
@@ -246,10 +265,6 @@ REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1
 LANE_BLOCKS = (256, 512)
 LANE_LAG_MS = 1.5                    # the envelope's lag against no lane's, within this of the lane's delay
 LANE_LAG_RANGE = 0.05                # seconds searched
-# T60 against no lane's, relative: two separate simulations, each scattered
-# by the randomised rays (spawn 3 over 8 runs: no lane 1.13 to 1.36 s, lane
-# 512 1.09 to 1.35 s, means 1.24 and 1.28), so wider than REFL_REPEAT_T60
-LANE_T60 = 0.3
 # s_imageSourceTest box (#16): room size, source, listener
 IS_BOXES = (((320, 256, 192), (100, 80, 60), (230, 170, 120)),
             ((500, 300, 200), (37, 250, 21), (400, 41, 177)),
@@ -839,6 +854,36 @@ def reflection_metrics(path):
     return level, t60, corr, tail, rate
 
 
+def decay_times(path):
+    """The reflections-only segment's early decay time (the energy decay
+    curve's least-squares slope from 0 to -10 dB) and T30 (from -5 to -35 dB),
+    each extrapolated to 60 dB; nan where the curve doesn't reach the range."""
+    audio, rate = read_wav(path)
+    seg = len(audio) // 3
+    m = (audio[2 * seg:].astype(np.float64) ** 2).sum(axis=1)
+    sch = np.cumsum(m[::-1])[::-1]
+    if sch[0] <= 0:
+        return float("nan"), float("nan")
+    db = 10 * np.log10(sch / sch[0] + 1e-30)
+
+    def fit(hi, lo):
+        i0, i1 = int(np.argmax(db <= hi)), int(np.argmax(db < lo))
+        if i1 <= i0 + 1:
+            return float("nan")
+        slope = np.polyfit(np.arange(i0, i1) / rate, db[i0:i1], 1)[0]
+        return -60 / slope if slope < 0 else float("nan")
+    return fit(0, -10), fit(-5, -35)
+
+
+def same_decay(a, b):
+    """(within REFL_REPEAT_*, detail) for two reflection renders' level, EDT and T30."""
+    la, lb = reflection_metrics(a)[0], reflection_metrics(b)[0]
+    (ea, ta), (eb, tb) = decay_times(a), decay_times(b)
+    ok = abs(lb - la) <= REFL_REPEAT_DB and abs(eb - ea) <= REFL_REPEAT_EDT * ea and abs(tb - ta) <= REFL_REPEAT_T30 * ta
+    return ok, "%+.1f dB, EDT %.2f s, T30 %.2f s; against %+.1f dB, EDT %.2f s, T30 %.2f s (within %.1f dB, %.0f%%, %.0f%%)" % (
+        lb, eb, tb, la, ea, ta, REFL_REPEAT_DB, REFL_REPEAT_EDT * 100, REFL_REPEAT_T30 * 100)
+
+
 def band_coherence(x, rate, bands, seg=4096):
     """Interaural coherence of x (frames x 2) in each band (rows of low, high Hz):
     the real part of the cross power over the geometric mean of the ears'
@@ -890,7 +935,6 @@ def test_reflections(args, work, results, variant):
         cohr = cohr[(cohr[:, 0] >= REFL_COHERENCE_RANGE[0]) & (cohr[:, 1] <= REFL_COHERENCE_RANGE[1])]
     for i in REFL_SPAWNS:
         m1 = reflection_metrics(os.path.join(home, "baseq3", f"refl-{i}-1.wav"))
-        m2 = reflection_metrics(os.path.join(home, "baseq3", f"refl-{i}-2.wav"))
         level, t60, corr, tail, rate = m1
         where = f"spawn {i}"
         ok(f"{where}: reverb level", REFL_LEVEL_DB[0] <= level <= REFL_LEVEL_DB[1],
@@ -913,8 +957,8 @@ def test_reflections(args, work, results, variant):
         if variant not in REFL_MAGLS_VARIANTS + (REFL3_SA_VARIANT,):    # REFL3_SA_VARIANT's is checked against order 1's
             ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR,
                "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
-        ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
-           "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+        same, detail = same_decay(*(os.path.join(home, "baseq3", f"refl-{i}-{run}.wav") for run in (1, 2)))
+        ok(f"{where}: repeatable", same, "second run " + detail)
 
 
 def test_reflection_borrow(args, work, results):
@@ -1021,12 +1065,10 @@ def test_reflection_lane(args, work, results):
     for i in REFL_SPAWNS:
         where = f"[lane] spawn {i}"
         path = lambda block: os.path.join(renders[block][0], "baseq3", f"lane-{i}.wav")
-        base = reflection_metrics(path(0))
         env0, rate = refl_envelope(path(0))
         onsets = ["no lane %.1f ms" % onset_ms(env0, rate)]
         for block in LANE_BLOCKS:
             delay_ms = renders[block][1] / rate * 1000
-            m = reflection_metrics(path(block))
             env, _ = refl_envelope(path(block))
             # the lag of the log envelope against no lane's
             a, b = np.log10(env + 1e-12), np.log10(env0 + 1e-12)
@@ -1040,10 +1082,9 @@ def test_reflection_lane(args, work, results):
             results.add(f"{where}: s_reflectionBlock {block}, the reflections come the lane's delay later",
                         "PASS" if abs(lag_ms - delay_ms) <= LANE_LAG_MS else "FAIL",
                         "envelope %+.1f ms against no lane's, the lane's delay %.1f ms (within %.1f)" % (lag_ms, delay_ms, LANE_LAG_MS))
-            results.add(f"{where}: s_reflectionBlock {block}, the same level and decay",
-                        "PASS" if abs(m[0] - base[0]) <= REFL_REPEAT_DB and abs(m[1] - base[1]) <= LANE_T60 * base[1] else "FAIL",
-                        "%+.1f dB, T60 %.2f s; no lane %+.1f dB, T60 %.2f s (within %.1f dB, %.0f%%)" % (
-                            m[0], m[1], base[0], base[1], REFL_REPEAT_DB, LANE_T60 * 100))
+            same, detail = same_decay(path(0), path(block))
+            results.add(f"{where}: s_reflectionBlock {block}, the same level and decay", "PASS" if same else "FAIL",
+                        detail.replace("; against", "; no lane"))
         results.add(f"{where}: the reflections' onset (within %.0f dB of their peak)" % IS_AB_ONSET_DB, "INFO", ", ".join(onsets))
 
 
