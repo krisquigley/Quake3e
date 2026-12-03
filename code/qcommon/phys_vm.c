@@ -279,6 +279,28 @@ static qboolean PB_PatternMatch( const char *pattern, const char *name ) {
 	return Com_ShaderPatternMatch( pattern, name );
 }
 
+/*
+The table decides how map geometry added with it simulates, but is not in
+the bodies' saved state, so it goes into the world's layout key: peers
+whose tables differ get different state hashes, and refuse each other's
+saved states, instead of silently simulating differently. The table as
+used: after PB_SET_MAP_MATERIALS has clamped it. Every table set since
+PB_RESET_WORLD counts, as bodies keep the materials they were added with;
+an empty one adds nothing, so a world that never had a table hashes as it
+did before tables.
+*/
+static void PB_HashMaterials( const pbModule_t *m, physWorld_t *world ) {
+	physSurfaceRule_t rules[ PB_MAX_MAP_MATERIALS ];
+	int i;
+	for ( i = 0; i < m->numMaterials; i++ ) {
+		rules[i].pattern = m->materials[i].shader;
+		rules[i].surfaceFlags = (unsigned int)m->materials[i].surfaceFlags;
+		rules[i].friction = m->materials[i].friction;
+		rules[i].restitution = m->materials[i].restitution;
+	}
+	Phys_AddLayoutKey( world, Phys_HashSurfaceRules( rules, m->numMaterials ) );
+}
+
 // the first of the module's materials a surface matches; -1 for none
 static int PB_SurfaceMaterial( const pbModule_t *m, const colSurface_t *s ) {
 	int i;
@@ -818,6 +840,7 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 					mat->restitution = mat->restitution > 0.0f ? ( mat->restitution < 1.0f ? mat->restitution : 1.0f ) : 0.0f;
 				}
 				m->numMaterials = c.numMaterials;
+				PB_HashMaterials( m, world );
 			}
 			PB_WriteResult( results + rpos, hdr.op, need, m->numMaterials );
 			break;
