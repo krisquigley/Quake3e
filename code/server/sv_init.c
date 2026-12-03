@@ -794,7 +794,7 @@ void SV_Init( void )
 	sv_snapshotHash = Cvar_Get( "sv_snapshotHash", "", CVAR_TEMP );
 	Cvar_SetDescription( sv_snapshotHash, "Writes a hash of every game frame (entities and player states) to this file in the home folder's game directory, for determinism tests. Empty is off." );
 	sv_relevanceName = Cvar_Get( "sv_relevance", "bsp", CVAR_LATCH );
-	Cvar_SetDescription( sv_relevanceName, "Network relevance: which entities each client's snapshot carries. bsp (the PVS and area portals, as always) or everyone (every entity, every area). Takes effect at the next map." );
+	Cvar_SetDescription( sv_relevanceName, "Network relevance: which entities each client's snapshot carries. bsp (the PVS and area portals, as always), everyone (every entity, every area) or interest (bsp's entities, with new states for sv_interestBudget of them per frame by priority). Takes effect at the next map." );
 	sv_snapshotHashDetail = Cvar_Get( "sv_snapshotHashDetail", "0", CVAR_TEMP );
 	Cvar_CheckRange( sv_snapshotHashDetail, "0", "2", CV_INTEGER );
 	Cvar_SetDescription( sv_snapshotHashDetail, "With sv_snapshotHash: 1 also writes a hash per entity and per client, to find what diverged first; 2 also a hash of each snapshot's entity list and area bits, per client." );

@@ -528,6 +528,7 @@ qboolean	SV_LinkEntityBSP( svEntity_t *svEnt, const sharedEntity_t *gEnt );
 void		SV_InitRelevance( void );			// at map load, after the collision map
 void		SV_ClearRelevance( void );			// map_restart: the provider forgets its state
 void		SV_RelevanceFrame( void );			// after each GAME_RUN_FRAME
+void		SV_InterestSnapshotStates( int clientNum, clientSnapshot_t *frame );	// sv_relevance interest
 // area portals and the provider's state, for rollback (#49)
 int			SV_RelevanceStateSize( void );
 void		SV_SaveRelevanceState( void *buf );
