@@ -155,6 +155,8 @@ typedef struct {
 	int				imageAsked;		// voices that asked for an image voice, since the start
 	int				imageRefused;	// of those, the ones that found none free
 	int				imageFull;		// blocks with every image voice in use
+	int				imageStolen;	// image voices given up for a louder sound (#212)
+	float			imageLoudShare;	// of the sends' loudness, the share of the sounds with an image voice (#212)
 	int				imageTapsMax;	// most taps in a block
 	int				imageCapped;	// blocks in which s_imageSourceMaxTaps held taps back
 	int64_t			imageMuted;		// taps fading out for the limit, summed over the blocks
