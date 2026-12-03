@@ -28,10 +28,12 @@ driver opens a 320x240 window for each run. Checks:
               HRTF variants run with s_reflections 0 to stay bit-exact. The
               same at s_reflectionOrder 3 ("spatial-refl3-magls", with
               --hrtf-data), and with the engine's own late tail and no Steam
-              Audio ("spatial-refl-engine", with --hrtf-data, #17), whose
+              Audio ("spatial-refl-engine", with --hrtf-data, #17, its rooms
+              from the estimate, s_reflectionTail estimate), whose
               coherence must follow the tables' diffuse field as MagLS's does;
               and that tail with its rooms from the engine's tracer
-              ("spatial-refl-field", s_reflectionTail field, #216).
+              ("spatial-refl-field", s_reflectionTail field, #216, the
+              default since #267).
               Steam Audio's own decoder at order 3 ("spatial-refl3", #124)
               must be in use and keep order 1's early level and tail
               correlation, measured against "spatial-refl" on the same
@@ -263,7 +265,7 @@ from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine'
 import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
 import hrtf_tables  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(HERE, "golden.json")
 BASEGAME = "baseq3"     # the game data's folder under basepath (--basegame)
 
@@ -275,8 +277,8 @@ REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine'
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
 REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12): the reflection test, and the demo test for its cost
 REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder 3: Steam Audio's own decoder at order 3 (#124), the reflection test only
-REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17), no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
-REFL_FIELD_VARIANT = "spatial-refl-field"    # that tail with its rooms from the tracer's fields (#216); repeatable too
+REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17) with the estimate's rooms, no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
+REFL_FIELD_VARIANT = "spatial-refl-field"    # that tail with its rooms from the tracer's fields (#216), the default (#267); repeatable too
 ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT)
 REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT) + ENGINE_TAIL_VARIANTS  # decoded by the tables' MagLS decoders
 REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
@@ -571,7 +573,7 @@ def run_engine(args, home, extra, audio_device=False, timeout=None):
         if not os.path.lexists(os.path.join(home, BASEGAME)):
             os.symlink("baseq3", os.path.join(home, BASEGAME))
         extra = ["+set", "fs_basegame", BASEGAME] + extra
-    env = dict(os.environ)
+    env = engine_env()
     if not audio_device:
         env["SDL_AUDIODRIVER"] = "dummy"
     if args.video_driver:
@@ -1971,8 +1973,10 @@ def test_imagesource_door(args, work, results):
     home = os.path.join(work, "imagesource-door")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    # each place with the estimate's rooms, then with the tracer's fields' (#273)
-    cmds = []
+    # the view commands go in the script too, to stay within the engine's 32
+    # command-line commands; then each place with the estimate's rooms, then
+    # with the tracer's fields' (#273)
+    cmds = ["wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500"]
     for tail in ("estimate", "field"):
         cmds.append(f"set s_reflectionTail {tail}")
         cmds += [f"s_reflectionTest {POSITIONAL_SOUND} {name}-{tail}.wav " + " ".join("%g" % v for v in pos)
@@ -1981,8 +1985,7 @@ def test_imagesource_door(args, work, results):
     out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
         "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
         "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
-        "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500"]
-        + exec_script(home, "door", cmds) + ["+quit"])
+        "+devmap", DOOR_MAP] + exec_script(home, "door", cmds) + ["+quit"])
     paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
                        r"(\d+) paths, (\d+) of them off movers", out)
     fills = re.findall(r"reflectiontest: early fill band 1 \(dB per 10 ms\):(.*)", out)
@@ -3651,9 +3654,11 @@ def main():
                                  "+set", "s_hrtfRenderer", renderer, "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
         # Steam-free: the engine's renderer and its own pathing, deterministic, so it has goldens
         VARIANTS[PATHS_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_pathing", "1", "+set", "s_pathingEngine", "engine"]
-        # Steam-free reflections: the engine's late tail (#17)
-        VARIANTS[REFL_ENGINE_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
-        VARIANTS[REFL_FIELD_VARIANT] = VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionTail", "field"]
+        # Steam-free reflections: the engine's late tail (#17), each variant
+        # naming its rooms' model, since the default is field (#267)
+        engine_tail = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
+        VARIANTS[REFL_ENGINE_VARIANT] = engine_tail + ["+set", "s_reflectionTail", "estimate"]
+        VARIANTS[REFL_FIELD_VARIANT] = engine_tail + ["+set", "s_reflectionTail", "field"]
 
     golden_file, golden = ({}, NoGolden()) if args.no_golden else load_golden(build)
     results = Results()
