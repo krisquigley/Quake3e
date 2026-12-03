@@ -104,10 +104,11 @@ void *SP_NewVoice( void *bus );
 void *SP_NewBus( void );
 void SP_FreeBus( void **bus );
 void SP_MixBus( void *bus, float *out );
+void SP_MixSpread( sprBus_t *spread, float *out );
 void SP_FreeVoice( void **voice );
 void SP_ClearVoice( void *voice );
 int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, float *left, float *right );
-int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, float *out );
+int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, sprBus_t *spread, float *out );
 void SP_LimiterReset( void );
 extern int			sp_clickLeft;		// frames of s_latencyClick's click still to play; 0: none
 int SP_ClickFrames( void );
