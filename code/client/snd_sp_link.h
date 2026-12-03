@@ -162,6 +162,13 @@ typedef struct {
 	int				imageFirst;		// image voices whose first paths have come (#212)
 	int64_t			imageFirstFrames;	// summed: frames from a voice's first send to its first paths
 	int				imageFirstMax;	// the longest of those
+	// the early fill (#212): SP_FillMix
+	int64_t			fillUs;
+	int				fillUsMax;		// longest block
+	int				fillBlocks;
+	int64_t			fillSlots;		// slots filled, summed over the blocks
+	int64_t			fillTaps;
+	int				fillTapsMax;	// most taps in a block
 } spStats_t;
 
 // the reflection slots as the render side last left them, for the game
