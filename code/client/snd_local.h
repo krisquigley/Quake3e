@@ -461,6 +461,11 @@ typedef struct {
 	float	roundTripRms, roundTripMax;	// dB: the fit's round trip on a known field
 	int64_t	simUs;						// its simulation's time
 	int		sources, threads;			// the simulation's
+	// the simulation alone timed for 1, 4 and 32 sources, on the live
+	// simulator's threads and on TR_DefaultThreads (#198)
+#define SPH_TIMED_COUNTS	3
+	int64_t	timedUs[2][SPH_TIMED_COUNTS];	// 0 where it couldn't run
+	int		timedThreads[2];
 	int		rays, bounces, order;
 	float	duration;
 } sphEnergyTest_t;

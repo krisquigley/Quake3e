@@ -66,6 +66,7 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
 - **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16) give the early reflections.
   - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
   - **Validity:** each path is checked for a clear line on a thread of its own, every [`s_imageSourceInterval`](#s_imagesourceinterval) ms.
+  - **A new sound's attack** (#212): its paths are found within a few ms of its start, not at the next check (1.3 ms on average on `four`, against 19 ms), and they start whole while what they read is still the silence before the sound, so the first reflections of a gunshot or a footstep are heard rather than faded in.
   - **Hand-over:** over Steam Audio's reflections, [`s_imageSourceHandOver`](#s_imagesourcehandover) sets what Steam Audio keeps. With the engine's reverb, they are its early part.
   - **Cost:** each reflection is a tap, and a mix block costs about as much as the taps it renders. At most [`s_imageSourceMaxTaps`](#s_imagesourcemaxtaps) play in a block, the loudest (#190). A reflection of a sound that has stopped isn't rendered once its echo has passed.
   - **Order:** first by default; [`s_imageSourceOrder`](#s_imagesourceorder) 2 adds reflections off two faces (#154). A pair is traced only when both reflection points lie within their faces' bounds, and a source's pairs are searched every third update (and at once for a new sound); in between, its paths off two faces are checked again. On `four` that costs the worker about 2.3 ms an update against 0.3 ms at first order. Measured with `s_reflectionTest` on six places in q3dm1 and q3dm6, the second order raises the image sources' first 100 ms by up to 2.4 dB (up to 5.6 dB in the 10 to 20 ms before the engine's tail starts) and shortens their early decay, but with the tail the whole 100 ms changes by 0.2 dB at most, so it stays off by default.
@@ -123,7 +124,13 @@ python3 tests/audio/run_audio_tests.py --only positional \
 
 `s_spatialTest`, `s_spatialSweepTest`, `s_occlusionTest`, `s_reflectionTest`, `s_imageSourceTest` and the other `s_*Test` commands render the cases the harness checks, and can be run from the console.
 
-`s_reflectionTest` also prints the energy fields of #17's step 1, the first step towards the engine's own reflections: the engine's diffuse tracer (`snd_tracer.c`, on a worker thread) and, when Steam Audio's reflections are on, Steam Audio's response at the same listener and source. For each, the decay times per band (EDT, T20 and T30, by Schroeder's backward integration) and the energy per band in 10 ms bins, from the direct sound's arrival, in dB over a unit source's at 1 m, with what each cost. The `field` group compares the two on five maps.
+`s_reflectionTest` also prints the energy fields of #17's step 1, the first step towards the engine's own reflections: the engine's diffuse tracer (`snd_tracer.c`) and, when Steam Audio's reflections are on, Steam Audio's response at the same listener and source. For each, the decay times per band (EDT, T20 and T30, by Schroeder's backward integration) and the energy per band in 10 ms bins, from the direct sound's arrival, in dB over a unit source's at 1 m, with what each cost. The `field` group compares the two on five maps.
+
+What each costs is timed for 1, 4 and 32 sources at the same place (#198):
+- the tracer on the machine's workers (half its logical processors, `TR_DefaultThreads`), on 2 and on 1. All three must give the same fields, and the line prints the field's hash;
+- Steam Audio's simulation alone, on its live 2 threads and on as many as the tracer.
+
+The tracer's hierarchy (`snd_sp_bvh.c`) is 4 wide and tests four boxes or four triangles at once, with SSE2 on x86, NEON on arm64, or plain C elsewhere. All three give the same answers; define `BVH_SCALAR` to build the plain C one. MinGW builds the engine with `-ffast-math`, which may reorder the sums, so there they agree only within rounding.
 
 ## Cvar reference
 
@@ -304,7 +311,7 @@ Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at
 
 Default `20`; archived; 1 to 500, number.
 
-Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears.
+Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears. A new sound's reflections don't fade in: they start with it, as its direct sound does (#212).
 
 #### `s_imageSourceHandOver`
 
@@ -316,7 +323,7 @@ Spatial backend: with s_reflectionEarly imagesource over Steam Audio's reflectio
 
 Default `33`; archived; 5 to 500, integer.
 
-Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block.
+Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block, and a new sound's paths are found within a few ms rather than at the next check (#212).
 
 #### `s_imageSourceMaxPaths`
 
