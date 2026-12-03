@@ -166,7 +166,8 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get -y -qq install --no-install-recommends clang ninja-build ccache gcc-multilib
-          echo /usr/lib/ccache >> "$GITHUB_PATH"   # also the skeleton and detmath builds
+          # ccache only through CMake (Jolt, built without CPU-specific code): detmath builds
+          # with -march=native, and a cached object from another runner's CPU can crash
 
       - uses: actions/setup-python@v7
         with:
