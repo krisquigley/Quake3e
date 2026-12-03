@@ -1057,6 +1057,8 @@ Q3OBJ = \
   $(B)/client/cm_polylib.o \
   $(B)/client/cm_test.o \
   $(B)/client/cm_trace.o \
+  $(B)/client/col_bsp.o \
+  $(B)/client/col_hash.o \
   \
   $(B)/client/cmd.o \
   $(B)/client/common.o \
@@ -1121,6 +1123,7 @@ Q3OBJ = \
   $(B)/client/sv_init.o \
   $(B)/client/sv_main.o \
   $(B)/client/sv_net_chan.o \
+  $(B)/client/sv_relevance.o \
   $(B)/client/sv_snapshot.o \
   $(B)/client/sv_world.o \
   \
@@ -1357,6 +1360,7 @@ Q3DOBJ = \
   $(B)/ded/sv_init.o \
   $(B)/ded/sv_main.o \
   $(B)/ded/sv_net_chan.o \
+  $(B)/ded/sv_relevance.o \
   $(B)/ded/sv_snapshot.o \
   $(B)/ded/sv_world.o \
   \
@@ -1365,6 +1369,8 @@ Q3DOBJ = \
   $(B)/ded/cm_polylib.o \
   $(B)/ded/cm_test.o \
   $(B)/ded/cm_trace.o \
+  $(B)/ded/col_bsp.o \
+  $(B)/ded/col_hash.o \
   $(B)/ded/cmd.o \
   $(B)/ded/common.o \
   $(B)/ded/phys_vm.o \

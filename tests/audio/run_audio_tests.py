@@ -38,6 +38,11 @@ driver opens a 320x240 window for each run. Checks:
               after 0.05, 0.1 and 0.2 s, and how far the early simulation's
               orders 0-1 are from the main one's, are reported. It simulates
               on simulators of its own, so it leaves the live ones alone.
+              Then s_localSoundTest (#155), with no level loaded and in
+              q3dm1: a sound started by S_StartLocalSound, on CHAN_ANNOUNCER
+              or on CHAN_LOCAL_SOUND must feed no reflection slot, and with
+              no level no sound may; the listener's own CHAN_BODY sound in
+              the level must feed one.
   pathing     With Steam Audio, in q3dm1: a sound behind walls must also come
               round them (Steam Audio pathing, baked for the level on first
               use), a sound in the open must get nothing extra, and the saved
@@ -868,6 +873,33 @@ def test_reflections(args, work, results, variant):
                "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
         ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+
+
+def test_local_sounds(args, work, results):
+    """s_localSoundTest (#155): local sounds (the UI's, the announcer's,
+    CHAN_LOCAL_SOUND's) feed no reflection slot, nor does any sound with no
+    level loaded, while the listener's own sounds in the world still do.
+    With the engine's late tail where the tables allow (no Steam Audio),
+    else Steam Audio's reflections."""
+    print("local sound test")
+    variant = REFL_ENGINE_VARIANT if REFL_ENGINE_VARIANT in VARIANTS else REFL_VARIANT
+    home = os.path.join(work, "local-sounds")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS[variant] + [f"+s_localSoundTest {POSITIONAL_SOUND}",
+                     "+devmap", OCCLUSION_MAP, "+wait 250", f"+s_localSoundTest {POSITIONAL_SOUND}", "+quit"])
+    rows = re.findall(r"localsoundtest: (.+?): local (\d), head-locked (\d), reflection slots fed (\d+) \(level (\S+), slots (\S+)\)", out)
+    if len(rows) != 8:
+        results.add(f"[{variant}] local sounds", "FAIL", "missing s_localSoundTest output; engine log:\n" + out[-2000:])
+        return
+    for when, part in (("no level", rows[:4]), ("in " + OCCLUSION_MAP, rows[4:])):
+        for name, local, locked, fed, level, slots in part:
+            own = name == "own CHAN_BODY" and when != "no level"
+            want_local, want_fed = ("0", int(fed) >= 1) if own else ("1", fed == "0")
+            ok = local == want_local and locked == "1" and want_fed
+            results.add(f"[{variant}] local sounds, {when}: {name} "
+                        + ("keeps its reflections" if own else "feeds no reflection slot"),
+                        "PASS" if ok else "FAIL", f"local {local}, head-locked {locked}, {fed} slots fed, slots {slots}")
 
 
 def test_reflection_order(args, work, results):
@@ -2317,6 +2349,8 @@ def main():
             test_reflections(args, work, results, variant)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
+        if REFL_ENGINE_VARIANT in VARIANTS or REFL_VARIANT in VARIANTS:
+            test_local_sounds(args, work, results)
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
         test_imagesource_ab(args, work, results)
