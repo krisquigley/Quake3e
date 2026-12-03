@@ -47,7 +47,7 @@
 #define EPSILON		0.125	// SURFACE_CLIP_EPSILON
 
 static int failures, checks;
-static int cur_target = -1, cur_mover = -1, pair_failures[9][7];
+static int cur_target = -1, cur_mover = -1, pair_failures[10][7];
 
 static void fail( const char *fmt, ... ) {
 	va_list ap;
@@ -135,19 +135,23 @@ typedef struct {
 } shape_t;
 
 // a capsule as the collision code makes it from its bounds: vertical, on the
-// bounds' centre, the radius the smaller of the x and z half sizes
+// bounds' centre, the radius the smallest of the half sizes (#241)
 typedef struct {
 	double c[3], a, r;	// centre, half the segment's length, radius
 } capsule_t;
 
 static capsule_t to_capsule( const shape_t *s, const double at[3] ) {
 	capsule_t k;
-	double hx = ( s->maxs[0] - s->mins[0] ) * 0.5, hz = ( s->maxs[2] - s->mins[2] ) * 0.5;
+	double hx = ( s->maxs[0] - s->mins[0] ) * 0.5, hy = ( s->maxs[1] - s->mins[1] ) * 0.5;
+	double hz = ( s->maxs[2] - s->mins[2] ) * 0.5;
 	int i;
 	for ( i = 0; i < 3; i++ ) {
 		k.c[i] = at[i] + ( s->mins[i] + s->maxs[i] ) * 0.5;
 	}
-	k.r = hx < hz ? hx : hz;
+	k.r = hx < hy ? hx : hy;
+	if ( hz < k.r ) {
+		k.r = hz;
+	}
 	k.a = hz - k.r;
 	return k;
 }
@@ -287,13 +291,14 @@ static const shape_t targets[] = {
 	{ qtrue,  { -20, -20, 0 }, { 20, 20, 30 } },	// short: no straight part
 	{ qtrue,  { -4, -6, -2 }, { 6, 2, 12 } },		// off its origin
 	{ qtrue,  { -30, -30, -8 }, { 30, 30, 8 } },	// wide: the radius from z
+	{ qtrue,  { -20, -6, -30 }, { 20, 6, 30 } },	// flat: the radius from y (#241)
 	{ qfalse, { -15, -15, -24 }, { 15, 15, 32 } },	// the same bounds as a box
 	{ qfalse, { -4, -4, -4 }, { 4, 4, 4 } },		// a small cube, narrower than the capsules
 	{ qfalse, { -40, -10, -2 }, { 24, 30, 6 } },	// a flat plank off its origin
 	{ qfalse, { -2, -3, -30 }, { 2, 3, 40 } },		// a thin post
 };
 static const char *target_names[] = { "player capsule", "sphere capsule", "squat capsule", "offset capsule",
-	"wide capsule", "player box", "small cube", "plank", "post" };
+	"wide capsule", "flat capsule", "player box", "small cube", "plank", "post" };
 
 static const shape_t movers[] = {
 	{ qfalse, { 0, 0, 0 }, { 0, 0, 0 } },			// a point
@@ -333,21 +338,13 @@ static void place_target( const shape_t *t, const vec3_t org ) {
 	SV_LinkEntity( ent );
 }
 
-// how far a capsule reaches outside its bounds in y: its radius comes from x
-// and z only
-static double y_overhang( const shape_t *s ) {
-	double hx = ( s->maxs[0] - s->mins[0] ) * 0.5, hy = ( s->maxs[1] - s->mins[1] ) * 0.5;
-	double hz = ( s->maxs[2] - s->mins[2] ) * 0.5, r = hx < hz ? hx : hz;
-	return s->capsule && r > hy ? r - hy : 0;
-}
-
 static int same_trace( const trace_t *a, const trace_t *b ) {
 	return a->allsolid == b->allsolid && a->startsolid == b->startsolid && a->fraction == b->fraction
 		&& VectorCompare( a->endpos, b->endpos ) && VectorCompare( a->plane.normal, b->plane.normal )
 		&& a->plane.dist == b->plane.dist && a->contents == b->contents && a->surfaceFlags == b->surfaceFlags;
 }
 
-static int hit_count[9][7], startsolid_count[9][7];
+static int hit_count[10][7], startsolid_count[10][7];
 
 // one trace through every path, checked against the reference
 static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, const vec3_t end, const char *what ) {
@@ -381,14 +378,10 @@ static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, c
 		fail( "%s: the collision provider differs from CM_*", label );
 	}
 	// the server: the linked entity, and nothing else in the world. It finds
-	// the entity from the two shapes' bounds, each grown by 1; a capsule
-	// wider in x than in y reaches outside its bounds in y, and when the two
-	// overhangs add up to more than that, less the epsilon a graze stops
-	// within, the server can miss it (#241).
+	// the entity from the two shapes' bounds, so every shape must stay
+	// inside its own (#241).
 	SV_Trace( &viaSv, start, m->mins, m->maxs, end, ENTITYNUM_NONE, CONTENTS_BODY, m->capsule );
-	if ( y_overhang( m ) + y_overhang( t ) > 2 - EPSILON ) {
-		// left out
-	} else if ( viaSv.fraction != tr.fraction || viaSv.startsolid != tr.startsolid || viaSv.allsolid != tr.allsolid ) {
+	if ( viaSv.fraction != tr.fraction || viaSv.startsolid != tr.startsolid || viaSv.allsolid != tr.allsolid ) {
 		fail( "%s: SV_Trace (fraction %g startsolid %i) differs from CM_* (fraction %g startsolid %i)",
 			label, viaSv.fraction, viaSv.startsolid, tr.fraction, tr.startsolid );
 	} else if ( tr.fraction < 1 && viaSv.entityNum != TARGET_NUM ) {

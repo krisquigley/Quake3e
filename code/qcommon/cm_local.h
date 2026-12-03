@@ -205,6 +205,16 @@ typedef struct
 	vec3_t		offset;
 } sphere_t;
 
+// A capsule made from a box's half sizes (a moving capsule, a temporary
+// capsule model, an SVF_CAPSULE entity) is vertical, its radius the smallest
+// of the three, so it stays inside its bounds and the server, which finds
+// entities by their bounds, never misses it (#241). id took the radius from
+// x and z alone, which is the same for bounds square in x and y.
+static ID_INLINE double CM_CapsuleRadius( double hx, double hy, double hz ) {
+	double r = hx < hy ? hx : hy;
+	return r < hz ? r : hz;
+}
+
 typedef struct {
 	vec3_t		start;
 	vec3_t		end;

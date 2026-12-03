@@ -91,7 +91,11 @@ vec_t CapsuleOriginDistanceFromPlane(vec3_t normal, vec3_t mins, vec3_t maxs)
 {
 	float offset_up, offset_down, width, radius;
 
+	// the radius is the smallest half size, as the engine's capsules have it (#241)
 	width = maxs[0] - mins[0];
+	if (maxs[1] - mins[1] < width) {
+		width = maxs[1] - mins[1];
+	}
 	// if the box is less high then it is wide
 	if (maxs[2] - mins[2] < width) {
 		width = maxs[2] - mins[2];

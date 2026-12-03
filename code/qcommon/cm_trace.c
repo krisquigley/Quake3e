@@ -601,7 +601,9 @@ static void CM_TraceThroughLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 TEMPORARY CAPSULES, AND CAPSULES AGAINST TEMPORARY BOXES
 
 A temporary capsule (CM_TempBoxModel( mins, maxs, qtrue )) is vertical, on
-the centre of its bounds, its radius the smaller of the x and z half sizes.
+the centre of its bounds, its radius the smallest of the x, y and z half
+sizes, so it never reaches outside its bounds (#241). A moving capsule is
+made the same way (CM_CapsuleRadius).
 A box or a capsule traced against it meets it where the moving shape's
 centre reaches a box with rounded edges and corners: the capsule's straight
 part stretched by the box's half sizes (or by the moving capsule's straight
@@ -833,16 +835,15 @@ A box (or a point) or a capsule, moving or not, against a temporary capsule
 */
 static void CM_TraceThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
 	vec3_t mins, maxs;
-	double centre[3], half[3], radius, straight, hx, hz;
+	double centre[3], half[3], radius, straight, hz;
 	int i;
 
 	CM_ModelBounds( model, mins, maxs );
 	for ( i = 0; i < 3; i++ ) {
 		centre[i] = ( (double)mins[i] + maxs[i] ) * 0.5;
 	}
-	hx = ( (double)maxs[0] - mins[0] ) * 0.5;
 	hz = ( (double)maxs[2] - mins[2] ) * 0.5;
-	radius = hx < hz ? hx : hz;
+	radius = CM_CapsuleRadius( ( (double)maxs[0] - mins[0] ) * 0.5, ( (double)maxs[1] - mins[1] ) * 0.5, hz );
 	straight = hz - radius;	// half the length of its straight part
 
 	if ( tw->sphere.use ) {
@@ -1072,7 +1073,7 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 	}
 	else {
 		tw.sphere.use = capsule;
-		tw.sphere.radius = ( tw.size[1][0] > tw.size[1][2] ) ? tw.size[1][2]: tw.size[1][0];
+		tw.sphere.radius = CM_CapsuleRadius( tw.size[1][0], tw.size[1][1], tw.size[1][2] );
 		tw.sphere.halfheight = tw.size[1][2];
 		VectorSet( tw.sphere.offset, 0, 0, tw.size[1][2] - tw.sphere.radius );
 	}
@@ -1242,7 +1243,6 @@ void CM_TransformedBoxTrace( trace_t *results, const vec3_t start, const vec3_t 
 	vec3_t		symetricSize[2];
 	vec3_t		matrix[3], transpose[3];
 	int			i;
-	float		halfwidth;
 	float		halfheight;
 	float		t;
 	sphere_t	sphere;
@@ -1278,11 +1278,10 @@ void CM_TransformedBoxTrace( trace_t *results, const vec3_t start, const vec3_t 
 		rotated = qfalse;
 	}
 
-	halfwidth = symetricSize[ 1 ][ 0 ];
 	halfheight = symetricSize[ 1 ][ 2 ];
 
 	sphere.use = capsule;
-	sphere.radius = ( halfwidth > halfheight ) ? halfheight : halfwidth;
+	sphere.radius = CM_CapsuleRadius( symetricSize[1][0], symetricSize[1][1], halfheight );
 	sphere.halfheight = halfheight;
 	t = halfheight - sphere.radius;
 
