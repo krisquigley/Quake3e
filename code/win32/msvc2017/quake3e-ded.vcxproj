@@ -271,6 +271,8 @@
     <ClCompile Include="..\..\qcommon\cm_polylib.c" />
     <ClCompile Include="..\..\qcommon\cm_test.c" />
     <ClCompile Include="..\..\qcommon\cm_trace.c" />
+    <ClCompile Include="..\..\qcommon\col_bsp.c" />
+    <ClCompile Include="..\..\qcommon\col_hash.c" />
     <ClCompile Include="..\..\qcommon\common.c" />
     <ClCompile Include="..\..\qcommon\cvar.c" />
     <ClCompile Include="..\..\qcommon\files.c" />
@@ -313,6 +315,7 @@
     <ClCompile Include="..\..\server\sv_init.c" />
     <ClCompile Include="..\..\server\sv_main.c" />
     <ClCompile Include="..\..\server\sv_net_chan.c" />
+    <ClCompile Include="..\..\server\sv_relevance.c" />
     <ClCompile Include="..\..\server\sv_snapshot.c" />
     <ClCompile Include="..\..\server\sv_world.c" />
     <ClCompile Include="..\win_main.c" />
@@ -330,6 +333,7 @@
     <ClInclude Include="..\..\qcommon\cm_patch.h" />
     <ClInclude Include="..\..\qcommon\cm_polylib.h" />
     <ClInclude Include="..\..\qcommon\cm_public.h" />
+    <ClInclude Include="..\..\qcommon\col_public.h" />
     <ClInclude Include="..\..\qcommon\qcommon.h" />
     <ClInclude Include="..\..\qcommon\qfiles.h" />
     <ClInclude Include="..\..\qcommon\q_platform.h" />

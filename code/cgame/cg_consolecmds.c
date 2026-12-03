@@ -471,7 +471,9 @@ Runs the trap_PhysicsBatch_KQ self test in the cgame's physics world.
 ==================
 */
 static void CG_PhysTest_f( void ) {
-	BG_PhysicsSelfTest( CG_PhysTestPrint, CG_PhysTestTrace );
+	// no outside test: trap_R_inPVS would read past the vis data for a point
+	// with no cluster, so hits in the void count as extra here
+	BG_PhysicsSelfTest( CG_PhysTestPrint, CG_PhysTestTrace, NULL );
 }
 
 static qboolean CG_SkelTestLerpTag( orientation_t *tag, const char *model, int startFrame, int endFrame,

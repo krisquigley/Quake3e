@@ -279,6 +279,7 @@ typedef struct {
 	int			entchannel;
 	qboolean	fixedOrigin;
 	vec3_t		origin;
+	qboolean	local;				// a local sound (#155): head-locked, and nothing to the reflections
 	spOcclState_t	occl;
 } spGameChannel_t;
 

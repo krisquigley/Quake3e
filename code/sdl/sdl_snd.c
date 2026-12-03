@@ -37,14 +37,21 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../unix/coreaudio_snd.h"
 #endif
 
-// the native drivers (#7), in the order s_driver auto tries them
+#if defined( USE_PIPEWIRE ) || defined( USE_COREAUDIO )
+#define SND_DRIVER_DEFAULT	"auto"	// the native driver below where it runs
+#else
+#define SND_DRIVER_DEFAULT	"sdl"
+#endif
+
+// the native drivers (#7), in the order s_driver auto tries them; each has
+// its line in s_driver's description (SNDDMA_InitNative)
 static const sndNativeDriver_t snd_natives[] = {
 #ifdef USE_PIPEWIRE
-	{ "pipewire", " pipewire - a PipeWire stream (libpipewire-0.3, s_pipewireLib); SDL if it doesn't start\n",
+	{ "pipewire",
 		PW_Init, PW_Shutdown, PW_GetDMAPos, PW_BeginPainting, PW_Submit, PW_GetOutputLatency, PW_MasterGain },
 #endif
 #ifdef USE_COREAUDIO
-	{ "coreaudio", " coreaudio - Core Audio's output unit on the default output device; SDL if it doesn't start\n",
+	{ "coreaudio",
 		CA_Init, CA_Shutdown, CA_GetDMAPos, CA_BeginPainting, CA_Submit, CA_GetOutputLatency, CA_MasterGain },
 #endif
 	{ NULL }
@@ -375,21 +382,21 @@ static qboolean SNDDMA_InitNative( void )
 	const char *sdlDriver = getenv( "SDL_AUDIODRIVER" );
 	const sndNativeDriver_t *d, *want = NULL;
 	qboolean named = qfalse;
-	char help[1024];
 	cvar_t *s_driver;
 
-	s_driver = Cvar_Get( "s_driver", snd_natives[0].name ? "auto" : "sdl", CVAR_LATCH | CVAR_ARCHIVE_ND );
-	Q_strncpyz( help, "Sound output driver:\n", sizeof( help ) );
-	if ( snd_natives[0].name ) {
-		Q_strcat( help, sizeof( help ), " auto - " );
-		for ( d = snd_natives; d->name; d++ )
-			Q_strcat( help, sizeof( help ), va( "%s%s", d == snd_natives ? "" : ", then ", d->name ) );
-		Q_strcat( help, sizeof( help ), " where it runs, otherwise SDL; SDL when the SDL_AUDIODRIVER environment variable names another driver\n" );
-		for ( d = snd_natives; d->name; d++ )
-			Q_strcat( help, sizeof( help ), d->help );
-	}
-	Q_strcat( help, sizeof( help ), " sdl - SDL2's audio (every platform)\n" );
-	Cvar_SetDescription( s_driver, help );
+	s_driver = Cvar_Get( "s_driver", SND_DRIVER_DEFAULT, CVAR_LATCH | CVAR_ARCHIVE_ND );
+	// static text, one line per native driver this build has (snd_natives)
+	Cvar_SetDescription( s_driver, "Sound output driver:\n"
+#if defined( USE_PIPEWIRE ) || defined( USE_COREAUDIO )
+		" auto - the native driver below where it runs, otherwise SDL; SDL when the SDL_AUDIODRIVER environment variable names another driver\n"
+#endif
+#ifdef USE_PIPEWIRE
+		" pipewire - a PipeWire stream (libpipewire-0.3, s_pipewireLib), on Linux; SDL if it doesn't start\n"
+#endif
+#ifdef USE_COREAUDIO
+		" coreaudio - Core Audio's output unit on the default output device, on macOS; SDL if it doesn't start\n"
+#endif
+		" sdl - SDL2's audio (every platform)\n" );
 
 	if ( !Q_stricmp( s_driver->string, "sdl" ) )
 		return qfalse;
