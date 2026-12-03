@@ -357,9 +357,9 @@ REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's l
 #       +0.003; the mean -0.010 .. -0.005
 # Spawn 3 sits well above zero with Steam Audio's HRTF, so one row's limit has
 # little room over the noise. Each build's limits are the largest rise seen
-# plus three sd: linux each spawn 0.09 (0.061 + 0.027) and the mean 0.05
-# (0.035 + 0.015); darwin each spawn 0.15 (0.110 + 0.042) and the mean 0.08
-# (0.052 + 0.027). darwin's own would fail about 1 run in 10 at linux's.
+# plus three sd, to two places: linux each spawn 0.09 (0.061 + 0.027) and the
+# mean 0.05 (0.035 + 0.015); darwin each spawn 0.15 (0.110 + 0.042) and the
+# mean 0.08 (0.052 + 0.027). At linux's limits, 2 of darwin's 20 runs failed.
 # Per build, so linux stays as sensitive as it was; a build with no data
 # of its own gets the wider of each.
 # With order 3's early part pulled toward one plane wave from straight up
@@ -368,7 +368,9 @@ REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's l
 # every run with Steam Audio's HRTF and 1 of 3 with SADIE II's (its mean
 # +0.045: SADIE's sits lower, so it has more room). The whole order-3
 # response pulled a quarter of the way failed every row. Unaltered, none
-# failed. These alterations haven't been run on darwin, at its wider limits.
+# failed. Again on linux with this split (#281), the whole response pulled
+# half way: rises +0.31 and +0.36, the mean +0.33, every row failed twice,
+# well past darwin's limits too. Not yet run on darwin itself.
 REFL3_SA_CORR = {                    # build: (each spawn, the mean over the spawns)
     "linux-x86_64": (0.09, 0.05),
     "darwin-aarch64": (0.15, 0.08),
