@@ -1084,7 +1084,7 @@ void SP_MixImages( void *hoaBus ) {
 			if ( !sp_img.v[i].id )
 				continue;
 			for ( t = 0; t < SP_IMAGE_TAPS; t++ ) {
-				if ( sp_img.v[i].taps[t].used )
+				if ( sp_img.v[i].taps[t].used && !sp_img.v[i].taps[t].stale )		// not one of another level's, fading out
 					IS_PathPlace( &sp_img.v[i].taps[t].path, sp_moverByModel );
 			}
 		}

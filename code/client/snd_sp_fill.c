@@ -330,6 +330,8 @@ static void SP_FillThread( void ) {
 	while ( !Snd_AtomicGet( &sp_fill.quit ) ) {
 		const spFillRequest_t *req;
 		trScene_t *old = NULL;
+		spGeometry_t *models = NULL;
+		qboolean swapped = qfalse;
 		int interval, now;
 
 		Snd_Lock( &sp_fill.lock );
@@ -337,8 +339,9 @@ static void SP_FillThread( void ) {
 			old = sp_fill.scene;
 			sp_fill.scene = sp_fill.pendingScene;
 			sp_fill.pendingScene = NULL;
-			SP_FillSetModels( sp_fill.pendingModels );
+			models = sp_fill.pendingModels;
 			sp_fill.pendingModels = NULL;
+			swapped = qtrue;
 			sp_fill.scenePending = qfalse;
 			Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
 			Com_Memset( sp_fill.done, 0, sizeof( sp_fill.done ) );
@@ -347,6 +350,8 @@ static void SP_FillThread( void ) {
 		interval = sp_fill.intervalMs;
 		Snd_Unlock( &sp_fill.lock );
 		TR_FreeScene( &old );
+		if ( swapped )
+			SP_FillSetModels( models );		// the worker's own: freed and allocated outside the lock
 
 		req = SP_TripleTake( &sp_fill.reqLink );
 		if ( req ) {
