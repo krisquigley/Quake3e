@@ -346,7 +346,10 @@ IS_AB_KEEP_DB = 1.5                  # s_imageSourceHandOver keep: the early par
 # Every recorded row shifted by -2 dB fails that mean in 156 of 156 groups,
 # +2 dB in 153, -1.5 dB 138, +1.5 dB 96; unshifted, none. With the engine's
 # Steam Audio response scaled by +-2 dB under the image sources (keep and
-# cut), all 16 means failed over four runs.
+# cut), all 16 means failed over four runs. Blind spots: cut sits near
+# -0.25, so a rise has more room than a fall (+1.5 dB fails 96 means, -1.5
+# 138); a change at one spawn only reaches the mean at half size, so only
+# the 2.5 dB row guards it.
 IS_AB_LATE_DB = 2.5                  # each row
 IS_AB_LATE_MEAN_DB = 1.3             # the mean of a case's two spawns, for keep and for cut
 IS_AB_ADDED_DB = -30.0               # over the engine's tail, what the image sources add to the early part, against the tail's there, at least
