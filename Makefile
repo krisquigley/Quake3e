@@ -1086,6 +1086,7 @@ Q3OBJ = \
   $(B)/client/snd_sp_link.o \
   $(B)/client/snd_sp_mixer.o \
   $(B)/client/snd_sp_occlusion.o \
+  $(B)/client/snd_sp_speakers.o \
   $(B)/client/snd_sp_drive.o \
   $(B)/client/snd_sp_lane.o \
   $(B)/client/snd_geometry.o \
@@ -1109,6 +1110,7 @@ Q3OBJ = \
   $(B)/client/snd_room.o \
   $(B)/client/snd_sp_room.o \
   $(B)/client/snd_reverb.o \
+  $(B)/client/snd_spread.o \
   $(B)/client/snd_codec.o \
   $(B)/client/snd_codec_wav.o \
   \
@@ -1669,6 +1671,82 @@ $(Q3LCC): $(Q3LCCOBJ) $(Q3RCC) $(Q3CPP)
 $(Q3ASM): $(Q3ASMOBJ)
 	$(DO_TOOLS_LD)
 
+#############################################################################
+# BSPC: the AAS compiler (#143)
+#
+#   make bspc                 build $(BR)/tools/bspc
+#
+# A fork of bspc (GPL-2.0-or-later, like the engine) that compiles the
+# engine's own botlib and collision code (code/botlib, code/qcommon) in place
+# of the old copies upstream bspc carries. It is a build-host tool for the
+# asset pipeline (tools/assets/cook_map.py --bspc): nothing the game ships
+# links it. bspc's own files get upstream bspc's flags, so that its maths
+# matches upstream's; the engine's files get the engine's float flags (no
+# fast-math) and engine_names.h, so that they call the engine's maths and
+# winding code rather than bspc's same-named functions. Linux and macOS only.
+#############################################################################
+
+BSPCDIR=$(MOUNT_DIR)/bspc
+BSPC = $(TB)/bspc$(TOOLS_BINEXT)
+
+BSPC_COMMON = -std=gnu99 -fno-common -w -Werror=implicit-function-declaration \
+  -Werror=incompatible-pointer-types -Werror=int-conversion \
+  -Dstricmp=strcasecmp -DCom_Memcpy=memcpy -DCom_Memset=memset \
+  -DMAC_STATIC= -DQDECL= -DLINUX -DBSPC -I$(BSPCDIR) -I$(MOUNT_DIR)
+ifeq ($(GENERATE_DEPENDENCIES),1)
+  BSPC_COMMON += -MMD
+endif
+# bspc's own files: upstream's flags
+BSPC_CFLAGS = $(BSPC_COMMON) -O3 -ffast-math
+# the engine's files: as the engine compiles them (-O2, -ffp-contract=off)
+BSPC_ENGINE_CFLAGS = $(BSPC_COMMON) -O2 -fno-strict-aliasing -ffp-contract=off \
+  -include $(BSPCDIR)/engine_names.h
+
+BSPC_OBJ = $(addprefix $(TB)/obj/bspc/, _files.o aas_areamerging.o aas_cfg.o \
+  aas_create.o aas_edgemelting.o aas_facemerging.o aas_file.o aas_gsubdiv.o \
+  aas_map.o aas_prunenodes.o aas_store.o be_aas_bspc.o brushbsp.o bspc.o \
+  csg.o glfile.o l_bsp_ent.o l_bsp_hl.o l_bsp_q1.o l_bsp_q2.o \
+  l_bsp_q3.o l_bsp_sin.o l_cmd.o l_log.o l_math.o l_mem.o l_poly.o l_qfiles.o \
+  l_threads.o l_utils.o leakfile.o map.o map_hl.o map_q1.o map_q2.o map_q3.o \
+  map_sin.o nodraw.o portals.o textures.o tree.o) \
+  $(addprefix $(TB)/obj/bspc/botlib/, be_aas_bspq3.o be_aas_cluster.o \
+  be_aas_move.o be_aas_optimize.o be_aas_reach.o be_aas_sample.o l_libvar.o \
+  l_precomp.o l_script.o l_struct.o) \
+  $(addprefix $(TB)/obj/bspc/qcommon/, cm_load.o cm_patch.o cm_polylib.o \
+  cm_test.o cm_trace.o md4.o q_math.o unzip.o) \
+  $(TB)/obj/bspc/engine/bspc_engine.o
+
+define DO_BSPC_CC
+$(echo_cmd) "BSPC_CC $<"
+$(Q)mkdir -p $(@D)
+$(Q)$(TOOLS_CC) $(1) -o $@ -c $<
+endef
+
+$(TB)/obj/bspc/%.o: $(BSPCDIR)/%.c
+	$(call DO_BSPC_CC,$(BSPC_CFLAGS))
+
+$(TB)/obj/bspc/engine/%.o: $(BSPCDIR)/%.c $(BSPCDIR)/engine_names.h
+	$(call DO_BSPC_CC,$(BSPC_ENGINE_CFLAGS))
+
+$(TB)/obj/bspc/botlib/%.o: $(BLIBDIR)/%.c $(BSPCDIR)/engine_names.h
+	$(call DO_BSPC_CC,$(BSPC_ENGINE_CFLAGS))
+
+$(TB)/obj/bspc/qcommon/%.o: $(CMDIR)/%.c $(BSPCDIR)/engine_names.h
+	$(call DO_BSPC_CC,$(BSPC_ENGINE_CFLAGS))
+
+# bspc.compiler records the compiler for the cook record (cook_map.py)
+$(BSPC): $(BSPC_OBJ)
+	$(echo_cmd) "TOOLS_LD $@"
+	$(Q)$(TOOLS_CC) -o $@ $^ -lm -lpthread
+	$(Q)$(TOOLS_CC) --version | head -n 1 > $@.compiler
+
+bspc:
+ifeq ($(PLATFORM),mingw32)
+	@echo "make bspc builds on Linux and macOS only (bspc's threads and paths assume POSIX)"; exit 1
+else
+	@$(MAKE) $(BR)/tools/bspc$(TOOLS_BINEXT) B=$(BR) V=$(V)
+endif
+
 # headers the game modules see; any change rebuilds all QVM objects
 QVM_HEADERS = $(wildcard $(GDIR)/*.h $(CGDIR)/*.h $(Q3UIDIR)/*.h $(UIDIR)/*.h \
   $(BLIBDIR)/botlib.h $(BLIBDIR)/be_*.h $(RCDIR)/tr_types.h \
@@ -1799,4 +1877,4 @@ endif
 
 .PHONY: FORCE all clean clean2 clean-debug clean-release copyfiles \
 	debug default dist distclean makedirs release \
-	targets tools toolsclean qvm qvm-targets qvm-pk3
+	targets tools toolsclean qvm qvm-targets qvm-pk3 bspc

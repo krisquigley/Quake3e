@@ -923,7 +923,7 @@ int PS_ReadToken(script_t *script, token_t *token)
 	//successfully read a token
 	return 1;
 } //end of the function PS_ReadToken
-#if 0
+#ifdef BSPC // unused by the engine; bspc (code/bspc) calls it
 //============================================================================
 //
 // Parameter:				-
@@ -1026,7 +1026,7 @@ int PS_ExpectAnyToken(script_t *script, token_t *token)
 		return 1;
 	} //end else
 } //end of the function PS_ExpectAnyToken
-#if 0
+#ifdef BSPC // unused by the engine; bspc (code/bspc) calls these
 //============================================================================
 //
 // Parameter:				-

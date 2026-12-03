@@ -47,15 +47,6 @@ void		AMB_FreeDecoder( ambDecoder_t *d );
 // the decoder's output RMS over its input RMS for pink noise from straight
 // ahead, both ears averaged, as SR_FrontResponse measures a renderer
 float		AMB_FrontResponse( const ambDecoder_t *d, int block );
-// the decoder's output power for pink noise in one channel of each degree,
-// both ears summed, averaged over the degree's channels: order + 1 values.
-// Weighted as SR_PinkResponse weights frequencies; only ratios matter.
-void		AMB_DegreePower( const ambDecoder_t *d, float *power );
-// the per-degree gains of a source of half-angle width round its direction
-// (#88): SND_CapGains, scaled so that, averaged over directions, the
-// decoder plays it as loud as a point source (power: AMB_DegreePower).
-// order + 1 values into g
-void		AMB_WidthGains( int order, const float *power, float width, float *g );
 
 // the channel signals in front of a decoder, a block at a time, with the
 // history its filters need
@@ -67,7 +58,8 @@ void		AMB_FreeBus( ambBus_t **bus );
 float		*AMB_BusInput( ambBus_t *bus, int c );
 // writes one block of the decoder's output, then empties the bus for the
 // next block; with nothing added since its filters stopped ringing, writes
-// silence without filtering
+// silence without filtering. An ear given NULL isn't decoded (a bus for one
+// ear: hoa5's near voices, #13)
 void		AMB_Decode( ambBus_t *bus, float *outL, float *outR );
 
 // rotations of the spherical harmonics up to one order: R with
