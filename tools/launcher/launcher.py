@@ -12,9 +12,13 @@ windows-curses).
     python3 launch.py --set mod=cpma --set map=cpm22 --print
 
 The options come from features.json next to this file. Each one maps to
-command-line arguments, and an option whose cvar or command isn't in the
-engine binary is shown as not available, so the launcher also tells you what
-a build supports. Settings are saved per user (see config_path()).
+cvars or commands for the engine, and an option whose cvar or command isn't
+in the engine binary is shown as not available, so the launcher also tells you
+what a build supports. Settings are saved per user (see config_path()).
+
+The engine runs only the first 32 '+' commands of its command line, so the
+cvars go into a file the command line runs with +exec (Launch), apart from
+those the engine reads while it starts.
 """
 
 import argparse
@@ -113,6 +117,154 @@ def save_settings(values):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(values, f, indent=1, sort_keys=True)
+
+
+# ---------------------------------------------------------------- the engine's command line
+
+# The engine splits its command line into console lines at each '+' outside
+# double quotes and at each line break. It keeps the first MAX_CONSOLE_LINES
+# and drops the rest without a word (Com_ParseCommandLine, code/qcommon/common.c).
+# A Windows engine also reads only the first MAX_WINDOWS_CMDLINE characters of
+# its command line (sys_cmdline in WinMain, code/win32/win_main.c). The launcher
+# can't tell a build with these raised, so it keeps within them for every build.
+MAX_CONSOLE_LINES = 32
+MAX_WINDOWS_CMDLINE = 1023
+
+# the file the launcher writes the options' cvars to, and runs with +exec
+LAUNCH_CFG = "q3e-launcher.cfg"
+LAUNCH_CFG_HEAD = ("// Written by launch.py (tools/launcher) for the game it starts, which runs it\n"
+                   "// with +exec before the commands on its command line. Each launch rewrites it.\n")
+
+
+def engine_cmdline(params):
+    """The command line the engine parses, from its arguments after the binary:
+    joined with spaces on Linux and macOS (main in code/unix/unix_main.c), and
+    as Python passes them on Windows."""
+    if OS == "windows":
+        return subprocess.list2cmdline(params)
+    return " ".join(params)
+
+
+def console_lines(cmdline):
+    """Every console line the engine makes of a command line, before it drops
+    those past MAX_CONSOLE_LINES."""
+    lines = []
+    quoted = False
+    for ch in cmdline:
+        if ch == '"':
+            quoted = not quoted
+        if (ch == "+" and not quoted) or ch in "\r\n":
+            lines.append("")
+        elif lines:
+            lines[-1] += ch
+    return lines
+
+
+def console_words(line):
+    """The words of a console line, as the engine's tokenizer splits them: at
+    white space, a quoted part as one word without its quotes, and nothing
+    after a // comment (Cmd_TokenizeString, code/qcommon/cmd.c)."""
+    words = []
+    i, n = 0, len(line)
+    while i < n and not line.startswith("//", i):
+        if line[i] <= " ":
+            i += 1
+        elif line[i] == '"':
+            end = line.find('"', i + 1)
+            end = n if end < 0 else end
+            words.append(line[i + 1:end])
+            i = end + 1
+        else:
+            end = i
+            while end < n and line[end] > " " and line[end] != '"' and not line.startswith("//", end):
+                end += 1
+            words.append(line[i:end])
+            i = end
+    return words
+
+
+def command_line_sets(params):
+    """{cvar in lower case: value} of the '+set's in these arguments, as the
+    engine applies them while it starts (Com_StartupVariable): the last wins."""
+    out = {}
+    for line in console_lines(engine_cmdline(params)):
+        words = console_words(line)
+        if len(words) >= 2 and words[0].lower() == "set":
+            out[words[1].lower()] = " ".join(words[2:])
+    return out
+
+
+def engine_homepath(basepath):
+    """The engine's fs_homepath when its command line doesn't set it: where it
+    keeps its own files, such as q3config.cfg (Sys_DefaultHomePath in
+    code/unix/unix_shared.c and code/win32/win_shared.c, then FS_Startup in
+    code/qcommon/files.c). Windows builds have no home of their own
+    (USE_PROFILES is off), so there it is the game data folder."""
+    home = os.environ.get("HOME")
+    if OS == "windows" or not home:
+        return basepath
+    if OS == "darwin":
+        return os.path.join(home, "Library", "Application Support", "Quake3")
+    return os.path.join(home, ".q3a")
+
+
+def launch_cfg_path(engine, given):
+    """Where LAUNCH_CFG goes: the base game's folder in the engine's home, which
+    the engine searches whatever the mod. given: the command line's '+set's."""
+    basepath = given.get("fs_basepath") or os.path.dirname(engine)
+    homepath = given.get("fs_homepath") or engine_homepath(basepath)
+    basegames = [g for g in given.get("fs_basegame", "").split("/") if g]
+    return os.path.join(homepath, basegames[-1] if basegames else "baseq3", LAUNCH_CFG)
+
+
+class Launch:
+    """How the launcher starts the engine: a command line of commands, a list
+    of [name, args...] each passed as '+name args...', then the user's extra
+    arguments as typed. sets, (cvar, value) pairs, go into the file at cfg_path,
+    which the commands run with +exec before the commands that follow it."""
+
+    def __init__(self, engine, commands, extra, sets):
+        self.engine = engine
+        self.commands = commands
+        self.extra = extra
+        self.sets = sets
+        self.args = [engine] + [a for c in commands for a in ["+" + c[0]] + c[1:]] + extra
+        self.cfg_path = launch_cfg_path(engine, command_line_sets(self.args[1:]))
+
+    def cfg_text(self):
+        return LAUNCH_CFG_HEAD + "".join(f'set {cvar} "{value}"\n' for cvar, value in self.sets)
+
+    def write_cfg(self):
+        """Writes the file whole, if the command line runs it."""
+        if not self.sets:
+            return
+        os.makedirs(os.path.dirname(self.cfg_path), exist_ok=True)
+        tmp = self.cfg_path + ".tmp"
+        # the bytes the engine would have had on its command line: the ANSI code page on Windows
+        with open(tmp, "w", encoding="mbcs" if OS == "windows" else "utf-8", newline="\n") as f:
+            f.write(self.cfg_text())
+        os.replace(tmp, self.cfg_path)
+
+    def problems(self):
+        """Reasons the engine wouldn't run all of this launch."""
+        out = []
+        cmdline = engine_cmdline(self.args[1:])
+        n = len(console_lines(cmdline))
+        if n > MAX_CONSOLE_LINES:
+            out.append(f"The command line has {n} '+' commands, and the engine runs only the first "
+                       f"{MAX_CONSOLE_LINES} (MAX_CONSOLE_LINES): fewer bots or extra arguments.")
+        if OS == "windows" and len(cmdline) > MAX_WINDOWS_CMDLINE:
+            out.append(f"The command line is {len(cmdline)} characters long, and the engine reads only "
+                       f"the first {MAX_WINDOWS_CMDLINE} on Windows: fewer bots or extra arguments.")
+        for c in self.commands:
+            for word in c:
+                if any(ch in word for ch in '+"\r\n'):
+                    out.append(f"'{word}' has a '+', double quote or line break, at which the engine "
+                               f"would split its command line.")
+        for cvar, value in self.sets:
+            if any(ch in value for ch in '"\r\n'):
+                out.append(f"{cvar}: a double quote or line break in '{value}' can't be passed to the engine.")
+        return out
 
 
 # ---------------------------------------------------------------- discovery
@@ -313,17 +465,22 @@ class State:
             if o["type"] == "path" and self.active(o) and v.get(o["id"]) \
                     and not os.path.exists(os.path.expanduser(v[o["id"]])):
                 out.append(f"{o['label']}: file not found.")
-        return out
+        return out + self.launch().problems()
 
-    def command(self):
-        """The engine command line for the current settings, as a list."""
+    def launch(self):
+        """The Launch for the current settings. The cvars of options marked
+        "startup" (features.json), the mod and dedicated are '+set's, which the
+        engine applies while it starts. The other options' cvars go into the
+        file, which runs, as the '+set's did, before the options' commands, the
+        map and the bots. An extra argument's '+set' of an option's cvar wins
+        over the option, as it did when the option was a '+set' before it."""
         v = self.values
         mode = v.get("mode")
-        args = [self.engine() or "<engine>"]
-        cmds = []
+        startup, sets, cmds = [], [], []
         for o in self.options:
             if not self.active(o):
                 continue
+            out = startup if o.get("startup") else sets
             val = v.get(o["id"])
             if o["type"] == "toggle":
                 val = "1" if val else "0"
@@ -331,7 +488,7 @@ class State:
                 val = os.path.expanduser(val or "")
                 if val:
                     for cooker, cvar in self.products(o):
-                        args += ["+set", cvar, cooked_path(cooker, val)]
+                        out.append((cvar, cooked_path(cooker, val)))
                 if val and self.cooking(o):
                     val = cooked_path(o["cooked_by"], val)
             elif val is None:
@@ -340,25 +497,25 @@ class State:
             if "set" in o:
                 if o["type"] == "path" and not val:
                     continue
-                args += ["+set", o["set"], val]
+                out.append((o["set"], val))
             for cvar, cv in o.get("set_map", {}).get(val, {}).items():
-                args += ["+set", cvar, cv]
+                out.append((cvar, cv))
             if "cmd" in o and val:
-                parts = o["cmd"].format(value=val).split()
-                cmds.append(["+" + parts[0]] + parts[1:])
+                cmds.append(o["cmd"].format(value=val).split())
         if v.get("mod") and v["mod"] != "baseq3":
-            args += ["+set", "fs_game", v["mod"]]
+            startup.append(("fs_game", v["mod"]))
         if mode == "dedicated":
-            args += ["+set", "dedicated", "1"]
-        for c in cmds:
-            args += c
+            startup.append(("dedicated", "1"))
         if mode in ("play", "dedicated") and v.get("map"):
-            args += ["+map", v["map"]]
+            cmds.append(["map", v["map"]])
             for bot in [b.strip() for b in str(v.get("bots") or "").split(",") if b.strip()]:
-                args += ["+addbot", bot, str(v.get("bot_skill", 4))]
-        if v.get("extra"):
-            args += shlex.split(v["extra"])
-        return args
+                cmds.append(["addbot", bot, str(v.get("bot_skill", 4))])
+        extra = shlex.split(v["extra"]) if v.get("extra") else []
+        overridden = command_line_sets(extra)
+        sets = [(cvar, val) for cvar, val in sets if cvar.lower() not in overridden]
+        commands = [["set", cvar, val] for cvar, val in startup] \
+            + ([["exec", LAUNCH_CFG]] if sets else []) + cmds
+        return Launch(self.engine() or "<engine>", commands, extra, sets)
 
 
 def format_value(opt, val):
@@ -388,10 +545,17 @@ def features_report(state):
 def run_game(state):
     if not state.cook():
         return -1
-    cmd = state.command()
-    print("Starting:", " ".join(shlex.quote(a) for a in cmd), flush=True)
+    launch = state.launch()
+    probs = launch.problems()
+    if probs:
+        print("Can't launch:", " ".join(probs))
+        return -1
+    launch.write_cfg()
+    print("Starting:", " ".join(shlex.quote(a) for a in launch.args), flush=True)
+    if launch.sets:
+        print("Settings it runs:", launch.cfg_path, flush=True)
     try:
-        return subprocess.call(cmd, cwd=os.path.dirname(cmd[0]))
+        return subprocess.call(launch.args, cwd=os.path.dirname(launch.engine))
     except OSError as e:
         print("Couldn't start the engine:", e)
         return -1
@@ -560,7 +724,7 @@ def tui(state, sections):
             scr.addstr(y + 1, 0, message[0][:w - 1], curses.A_BOLD)
         elif probs:
             scr.addstr(y + 1, 0, ("! " + probs[0])[:w - 1], curses.A_BOLD)
-        cmd = " ".join(shlex.quote(a) for a in state.command()[1:])
+        cmd = " ".join(shlex.quote(a) for a in state.launch().args[1:])
         scr.addstr(y + 2, 0, ("$ " + cmd)[:2 * (w - 1)])
         keys = "↑↓ move  ←→ change  Enter edit/pick  L launch  B build  F features  S save  Q quit"
         scr.addstr(h - 1, 0, keys[:w - 1], curses.A_REVERSE)
@@ -650,7 +814,8 @@ def tui(state, sections):
 def main():
     ap = argparse.ArgumentParser(description="Choose the mod, map, engine build and features, then start Quake3e.")
     ap.add_argument("--features", action="store_true", help="list the engine features this build has, then exit")
-    ap.add_argument("--print", action="store_true", help="print the command line for the settings, then exit")
+    ap.add_argument("--print", action="store_true",
+                    help="print the command line for the settings and the file it runs, then exit")
     ap.add_argument("--launch", action="store_true", help="start the game with the settings, without the UI")
     ap.add_argument("--set", action="append", default=[], metavar="ID=VALUE",
                     help="override a setting for this run (option ids are in features.json)")
@@ -675,7 +840,11 @@ def main():
         print("\n".join(features_report(state)))
         return 0
     if args.print:
-        print(" ".join(shlex.quote(a) for a in state.command()))
+        launch = state.launch()
+        print(" ".join(shlex.quote(a) for a in launch.args))
+        if launch.sets:
+            print(f"\n{launch.cfg_path}, which +exec {LAUNCH_CFG} runs:")
+            print(launch.cfg_text(), end="")
         for p in state.problems():
             print("warning:", p, file=sys.stderr)
         return 0
