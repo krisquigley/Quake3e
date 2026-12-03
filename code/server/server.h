@@ -41,7 +41,7 @@ typedef struct svEntity_s {
 	entityState_t	baseline;		// for delta compression of initial sighting
 	// set by the relevance provider's LinkEntity (these are the BSP
 	// provider's; trap_AdjustAreaPortalState also reads the areas)
-	int			numClusters;		// if -1, use headnode instead
+	int			numClusters;
 	int			clusternums[MAX_ENT_CLUSTERS];
 	int			lastCluster;		// if all the clusters don't fit in clusternums
 	int			areanum, areanum2;

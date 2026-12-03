@@ -23,7 +23,9 @@ By default a final run with a different seed checks that the hashes do change
 entity numbers and area bits network relevance chose to send it.
 --against <binary> runs the same seed on a second build, which must give the
 same frames (and snapshots): a refactor that claims no behaviour change is
-checked against a build without it.
+checked against a build without it. Builds older than sv_snapshotHashDetail 2
+write no snapshot lines; snapshots are then left out of the comparison, with
+a warning, and only the frames are compared.
 
 Exit status 0 when all runs match (and the different seed diverges), 1 when
 they don't, 2 on a setup error. A JSON report goes to --json if given.
@@ -205,6 +207,14 @@ def main():
     ok = True
     report = {"engine": args.engine, "game": args.game, "map": args.map, "bots": args.bots,
               "sv_fps": args.sv_fps, "frames": args.frames, "seed": args.seed, "runs": [], "result": None}
+    with_snaps = [r for r in runs if any(k.startswith("snapshot ") for d in r["detail"].values() for k in d)]
+    if args.snapshots and len(with_snaps) != len(runs):
+        print("WARNING: " + ", ".join(r["label"] for r in runs if r not in with_snaps) +
+              " wrote no snapshot hashes (a build without sv_snapshotHashDetail 2?); comparing frames only")
+        for r in runs:
+            for d in r["detail"].values():
+                for k in [k for k in d if k.startswith("snapshot ")]:
+                    del d[k]
     base = runs[0]
     if base["frames"] < args.frames:
         print(f"FAIL: {base['label']} only reached {base['frames']} frames (see {base['home']}/console.log)")

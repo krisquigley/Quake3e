@@ -1321,6 +1321,7 @@ void SV_HashSnapshot( int clientNum, const clientSnapshot_t *frame ) {
 	h = SV_HashBytes( h, &frame->areabytes, sizeof( frame->areabytes ) );
 	h = SV_HashBytes( h, frame->areabits, sizeof( frame->areabits ) );
 	FS_Printf( sv_hashFile, "S %i %i %016llx\n", sv.time, clientNum, (unsigned long long)h );
+	FS_Flush( sv_hashFile );
 }
 
 
