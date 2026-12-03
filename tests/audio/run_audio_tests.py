@@ -325,10 +325,11 @@ REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1
 # along -y is on the right and along +y on the left. At most of q3dm1's spawn
 # points one side is in a wall within 128 units, which leaves the reflections
 # silent; spawn 0 is open on the right and spawn 4 on the left. The early
-# part's ILD (positive when the right ear is louder), toward the source's side,
-# measured on darwin-aarch64 (order 1, order 3): with the SOFA, 2.0 and 2.8 dB
-# at spawn 0, 3.0 and 4.3 dB at spawn 4; with Steam Audio's own HRTF, -0.9 and
-# -0.5 dB, 1.8 and 2.4 dB. Two runs agreed within 0.2 dB.
+# part's lean toward the source's side (its ILD, positive when the right ear is
+# louder, times the side), on darwin-aarch64 at order 1 and order 3: with the
+# SOFA, 2.0 and 2.7-2.9 dB at spawn 0, 3.0-3.1 and 4.3-4.4 dB at spawn 4; with
+# Steam Audio's own HRTF, -0.9 and -0.5 dB (it leans left), 1.8 and 2.4 dB.
+# Repeat runs agreed within 0.2 dB.
 REFL3_SA_SIDES = ((0, 1), (4, -1))   # (spawn, side): 1 on the right, -1 on the left
 REFL3_SA_SIDE_UNITS = 128            # the source's distance from the listener
 REFL3_SA_LEAN_DB = 1.0               # order 3's lean toward the source's side, at least order 1's less this
