@@ -93,6 +93,7 @@ void SP_UpdateMovers( void ) {
 		if ( es->solid != SOLID_BMODEL || es->modelindex <= 0 || es->modelindex >= numModels )
 			continue;
 		m = &sp_movers[sp_numMovers];
+		m->index = es->modelindex;
 		m->model = CM_InlineModel( es->modelindex );
 		SP_EvaluateTrajectory( &es->pos, cl.serverTime, m->origin );
 		SP_EvaluateTrajectory( &es->apos, cl.serverTime, m->angles );
@@ -105,6 +106,22 @@ void SP_UpdateMovers( void ) {
 		VectorAdd( m->origin, mins, m->absmin );
 		VectorAdd( m->origin, maxs, m->absmax );
 		sp_numMovers++;
+	}
+}
+
+
+// the movers' poses, for the image sources and the early fill (#229)
+void SP_MoverPoses( spPoseSet_t *out ) {
+	int i;
+	out->numModels = CM_NumInlineModels();
+	out->num = 0;
+	if ( sp_numMovers && ( sp_moversMap != out->numModels || cls.state != CA_ACTIVE ) )
+		return;		// of the level before (see SP_Occlusion)
+	for ( i = 0; i < sp_numMovers && out->num < SP_MAX_POSES; i++ ) {
+		spPose_t *p = &out->pose[out->num++];
+		p->model = sp_movers[i].index;
+		VectorCopy( sp_movers[i].origin, p->origin );
+		AnglesToAxis( sp_movers[i].angles, p->axis );
 	}
 }
 

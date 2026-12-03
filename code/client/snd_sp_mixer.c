@@ -1539,6 +1539,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 	sp_glideSpan = snap->glideSpan;
 	sp_updateSpan = snap->updateSpan;
 	sp_listener = snap->listener;
+	SP_SetMoverPoses( &snap->movers );
 
 	for ( i = 0, ch = sp_channels; i < MAX_CHANNELS; i++, ch++ ) {
 		const spChanInput_t *in = &snap->chans[i];

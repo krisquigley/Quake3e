@@ -73,6 +73,13 @@ driver opens a 320x240 window for each run. Checks:
               part must stay as it was; over the engine's tail the image
               sources must add to the early part and be repeatable. The
               early parts' levels and the lag between them are reported.
+              s_imageSourceTest mover (#229) places a panel as an inline
+              model by poses (moved, turned, tilted): its paths must be those
+              of the same panel built in place, it must block a wall's path,
+              keep its paths' faces as it moves less than the edge, and go
+              with no pose. At q3dm2's door, s_reflectionTest: the closed
+              door must reflect, and block the paths and the early fill
+              through the doorway.
               A one-sample click over the engine's tail checks that a new
               sound's attack keeps its reflections (#212): its image sources'
               first 10 ms must be heard, not faded in. Then the early fill
@@ -263,13 +270,33 @@ REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0
 #        percentiles 1.9-7.8%
 #   T30  20.5% (refl3, spawn 0), else at most 16%; 90th percentiles 5.5-12%
 #   (the crossings' T60: 47.5%, lane 256 spawn 3)
-# The limits are 1.8 times the largest EDT and 1.5 times the largest T30. The
-# EDT's fit starts where the reflections segment does, so the lane's delay adds
-# about 1% to the lane's EDT.
+# The EDT's limit is 1.8 times the largest EDT. The EDT's fit starts where the
+# reflections segment does, so the lane's delay adds about 1% to the lane's EDT.
 # spatial-refl-engine's two runs are identical (0 in each).
+# T30, measured again for spatial-refl3 (#224), which failed at 30% on both
+# builds. The decay has two slopes (EDT about 1.2-1.6 s, T30 about 0.9-1.3 s),
+# and the knee lies inside T30's fit, which makes T30 the noisiest of the three.
+# Largest difference of any pair, against the first run's T30:
+#   linux-x86_64, 25 more runs (each variant's two runs and each lane block):
+#     refl3 23.2% (spawn 3, one render at 0.92 s against 1.04-1.21 s), else
+#     at most 17.0% (lane 512); no failures; level at most 0.60 dB (lane
+#     512), EDT at most 9.8% (lane 512), refl3's 4.7%
+#   darwin-aarch64, 10 runs (Matt, #224; from the printed figures, about +-1%;
+#     no lane rows): refl3 34.4% (spawn 0, 0.90 s against 1.21 s: a
+#     failure), else at most 24.8%; level at most 0.3 dB, EDT at most 4.5%
+# At refl3's spawn 0 on darwin the T30 has two modes, 0.90-1.08 s and
+# 1.18-1.30 s (on linux it stays 0.86-1.02 s), so a pair can be 1.44 times
+# apart (1.30 s against 0.90 s). So T30 is checked as the ratio of the two,
+# either way round, at most 1.6: the modes' ends seen so far, with room for
+# their real ends being wider. The other variants and the lane rows share it:
+# they run the same simulation, and darwin's reach 25%. The EDT does most of the
+# work of catching a change in decay. Over the 300 pairs of the 25 linux runs,
+# with the second render altered, the old 30% against the first run's T30 and
+# this ratio fail: +15 dB/s of decay 266 and 255; 10 dB/s slower 136 and 121;
+# +2 dB, +20 dB/s or 15 dB/s slower at least 297 each; nothing altered, none.
 REFL_REPEAT_DB = 1.5                 # dB
 REFL_REPEAT_EDT = 0.2                # relative
-REFL_REPEAT_T30 = 0.3                # relative
+REFL_REPEAT_T30 = 0.6                # the T30s' ratio, larger over smaller, at most 1 + this
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
 REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
@@ -914,12 +941,15 @@ def decay_times(path):
 
 
 def same_decay(a, b):
-    """(within REFL_REPEAT_*, detail) for two reflection renders' level, EDT and T30."""
+    """(within REFL_REPEAT_*, detail) for two reflection renders' level, EDT and
+    T30: the T30s' ratio either way round, so the order of the renders doesn't
+    matter (a nan fails)."""
     la, lb = reflection_metrics(a)[0], reflection_metrics(b)[0]
     (ea, ta), (eb, tb) = decay_times(a), decay_times(b)
-    ok = abs(lb - la) <= REFL_REPEAT_DB and abs(eb - ea) <= REFL_REPEAT_EDT * ea and abs(tb - ta) <= REFL_REPEAT_T30 * ta
-    return ok, "%+.1f dB, EDT %.2f s, T30 %.2f s; against %+.1f dB, EDT %.2f s, T30 %.2f s (within %.1f dB, %.0f%%, %.0f%%)" % (
-        lb, eb, tb, la, ea, ta, REFL_REPEAT_DB, REFL_REPEAT_EDT * 100, REFL_REPEAT_T30 * 100)
+    ok = (abs(lb - la) <= REFL_REPEAT_DB and abs(eb - ea) <= REFL_REPEAT_EDT * ea
+          and ta > 0 and tb > 0 and max(ta / tb, tb / ta) <= 1 + REFL_REPEAT_T30)
+    return ok, "%+.1f dB, EDT %.2f s, T30 %.2f s; against %+.1f dB, EDT %.2f s, T30 %.2f s (within %.1f dB, %.0f%%, T30s' ratio %.2f)" % (
+        lb, eb, tb, la, ea, ta, REFL_REPEAT_DB, REFL_REPEAT_EDT * 100, 1 + REFL_REPEAT_T30)
 
 
 def band_coherence(x, rate, bands, seg=4096):
@@ -1654,6 +1684,74 @@ def test_imagesource_box(args, work, results):
                     else "FAIL",
                     f"{kept} paths kept of {total} (the strongest 16), {theirs} of them the search's, {missed} stronger left out; "
                     f"an update without the search kept {again}, {same} of them the same; {found} valid before the limit")
+
+
+def test_imagesource_mover(args, work, results):
+    """s_imageSourceTest mover (#229): a panel as an inline model placed by
+    poses, against the same panel built in place."""
+    print("image source test: a mover")
+    home = os.path.join(work, "imagesource-mover")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS["spatial"] + ["+s_imageSourceTest mover", "+quit"])
+    poses = re.findall(r"imagesourcetest mover: pose (\d+) .*?: (\d+) paths with the panel built in place, (\d+) with it placed, (\d+) matched, "
+                       r"largest image difference (\S+) units; (\d+) off the panel, (\d+) of the room's alone blocked", out)
+    total = re.search(r"imagesourcetest mover: (\d+) unmatched, .*: (ok|FAILED)$", out, re.M)
+    if not poses or not total:
+        results.add("image sources: a mover", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    for p in poses:
+        placed, built, matched = int(p[2]), int(p[1]), int(p[3])
+        results.add(f"image sources: a mover, pose {p[0]}: its paths are the panel's built in place",
+                    "PASS" if placed == built == matched and int(p[5]) > 0 else "FAIL",
+                    f"{built} paths with the panel built in place, {placed} with it placed, {matched} matched (largest image difference "
+                    f"{p[4]} units); {p[5]} off the panel, {p[6]} of the room's paths off one wall blocked by it")
+    line = total.group(0).split("imagesourcetest mover: ", 1)[1]
+    results.add("image sources: a mover: blocks, moves, and goes", "PASS" if total.group(2) == "ok" else "FAIL", line)
+
+
+IS_DOOR_FRONT = (-1950, -2680, 60, -1990, -2640, 60)  # q3dm2: listener and source both in front of the closed door
+IS_DOOR_THROUGH = DOOR_LISTENER + DOOR_SOURCE           # and the door between them
+
+
+def test_imagesource_door(args, work, results):
+    """s_reflectionTest at q3dm2's door (#229): its faces reflect, and it
+    blocks the paths and the early fill's rays through the doorway."""
+    if REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("image sources: a door", "SKIP", "needs --hrtf-data")
+        return
+    if not map_entities(args.basepath, DOOR_MAP):
+        results.add("image sources: a door", "SKIP", f"needs {DOOR_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    print("image sources: a door")
+    home = os.path.join(work, "imagesource-door")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    cmds = [f"s_reflectionTest {POSITIONAL_SOUND} {name}.wav " + " ".join("%g" % v for v in pos)
+            for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
+    out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
+        "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
+        "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500"]
+        + exec_script(home, "door", cmds) + ["+quit"])
+    paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
+                       r"(\d+) paths, (\d+) of them off movers", out)
+    fills = re.findall(r"reflectiontest: early fill band 1 \(dB per 10 ms\):(.*)", out)
+    if len(paths) != 2 or len(fills) != 2:
+        results.add("image sources: a door", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    front, through = paths
+    results.add("image sources: a door: the closed door reflects", "PASS" if int(front[0]) >= 1 and int(front[4]) >= 1 else "FAIL",
+                f"in front of it: {front[0]} movers placed ({front[1]} faces, {front[2]} triangles), {front[3]} paths, {front[4]} off movers")
+    energy = [sum(10 ** (float(v) / 10) for v in f.split()) for f in fills]
+    db = lambda e: 10 * np.log10(e) if e > 0 else float("-inf")
+    results.add("image sources: a door: it blocks the paths and the fill through the doorway",
+                "PASS" if int(through[3]) == 0 and energy[1] < energy[0] * 10 ** (-IS_DOOR_FILL_DB / 10) else "FAIL",
+                f"through it: {through[3]} paths; the early fill's mid band over its first 100 ms {db(energy[1]):.1f} dB, "
+                f"in front of it {db(energy[0]):.1f} dB (at least {IS_DOOR_FILL_DB:.0f} dB less)")
+
+
+IS_DOOR_FILL_DB = 20.0                # through the closed door, the fill at least this far under the one in front of it (measured: none at all)
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
@@ -3042,8 +3140,10 @@ def main():
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
         test_imagesource_air(args, work, results)
+        test_imagesource_mover(args, work, results)
         test_imagesource_ab(args, work, results)
         test_imagesource_fill(args, work, results)
+        test_imagesource_door(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)
