@@ -1,0 +1,76 @@
+{
+ "linux-x86_64 seed 1 count 50000": {
+  "kqcook1": {
+   "all": "919896f578fd5054",
+   "box": "e24d00a38704f049",
+   "capsule": "f1838ec6519ac1c4",
+   "contents": "1bbd866bb4726ee4",
+   "geometry": "e14e4423223b319c",
+   "model": "2abbe165c19fb74e",
+   "point": "02c98b7644d90d5b",
+   "position": "5db4e887e5a8e5bf",
+   "rotated": "885830dc6ff05014",
+   "tempbox": "2ddfbf9a10202e98"
+  },
+  "q3ctf2": {
+   "all": "640454a18febdbe8",
+   "box": "4c9a73070cb0d199",
+   "capsule": "f142527c9c6c5390",
+   "contents": "3ccc7a3d1923d8bd",
+   "geometry": "6e2930bf0b153b37",
+   "model": "bc03ab7863cc305e",
+   "point": "ea06938b1f364021",
+   "position": "67d5fa64558a6a1b",
+   "rotated": "78d23d03b0156332",
+   "tempbox": "d033582f65bc39ae"
+  },
+  "q3dm11": {
+   "all": "1e6036e92823afa3",
+   "box": "2635a58df2767242",
+   "capsule": "3493fd865913038b",
+   "contents": "e317f5df40b6a2fd",
+   "geometry": "83358d6d0cae6e4f",
+   "model": "b8bbae94d34bb57c",
+   "point": "6c2099ffc3b3ee16",
+   "position": "c918e4060a87bf2b",
+   "rotated": "a45ab2733db2af0c",
+   "tempbox": "e82927914f4037d3"
+  },
+  "q3dm17": {
+   "all": "a32c52a2afb1fd6b",
+   "box": "935d5799954b1835",
+   "capsule": "633444f98140a556",
+   "contents": "8634195fda95d765",
+   "geometry": "a189d6039fb9be79",
+   "model": "d11b579190436535",
+   "point": "83d9006ee473e4e9",
+   "position": "be7b3a871c9f213a",
+   "rotated": "9a35ab2ac03992ab",
+   "tempbox": "582921e7a303051f"
+  },
+  "q3dm7": {
+   "all": "5a8813c74a5cea7f",
+   "box": "cfcc44dca6c1d01a",
+   "capsule": "bf45c15a2c9be4e8",
+   "contents": "eaf0e113216eb73c",
+   "geometry": "dd8511707ffdf794",
+   "model": "c8ad1211442a9146",
+   "point": "5960c6f7a79b2a92",
+   "position": "9b9e9cff7aed5cdd",
+   "rotated": "4f5d7cb7c53b9050",
+   "tempbox": "172ca77b4dfc4260"
+  },
+  "q3tourney2": {
+   "all": "e62202af6a0dc300",
+   "box": "9bd517d462c2c373",
+   "capsule": "4dcb4782015fb7f7",
+   "contents": "0f2d2556a06f87c4",
+   "geometry": "34b810edd15a6da3",
+   "model": "41234cdcf9c61eed",
+   "point": "a9deb1f01f88f32d",
+   "position": "77f3a73bef486d6f",
+   "rotated": "b6388c2b46b3349f",
+   "tempbox": "d7ee6654b2b77699"
+  }
+ }
+}

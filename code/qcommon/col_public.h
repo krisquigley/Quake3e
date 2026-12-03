@@ -27,7 +27,16 @@ The table is chosen when a map loads, not per call (plan principle 5).
 #ifndef COL_PUBLIC_H
 #define COL_PUBLIC_H
 
-#define COL_PROVIDER_API_VERSION	1
+#define COL_PROVIDER_API_VERSION	2
+
+// what a solid or curve is made of: the shader it came from (a BSP shader
+// name; another provider names its own materials), its surface flags and
+// contents. Physics chooses a material by it.
+typedef struct {
+	char			shader[MAX_QPATH];
+	int				surfaceFlags;
+	int				contents;
+} colSurface_t;
 
 typedef struct colProvider_s {
 	const char		*name;
@@ -60,9 +69,34 @@ typedef struct colProvider_s {
 	int				(*ModelSolids)( clipHandle_t model, int contentsMask, int *solids, int maxSolids );
 	// the corners of a solid; -1 if it has more than maxVerts
 	int				(*SolidVertices)( int solid, vec3_t *verts, int maxVerts );
+
+	// version 2
+
+	// what a solid is made of; qfalse for no such solid
+	qboolean		(*SolidSurface)( int solid, colSurface_t *out );
+
+	// curved surfaces (BSP patches), which have no volume: the collision map
+	// splits each into flat pieces (facets) that block from the front. For
+	// physics, each piece becomes a convex slab: its face, its edges, and a
+	// back face thickness units behind it.
+	// numbers of the model's curves with contents in contentsMask, as
+	// ModelSolids; the world's are those its leaves list and no submodel
+	// owns, which are the ones traces can find
+	int				(*ModelCurves)( clipHandle_t model, int contentsMask, int *curves, int maxCurves );
+	// how many pieces a curve has (0 for no such curve)
+	int				(*CurvePieces)( int curve );
+	// the corners of one piece as a slab; -1 if more than maxVerts, 0 for a
+	// degenerate piece
+	int				(*CurvePieceVertices)( int curve, int piece, float thickness, vec3_t *verts, int maxVerts );
+	// what a curve is made of; qfalse for no such curve
+	qboolean		(*CurveSurface)( int curve, colSurface_t *out );
 } colProvider_t;
 
 // the provider chosen for the loaded map (always BSP for now)
 const colProvider_t	*Col_Provider( void );
+
+// registers col_hash, which hashes the loaded map's collision answers for
+// tests (col_hash.c, tests/collision)
+void				Col_Init( void );
 
 #endif // COL_PUBLIC_H

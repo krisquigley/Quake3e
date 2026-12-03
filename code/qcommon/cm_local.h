@@ -121,6 +121,7 @@ typedef struct {
 	int			checkcount;				// to avoid repeated testings
 	int			surfaceFlags;
 	int			contents;
+	int			shaderNum;
 	struct patchCollide_s	*pc;
 } cPatch_t;
 
@@ -247,3 +248,5 @@ struct patchCollide_s	*CM_GeneratePatchCollide( int width, int height, vec3_t *p
 void CM_TraceThroughPatchCollide( traceWork_t *tw, const struct patchCollide_s *pc );
 qboolean CM_PositionTestInPatchCollide( traceWork_t *tw, const struct patchCollide_s *pc );
 void CM_ClearLevelPatches( void );
+int CM_PatchCollideFacets( const struct patchCollide_s *pc );
+int CM_PatchFacetSlab( const struct patchCollide_s *pc, int facetNum, float thickness, vec3_t *verts, int maxVerts );

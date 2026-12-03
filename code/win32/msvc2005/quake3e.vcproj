@@ -436,6 +436,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\qcommon\col_hash.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\qcommon\cmd.c"
 				>
 			</File>
@@ -673,6 +677,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sp_drive.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_lane.c"
 				>
 			</File>
 			<File
@@ -934,6 +942,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sp_mixer.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_lane.h"
 				>
 			</File>
 			<File
