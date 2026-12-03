@@ -113,8 +113,12 @@ def engine_bspc():
     def git(*a):
         p = subprocess.run(["git", "-C", REPO, *a], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         return p.stdout.strip() if p.returncode == 0 else None
-    status = git("status", "--porcelain", "--", "code/bspc", "code/botlib", "code/qcommon", "Makefile")
+    paths = ("code/bspc", "code/botlib", "code/qcommon", "Makefile")
+    status = git("status", "--porcelain", "--", *paths)
+    trees = git("rev-parse", *(f"HEAD:{p}" for p in paths))
     build = {"source": "engine", "path": os.path.relpath(exe, REPO), "commit": git("rev-parse", "HEAD"),
+             # the git objects of what bspc compiles at that commit, so an unrelated commit doesn't count
+             "sources": None if trees is None else dict(zip(paths, trees.split())),
              # the sources bspc compiles, changed since that commit (None: git couldn't tell);
              # the binary itself may also be older than the sources
              "modified": None if status is None else bool(status)}
@@ -167,10 +171,13 @@ def stage(cmd, label, log, cwd, env, fail_on=()):
     return p.stdout
 
 
-def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream"):
+def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream", prepare=None):
     """Cooks <content>/baseq3/maps/<mapname>.map into <out>; returns the cook.json record.
 
     bspc is "upstream" (the pinned tool) or "engine" (make bspc's, #143).
+    prepare(work_baseq3) runs on the work copy before q3map2 (cook_level.py writes the generated
+    .map and the props' models there) and returns (record entries, {file name: bytes} to write
+    beside the BSP).
     """
     if bspc not in BSPC_CHOICES:
         raise CookError(f"bspc must be one of {BSPC_CHOICES}, not {bspc!r}")
@@ -184,14 +191,24 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream"):
     content = os.path.abspath(content)
     out = os.path.abspath(out)
     src_map = os.path.join(content, "baseq3", "maps", mapname + ".map")
-    if not os.path.isfile(src_map):
+    if prepare is None and not os.path.isfile(src_map):
         raise FileNotFoundError(f"no {src_map}")
 
     work = os.path.join(out, "work")
     logs = os.path.join(out, "logs")
     maps_out = os.path.join(out, "maps")
-    if os.path.isdir(maps_out) and not os.path.isfile(os.path.join(out, "cook.json")):
+    record_path = os.path.join(out, "cook.json")
+    pending = os.path.join(out, "cook.pending")  # a cook started here and hasn't finished
+    if os.path.isdir(maps_out) and os.listdir(maps_out) and not os.path.isfile(record_path) and \
+            not os.path.isfile(pending):
         raise CookError(f"{maps_out} exists and wasn't made by a cook (no cook.json beside it); not replacing it")
+    if len(work) > 180:  # q3map2 copies <work>/<game path> into 255-byte buffers
+        raise CookError(f"{out} is too long a path for q3map2; use a shorter --out")
+    os.makedirs(out, exist_ok=True)
+    with open(pending, "w", encoding="utf-8") as f:
+        f.write("a cook started here; cook.json is written when it finishes\n")
+    if os.path.isfile(record_path):
+        os.remove(record_path)  # written again last: a cook that fails leaves no record of the old one
     for d in (work, logs, maps_out):
         shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(os.path.join(content, "baseq3"), os.path.join(work, "baseq3"))
@@ -200,6 +217,7 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream"):
     os.makedirs(logs)
     os.makedirs(maps_out)
     env = dict(os.environ, HOME=home)
+    extra_record, extra_files = prepare(os.path.join(work, "baseq3")) if prepare else ({}, {})
 
     work_maps = os.path.join(work, "baseq3", "maps")
     map_path = os.path.join(work_maps, mapname + ".map")
@@ -218,7 +236,12 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream"):
     for path in (bsp, aas):
         if not os.path.isfile(path):
             raise CookError(f"{path} was not written")
+    for path in (bsp, aas):
         shutil.copy2(path, maps_out)
+    for name, data in sorted(extra_files.items()):
+        with open(os.path.join(maps_out, name), "wb") as f:
+            f.write(data)
+    extra_paths = [os.path.join(maps_out, name) for name in sorted(extra_files)]
 
     record = {
         "map": mapname,
@@ -227,11 +250,13 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream"):
         "bspc_build": bspc_build,
         "q3map2_stages": Q3MAP2_STAGES,
         "bspc_args": BSPC_ARGS,
-        "files": {os.path.basename(p): sha256(p) for p in (bsp, aas)},
+        "files": {os.path.basename(p): sha256(p) for p in (bsp, aas, *extra_paths)},
     }
+    record.update(extra_record)
     with open(os.path.join(out, "cook.json"), "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=2)
+        json.dump(record, f, indent=2, sort_keys=True)
         f.write("\n")
+    os.remove(pending)
     return record
 
 

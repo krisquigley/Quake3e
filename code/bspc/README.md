@@ -26,7 +26,7 @@ on #41). It writes the bot navigation file for a BSP.
     side calls its own. (Upstream linked the collision code's calls to bspc's
     versions; its `BoxOnPlaneSide` takes a different plane struct.)
   - `bspc_engine.c` stands in for the engine functions those files call
-    outside themselves (memory, `Sys_FOpen`, `Com_sprintf`, `Q_atof`...).
+    outside themselves (memory, `Sys_FOpen`, `Com_sprintf`, `Com_Split`...).
   - bspc's own files keep their own types and maths (`l_cmd.h`, `l_math.h`);
     `bspc_shared.h` stops them loading `q_shared.h` through the botlib
     headers, and `aas_world.h` reads `be_aas_def.h` with the engine's
