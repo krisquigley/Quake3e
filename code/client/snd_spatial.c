@@ -1219,7 +1219,7 @@ static void SP_StartSound( const vec3_t origin, int entityNum, int entchannel, s
 
 	ch = &sp_gameChannels[chosen];
 	occl = ch->occl;
-	SP_OcclUpdate( &occl, qtrue, cmd.u.start.headLocked, sp_gameListener.origin, cmd.u.start.origin );
+	SP_OcclUpdate( &occl, qtrue, cmd.u.start.headLocked, sp_gameListener.origin, cmd.u.start.origin, cls.realtime, 1000 );
 	cmd.u.start.occl = occl.occl;
 	if ( !SP_Push( &cmd ) )
 		return;
@@ -1367,6 +1367,73 @@ static void S_Spatial_UpdateEntityPosition( int entityNum, const vec3_t origin )
 
 /*
 ================
+The voices' timed retraces (#196)
+
+Each live voice is traced again 1/SP_OCCL_RATE s after its last trace, by
+the game's clock. Voices that started together fall due together, so one
+frame could trace them all and the next none: a frame traces at most twice
+its share of the voices' rate (SP_OCCL_BUDGET), the most overdue first, and
+the rest wait a frame or two. That spreads them over the frames for good,
+since each is next due a period after its own trace. With 20 ms frames or
+longer (video capture at 50 fps) a frame's budget covers every voice, so
+nothing waits there.
+================
+*/
+#define SP_OCCL_BUDGET		2			// a frame's retraces: at most this many times its share of the voices' rate
+#define SP_OCCL_BUDGET_MIN	2			// and at least this many
+
+typedef struct {
+	spOcclState_t	*os;
+	const float		*source;
+	spOccl_t		*out;			// where the snapshot takes it from
+	int				age;
+	int				order;
+} spOcclDue_t;
+
+static spOcclDue_t	sp_occlDue[MAX_CHANNELS + MAX_GENTITIES];
+
+// a voice on the schedule: listed if it is due
+static int SP_OcclAddDue( int n, spOcclState_t *os, const float *source, spOccl_t *out ) {
+	const int age = SP_OcclDue( os, cls.realtime, 1000 );
+	if ( age >= 0 ) {
+		spOcclDue_t *d = &sp_occlDue[n];
+		d->os = os;
+		d->source = source;
+		d->out = out;
+		d->age = age;
+		d->order = n;
+		return n + 1;
+	}
+	return n;
+}
+
+// the most overdue first, then in listing order
+static int QDECL SP_OcclDueCompare( const void *a, const void *b ) {
+	const spOcclDue_t *x = a, *y = b;
+	if ( x->age != y->age )
+		return y->age - x->age;
+	return x->order - y->order;
+}
+
+// due: voices listed; voices: on the schedule; ms: since the last frame
+static void SP_OcclRetrace( int due, int voices, int ms ) {
+	int budget = SP_OCCL_BUDGET_MIN, i;
+	if ( ms > 0 )
+		budget = MAX( budget, ( SP_OCCL_BUDGET * voices * MIN( ms, 1000 ) * SP_OCCL_RATE + 999 ) / 1000 );
+	if ( due > budget ) {
+		qsort( sp_occlDue, due, sizeof( sp_occlDue[0] ), SP_OcclDueCompare );
+		due = budget;
+	}
+	for ( i = 0; i < due; i++ ) {
+		spOcclDue_t *d = &sp_occlDue[i];
+		SP_OcclTrace( d->os, sp_gameListener.origin, d->source, cls.realtime );
+		*d->out = d->os->occl;
+	}
+}
+
+
+/*
+================
 S_Spatial_Respatialize
 
 The listener's pose, where every playing sound is and what occludes it, as
@@ -1376,7 +1443,7 @@ one snapshot for the render side, which places the voices from it.
 static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axis[3], int inwater ) {
 	spSnapshot_t *b = &sp_snapBuild;
 	spCmd_t cmd;
-	int i;
+	int i, ms, timed = 0, due = 0;
 
 	if ( !sp_started || sp_muted )
 		return;
@@ -1391,12 +1458,10 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	// each update's targets are reached over the time since the previous
 	// update (cls.realtime steps by the fixed frame time during capture, so
 	// demo renders stay repeatable); after a longer gap, over one block
-	{
-		const int ms = cls.realtime - sp_respatializeTime;
-		sp_respatializeTime = cls.realtime;
-		sp_glideSpanNext = ( s_spatialGlide->integer && ms > 0 && ms <= SP_GLIDE_SNAP_MS ) ? ms * dma.speed / 1000 : 0;
-		b->updateSpan = ( ms > 0 && ms <= 1000 ) ? ms * dma.speed / 1000 : 0;
-	}
+	ms = cls.realtime - sp_respatializeTime;
+	sp_respatializeTime = cls.realtime;
+	sp_glideSpanNext = ( s_spatialGlide->integer && ms > 0 && ms <= SP_GLIDE_SNAP_MS ) ? ms * dma.speed / 1000 : 0;
+	b->updateSpan = ( ms > 0 && ms <= 1000 ) ? ms * dma.speed / 1000 : 0;
 
 	sp_gameListener.entnum = entityNum;
 	VectorCopy( head, sp_gameListener.origin );
@@ -1418,7 +1483,10 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		in->seq = ch->seq;
 		VectorCopy( ch->fixedOrigin ? ch->origin : sp_gameEntities[ch->entnum].origin, in->origin );
 		in->headLocked = ch->local || ch->entnum == entityNum;
-		SP_OcclUpdate( &ch->occl, qfalse, in->headLocked, sp_gameListener.origin, in->origin );
+		if ( !SP_OcclOff( &ch->occl, in->headLocked ) ) {
+			timed++;
+			due = SP_OcclAddDue( due, &ch->occl, in->origin, &in->occl );
+		}
 		in->occl = ch->occl.occl;
 	}
 
@@ -1434,11 +1502,18 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		in->mapSpeaker = !ent->kill || SP_MatchSpeaker( ent );
 		in->voice = ent->voice;
 		VectorCopy( ent->origin, in->origin );
-		// the render side starts a loop afresh unless it plays this sound already
-		SP_OcclUpdate( &ent->occl, Snd_AtomicGet( &sp_loopPlaying[i] ) != 1 + (int)( ent->sfx - sp_sfx ),
-			qfalse, sp_gameListener.origin, ent->origin );
+		// the render side starts a loop afresh unless it plays this sound
+		// already: traced now; otherwise on the schedule
+		if ( !SP_OcclOff( &ent->occl, qfalse ) ) {
+			timed++;
+			if ( Snd_AtomicGet( &sp_loopPlaying[i] ) != 1 + (int)( ent->sfx - sp_sfx ) )
+				SP_OcclTrace( &ent->occl, sp_gameListener.origin, ent->origin, cls.realtime );
+			else
+				due = SP_OcclAddDue( due, &ent->occl, ent->origin, &in->occl );
+		}
 		in->occl = ent->occl.occl;
 	}
+	SP_OcclRetrace( due, timed, ms );
 
 	SP_PublishSnapshot();
 	cmd.type = SPC_RESPATIALIZE;
@@ -1964,7 +2039,7 @@ static int SP_TestBegin( void ) {
 // radius: the source's size, 0 for a point source (#88)
 static void SP_TestSpatialize( spSpatial_t *sp, spOcclState_t *os, const spListener_t *listener, const vec3_t origin, float masterVol,
 	float radius ) {
-	SP_OcclUpdate( os, !sp->primed, qfalse, listener->origin, origin );
+	SP_OcclUpdate( os, !sp->primed, qfalse, listener->origin, origin, SP_MixTimeNow(), dma.speed );
 	SP_Spatialize( sp, listener, origin, masterVol, radius, qfalse, &os->occl );
 }
 
