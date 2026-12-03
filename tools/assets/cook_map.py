@@ -113,8 +113,12 @@ def engine_bspc():
     def git(*a):
         p = subprocess.run(["git", "-C", REPO, *a], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         return p.stdout.strip() if p.returncode == 0 else None
-    status = git("status", "--porcelain", "--", "code/bspc", "code/botlib", "code/qcommon", "Makefile")
+    paths = ("code/bspc", "code/botlib", "code/qcommon", "Makefile")
+    status = git("status", "--porcelain", "--", *paths)
+    trees = git("rev-parse", *(f"HEAD:{p}" for p in paths))
     build = {"source": "engine", "path": os.path.relpath(exe, REPO), "commit": git("rev-parse", "HEAD"),
+             # the git objects of what bspc compiles at that commit, so an unrelated commit doesn't count
+             "sources": None if trees is None else dict(zip(paths, trees.split())),
              # the sources bspc compiles, changed since that commit (None: git couldn't tell);
              # the binary itself may also be older than the sources
              "modified": None if status is None else bool(status)}
@@ -193,9 +197,16 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream", prepar
     work = os.path.join(out, "work")
     logs = os.path.join(out, "logs")
     maps_out = os.path.join(out, "maps")
-    if os.path.isdir(maps_out) and os.listdir(maps_out) and not os.path.isfile(os.path.join(out, "cook.json")):
-        raise CookError(f"{maps_out} exists and wasn't made by a cook (no cook.json beside it); not replacing it")
     record_path = os.path.join(out, "cook.json")
+    pending = os.path.join(out, "cook.pending")  # a cook started here and hasn't finished
+    if os.path.isdir(maps_out) and os.listdir(maps_out) and not os.path.isfile(record_path) and \
+            not os.path.isfile(pending):
+        raise CookError(f"{maps_out} exists and wasn't made by a cook (no cook.json beside it); not replacing it")
+    if len(work) > 180:  # q3map2 copies <work>/<game path> into 255-byte buffers
+        raise CookError(f"{out} is too long a path for q3map2; use a shorter --out")
+    os.makedirs(out, exist_ok=True)
+    with open(pending, "w", encoding="utf-8") as f:
+        f.write("a cook started here; cook.json is written when it finishes\n")
     if os.path.isfile(record_path):
         os.remove(record_path)  # written again last: a cook that fails leaves no record of the old one
     for d in (work, logs, maps_out):
@@ -225,6 +236,7 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream", prepar
     for path in (bsp, aas):
         if not os.path.isfile(path):
             raise CookError(f"{path} was not written")
+    for path in (bsp, aas):
         shutil.copy2(path, maps_out)
     for name, data in sorted(extra_files.items()):
         with open(os.path.join(maps_out, name), "wb") as f:
@@ -244,6 +256,7 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream", prepar
     with open(os.path.join(out, "cook.json"), "w", encoding="utf-8") as f:
         json.dump(record, f, indent=2, sort_keys=True)
         f.write("\n")
+    os.remove(pending)
     return record
 
 

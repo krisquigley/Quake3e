@@ -140,7 +140,10 @@ def _number(v, where, lo=None, hi=None, lo_open=False):
     if hi is not None and f > hi:
         raise ManifestError(f"{where} must be at most {hi:g}")
     # the .map and the props file carry the same value: the one q3map2 reads
-    return float(number(f))
+    f = float(number(f))
+    if lo is not None and lo_open and f <= lo:
+        raise ManifestError(f"{where} rounds to {lo:g} at six decimals")
+    return f
 
 
 def _vector(v, where, limit):
@@ -182,7 +185,20 @@ def _no_duplicates(pairs):
 def gltf_files(content, rel, src):
     """{content-relative path: absolute path} of a glTF file and the buffers it reads from files."""
     files = {rel: src}
-    if src.lower().endswith(".gltf"):
+    if src.lower().endswith(".glb"):
+        with open(src, "rb") as f:
+            head = f.read(20)
+        if len(head) == 20 and head[:4] == b"glTF" and head[16:20] == b"JSON":
+            with open(src, "rb") as f:
+                f.seek(20)
+                text = f.read(int.from_bytes(head[12:16], "little"))
+            try:
+                doc = json.loads(text.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                raise ManifestError(f"{rel}: {e}") from None
+            if any(isinstance(b, dict) and "uri" in b for b in doc.get("buffers", [])):
+                raise ManifestError(f"{rel}: a .glb with buffers in other files; keep them in the .glb")
+    elif src.lower().endswith(".gltf"):
         try:
             with open(src, encoding="utf-8") as f:
                 doc = json.load(f)
@@ -325,9 +341,12 @@ def sources(content, level, man):
     maps = os.path.join(base, "maps")
     ours = {os.path.realpath(man["path"]), os.path.realpath(man["source_map"])}
     files = {}
-    for folder, dirs, names in os.walk(base):
-        dirs.sort()
+    # the files cook_map copies (it follows links); dotfiles (.DS_Store, editor files) are skipped
+    for folder, dirs, names in os.walk(base, followlinks=True):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for n in names:
+            if n.startswith("."):
+                continue
             full = os.path.join(folder, n)
             if os.path.realpath(folder) == os.path.realpath(maps) and os.path.realpath(full) not in ours:
                 continue
@@ -401,6 +420,8 @@ def check(content, level, out, tools_dir=cook_map.DEFAULT_TOOLS, bspc="upstream"
             record = json.load(f)
         old = record["level"]
         old_sources, old_cooker, files = old["sources"], old["cooker"], record["files"]
+        if not all(isinstance(x, dict) for x in (old_sources, old_cooker, files)):
+            raise TypeError("sources, cooker and files must be objects")
         if record.get("map") != level:
             return [f"{record_path} isn't a cook of level {level}"]
     except FileNotFoundError:
@@ -431,8 +452,10 @@ def check(content, level, out, tools_dir=cook_map.DEFAULT_TOOLS, bspc="upstream"
         want_compilers.pop("bspc", None)
         try:
             _, want_compilers["bspc"], build = cook_map.engine_bspc()
-            if record.get("bspc_build", {}).get("commit") != build["commit"] or build["modified"] is not False:
-                reasons.append("the engine's bspc was built from other sources than this cook's")
+            # conservative: uncommitted changes to bspc's sources (or no git) always count
+            if record.get("bspc_build", {}).get("sources") != build["sources"] or build["modified"] is not False \
+                    or build["sources"] is None:
+                reasons.append("the engine's bspc sources aren't those of this cook (or have uncommitted changes)")
         except FileNotFoundError as e:
             reasons.append(str(e))
     if record.get("tools") != want_tools:
