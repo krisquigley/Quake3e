@@ -113,6 +113,7 @@ typedef struct {
 	int			levelGen;
 	int			ids[SP_IMAGE_VOICES];		// of the request it answers
 	isValid_t	valid[SP_IMAGE_VOICES];
+	qboolean	checked[SP_IMAGE_VOICES];	// validated in this answer, not copied from the last (#229 item 9)
 } spImageResult_t;
 
 // worker statistics, under statLock
@@ -235,6 +236,7 @@ static void SP_ImageValidate( qboolean onlyNew ) {
 	IS_BeginQuery( sp_img.level, &sp_img.query, sp_img.req.listener, settings.vis );
 	for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
 		out->ids[i] = sp_img.req.ids[i];
+		out->checked[i] = qfalse;
 		if ( !sp_img.req.ids[i] ) {
 			sp_img.validIds[i] = 0;
 			out->valid[i].numPaths = 0;
@@ -253,6 +255,7 @@ static void SP_ImageValidate( qboolean onlyNew ) {
 		}
 		IS_Validate( sp_img.level, &sp_img.query, &settings, sp_img.req.origins[i], search, &sp_img.valid[i], &st.counts );
 		out->valid[i] = sp_img.valid[i];
+		out->checked[i] = qtrue;
 	}
 	out->levelGen = sp_img.levelGenNext;
 	SP_TriplePublish( &sp_img.resLink );
@@ -339,6 +342,7 @@ static void SP_ImageThread( void ) {
 				spImageResult_t *out = SP_TripleBack( &sp_img.resLink );
 				Com_Memcpy( out->ids, sp_img.req.ids, sizeof( out->ids ) );
 				Com_Memset( out->valid, 0, sizeof( out->valid ) );
+				Com_Memset( out->checked, 0, sizeof( out->checked ) );		// not counted as paths going
 				out->levelGen = sp_img.levelGenNext;
 				SP_TriplePublish( &sp_img.resLink );
 			}
@@ -664,8 +668,10 @@ void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean
 		} else {
 			for ( i = 0; i < SP_IMAGE_VOICES && ( sp_img.v[i].id || SP_ImageHeld( &sp_img.v[i] ) ); i++ )
 				;
-			if ( claim >= 0 && i < SP_IMAGE_VOICES )
-				sp_img.v[claim].held = qfalse;		// it took another
+			if ( claim >= 0 && i < SP_IMAGE_VOICES ) {
+				sp_img.v[claim].held = qfalse;		// it took another: not kept for it, now or once faded
+				sp_img.v[claim].claimant = 0;
+			}
 		}
 		if ( i == SP_IMAGE_VOICES ) {
 			// every one in use: the pool goes to the loudest (#212)
@@ -771,6 +777,10 @@ static void SP_ImageStopAll( void ) {
 void SP_ImageRelease( spSpatial_t *sp ) {
 	if ( sp->image > 0 && sp_img.v[sp->image - 1].id == sp->imageId )
 		sp_img.v[sp->image - 1].bound = qfalse;
+	if ( SP_IMAGE_CLAIM( sp->image ) && sp_img.v[-2 - sp->image].claimant == sp->imageId ) {
+		sp_img.v[-2 - sp->image].claimant = 0;		// kept for no one
+		sp_img.v[-2 - sp->image].held = qfalse;
+	}
 	sp->image = 0;
 	sp->imageId = 0;
 }
@@ -780,7 +790,7 @@ void SP_ImageRelease( spSpatial_t *sp ) {
 // and fade in, paths no longer valid fade out
 static void SP_ImageApplyResult( const spImageResult_t *res ) {
 	int i, k, t;
-	qboolean again, was[SP_IMAGE_TAPS];
+	qboolean again, was[SP_IMAGE_TAPS], newLevel = qfalse;
 
 	if ( res->levelGen != sp_img.levelGen ) {
 		// another level: what plays fades out, and no new path takes it over
@@ -791,6 +801,7 @@ static void SP_ImageApplyResult( const spImageResult_t *res ) {
 			}
 		}
 		sp_img.levelGen = res->levelGen;
+		newLevel = qtrue;		// its paths all new: not counted as coming and going
 	}
 	for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
 		spImageVoice_t *v = &sp_img.v[i];
@@ -805,7 +816,7 @@ static void SP_ImageApplyResult( const spImageResult_t *res ) {
 			sp_stats.imageFirstFrames += wait;
 			sp_stats.imageFirstMax = MAX( sp_stats.imageFirstMax, wait );
 		}
-		again = v->answers++ > 0;
+		again = v->answers++ > 0 && res->checked[i] && !newLevel;
 		for ( t = 0; t < SP_IMAGE_TAPS; t++ ) {
 			was[t] = v->taps[t].live;
 			v->taps[t].live = qfalse;
@@ -1103,6 +1114,7 @@ void SP_MixImages( void *hoaBus ) {
 				r->valid[i].numPaths = 0;
 			}
 			IS_Validate( sp_img.syncLevel, &sp_img.syncQuery, &sp_img.syncSettings, v->origin, qtrue, &r->valid[i], NULL );
+			r->checked[i] = qtrue;
 		}
 		SP_ImageApplyResult( r );
 	} else {
@@ -1274,7 +1286,7 @@ void SP_MixImages( void *hoaBus ) {
 		if ( v->stealing && !any ) {
 			v->id = 0;		// faded out for a louder sound: kept for it, its line cleared when taken
 			v->dirty = qtrue;
-			v->held = qtrue;
+			v->held = v->claimant != 0;		// unless its sound took another or stopped
 			v->heldUntil = sp_mixtime + (int)( SP_IMAGE_HOLD * sp_img.rate );
 		} else if ( !v->bound && !any && v->quiet > sp_img.maxDelay + 2 * SND_FD_HALF + sp_block ) {
 			v->id = 0;		// rung out: its line is silent (written with zeros since its last send)
