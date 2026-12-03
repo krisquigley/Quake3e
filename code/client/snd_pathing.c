@@ -969,6 +969,7 @@ void PTH_UpdateMovers( const spPoseSet_t *poses, float seconds ) {
 	}
 	PTH_Fade( seconds );
 	us = Sys_Microseconds() - t0;
+	pth.stats.calls++;
 	pth.stats.us += us;
 	if ( us > pth.stats.maxUs )
 		pth.stats.maxUs = us;

@@ -100,7 +100,8 @@ typedef struct {
 	int		closed;			// links covered now, each pair once
 	int		updates;		// a mover's links traced again, as it moved or first showed
 	int		tests;			// link traces those took
-	int64_t	us;				// in PTH_UpdateMovers, in all
+	int		calls;			// PTH_UpdateMovers calls with the graph ready
+	int64_t	us;				// in them, in all
 	int64_t	maxUs;			// the most one call took
 	int64_t	updateUs;		// in the updates alone (the traces, and finding the links), in all
 } pthMoverStats_t;

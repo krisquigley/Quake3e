@@ -2166,6 +2166,13 @@ static void S_Spatial_SoundInfo( void ) {
 			Com_Printf( "pathing: the engine's, %s: %s, %i positions with paths; %i searches (%.0f us each on the main thread), %i paths found\n",
 				sp_pathMap[0] ? sp_pathMap : "no level", PTH_Describe(), playing, sp_pathSearches,
 				sp_pathSearches ? (double)sp_pathSearchUs / sp_pathSearches : 0.0, sp_pathsFound );
+			{
+				const pthMoverStats_t *ms = PTH_MoverStats();
+				Com_Printf( "pathing: movers (#277): %i solid, %i links they can cover, %i shut; %i updates (%.1f us each, %i traces); "
+					"%i calls, %.1f us each, %i at most\n", ms->movers, ms->candidates, ms->closed, ms->updates,
+					ms->updates ? (double)ms->updateUs / ms->updates : 0.0, ms->tests, ms->calls,
+					ms->calls ? (double)ms->us / ms->calls : 0.0, (int)ms->maxUs );
+			}
 		}
 		if ( sp_tailActive ) {
 			Com_Printf( "reflections: the engine's late tail (#17), decoded by %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer )
