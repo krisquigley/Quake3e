@@ -20,6 +20,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
 #include "cm_local.h"
+#include "cm_patch.h"
 
 // always use bbox vs. bbox collision and never capsule vs. bbox or vice versa
 //#define ALWAYS_BBOX_VS_BBOX
@@ -80,10 +81,10 @@ static void CreateRotationMatrix( const vec3_t angles, vec3_t matrix[3] ) {
 /*
 ===============================================================================
 
-CAPSULES AGAINST BRUSHES (#242)
+CAPSULES AGAINST BRUSHES (#242) AND PATCH FACETS (#247)
 
 A capsule is a segment, its centre +- o, rounded by its radius r. It
-touches a brush B where its centre comes within r of B + S, the brush
+touches a convex hull B where its centre comes within r of B + S, the hull
 swept along the segment S = [-o, o]: a convex polyhedron whose boundary is
 made of
 
@@ -96,21 +97,24 @@ made of
 So the centre's first touch, with the epsilon, is its first entry into one
 of: a slab over each moved face, a slab over each parallelogram, a cylinder
 round each segment (an edge at either end, a corner swept), and a sphere at
-each corner at either end. This is CM_RoundedBoxEntry's test for a brush,
-and like it, it is exact and computed in double precision.
+each corner at either end. This is CM_RoundedBoxEntry's test for a convex
+hull, and like it, it is exact and computed in double precision.
+
+The hull is a brush's (cm_load.c), or a patch facet's polygon (cm_patch.c):
+a flat polygon with no thickness, its two faces back to back.
 
 id's planes, moved out by the radius, are kept first, and make it cheap:
   - a trace that stays in front of one of them (or runs along one within the
     epsilon, as a capsule sliding over a floor of several brushes does)
-    can't reach the brush, and is left alone, as id's code has it;
-  - the brush with its edges rounded lies inside them, so a trace that
+    can't reach the hull, and is left alone, as id's code has it;
+  - the hull with its edges rounded lies inside them, so a trace that
     leaves one before entering another misses it, and the last one it
     enters is the soonest it can touch; when it enters that one over its
     face, that is where it touches, and nothing more is needed;
   - a start the epsilon in front of one is neither inside nor within the
     epsilon.
-A brush with no hull (cm_load.c) is still id's square planes, and so are
-patches.
+A brush with no hull (cm_load.c), or a facet with no polygon, is still id's
+square planes.
 
 ===============================================================================
 */
@@ -119,24 +123,68 @@ patches.
 
 static double CM_FirstRoot( double a, double b, double c );
 
+// a convex hull: a brush's (#242) or a patch facet's (#247)
+typedef struct {
+	const cbrushside_t	*sides;			// a brush's planes: sides[i].plane, or
+	const double		(*planes)[4];	// a facet's: normal and dist
+	int					numPlanes;
+	const vec3_t		*verts;			// its corners are verts[firstVert ...]
+	int					firstVert, numVerts;
+	const int			(*edges)[2];	// pairs of corners, into verts
+	int					numEdges;
+	const cHullFace_t	*faces;			// a face's side is one of the planes
+	int					numFaces;
+	const int			*indices;		// the faces' corners, into verts
+} cmHull_t;
+
 static ID_INLINE double CM_Dot( const double a[3], const double b[3] ) {
 	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-static ID_INLINE void CM_HullVert( int i, double v[3] ) {
-	v[0] = cm.hullVerts[i][0];
-	v[1] = cm.hullVerts[i][1];
-	v[2] = cm.hullVerts[i][2];
+// plane i's normal into n, and its dist
+static ID_INLINE double CM_HullPlane( const cmHull_t *h, int i, double n[3] ) {
+	if ( h->sides ) {
+		const cplane_t *p = h->sides[i].plane;
+		n[0] = p->normal[0];
+		n[1] = p->normal[1];
+		n[2] = p->normal[2];
+		return p->dist;
+	}
+	n[0] = h->planes[i][0];
+	n[1] = h->planes[i][1];
+	n[2] = h->planes[i][2];
+	return h->planes[i][3];
+}
+
+static ID_INLINE void CM_HullVert( const cmHull_t *h, int i, double v[3] ) {
+	v[0] = h->verts[i][0];
+	v[1] = h->verts[i][1];
+	v[2] = h->verts[i][2];
+}
+
+// a brush's hull
+static void CM_BrushHull( const cbrush_t *b, cmHull_t *h ) {
+	h->sides = b->sides;
+	h->planes = NULL;
+	h->numPlanes = b->numsides;
+	h->verts = cm.hullVerts;
+	h->firstVert = b->firstHullVert;
+	h->numVerts = b->numHullVerts;
+	h->edges = cm.hullEdges + b->firstHullEdge;
+	h->numEdges = b->numHullEdges;
+	h->faces = cm.hullFaces + b->firstHullFace;
+	h->numFaces = b->numHullFaces;
+	h->indices = cm.hullIndices;
 }
 
 // whether y, projected along the face's normal, lies on the face
-static qboolean CM_HullFaceContains( const cHullFace_t *f, const double n[3], const double y[3] ) {
+static qboolean CM_HullFaceContains( const cmHull_t *h, const cHullFace_t *f, const double n[3], const double y[3] ) {
 	double a[3], b[3], e[3], w[3];
 	int i;
 
-	CM_HullVert( cm.hullIndices[f->firstIndex + f->numIndices - 1], a );
+	CM_HullVert( h, h->indices[f->firstIndex + f->numIndices - 1], a );
 	for ( i = 0; i < f->numIndices; i++ ) {
-		CM_HullVert( cm.hullIndices[f->firstIndex + i], b );
+		CM_HullVert( h, h->indices[f->firstIndex + i], b );
 		e[0] = b[0] - a[0]; e[1] = b[1] - a[1]; e[2] = b[2] - a[2];
 		w[0] = y[0] - a[0]; w[1] = y[1] - a[1]; w[2] = y[2] - a[2];
 		// (e x w) . n: positive to the left of the side, which is inside
@@ -210,26 +258,23 @@ static qboolean CM_ParallelogramOver( const double x[3], const double a[3], cons
 ================
 CM_HullDistance
 
-How far x is from the brush swept along [-o, o] (0 inside it), the nearest
-point of it (onSwept), the point of the brush that is (onBrush), and the
-side whose face it is on, or -1 for an edge or a corner
+How far x is from the hull swept along [-o, o] (0 inside it), the nearest
+point of it (onSwept), the point of the hull that is (onBrush), and the
+plane whose face it is on, or -1 for an edge or a corner
 ================
 */
-static double CM_HullDistance( const cbrush_t *b, const double x[3], const double o[3],
+static double CM_HullDistance( const cmHull_t *b, const double x[3], const double o[3],
 	double onSwept[3], double onBrush[3], int *side ) {
 	const qboolean straight = o[0] != 0 || o[1] != 0 || o[2] != 0;
-	double lo = -1, hi = 1, best = 1e30, n[3], y[3], p[3], q[3], e[3], g, k, d, h, mu, lambda;
+	double lo = -1, hi = 1, best = 1e30, n[3], y[3], p[3], q[3], e[3], g, k, d, h, mu, lambda, pd;
 	int i, j, s;
 
 	*side = -1;
 
 	// inside: some point of x + [-o, o] is behind every plane
-	for ( i = 0; i < b->numsides && lo <= hi; i++ ) {
-		const cplane_t *plane = b->sides[i].plane;
-		for ( j = 0; j < 3; j++ ) {
-			n[j] = plane->normal[j];
-		}
-		g = CM_Dot( n, x ) - plane->dist;
+	for ( i = 0; i < b->numPlanes && lo <= hi; i++ ) {
+		pd = CM_HullPlane( b, i, n );
+		g = CM_Dot( n, x ) - pd;
 		k = CM_Dot( n, o );
 		if ( k > 0 ) {
 			if ( g / k > lo ) {
@@ -252,18 +297,15 @@ static double CM_HullDistance( const cbrush_t *b, const double x[3], const doubl
 	}
 
 	// the faces, moved by the end of the segment their normals favour
-	for ( i = 0; i < b->numHullFaces; i++ ) {
-		const cHullFace_t *f = &cm.hullFaces[b->firstHullFace + i];
-		const cplane_t *plane = b->sides[f->side].plane;
-		for ( j = 0; j < 3; j++ ) {
-			n[j] = plane->normal[j];
-		}
+	for ( i = 0; i < b->numFaces; i++ ) {
+		const cHullFace_t *f = &b->faces[i];
+		pd = CM_HullPlane( b, f->side, n );
 		s = CM_Dot( n, o ) >= 0 ? 1 : -1;
 		for ( j = 0; j < 3; j++ ) {
 			y[j] = x[j] - s * o[j];
 		}
-		h = CM_Dot( n, y ) - plane->dist;
-		if ( h >= 0 && h < best && CM_HullFaceContains( f, n, y ) ) {
+		h = CM_Dot( n, y ) - pd;
+		if ( h >= 0 && h < best && CM_HullFaceContains( b, f, n, y ) ) {
 			best = h;
 			for ( j = 0; j < 3; j++ ) {
 				onSwept[j] = x[j] - h * n[j];
@@ -274,10 +316,10 @@ static double CM_HullDistance( const cbrush_t *b, const double x[3], const doubl
 	}
 
 	// the edges at either end of the segment, and swept along it
-	for ( i = 0; i < b->numHullEdges; i++ ) {
+	for ( i = 0; i < b->numEdges; i++ ) {
 		double a[3], c[3], a2[3], c2[3];
-		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][0], a );
-		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][1], c );
+		CM_HullVert( b, b->edges[i][0], a );
+		CM_HullVert( b, b->edges[i][1], c );
 		for ( s = 1; s >= -1; s -= 2 ) {
 			for ( j = 0; j < 3; j++ ) {
 				a2[j] = a[j] + s * o[j];
@@ -313,9 +355,9 @@ static double CM_HullDistance( const cbrush_t *b, const double x[3], const doubl
 	}
 
 	// the corners swept along the segment
-	for ( i = 0; i < b->numHullVerts; i++ ) {
+	for ( i = 0; i < b->numVerts; i++ ) {
 		double v[3];
-		CM_HullVert( b->firstHullVert + i, v );
+		CM_HullVert( b, b->firstVert + i, v );
 		for ( j = 0; j < 3; j++ ) {
 			p[j] = v[j] - o[j];
 			q[j] = v[j] + o[j];
@@ -374,14 +416,14 @@ static double CM_SphereEntry( const double p0[3], const double dir[3], const dou
 CM_HullEntry
 
 When the centre, moving from p0 to p0 + dir, first comes within radius of
-the brush swept along [-o, o]: the least t in [0, 1], or -1. p0 must be
+the hull swept along [-o, o]: the least t in [0, 1], or -1. p0 must be
 farther than radius from it, and the entry, if any, between from and to.
 ================
 */
-static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double dir[3], const double o[3],
+static double CM_HullEntry( const cmHull_t *b, const double p0[3], const double dir[3], const double o[3],
 	double radius, double from, double to ) {
 	const qboolean straight = o[0] != 0 || o[1] != 0 || o[2] != 0;
-	double best = 2, t, n[3], y[3], e[3], a[3], c[3], a2[3], c2[3], h0, nd, h, mu, lambda, lo[3], hi[3];
+	double best = 2, t, n[3], y[3], e[3], a[3], c[3], a2[3], c2[3], h0, nd, h, mu, lambda, lo[3], hi[3], pd;
 	int i, j, s;
 
 	// the box the centre's path from from to to and its reach cover, past
@@ -392,18 +434,15 @@ static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double 
 	}
 
 	// the slabs over the moved faces
-	for ( i = 0; i < b->numHullFaces; i++ ) {
-		const cHullFace_t *f = &cm.hullFaces[b->firstHullFace + i];
-		const cplane_t *plane = b->sides[f->side].plane;
-		for ( j = 0; j < 3; j++ ) {
-			n[j] = plane->normal[j];
-		}
+	for ( i = 0; i < b->numFaces; i++ ) {
+		const cHullFace_t *f = &b->faces[i];
+		pd = CM_HullPlane( b, f->side, n );
 		nd = CM_Dot( n, dir );
 		if ( nd >= 0 ) {
 			continue;
 		}
 		s = CM_Dot( n, o ) >= 0 ? 1 : -1;
-		h0 = CM_Dot( n, p0 ) - s * CM_Dot( n, o ) - plane->dist;
+		h0 = CM_Dot( n, p0 ) - s * CM_Dot( n, o ) - pd;
 		t = ( radius - h0 ) / nd;
 		if ( t < 0 || t >= best ) {
 			continue;
@@ -411,16 +450,16 @@ static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double 
 		for ( j = 0; j < 3; j++ ) {
 			y[j] = p0[j] + t * dir[j] - s * o[j];
 		}
-		if ( CM_HullFaceContains( f, n, y ) ) {
+		if ( CM_HullFaceContains( b, f, n, y ) ) {
 			best = t;
 		}
 	}
 
 	// the edges: cylinders at either end of the segment, and the slabs over
 	// the parallelograms they sweep
-	for ( i = 0; i < b->numHullEdges; i++ ) {
-		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][0], a );
-		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][1], c );
+	for ( i = 0; i < b->numEdges; i++ ) {
+		CM_HullVert( b, b->edges[i][0], a );
+		CM_HullVert( b, b->edges[i][1], c );
 		for ( j = 0; j < 3; j++ ) {
 			if ( ( a[j] < lo[j] && c[j] < lo[j] ) || ( a[j] > hi[j] && c[j] > hi[j] ) ) {
 				break;
@@ -472,8 +511,8 @@ static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double 
 	}
 
 	// the corners: swept, a cylinder, and a sphere at each end
-	for ( i = 0; i < b->numHullVerts; i++ ) {
-		CM_HullVert( b->firstHullVert + i, a );
+	for ( i = 0; i < b->numVerts; i++ ) {
+		CM_HullVert( b, b->firstVert + i, a );
 		if ( a[0] < lo[0] || a[1] < lo[1] || a[2] < lo[2] || a[0] > hi[0] || a[1] > hi[1] || a[2] > hi[2] ) {
 			continue;
 		}
@@ -501,22 +540,202 @@ static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double 
 }
 
 /*
-================
-CM_TraceCapsuleThroughHull
+===============================================================================
 
-A capsule against a brush with a hull: exact, with the brush's edges and
-corners rounded, and id's planes first (see above). Startsolid and
-allsolid as against id's planes; a trace starting within the epsilon stops
-only if it moves in (the distance along the trace is convex). The plane is
-the side's own on a face, as id's code gives it; on an edge or a corner it
-is the normal there, through the brush's nearest point (in the model's
-frame, as the sides' planes are), with the flags of the side facing most
-the same way.
+SEAMS BETWEEN FACETS (#247)
+
+A patch's facets meet at shared edges. Where the next facet B turns up (a
+valley, the inside of a pipe), a capsule resting within the epsilon of
+facet A and sliding towards B comes within the epsilon of the edge they
+share up to sqrt( 2 r epsilon ) before the seam, and would stop there with
+a normal tilted back. It is within the epsilon of A all along, so that is
+no touch of the surface as a whole. (Where B turns down, B's border at the
+seam is A's plane, and id's planes leave B alone.)
+
+The shared edge and its corners lie on A's plane, which is B's border.
+When the trace runs along A's plane as id's code has it (in front of it,
+moved out by the radius, all the way, or along it within the epsilon), a
+touch on B counts only where the capsule is at least as near B as A's
+plane. That never lets a capsule into B: it stays farther than its radius
+from A's plane, so any place within its radius of B meets it. Along the
+trace, within the epsilon of B and at least as near B as the plane both
+hold on an interval (the distance to B is convex, to the plane linear), so
+the touch is the later of the two entries, if it is in both. In a valley
+it is where B becomes the nearer, on the facets' bisector, over B's face.
+
+===============================================================================
+*/
+
+typedef struct {
+	int		backSide;			// the plane of the back face
+	int		numNeighbours;
+	double	neighbours[4][4];	// the neighbouring facets' planes, at its edges
+} hullFacet_t;
+
+// the distance from the centre at p0 + t dir to the hull, less its distance
+// from the plane P, moved out by |n . o|: > 0 where the plane is the nearer
+static double CM_SeamGap( const cmHull_t *b, const double p0[3], const double dir[3], const double o[3],
+	const double P[4], double t, int *side ) {
+	double x[3], onSwept[3], onBrush[3];
+	x[0] = p0[0] + t * dir[0];
+	x[1] = p0[1] + t * dir[1];
+	x[2] = p0[2] + t * dir[2];
+	return CM_HullDistance( b, x, o, onSwept, onBrush, side ) - ( CM_Dot( P, x ) - fabs( CM_Dot( P, o ) ) - P[3] );
+}
+
+// the first t in [from, 1] where the gap is <= 0, or -1: it is convex along
+// the trace, and > 0 at from
+static double CM_SeamRoot( const cmHull_t *b, const double p0[3], const double dir[3], const double o[3],
+	const double P[4], double from ) {
+	const double golden = 0.38196601125010515;
+	double lo = from, a = from, c = 1, x1, x2, g1, g2, m = -1;
+	int n, side;
+
+	// a point where it is <= 0, if any: golden section towards its least
+	if ( CM_SeamGap( b, p0, dir, o, P, 1, &side ) <= 0 ) {
+		m = 1;
+	} else {
+		x1 = a + golden * ( c - a );
+		x2 = c - golden * ( c - a );
+		g1 = CM_SeamGap( b, p0, dir, o, P, x1, &side );
+		g2 = CM_SeamGap( b, p0, dir, o, P, x2, &side );
+		for ( n = 0; n < 48; n++ ) {
+			if ( g1 <= 0 ) {
+				m = x1;
+				break;
+			}
+			if ( g2 <= 0 ) {
+				m = x2;
+				break;
+			}
+			if ( g1 < g2 ) {
+				c = x2;
+				x2 = x1;
+				g2 = g1;
+				x1 = a + golden * ( c - a );
+				g1 = CM_SeamGap( b, p0, dir, o, P, x1, &side );
+			} else {
+				a = x1;
+				x1 = x2;
+				g1 = g2;
+				x2 = c - golden * ( c - a );
+				g2 = CM_SeamGap( b, p0, dir, o, P, x2, &side );
+			}
+		}
+		if ( m < 0 ) {
+			return -1;
+		}
+	}
+	// it crosses 0 once between from and m
+	for ( n = 0; n < 48; n++ ) {
+		const double mid = ( lo + m ) * 0.5;
+		if ( CM_SeamGap( b, p0, dir, o, P, mid, &side ) <= 0 ) {
+			m = mid;
+		} else {
+			lo = mid;
+		}
+	}
+	return m;
+}
+
+/*
+================
+CM_SeamEntry
+
+The touch, given t, where the centre first comes within radius of the hull
+(or starts within it, moving in), and the neighbours' planes the trace runs
+along: the later of t and where the hull becomes as near as each plane, if
+it is still within radius and moving in there; otherwise -1 (see above)
 ================
 */
-static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
-	double p0[3], p1[3], dir[3], o[3], q[3], onSwept[3], onBrush[3], n[3], r, d0, t, tH, tL, len, most;
-	int i, j, side, lead;
+static double CM_SeamEntry( const cmHull_t *b, const double p0[3], const double dir[3], const double o[3],
+	double radius, double seams[][4], int numSeams, double t ) {
+	double best = t, x[3], onSwept[3], onBrush[3], n[3], pd, A, B, root;
+	int i, side;
+
+	for ( i = 0; i < numSeams; i++ ) {
+		if ( CM_SeamGap( b, p0, dir, o, seams[i], t, &side ) <= 0 ) {
+			continue;
+		}
+		// over the front face the gap is linear: where it is 0, if the face
+		// is the nearest there
+		root = -1;
+		pd = CM_HullPlane( b, b->faces[0].side, n );
+		A = CM_Dot( n, p0 ) - fabs( CM_Dot( n, o ) ) - pd
+			- ( CM_Dot( seams[i], p0 ) - fabs( CM_Dot( seams[i], o ) ) - seams[i][3] );
+		B = CM_Dot( n, dir ) - CM_Dot( seams[i], dir );
+		if ( B < 0 && -A / B >= t && -A / B <= 1 ) {
+			root = -A / B;
+			CM_SeamGap( b, p0, dir, o, seams[i], root, &side );
+			if ( side != b->faces[0].side ) {
+				root = -1;
+			}
+		}
+		if ( root < 0 ) {
+			root = CM_SeamRoot( b, p0, dir, o, seams[i], t );
+			if ( root < 0 ) {
+				return -1;
+			}
+		}
+		if ( root > best ) {
+			best = root;
+		}
+	}
+	if ( best == t ) {
+		return t;
+	}
+
+	// still within radius, at least as near as every plane, and moving in
+	for ( i = 0; i < numSeams; i++ ) {
+		if ( CM_SeamGap( b, p0, dir, o, seams[i], best, &side ) > 1e-6 ) {
+			return -1;
+		}
+	}
+	for ( i = 0; i < 3; i++ ) {
+		x[i] = p0[i] + best * dir[i];
+	}
+	if ( CM_HullDistance( b, x, o, onSwept, onBrush, &side ) > radius + 1e-6 ) {
+		return -1;
+	}
+	for ( i = 0; i < 3; i++ ) {
+		n[i] = x[i] - onSwept[i];
+	}
+	return CM_Dot( n, dir ) < 0 ? best : -1;
+}
+
+#define HULL_MISS	0
+#define HULL_HIT	1
+#define HULL_INSIDE	2
+
+typedef struct {
+	double		t;
+	int			side;			// the plane whose face it touches, or -1
+	double		n[3];			// for an edge or a corner: the normal there,
+	double		onBrush[3];		// and the hull's nearest point
+	qboolean	allsolid;		// HULL_INSIDE: and ends inside
+} hullHit_t;
+
+/*
+================
+CM_CapsuleHullTrace
+
+A capsule's sweep against a hull: exact, with its edges and corners
+rounded, and id's planes first (see above). HULL_HIT: where it stops, and
+the plane whose face it touches there, or the normal and the hull's
+nearest point at an edge or a corner. HULL_INSIDE: it starts inside, as
+against id's planes (and allsolid if it ends inside too). A trace starting
+within the epsilon stops only if it moves in (the distance along the trace
+is convex).
+
+A patch facet (facet not NULL) keeps id's rules for facets: a trace that
+starts inside one isn't stopped by it, and one stops a trace only from its
+front (where the touch's normal doesn't face behind it). And the seam rule
+above.
+================
+*/
+static int CM_CapsuleHullTrace( const traceWork_t *tw, const cmHull_t *b, const hullFacet_t *facet, hullHit_t *hit ) {
+	double p0[3], p1[3], dir[3], o[3], q[3], onSwept[3], onBrush[3], n[3], seams[4][4], r, d0, t, tH, tL, len = 0, pd;
+	int i, j, side, lead, numSeams;
 	qboolean far;
 
 	r = tw->sphere.radius;
@@ -535,17 +754,14 @@ static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
 	tH = 0;
 	tL = 1;
 	lead = -1;
-	for ( i = 0; i < b->numsides; i++ ) {
-		const cplane_t *plane = b->sides[i].plane;
+	for ( i = 0; i < b->numPlanes; i++ ) {
 		double h0, h1, k;
-		for ( j = 0; j < 3; j++ ) {
-			n[j] = plane->normal[j];
-		}
-		k = fabs( CM_Dot( n, o ) ) + plane->dist + r;
+		pd = CM_HullPlane( b, i, n );
+		k = fabs( CM_Dot( n, o ) ) + pd + r;
 		h0 = CM_Dot( n, p0 ) - k;
 		h1 = CM_Dot( n, p1 ) - k;
 		if ( h0 > 0 && ( h1 >= SURFACE_CLIP_EPSILON || h1 >= h0 ) ) {
-			return;	// in front of it all the way, as id's code has it
+			return HULL_MISS;	// in front of it all the way, as id's code has it
 		}
 		if ( h0 < SURFACE_CLIP_EPSILON ) {
 			if ( h1 > SURFACE_CLIP_EPSILON ) {
@@ -565,51 +781,61 @@ static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
 		}
 	}
 
+	// the neighbours' planes it runs along, as id's code would leave them
+	numSeams = 0;
+	for ( i = 0; facet && i < facet->numNeighbours; i++ ) {
+		const double *P = facet->neighbours[i];
+		const double k = fabs( CM_Dot( P, o ) ) + P[3] + r;
+		const double h0 = CM_Dot( P, p0 ) - k, h1 = CM_Dot( P, p1 ) - k;
+		if ( h0 > 0 && ( h1 >= SURFACE_CLIP_EPSILON || h1 >= h0 ) ) {
+			for ( j = 0; j < 4; j++ ) {
+				seams[numSeams][j] = P[j];
+			}
+			numSeams++;
+		}
+	}
+
 	if ( !far ) {
 		d0 = CM_HullDistance( b, p0, o, onSwept, onBrush, &side );
 		if ( d0 <= r ) {
-			tw->trace.startsolid = qtrue;
-			if ( CM_HullDistance( b, p1, o, onSwept, onBrush, &side ) <= r ) {
-				tw->trace.allsolid = qtrue;
-				tw->trace.fraction = 0;
-				tw->trace.contents = b->contents;
+			if ( facet ) {
+				return HULL_MISS;	// a facet doesn't stop a trace starting inside it
 			}
-			return;
+			hit->allsolid = CM_HullDistance( b, p1, o, onSwept, onBrush, &side ) <= r ? qtrue : qfalse;
+			return HULL_INSIDE;
 		}
 	} else {
 		d0 = r + SURFACE_CLIP_EPSILON;
 	}
 	if ( dir[0] == 0 && dir[1] == 0 && dir[2] == 0 ) {
-		return;
+		return HULL_MISS;
 	}
 	if ( d0 < r + SURFACE_CLIP_EPSILON ) {
 		for ( i = 0; i < 3; i++ ) {
 			n[i] = p0[i] - onSwept[i];
 		}
 		if ( CM_Dot( n, dir ) >= 0 ) {
-			return;
+			return HULL_MISS;
 		}
 		t = 0;
 		side = -1;
 	} else {
 		if ( tH > 1 || tH >= tw->trace.fraction || tH > tL ) {
-			return;	// too late, or it leaves one before it enters another
+			return HULL_MISS;	// too late, or it leaves one before it enters another
 		}
 		// entering the last plane over its face: that is the entry
 		t = -1;
 		side = -1;
-		for ( i = 0; i < b->numHullFaces && lead >= 0; i++ ) {
-			const cHullFace_t *f = &cm.hullFaces[b->firstHullFace + i];
+		for ( i = 0; i < b->numFaces && lead >= 0; i++ ) {
+			const cHullFace_t *f = &b->faces[i];
 			if ( f->side == lead ) {
 				double s;
-				for ( j = 0; j < 3; j++ ) {
-					n[j] = b->sides[lead].plane->normal[j];
-				}
+				CM_HullPlane( b, lead, n );
 				s = CM_Dot( n, o ) >= 0 ? 1 : -1;
 				for ( j = 0; j < 3; j++ ) {
 					q[j] = p0[j] + tH * dir[j] - s * o[j];
 				}
-				if ( CM_HullFaceContains( f, n, q ) ) {
+				if ( CM_HullFaceContains( b, f, n, q ) ) {
 					t = tH;
 					side = lead;
 				}
@@ -619,12 +845,22 @@ static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
 		if ( t < 0 ) {
 			t = CM_HullEntry( b, p0, dir, o, r + SURFACE_CLIP_EPSILON, tH, tL );
 			if ( t < 0 ) {
-				return;
+				return HULL_MISS;
 			}
 		}
 	}
+	if ( numSeams ) {
+		const double t2 = CM_SeamEntry( b, p0, dir, o, r + SURFACE_CLIP_EPSILON, seams, numSeams, t );
+		if ( t2 < 0 ) {
+			return HULL_MISS;
+		}
+		if ( t2 != t ) {
+			t = t2;
+			side = -1;
+		}
+	}
 	if ( t >= tw->trace.fraction ) {
-		return;
+		return HULL_MISS;
 	}
 
 	if ( side < 0 ) {
@@ -634,61 +870,238 @@ static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
 		}
 		len = CM_HullDistance( b, q, o, onSwept, onBrush, &side );
 	}
-	if ( side >= 0 ) {
-		tw->trace.plane = *b->sides[side].plane;
-		tw->trace.surfaceFlags = b->sides[side].surfaceFlags;
-	} else {
+	hit->t = t;
+	hit->side = side;
+	if ( side < 0 ) {
 		if ( len > 0 ) {
 			for ( i = 0; i < 3; i++ ) {
-				n[i] = ( q[i] - onSwept[i] ) / len;
+				hit->n[i] = ( q[i] - onSwept[i] ) / len;
 			}
 		} else {
 			// no radius, and on it: against the trace
 			len = sqrt( CM_Dot( dir, dir ) );
 			for ( i = 0; i < 3; i++ ) {
-				n[i] = -dir[i] / len;
+				hit->n[i] = -dir[i] / len;
 			}
 		}
-		for ( i = 0; i < 3; i++ ) {
-			tw->trace.plane.normal[i] = (float)n[i];
+		VectorCopy( onBrush, hit->onBrush );
+	}
+	if ( facet ) {
+		// only from the front
+		if ( side == facet->backSide ) {
+			return HULL_MISS;
 		}
-		tw->trace.plane.dist = (float)CM_Dot( n, onBrush );
+		if ( side < 0 ) {
+			CM_HullPlane( b, b->faces[0].side, n );
+			if ( CM_Dot( hit->n, n ) < 0 ) {
+				return HULL_MISS;
+			}
+		}
+	}
+	return HULL_HIT;
+}
+
+/*
+================
+CM_TraceCapsuleThroughHull
+
+A capsule against a brush with a hull (CM_CapsuleHullTrace). Startsolid
+and allsolid as against id's planes. The plane is the side's own on a
+face, as id's code gives it; on an edge or a corner it is the normal
+there, through the brush's nearest point (in the model's frame, as the
+sides' planes are), with the flags of the side facing most the same way.
+================
+*/
+static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
+	cmHull_t h;
+	hullHit_t hit;
+	double most;
+	int i;
+
+	CM_BrushHull( b, &h );
+	switch ( CM_CapsuleHullTrace( tw, &h, NULL, &hit ) ) {
+	case HULL_INSIDE:
+		tw->trace.startsolid = qtrue;
+		if ( hit.allsolid ) {
+			tw->trace.allsolid = qtrue;
+			tw->trace.fraction = 0;
+			tw->trace.contents = b->contents;
+		}
+		return;
+	case HULL_HIT:
+		break;
+	default:
+		return;
+	}
+
+	if ( hit.side >= 0 ) {
+		tw->trace.plane = *b->sides[hit.side].plane;
+		tw->trace.surfaceFlags = b->sides[hit.side].surfaceFlags;
+	} else {
+		for ( i = 0; i < 3; i++ ) {
+			tw->trace.plane.normal[i] = (float)hit.n[i];
+		}
+		tw->trace.plane.dist = (float)CM_Dot( hit.n, hit.onBrush );
 		tw->trace.plane.type = PlaneTypeForNormal( tw->trace.plane.normal );
 		SetPlaneSignbits( &tw->trace.plane );
 		most = -2;
 		for ( i = 0; i < b->numHullFaces; i++ ) {
 			const cbrushside_t *s = &b->sides[cm.hullFaces[b->firstHullFace + i].side];
-			const double d = n[0] * s->plane->normal[0] + n[1] * s->plane->normal[1] + n[2] * s->plane->normal[2];
+			const double d = hit.n[0] * s->plane->normal[0] + hit.n[1] * s->plane->normal[1] + hit.n[2] * s->plane->normal[2];
 			if ( d > most ) {
 				most = d;
 				tw->trace.surfaceFlags = s->surfaceFlags;
 			}
 		}
 	}
-	tw->trace.fraction = (float)t;
+	tw->trace.fraction = (float)hit.t;
 	tw->trace.contents = b->contents;
 }
 
-// whether a capsule at tw->start is in a brush with a hull
-static qboolean CM_CapsuleInHull( const traceWork_t *tw, const cbrush_t *b ) {
-	double x[3], o[3], onSwept[3], onBrush[3];
+// whether a capsule at tw->start is in a hull
+static qboolean CM_CapsuleInHull( const traceWork_t *tw, const cmHull_t *b ) {
+	double x[3], o[3], onSwept[3], onBrush[3], n[3], pd;
 	int i, side;
 	for ( i = 0; i < 3; i++ ) {
 		x[i] = tw->start[i];
 		o[i] = tw->sphere.offset[i];
 	}
 	// in front of one of id's planes, moved out by the radius: clear
-	for ( i = 0; i < b->numsides; i++ ) {
-		const cplane_t *plane = b->sides[i].plane;
-		double n[3];
-		n[0] = plane->normal[0];
-		n[1] = plane->normal[1];
-		n[2] = plane->normal[2];
-		if ( CM_Dot( n, x ) - fabs( CM_Dot( n, o ) ) - plane->dist - tw->sphere.radius > 0 ) {
+	for ( i = 0; i < b->numPlanes; i++ ) {
+		pd = CM_HullPlane( b, i, n );
+		if ( CM_Dot( n, x ) - fabs( CM_Dot( n, o ) ) - pd - tw->sphere.radius > 0 ) {
 			return qfalse;
 		}
 	}
 	return CM_HullDistance( b, x, o, onSwept, onBrush, &side ) <= tw->sphere.radius ? qtrue : qfalse;
+}
+
+/*
+================
+CM_FacetHull
+
+A patch facet's polygon as a hull (cm_patch.c, #247), into storage the
+caller keeps: its planes are the surface plane, then the borders as id's
+code uses them (turned round where the facet lies in front of them), the
+back plane among them; its two faces are the surface plane and the back
+plane, its edges the polygon's sides. qfalse if it has none.
+================
+*/
+typedef struct {
+	cmHull_t		hull;
+	hullFacet_t		facet;
+	double			planes[1 + 4 + 6 + 16][4];
+	cHullFace_t		faces[2];
+	int				indices[2 * FACET_HULL_MAX_VERTS];
+	int				edges[FACET_HULL_MAX_VERTS][2];
+} facetHullWork_t;
+
+static qboolean CM_FacetHull( const traceWork_t *tw, const patchCollide_t *pc, int facetNum, facetHullWork_t *w ) {
+	const facet_t *facet = &pc->facets[facetNum];
+	const facetHull_t *fh = &pc->hulls[facetNum];
+	const float *p;
+	int i, j, k;
+
+	if ( !fh->numVerts ) {
+		return qfalse;
+	}
+	// past the polygon's bounds by the capsule's reach, which tw->bounds has
+	for ( i = 0; i < 3; i++ ) {
+		if ( tw->bounds[0][i] > fh->bounds[1][i] + 1 || tw->bounds[1][i] < fh->bounds[0][i] - 1 ) {
+			return qfalse;
+		}
+	}
+
+	p = pc->planes[facet->surfacePlane].plane;
+	for ( j = 0; j < 4; j++ ) {
+		w->planes[0][j] = p[j];
+	}
+	w->facet.backSide = -1;
+	w->facet.numNeighbours = 0;
+	for ( i = 0; i < facet->numBorders; i++ ) {
+		p = pc->planes[facet->borderPlanes[i]].plane;
+		for ( j = 0; j < 4; j++ ) {
+			w->planes[1 + i][j] = facet->borderInward[i] ? -p[j] : p[j];
+		}
+		if ( facet->borderPlanes[i] == facet->surfacePlane && facet->borderInward[i] ) {
+			w->facet.backSide = 1 + i;
+		}
+		if ( i < facet->numEdges && i < 4 && ( facet->neighbours & ( 1 << i ) ) ) {
+			// the neighbour's plane, its front as it has it
+			for ( j = 0; j < 4; j++ ) {
+				w->facet.neighbours[w->facet.numNeighbours][j] = p[j];
+			}
+			w->facet.numNeighbours++;
+		}
+	}
+
+	k = fh->numVerts;
+	for ( i = 0; i < k; i++ ) {
+		w->indices[i] = fh->firstVert + i;
+		w->indices[k + i] = fh->firstVert + k - 1 - i;
+		w->edges[i][0] = fh->firstVert + i;
+		w->edges[i][1] = fh->firstVert + ( i + 1 ) % k;
+	}
+	w->faces[0].side = 0;
+	w->faces[0].firstIndex = 0;
+	w->faces[0].numIndices = k;
+	w->faces[1].side = w->facet.backSide;
+	w->faces[1].firstIndex = k;
+	w->faces[1].numIndices = k;
+
+	w->hull.sides = NULL;
+	w->hull.planes = (const double (*)[4])w->planes;
+	w->hull.numPlanes = 1 + facet->numBorders;
+	w->hull.verts = (const vec3_t *)pc->hullVerts;
+	w->hull.firstVert = fh->firstVert;
+	w->hull.numVerts = k;
+	w->hull.edges = (const int (*)[2])w->edges;
+	w->hull.numEdges = k;
+	w->hull.faces = w->faces;
+	w->hull.numFaces = w->facet.backSide >= 0 ? 2 : 1;
+	w->hull.indices = w->indices;
+	return w->facet.backSide >= 0 ? qtrue : qfalse;
+}
+
+/*
+================
+CM_TraceCapsuleThroughFacet
+
+A capsule against a patch facet with a polygon (CM_CapsuleHullTrace). The
+plane is the surface plane on its face; on an edge or a corner it is the
+normal there, through the polygon's nearest point. The caller sets the
+patch's contents and flags.
+================
+*/
+void CM_TraceCapsuleThroughFacet( traceWork_t *tw, const patchCollide_t *pc, int facetNum ) {
+	facetHullWork_t w;
+	hullHit_t hit;
+	int i;
+
+	if ( !CM_FacetHull( tw, pc, facetNum, &w ) || CM_CapsuleHullTrace( tw, &w.hull, &w.facet, &hit ) != HULL_HIT ) {
+		return;
+	}
+	if ( hit.side >= 0 ) {
+		for ( i = 0; i < 3; i++ ) {
+			tw->trace.plane.normal[i] = (float)w.planes[hit.side][i];
+		}
+		tw->trace.plane.dist = (float)w.planes[hit.side][3];
+	} else {
+		for ( i = 0; i < 3; i++ ) {
+			tw->trace.plane.normal[i] = (float)hit.n[i];
+		}
+		tw->trace.plane.dist = (float)CM_Dot( hit.n, hit.onBrush );
+	}
+	tw->trace.plane.type = PlaneTypeForNormal( tw->trace.plane.normal );
+	SetPlaneSignbits( &tw->trace.plane );
+	tw->trace.fraction = (float)hit.t;
+}
+
+// whether a capsule at tw->start is in a patch facet with a polygon, on
+// either side of it, as id's code has it
+qboolean CM_CapsuleInFacet( const traceWork_t *tw, const patchCollide_t *pc, int facetNum ) {
+	facetHullWork_t w;
+	return CM_FacetHull( tw, pc, facetNum, &w ) && CM_CapsuleInHull( tw, &w.hull ) ? qtrue : qfalse;
 }
 
 
@@ -737,7 +1150,9 @@ static void CM_TestBoxInBrush( traceWork_t *tw, const cbrush_t *brush ) {
 
 	if ( tw->sphere.use && brush->numHullFaces ) {
 		// exact, with rounded edges and corners (#242)
-		if ( !CM_CapsuleInHull( tw, brush ) ) {
+		cmHull_t h;
+		CM_BrushHull( brush, &h );
+		if ( !CM_CapsuleInHull( tw, &h ) ) {
 			return;
 		}
 	} else if ( tw->sphere.use ) {
