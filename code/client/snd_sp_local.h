@@ -329,6 +329,7 @@ extern cvar_t		*s_occlusionMovers;
 
 // doors, platforms and other brush entities, traced for occlusion
 typedef struct {
+	int				index;				// the inline model's number
 	clipHandle_t	model;
 	vec3_t			origin;
 	vec3_t			angles;
@@ -338,6 +339,7 @@ typedef struct {
 extern spMover_t	sp_movers[SP_MAX_MOVERS];
 extern int			sp_numMovers;
 void SP_UpdateMovers( void );
+void SP_MoverPoses( spPoseSet_t *out );
 float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OCCL_BANDS] );
 qboolean SP_OcclOff( spOcclState_t *os, qboolean headLocked );
 int SP_OcclDue( const spOcclState_t *os, int now, int perSecond );

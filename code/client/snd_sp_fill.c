@@ -56,6 +56,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_sp_fill.h"
+#include "snd_sp_image.h"
 #include "snd_tracer.h"
 #include "snd_pathing.h"
 
@@ -87,6 +88,7 @@ typedef struct {
 	vec3_t	listener;
 	int		ids[SP_REFL_SLOTS];		// 0: none
 	vec3_t	origins[SP_REFL_SLOTS];
+	spPoseSet_t	poses;				// the movers' (#229); its first SP_POSESET_BYTES are written
 } spFillRequest_t;
 
 typedef struct {
@@ -100,6 +102,9 @@ typedef struct {
 	int64_t	us;
 	int		usMax;
 	int64_t	sources;
+	int		moved;				// traces with the movers placed anew (#229)
+	int64_t	placeUs;
+	int		movers, moverTris;	// the latest placed
 } spFillWorkStats_t;
 
 static struct {
@@ -144,6 +149,15 @@ static struct {
 	sndThread_t		thread;
 	sndAtomic_t		quit;
 	trScene_t		*scene;
+	// the movers (#229): their triangles in their frames, and a scene of
+	// them where the poses below put them
+	spGeometry_t	*models;
+	trScene_t		*over;
+	spPoseSet_t		overPoses;
+	qboolean		overValid;		// over is of overPoses
+	vec3_t			*placedVerts;
+	int				(*placedTris)[3];
+	int				*placedMats;
 	trField_t		fields[SP_REFL_SLOTS];
 	spFillRequest_t	req;
 	qboolean		haveReq;
@@ -153,12 +167,16 @@ static struct {
 	// game side and worker, under lock
 	sndMutex_t		lock;
 	trScene_t		*pendingScene;
+	spGeometry_t	*pendingModels;
 	qboolean		scenePending;
 	trSettings_t	settings;
 	int				intervalMs;
 	spFillWorkStats_t	stats;
 	char			levelDesc[128];
 } sp_fill;
+
+static void SP_FillPlaceMovers( void );
+static void SP_FillSetModels( spGeometry_t *models );
 
 
 // =======================================================================
@@ -270,9 +288,10 @@ static void SP_FillTrace( qboolean onlyNew ) {
 	Snd_Lock( &sp_fill.lock );
 	set = sp_fill.settings;
 	Snd_Unlock( &sp_fill.lock );
+	SP_FillPlaceMovers();
 	start = Sys_Microseconds();
 	Com_Memset( &st, 0, sizeof( st ) );
-	TR_Trace( sp_fill.scene, &set, sp_fill.req.listener, (const vec3_t *)sources, n, sp_fill.fields, &st );
+	TR_TraceOver( sp_fill.scene, sp_fill.over, &set, sp_fill.req.listener, (const vec3_t *)sources, n, sp_fill.fields, &st );
 	for ( j = 0; j < n; j++ ) {
 		const int s = slots[j];
 		for ( b = 0; b < SND_BANDS; b++ ) {
@@ -318,6 +337,8 @@ static void SP_FillThread( void ) {
 			old = sp_fill.scene;
 			sp_fill.scene = sp_fill.pendingScene;
 			sp_fill.pendingScene = NULL;
+			SP_FillSetModels( sp_fill.pendingModels );
+			sp_fill.pendingModels = NULL;
 			sp_fill.scenePending = qfalse;
 			Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
 			Com_Memset( sp_fill.done, 0, sizeof( sp_fill.done ) );
@@ -427,6 +448,9 @@ void SP_FillShutdown( void ) {
 	Snd_MutexDestroy( &sp_fill.lock );
 	TR_FreeScene( &sp_fill.scene );
 	TR_FreeScene( &sp_fill.pendingScene );
+	SP_FreeGeometry( sp_fill.pendingModels );
+	sp_fill.pendingModels = NULL;
+	SP_FillSetModels( NULL );
 	for ( i = 0; i < SP_REFL_SLOTS; i++ )
 		TR_FieldFree( &sp_fill.fields[i] );
 	free( sp_fill.lines );
@@ -440,7 +464,7 @@ qboolean SP_FillActive( void ) {
 }
 
 
-static trScene_t *SP_FillScene( const spGeometry_t *geom ) {
+static trScene_t *SP_FillSceneOf( const vec3_t *verts, const int (*tris)[3], const int *materials, int numTris ) {
 	float absorption[SP_NUM_MATERIALS][SND_BANDS], scattering[SP_NUM_MATERIALS];
 	int i, b;
 	for ( i = 0; i < SP_NUM_MATERIALS; i++ ) {
@@ -448,20 +472,80 @@ static trScene_t *SP_FillScene( const spGeometry_t *geom ) {
 			absorption[i][b] = spg_acoustics[i].absorption[b];
 		scattering[i] = spg_acoustics[i].scattering;
 	}
-	return TR_BuildScene( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->materials, geom->numTris,
-		(const float (*)[SND_BANDS])absorption, scattering, SP_NUM_MATERIALS );
+	return TR_BuildScene( verts, tris, materials, numTris, (const float (*)[SND_BANDS])absorption, scattering, SP_NUM_MATERIALS );
+}
+
+static trScene_t *SP_FillScene( const spGeometry_t *geom ) {
+	return SP_FillSceneOf( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->materials, geom->numTris );
+}
+
+
+// a scene of geom's inline models where poses put them (#229); NULL for none
+static trScene_t *SP_FillMoverScene( const spGeometry_t *models, const spPoseSet_t *poses, vec3_t *verts, int (*tris)[3], int *mats ) {
+	const int n = SP_PlaceModels( models, poses, verts, tris, mats );
+	return n ? SP_FillSceneOf( (const vec3_t *)verts, (const int (*)[3])tris, mats, n ) : NULL;
+}
+
+
+// the worker's scene of the movers, placed anew when the request's poses differ
+static void SP_FillPlaceMovers( void ) {
+	const spPoseSet_t *poses = &sp_fill.req.poses;
+	int64_t start;
+	if ( !sp_fill.models ) {
+		TR_FreeScene( &sp_fill.over );
+		return;
+	}
+	if ( sp_fill.overValid && !memcmp( poses, &sp_fill.overPoses, SP_POSESET_BYTES( poses ) ) )
+		return;
+	start = Sys_Microseconds();
+	TR_FreeScene( &sp_fill.over );
+	sp_fill.over = SP_FillMoverScene( sp_fill.models, poses, sp_fill.placedVerts, sp_fill.placedTris, sp_fill.placedMats );
+	Com_Memcpy( &sp_fill.overPoses, poses, SP_POSESET_BYTES( poses ) );
+	sp_fill.overValid = qtrue;
+	Snd_Lock( &sp_fill.lock );
+	sp_fill.stats.moved++;
+	sp_fill.stats.placeUs += Sys_Microseconds() - start;
+	sp_fill.stats.movers = poses->num;
+	sp_fill.stats.moverTris = TR_SceneTris( sp_fill.over );
+	Snd_Unlock( &sp_fill.lock );
+}
+
+
+// the worker's copy of the movers and its scratch for placing them
+static void SP_FillSetModels( spGeometry_t *models ) {
+	int numVerts = 0, numTris;
+	SP_FreeGeometry( sp_fill.models );
+	free( sp_fill.placedVerts );
+	free( sp_fill.placedTris );
+	free( sp_fill.placedMats );
+	sp_fill.placedVerts = NULL;
+	sp_fill.placedTris = NULL;
+	sp_fill.placedMats = NULL;
+	TR_FreeScene( &sp_fill.over );
+	sp_fill.overValid = qfalse;
+	sp_fill.models = models;
+	numTris = SP_ModelTris( models, &numVerts );
+	if ( numTris ) {
+		sp_fill.placedVerts = malloc( numVerts * sizeof( *sp_fill.placedVerts ) );
+		sp_fill.placedTris = malloc( numTris * sizeof( *sp_fill.placedTris ) );
+		sp_fill.placedMats = malloc( numTris * sizeof( *sp_fill.placedMats ) );
+	}
 }
 
 
 void SP_FillSetLevel( const spGeometry_t *geom ) {
 	const int64_t t0 = Sys_Microseconds();
 	trScene_t *scene;
+	spGeometry_t *models;
 	if ( !sp_fill.active )
 		return;
 	scene = geom ? SP_FillScene( geom ) : NULL;
+	models = scene ? SP_CopyModels( geom ) : NULL;
 	Snd_Lock( &sp_fill.lock );
 	TR_FreeScene( &sp_fill.pendingScene );
+	SP_FreeGeometry( sp_fill.pendingModels );
 	sp_fill.pendingScene = scene;
+	sp_fill.pendingModels = models;
 	sp_fill.scenePending = qtrue;
 	Q_strncpyz( sp_fill.levelDesc, scene ? va( "%s: %i triangles, %.0f kB, built in %.1f ms", geom->name, TR_SceneTris( scene ),
 		TR_SceneBytes( scene ) / 1024.0, ( Sys_Microseconds() - t0 ) / 1000.0 ) : "no level", sizeof( sp_fill.levelDesc ) );
@@ -501,6 +585,9 @@ void SP_FillDescribe( const spStats_t *st ) {
 	if ( ws.traces )
 		Com_Printf( "early fill: since the last s_info, %i traces (%i for new slots alone), mean %.2f ms (longest %.2f ms), %.1f slots a trace\n",
 			ws.traces, ws.quick, (double)ws.us / ws.traces / 1000.0, ws.usMax / 1000.0, (double)ws.sources / ws.traces );
+	if ( ws.moved )
+		Com_Printf( "early fill: movers placed anew for %i traces, mean %.0f us; the latest %i movers, %i triangles\n",
+			ws.moved, (double)ws.placeUs / ws.moved, ws.movers, ws.moverTris );
 	if ( st->fillBlocks )
 		Com_Printf( "early fill: render %.2f us per block, longest %i us (%i blocks), %.1f slots and %.0f taps a block, at most %i taps (s_reflectionFillMaxTaps %i)\n",
 			(double)st->fillUs / st->fillBlocks, st->fillUsMax, st->fillBlocks, (double)st->fillSlots / st->fillBlocks,
@@ -508,10 +595,10 @@ void SP_FillDescribe( const spStats_t *st ) {
 }
 
 
-qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t source,
+qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t source, const spPoseSet_t *poses,
 		float energy[SND_BANDS][SP_FILL_MAX_BINS], int *bins ) {
 	spGeometry_t *geom;
-	trScene_t *scene;
+	trScene_t *scene, *over = NULL;
 	trField_t field;
 	trSettings_t set;
 	trStats_t st;
@@ -522,6 +609,18 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 		return qfalse;
 	geom = SP_LoadMapGeometry( map );
 	scene = geom ? SP_FillScene( geom ) : NULL;
+	if ( scene && poses ) {
+		// the movers where they are now (#229)
+		int numVerts = 0;
+		const int numTris = SP_ModelTris( geom, &numVerts );
+		vec3_t *verts = malloc( MAX( numVerts, 1 ) * sizeof( *verts ) );
+		int (*tris)[3] = malloc( MAX( numTris, 1 ) * sizeof( *tris ) );
+		int *mats = malloc( MAX( numTris, 1 ) * sizeof( *mats ) );
+		over = SP_FillMoverScene( geom, poses, verts, tris, mats );
+		free( verts );
+		free( tris );
+		free( mats );
+	}
 	SP_FreeGeometry( geom );
 	if ( !scene )
 		return qfalse;
@@ -534,7 +633,7 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 		return qfalse;
 	}
 	Com_Memset( &st, 0, sizeof( st ) );
-	TR_Trace( scene, &set, listener, (const vec3_t *)source, 1, &field, &st );
+	TR_TraceOver( scene, over, &set, listener, (const vec3_t *)source, 1, &field, &st );
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		TR_FieldOmni( &field, b, e );
 		for ( i = 0; i < sp_fill.bins; i++ )
@@ -543,6 +642,7 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 	*bins = sp_fill.bins;
 	TR_FieldFree( &field );
 	TR_FreeScene( &scene );
+	TR_FreeScene( &over );
 	return qtrue;
 }
 
@@ -762,6 +862,7 @@ void SP_FillMix( float *const *field ) {
 		req->ids[s] = MAX( sp_fill.s[s].id, 0 );		// the test's slot is not traced
 		VectorCopy( sp_refl[s].origin, req->origins[s] );
 	}
+	Com_Memcpy( &req->poses, &sp_moverPoses, SP_POSESET_BYTES( &sp_moverPoses ) );
 	SP_TriplePublish( &sp_fill.reqLink );
 	sp_fill.pos = ( sp_fill.pos + sp_block ) & ( sp_fill.lineLen - 1 );
 

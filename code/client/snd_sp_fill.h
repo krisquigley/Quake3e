@@ -40,8 +40,8 @@ void		SP_FillSetLevel( const spGeometry_t *geom );	// the tracer's scene, built 
 void		SP_FillSetSettings( int rays, int bounces, int intervalMs, int specularFrom );
 void		SP_FillDescribe( const spStats_t *st );
 // s_reflectionTest: the fill's field at one place, traced now on this thread
-// with the live settings; qfalse with no level
-qboolean	SP_FillTestField( const char *map, const vec3_t listener, const vec3_t source,
+// with the live settings, the movers placed by poses (NULL: none); qfalse with no level
+qboolean	SP_FillTestField( const char *map, const vec3_t listener, const vec3_t source, const spPoseSet_t *poses,
 				float energy[SND_BANDS][SP_FILL_MAX_BINS], int *bins );
 
 // render side
