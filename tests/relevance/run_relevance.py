@@ -19,14 +19,17 @@ Groups (--only <group>):
                loopback network, 20 s on q3dm17 with four bots, sv_relevance
                interest and budget 1, so most entities keep old states: it
                enters the game, gets its snapshots, and neither side reports
-               a bad delta. Skipped without a client build.
+               a bad delta or a held state whose storage was reused.
+               Skipped without a client build.
   fallback     an unknown sv_relevance warns and uses bsp.
   determinism  tests/determinism/run_determinism.py --snapshots (frames,
                snapshots and R lines) with each provider, on q3dm14, where
                bots open doors; interest with budget 4, so it cuts. With
                --against <binary>, bsp must also match that build, e.g. main
                without this change. And interest with a budget above any
-               snapshot sends what bsp does: its snapshots match bsp's.
+               snapshot sends what bsp does: its snapshots match bsp's. With
+               budget 4 it holds states back: the same entities as bsp (S
+               lines) but other states (U lines).
 
     make release
     tests/relevance/run_relevance.py [--basepath ~/Downloads/q3a] [--against <main build>/quake3e.ded.x64]
@@ -161,7 +164,7 @@ def check_client(args, work):
         if m:
             packets += len(m.group(1).split())
     bad = [l for l in (out + sout).splitlines()
-           if re.search(r"delta|out of date|ERROR", l, re.I) and "GL_" not in l]
+           if re.search(r"delta|out of date|ERROR|overwritten", l, re.I) and "GL_" not in l]
     report(entered >= 0 and packets >= 100 and not bad, "client",
            f"entered {'yes' if entered >= 0 else 'NO'}, {packets} messages, "
            + (f"bad: {bad[:3]}" if bad else "no delta errors"))
@@ -190,6 +193,13 @@ def check_determinism(args, work):
         r = subprocess.run(base + extra, capture_output=True, text=True)
         lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "FAIL", "WARNING"))]
         report(r.returncode == 0, f"determinism/{name}", "; ".join(lines) or r.stdout[-300:])
+    # budget 4 against bsp: the snapshots must carry the same entities and differ in states
+    r = subprocess.run(base + ["--relevance", "interest", "--set", "sv_interestBudget", "4", "--against", args.engine,
+                               "--against-relevance", "bsp", "--no-seed-check"], capture_output=True, text=True)
+    diverge = [l for l in r.stdout.splitlines() if l.startswith("FAIL: against diverges")]
+    diffs = diverge[0].split(": ")[-1].split(", ") if diverge else []
+    report(bool(diffs) and all(d.startswith("update ") for d in diffs), "determinism/interest-holds",
+           diverge[0] if diverge else "interest at budget 4 sent exactly what bsp does: nothing held back")
 
 
 GROUPS = {"portals": check_portals, "views": check_views, "interest": check_interest, "client": check_client,

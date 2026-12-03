@@ -256,24 +256,31 @@ accumulator per (client, entity), as Tribes and Halo do:
     with the highest accumulators are selected, ties to the lower number,
     and a selected entity's accumulator goes back to 0. Every candidate is
     eventually selected: none starves.
-That state is game state: integer arithmetic on positions already in it,
+That state is game state: integer arithmetic on positions already in it
+(distances in whole units),
 the same on every machine, hashed (R lines) and saved for rollback.
 
 The snapshots (SV_InterestSnapshotStates) depend on when they are built,
 as they always have. An entity selected or always updated on any frame
 since the client's last snapshot is due, and gets its current state;
 another one that was in the client's last snapshot keeps the state it went
-out with. That state is a pointer into the shared snapshot storage, which
+out with, unless what it is, how it moves (trajectory types) or its event
+changed. That state is a pointer into the shared snapshot storage, which
 is reused: the client frame's frameNum is lowered to the oldest storage it
 points into, so the frame stops being a delta base (sv_snapshot.c, "out of
 date frame") before that storage is. A kept state is refreshed once it is
-half the storage's life old.
+half the storage's live history old, and nothing is held when that is under
+PACKET_BACKUP frames (many entities filling the storage): then interest
+sends what bsp does. The entity a client stands on is always updated, for
+its prediction.
+
+active[] follows the connection (CS_ACTIVE), close to but not the same as
+the game's own view of the client.
 
 ===============================================================================
 */
 #define INT_MAX_ACCUM		0x40000000
 #define INT_MAX_TYPES		32
-#define INT_KEEP_FRAMES		( NUM_SNAPSHOT_FRAMES / 2 )
 
 typedef struct {
 	int		accum[MAX_CLIENTS][MAX_GENTITIES];		// priority accumulators
@@ -291,6 +298,7 @@ typedef struct {
 	const entityState_t	*state;		// in svs.snapshotEntities
 	int					frameNum;	// the snapshot storage frame it is in
 	int					build;		// the client's snapshot it was last in
+	unsigned int		check;		// a hash of *state when it was sent
 } interestSent_t;
 
 static interestState_t	sv_int;
@@ -299,7 +307,8 @@ static int				sv_intBuild[MAX_CLIENTS];					// snapshots built, from 1
 static byte				sv_intDue[MAX_CLIENTS][MAX_GENTITIES / 8];	// updated since the last snapshot
 static int				sv_intBudget;
 static int				sv_intEvents;
-static float			sv_intNearSq;
+static int64_t			sv_intNearSq;
+static int				sv_intOverwritten;		// held states found changed: a bug
 static int				sv_intWeights[INT_MAX_TYPES];
 
 static cvar_t	*sv_interestBudget;
@@ -350,7 +359,8 @@ static void SV_Interest_Clear( void ) {
 
 	sv_intBudget = sv_interestBudget->integer;
 	sv_intEvents = sv_interestEvents->integer;
-	sv_intNearSq = (float)sv_interestNear->integer * (float)sv_interestNear->integer;
+	sv_intNearSq = (int64_t)sv_interestNear->integer * sv_interestNear->integer;
+	sv_intOverwritten = 0;
 
 	s = sv_interestWeights->string;
 	for ( i = 0; i < INT_MAX_TYPES; i++ ) {
@@ -364,14 +374,14 @@ static void SV_Interest_Clear( void ) {
 	}
 }
 
-static int SV_Interest_DistanceWeight( float distSq ) {
-	if ( distSq < 1024.0f * 1024.0f ) {
+static int SV_Interest_DistanceWeight( int64_t distSq ) {
+	if ( distSq < 1024 * 1024 ) {
 		return 8;
 	}
-	if ( distSq < 2048.0f * 2048.0f ) {
+	if ( distSq < 2048 * 2048 ) {
 		return 4;
 	}
-	if ( distSq < 4096.0f * 4096.0f ) {
+	if ( distSq < 4096 * 4096 ) {
 		return 2;
 	}
 	return 1;
@@ -443,8 +453,8 @@ static void SV_Interest_Frame( int time ) {
 		for ( e = 0; e < sv.num_entities; e++ ) {
 			const sharedEntity_t *ent = SV_GentityNum( e );
 			const svEntity_t *svEnt = &sv.svEntities[e];
-			vec3_t centre;
-			float distSq;
+			int64_t d, distSq;
+			int k;
 
 			if ( !ent->r.linked || e == ps->clientNum || ( ent->r.svFlags & SVF_BROADCAST )
 				|| !SV_Interest_ClientMay( ent, ps->clientNum ) || !SV_BSP_EntityRelevant( &view, svEnt ) ) {
@@ -453,12 +463,15 @@ static void SV_Interest_Frame( int time ) {
 			}
 			INT_SET( sv_int.candidate[c], e );
 
-			VectorAdd( ent->r.absmin, ent->r.absmax, centre );
-			VectorScale( centre, 0.5f, centre );
-			VectorSubtract( centre, origin, centre );
-			distSq = DotProduct( centre, centre );
+			// in whole units and integers: no float rounding, whatever the
+			// compiler flags (MinGW builds use -ffast-math)
+			distSq = 0;
+			for ( k = 0; k < 3; k++ ) {
+				d = ( (int64_t)(int)ent->r.absmin[k] + (int)ent->r.absmax[k] ) / 2 - (int)origin[k];
+				distSq += d * d;
+			}
 
-			if ( e < sv.maxclients || ( ent->r.svFlags & SVF_PORTAL ) || ent->s.event
+			if ( e < sv.maxclients || ( ent->r.svFlags & SVF_PORTAL ) || ent->s.event || e == ps->groundEntityNum
 				|| ent->s.eType >= sv_intEvents || distSq < sv_intNearSq ) {
 				INT_SET( sv_int.pass[c], e );	// always updated
 				accum[e] = 0;
@@ -504,14 +517,40 @@ their current states: with sv_relevance interest, an entity that isn't due
 keeps the state the client was last sent (see above).
 ===============
 */
+static unsigned int SV_Interest_Check( const entityState_t *s ) {
+	const byte *p = (const byte *)s;
+	unsigned int h = 2166136261u;
+	int i;
+	for ( i = 0; i < (int)sizeof( *s ); i++ ) {
+		h = ( h ^ p[i] ) * 16777619u;
+	}
+	return h;
+}
+
+// whether the client can be left with what it has: only the same thing,
+// moving the same way, and no new event
+static qboolean SV_Interest_CanHold( const entityState_t *held, const entityState_t *now ) {
+	return held->number == now->number && held->eType == now->eType && held->eType < sv_intEvents
+		&& held->modelindex == now->modelindex && held->pos.trType == now->pos.trType
+		&& held->apos.trType == now->apos.trType && held->event == now->event && !now->event;
+}
+
 void SV_InterestSnapshotStates( int clientNum, clientSnapshot_t *frame ) {
 	const int c = clientNum;
-	int i, build;
+	int i, build, keep;
 
 	if ( sv_relevance != &sv_relevanceInterest || c < 0 || c >= MAX_CLIENTS || !svs.currFrame ) {
 		return;
 	}
 	build = ++sv_intBuild[c];
+	// how long a state may be held: half the snapshot storage's live history
+	// (shorter when many entities fill it), and none unless that leaves at
+	// least PACKET_BACKUP frames of margin, so the storage outlives the
+	// frame's ack, and a bot's reading its frame a few server frames later
+	keep = ( svs.currFrame->frameNum - svs.lastValidFrame ) / 2;
+	if ( keep < PACKET_BACKUP ) {
+		keep = 0;
+	}
 	for ( i = 0; i < frame->num_entities; i++ ) {
 		const int e = frame->ents[i]->number;
 		interestSent_t *sent;
@@ -521,18 +560,27 @@ void SV_InterestSnapshotStates( int clientNum, clientSnapshot_t *frame ) {
 		}
 		sent = &sv_intSent[c][e];
 		if ( sv_int.active[c] && INT_BIT( sv_int.candidate[c], e ) && !INT_BIT( sv_intDue[c], e )
-			&& sent->build == build - 1 && sent->state && sent->state->number == e
+			&& sent->build == build - 1 && sent->state
 			&& sent->frameNum - svs.lastValidFrame >= 0
-			&& svs.currFrame->frameNum - sent->frameNum < INT_KEEP_FRAMES ) {
-			// keep what the client has
-			frame->ents[i] = (entityState_t *)sent->state;
-			if ( sent->frameNum - frame->frameNum < 0 ) {
-				frame->frameNum = sent->frameNum;
+			&& svs.currFrame->frameNum - sent->frameNum < keep ) {
+			if ( SV_Interest_Check( sent->state ) != sent->check ) {
+				// the storage was reused under it: never expected, and caught
+				sv_intOverwritten++;
+				Com_Printf( S_COLOR_YELLOW "relevance interest: held state of entity %i overwritten (%i)\n", e, sv_intOverwritten );
+				sent->state = NULL;
+			} else if ( SV_Interest_CanHold( sent->state, frame->ents[i] ) ) {
+				// keep what the client has
+				frame->ents[i] = (entityState_t *)sent->state;
+				if ( sent->frameNum - frame->frameNum < 0 ) {
+					frame->frameNum = sent->frameNum;
+				}
+				sent->build = build;
+				continue;
 			}
-		} else {
-			sent->state = frame->ents[i];
-			sent->frameNum = svs.currFrame->frameNum;
 		}
+		sent->state = frame->ents[i];
+		sent->frameNum = svs.currFrame->frameNum;
+		sent->check = SV_Interest_Check( sent->state );
 		sent->build = build;
 	}
 	Com_Memset( sv_intDue[c], 0, sizeof( sv_intDue[c] ) );
