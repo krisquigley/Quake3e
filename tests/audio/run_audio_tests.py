@@ -221,7 +221,9 @@ With --steamaudio (or STEAMAUDIO_LIB) pointing at the Steam Audio library
 spatial backend is also tested with HRTF ("spatial-hrtf"), and height must
 then be audible. Adding --hrtf-file (or HRTF_FILE) with a full-sphere SOFA
 file (e.g. SADIE II D1_48K_24bit_256tap_FIR_SOFA.sofa) adds "spatial-sofa",
-where directly below must also differ from 45 degrees below.
+where directly below must also differ from 45 degrees below. Its goldens are
+for SADIE's file as downloaded, not one cooked by tools/audio/hrtf_cook.py
+(#280): the "hrtf-file" golden, the file's MD5, says which file was given.
 
 Needs: python3, numpy, retail Quake 3 data (pak0.pk3 ... pak8.pk3). Other
 pk3s in the data folder's baseq3 (higher-quality sounds, mods) are left out:
@@ -3611,7 +3613,8 @@ def main():
                     help="HRTF tables (.hrtf, tools/audio/hrtf_cook.py) for the spatial-voice and spatial-hoa5 "
                          "variants: the engine's own renderers (s_hrtfRenderer voice and hoa5), without Steam Audio")
     ap.add_argument("--hrtf-file", default=os.environ.get("HRTF_FILE"),
-                    help="full-sphere SOFA file; adds the spatial-sofa variant (needs --steamaudio, env HRTF_FILE)")
+                    help="full-sphere SOFA file; adds the spatial-sofa variant (needs --steamaudio, env HRTF_FILE). "
+                         "The goldens are for SADIE II's D1_48K_24bit_256tap_FIR_SOFA.sofa as downloaded, not a cooked copy")
     ap.add_argument("--keep", action="store_true", help="keep AVI captures")
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--lead-seconds", type=int, default=300, help="measured play per setting in the lead test")
@@ -3683,6 +3686,10 @@ def main():
     if args.hrtf_data:
         # the own renderers' goldens hold only for these tables: when they differ, so do those
         check_golden(results, golden, "hrtf-data", tables_digest(args.hrtf_data), args.update_golden)
+    if "spatial-sofa" in VARIANTS:
+        # likewise spatial-sofa's goldens hold only for this SOFA file: SADIE's
+        # as downloaded, not a cooked one (#280)
+        check_golden(results, golden, "hrtf-file", md5(args.hrtf_file), args.update_golden)
     # reflections don't change the direct path these test
     # spatial-paths differs from spatial-hoa5 only by its pathing, which the
     # direct-sound tests don't run: it has the demo and the pathing test;
