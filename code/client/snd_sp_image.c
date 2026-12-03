@@ -532,7 +532,7 @@ static float *SP_ImageLine( int voice ) {
 
 // a free image voice still kept for the sound it was given up for
 static qboolean SP_ImageHeld( const spImageVoice_t *v ) {
-	return !v->id && v->held && (unsigned)( v->heldUntil - sp_mixtime ) <= (unsigned)( SP_IMAGE_HOLD * sp_img.rate );
+	return !v->id && v->held && (unsigned)v->heldUntil - (unsigned)sp_mixtime <= (unsigned)( SP_IMAGE_HOLD * sp_img.rate );
 }
 
 
@@ -560,9 +560,9 @@ void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean
 		if ( level == 0.0f && v->gain == 0.0f )
 			return;		// silent: not fed, so an idle voice lets the image voice go
 	} else {
+		const int claim = SP_IMAGE_CLAIM( sp->image ) ? -2 - sp->image : -1;
 		if ( level == 0.0f )
 			return;
-		const int claim = SP_IMAGE_CLAIM( sp->image ) ? -2 - sp->image : -1;
 		if ( sp->image > 0 ) {
 			// it lost its image voice: to a louder sound, it takes for a while
 			// only a free one, so one loud sound displaces one quiet one and
@@ -599,7 +599,7 @@ void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean
 				sp->image = -1;		// its claim lapsed: it asks again below
 			}
 			if ( sp->image == SP_IMAGE_DISPLACED ) {
-				if ( (unsigned)( sp_mixtime - sp->imageId ) < (unsigned)( SP_IMAGE_DISPLACED_HOLD * sp_img.rate ) )
+				if ( (unsigned)sp_mixtime - (unsigned)sp->imageId < (unsigned)( SP_IMAGE_DISPLACED_HOLD * sp_img.rate ) )
 					return;
 				sp->image = -1;
 			}
@@ -955,11 +955,20 @@ void SP_MixImages( void *hoaBus ) {
 	spImageRequest_t *req;
 	float *bus[AMB_MAX_CHANNELS];
 	float busGain, fadeStep, wantRank, startRank, ringDecay;
-	int order, i, t, voices = 0, taps = 0, muted = 0, silent = 0, numOn, numRank, maxTaps, room;
+	int order, i, t, voices = 0, held = 0, taps = 0, muted = 0, silent = 0, numOn, numRank, maxTaps, room;
 	qboolean capped = qfalse;
 
 	if ( !sp_img.active )
 		return;
+	// this block's sends' loudness, into the share when one found no image voice free
+	if ( sp_img.blockFull ) {
+		sp_img.loudAll += sp_img.blockAll;
+		sp_img.loudHeld += sp_img.blockHeld;
+	}
+	sp_img.blockAll = sp_img.blockHeld = 0.0f;
+	sp_img.blockFull = qfalse;
+	for ( i = 0; i < SP_IMAGE_VOICES; i++ )
+		held += SP_ImageHeld( &sp_img.v[i] );		// kept for a sound: in use too, for the full-pool count
 	sp_imageEarlyFed = qfalse;
 	if ( sp_rs.imageDest ) {
 		sp_img.dest = sp_rs.imageDest;
@@ -1179,16 +1188,8 @@ void SP_MixImages( void *hoaBus ) {
 	sp_stats.imageCapped += capped;
 	sp_stats.imageRefused = sp_img.refused;
 	sp_stats.imageAsked = sp_img.sends;
-	for ( i = 0; i < SP_IMAGE_VOICES; i++ )
-		voices += SP_ImageHeld( &sp_img.v[i] );		// kept for a sound: in use too
-	if ( voices == SP_IMAGE_VOICES )
+	if ( voices + held == SP_IMAGE_VOICES )
 		sp_img.fullBlocks++;
-	if ( sp_img.blockFull ) {
-		sp_img.loudAll += sp_img.blockAll;
-		sp_img.loudHeld += sp_img.blockHeld;
-	}
-	sp_img.blockAll = sp_img.blockHeld = 0.0f;
-	sp_img.blockFull = qfalse;
 	sp_stats.imageFull = sp_img.fullBlocks;
 	sp_stats.imageStolen = sp_img.stolen;
 	sp_stats.imageLoudShare = sp_img.loudAll > 0.0 ? (float)( sp_img.loudHeld / sp_img.loudAll ) : 1.0f;
