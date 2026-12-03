@@ -207,17 +207,18 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The asset cook (tests/assets --only cook). In an Arch container: on
-  # Ubuntu, libxml2 is built with ICU, whose umachine.h includes stdbool.h,
-  # and q3map2's bytebool.h then fails ("typedef qboolean bool").
+  # The asset cook (tests/assets --only cook). Ubuntu's libxml2 is built with
+  # ICU, whose stdbool.h clashes with q3map2's bool: build_maptools.py keeps
+  # it out (#184).
   assets:
     name: Asset cook
     runs-on: ubuntu-24.04
-    container: archlinux:latest
     timeout-minutes: 15
     steps:
       - name: Install packages
-        run: pacman -Syu --noconfirm --needed git gcc make pkgconf python glib2 libxml2 libpng libjpeg-turbo tar zstd gzip
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -y -qq install --no-install-recommends libglib2.0-dev libxml2-dev libpng-dev libjpeg-dev
       - uses: actions/checkout@v7
       # q3map2 and bspc at their pinned commits (GPL, run only, never linked)
       - name: Cache map tools
@@ -225,7 +226,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/maptools/bin
-          key: maptools-${{ hashFiles('tools/assets/build_maptools.py') }}
+          key: maptools-ubuntu-24.04-${{ hashFiles('tools/assets/build_maptools.py') }}
       - name: Build map tools
         if: steps.maptools.outputs.cache-hit != 'true'
         run: python3 tools/assets/build_maptools.py --prefix "$RUNNER_TEMP/maptools"
