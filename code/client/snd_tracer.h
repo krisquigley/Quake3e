@@ -53,6 +53,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define TR_SURFACE_OFFSET	0.01f		// m: a hit point is moved this far off its surface
 #define TR_SPHERE_RADIUS	0.1f		// m: a ray ends at a surface this near, or (after the first hit) through this near the listener or a source
 #define TR_MAX_SOURCES		64
+#define TR_MAX_THREADS		32
+#define TR_CHUNK_RAYS		32			// rays a worker takes at a time
 // Steam Audio's default air absorption per band (AirAbsorptionModel, v4.8.1),
 // as trSettings_t.air: its reconstructor applies it to the energy over the
 // path's length beyond the direct sound's, so the tracer does too
@@ -86,12 +88,14 @@ typedef struct {
 	float	minDistance;	// m: a hit this close to a source sends it nothing (Steam Audio's irradianceMinDistance)
 	float	air[SND_BANDS];	// per m: the energy left after a path L m longer than the direct one is exp( -air * L ); 0 for none
 	unsigned seed;			// of the bounces' random choices
+	int		threads;		// workers, the calling thread included (1 to TR_MAX_THREADS); the field is the same for any number
 } trSettings_t;
 
 typedef struct {
 	int64_t	us;				// the trace's time, for the caller to fill
 	int64_t	casts;			// rays and shadow rays tested
 	int		hits;			// surfaces reached
+	int		threads;		// workers that traced
 } trStats_t;
 
 // a scene of numTris triangles (wound so the right-hand normal faces out;
@@ -113,9 +117,14 @@ void		TR_FieldOmni( const trField_t *field, int band, float *energy );
 
 // traces from listener to numSources sources (game units, at most
 // TR_MAX_SOURCES) into fields[i], which must have been allocated at
-// settings' order and duration; clears them first
+// settings' order and duration; clears them first. The calling thread and
+// settings->threads - 1 more share the rays.
 void		TR_Trace( const trScene_t *scene, const trSettings_t *settings, const vec3_t listener,
 				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
+
+// workers for this machine: half its logical processors (its cores, where
+// each runs two threads), 1 to TR_MAX_THREADS
+int			TR_DefaultThreads( void );
 
 // decay times from energy per bin by Schroeder's backward integration (1965):
 // the time to fall 60 dB from the slope of the decay curve, fitted by least

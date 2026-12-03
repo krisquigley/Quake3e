@@ -26,10 +26,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *
  * The tracer gets the scene Steam Audio is given (SP_LoadMapGeometry: the
  * level's draw surfaces with their materials) and the live settings' rays,
- * bounces and duration. It traces on a worker thread, as it would live, and
- * is timed there: for the one source, and for 4 (Steam Audio's test
+ * bounces and duration. It traces from a worker thread, as it would live,
+ * and is timed there: for the one source, and for 4 (Steam Audio's test
  * simulation has 4) and SP_REFL_SLOTS at the same place, as a cost per
- * update. Each side prints its decay times per band (Schroeder's backward
+ * update; on the machine's workers (TR_DefaultThreads), on Steam Audio's 2
+ * and on one, which must give the same fields. Each side prints its decay times per band (Schroeder's backward
  * integration, TR_Decay) and its energy per band in 10 ms bins, in dB over
  * a unit source's at 1 m, the time counted from the direct sound.
  */
@@ -67,6 +68,21 @@ static qboolean SP_FieldRun( void ) {
 	}
 	SP_FieldWorker();
 	return qfalse;
+}
+
+
+// the first count fields' bits (FNV-1a), to see that they repeat
+static unsigned SP_FieldHash( const trField_t *fields, int count ) {
+	unsigned h = 2166136261u;
+	int i;
+	size_t j;
+	for ( i = 0; i < count; i++ ) {
+		const byte *p = (const byte *)fields[i].data;
+		const size_t len = (size_t)fields[i].channels * SND_BANDS * fields[i].bins * sizeof( float );
+		for ( j = 0; j < len; j++ )
+			h = ( h ^ p[j] ) * 16777619u;
+	}
+	return h;
 }
 
 
@@ -108,9 +124,11 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 	spGeometry_t *geom;
 	trScene_t *scene;
 	sphEnergyTest_t *sa;
-	int64_t t0, buildUs, us[ARRAY_LEN( sp_fieldCounts )], casts = 0;
-	qboolean worker = qtrue;
-	int i, b, n;
+	int64_t t0, buildUs, us[3][ARRAY_LEN( sp_fieldCounts )], casts = 0;
+	unsigned hash[3][ARRAY_LEN( sp_fieldCounts )];
+	int threads[3];
+	qboolean worker = qtrue, same = qtrue;
+	int i, b, n, t;
 
 	geom = map[0] ? SP_LoadMapGeometry( map ) : NULL;
 	if ( !geom ) {
@@ -145,7 +163,11 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 		}
 	}
 
-	// the largest count first, then the one source the fields are printed for
+	// on the machine's workers, Steam Audio's 2 and one; the largest count
+	// first, and last the one source on one, whose fields are printed
+	threads[0] = TR_DefaultThreads();
+	threads[1] = 2;
+	threads[2] = 1;
 	sp_fieldJob.scene = scene;
 	sp_fieldJob.set.rays = rays;
 	sp_fieldJob.set.bounces = bounces;
@@ -160,18 +182,29 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 	for ( i = 0; i < SP_REFL_SLOTS; i++ )
 		VectorCopy( source, sp_fieldJob.sources[i] );
 	sp_fieldJob.fields = fields;
-	for ( n = ARRAY_LEN( sp_fieldCounts ) - 1; n >= 0; n-- ) {
-		sp_fieldJob.numSources = sp_fieldCounts[n];
-		worker &= SP_FieldRun();
-		us[n] = sp_fieldJob.stats.us;
-		if ( n == 0 )
-			casts = sp_fieldJob.stats.casts;
+	for ( t = 0; t < ARRAY_LEN( threads ); t++ ) {
+		sp_fieldJob.set.threads = threads[t];
+		for ( n = ARRAY_LEN( sp_fieldCounts ) - 1; n >= 0; n-- ) {
+			sp_fieldJob.numSources = sp_fieldCounts[n];
+			worker &= SP_FieldRun();
+			us[t][n] = sp_fieldJob.stats.us;
+			hash[t][n] = SP_FieldHash( fields, sp_fieldCounts[n] );
+			if ( n == 0 )
+				casts = sp_fieldJob.stats.casts;
+			if ( t == 0 )
+				threads[0] = sp_fieldJob.stats.threads;
+			if ( hash[t][n] != hash[0][n] )
+				same = qfalse;
+		}
 	}
 	Com_Printf( "reflectiontest: tracer: %i rays, %i bounces, %.2f s, order %i, %i triangles: %.2f ms for 1 source, "
-		"%.2f ms for %i, %.2f ms for %i, on %s (%.0f rays and shadow rays for 1, %i hits); "
+		"%.2f ms for %i, %.2f ms for %i, on %i threads from %s (on %i: %.2f / %.2f / %.2f ms; on %i: %.2f / %.2f / %.2f ms; "
+		"the same fields on each: %s) (%.0f rays and shadow rays for 1, %i hits); "
 		"scene %.0f kB built in %.1f ms, field %.1f kB a source\n",
-		rays, bounces, duration, order, TR_SceneTris( scene ), us[0] / 1000.0, us[1] / 1000.0, sp_fieldCounts[1],
-		us[2] / 1000.0, sp_fieldCounts[2], worker ? "a worker thread" : "the main thread", (double)casts,
+		rays, bounces, duration, order, TR_SceneTris( scene ), us[0][0] / 1000.0, us[0][1] / 1000.0, sp_fieldCounts[1],
+		us[0][2] / 1000.0, sp_fieldCounts[2], threads[0], worker ? "a worker" : "the main thread",
+		threads[1], us[1][0] / 1000.0, us[1][1] / 1000.0, us[1][2] / 1000.0,
+		threads[2], us[2][0] / 1000.0, us[2][1] / 1000.0, us[2][2] / 1000.0, same ? "yes" : "no", (double)casts,
 		sp_fieldJob.stats.hits, TR_SceneBytes( scene ) / 1024.0, buildUs / 1000.0, TR_FieldBytes( &fields[0] ) / 1024.0 );
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		TR_FieldOmni( &fields[0], b, omni[b] );
