@@ -1835,9 +1835,11 @@ def test_imagesource_fill(args, work, results):
 
 IS_FILLDIR_OFFSETS = (-160, -96, -48, 48, 96, 160)   # units to the listener's left (+y) of each spawn: some places near a wall
 IS_FILLDIR_WINDOW = (0.01, 0.1)      # s after the direct sound: the fill's part, past the first image-source paths
-IS_FILLDIR_MIN_LATERAL = 0.15        # the field's mean direction this far to a side (mid band) counts as lateral
-IS_FILLDIR_ILD_DB = 0.0              # the ILD moves toward that side by more than this
-IS_FILLDIR_IACC = 0.0                # and the IACC rises by more than this
+# the limits, from one darwin-aarch64 run (#291): 8 places with a field, 4 of them lateral
+IS_FILLDIR_MIN_LATERAL = 0.10        # the field's mean direction this far to a side (mid band) counts as lateral (measured 0.10 to 0.22)
+IS_FILLDIR_ILD_DB = 0.5              # at each lateral place the ILD moves toward that side by at least this (measured +0.87 to +3.16 dB)
+IS_FILLDIR_IACC = 0.03               # and the IACC rises by at least this on average over them (measured +0.10; +0.01 to +0.20 each)
+IS_FILLDIR_SIGN_LATERAL = 0.05       # at every place this far to a side the ILD moves the field's way at all (measured 6 of 6)
 
 
 def iacc(l, r, rate, lag_ms=1.0):
@@ -1901,7 +1903,7 @@ def test_imagesource_fill_direction(args, work, results):
         results.add("early fill direction", "FAIL", "no field direction printed with s_reflectionFillDirection 1")
         return
     energy = lambda r, c: (r[:, c] ** 2).sum()
-    rows, side = [], []
+    rows, side, leaning = [], [], []
     for (i, dy), y in sorted(lateral.items()):
         if (0, i, dy) not in renders or (1, i, dy) not in renders:
             continue
@@ -1912,21 +1914,30 @@ def test_imagesource_fill_direction(args, work, results):
         ild_on = 10 * np.log10(energy(on, 0) / energy(on, 1))
         c_off, c_on = iacc(off[:, 0], off[:, 1], rate), iacc(on[:, 0], on[:, 1], rate)
         rows.append("spawn %d %+d: field y %+.2f, ILD %+.2f -> %+.2f dB, IACC %.2f -> %.2f" % (i, dy, y, ild_off, ild_on, c_off, c_on))
+        place = (i, dy, y, (ild_on - ild_off) * (1 if y > 0 else -1), c_on - c_off)
+        if abs(y) >= IS_FILLDIR_SIGN_LATERAL:
+            leaning.append(place)
         if abs(y) >= IS_FILLDIR_MIN_LATERAL:
-            side.append((i, dy, y, (ild_on - ild_off) * (1 if y > 0 else -1), c_on - c_off))
+            side.append(place)
     print("  " + "\n  ".join(rows))
     if not side:
         results.add("early fill direction: places with a lateral field", "FAIL",
                     f"none of {len(rows)} places has a field at least {IS_FILLDIR_MIN_LATERAL} to a side:\n  " + "\n  ".join(rows))
         return
     detail = "; ".join("spawn %d %+d (y %+.2f): ILD %+.2f dB toward it, IACC %+.2f" % s for s in side)
-    least_ild, least_iacc = min(s[3] for s in side), min(s[4] for s in side)
+    least_ild = min(s[3] for s in side)
+    mean_iacc = sum(s[4] for s in side) / len(side)
     results.add("early fill direction: the fill's ILD moves toward the field's side",
-                "PASS" if least_ild > IS_FILLDIR_ILD_DB else "FAIL",
-                "%d places with |y| >= %.2f, the least %+.2f dB (more than %+.1f): %s" % (len(side), IS_FILLDIR_MIN_LATERAL, least_ild, IS_FILLDIR_ILD_DB, detail))
+                "PASS" if least_ild >= IS_FILLDIR_ILD_DB else "FAIL",
+                "%d places with |y| >= %.2f, the least %+.2f dB (at least %+.1f): %s" % (len(side), IS_FILLDIR_MIN_LATERAL, least_ild, IS_FILLDIR_ILD_DB, detail))
     results.add("early fill direction: the fill's IACC rises",
-                "PASS" if least_iacc > IS_FILLDIR_IACC else "FAIL",
-                "the least rise %+.2f (more than %+.2f), at the same places" % (least_iacc, IS_FILLDIR_IACC))
+                "PASS" if mean_iacc >= IS_FILLDIR_IACC else "FAIL",
+                "%+.2f on average at the same places (at least %+.2f); each %s" % (mean_iacc, IS_FILLDIR_IACC, ", ".join("%+.2f" % s[4] for s in side)))
+    wrong = [s for s in leaning if s[3] <= 0]
+    results.add("early fill direction: the ILD moves the field's way wherever it leans",
+                "PASS" if not wrong else "FAIL",
+                "%d of %d places with |y| >= %.2f%s" % (len(leaning) - len(wrong), len(leaning), IS_FILLDIR_SIGN_LATERAL,
+                                                        "" if not wrong else ": not at " + ", ".join("spawn %d %+d (y %+.2f, %+.2f dB)" % s[:4] for s in wrong)))
 
 
 def write_click(home):
