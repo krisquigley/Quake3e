@@ -211,6 +211,8 @@ from erb import erb_bands  # noqa: E402  (tools/audio, shared with the HRTF cook
 from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine's air absorption filter)
 import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
 import hrtf_tables  # noqa: E402
+sys.path.insert(0, os.path.join(REPO, "tests", "common"))
+from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(HERE, "golden.json")
 
 POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
@@ -416,15 +418,8 @@ def run_engine(args, home, extra, audio_device=False, timeout=None):
         env["SDL_AUDIODRIVER"] = "dummy"
     if args.video_driver:
         env["SDL_VIDEODRIVER"] = args.video_driver
-    cmd = [
-        args.engine,
-        "+set", "fs_basepath", args.basepath,
-        "+set", "fs_homepath", home,
-        # a macOS build also reads the game folder beside it (fs_apppath), where
-        # make qvm-pk3 puts this repo's QVMs over the retail ones: an empty
-        # folder instead, so the data is only basepath's (retail_base); the
-        # engine joins its arguments with spaces, so "" would not clear it
-        "+set", "fs_apppath", os.path.join(home, "no-app"),
+    # only basepath's data (retail_base), nothing from beside a macOS build
+    cmd = engine_command(args.engine, args.basepath, home) + [
         "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240",
         "+set", "r_fullscreen", "0", "+set", "in_nograb", "1", "+set", "com_skipIdLogo", "1",
         # the goldens and the block-boundary measurements are for 256-frame

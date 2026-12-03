@@ -88,3 +88,7 @@ tests/assets/run_asset_tests.py --only cook
 ```
 
 The Python tests need numpy, scipy and h5py (`tests/requirements.txt` has the versions CI uses).
+
+## Starting the engine
+
+Every harness starts the engine through `engine_command(binary, basepath, homepath)` in `tests/common/engine_launch.py`, so that a run reads only the game data the harness chose. A macOS build also reads the game folder beside its binary (`fs_apppath`). `make qvm-pk3` above puts this repo's QVMs there, over the retail ones (#207), so the helper points `fs_apppath` at an empty folder. A harness that wants this repo's QVMs copies `zz-quake3e-game.pk3` into its home, as `run_qvm_physics.py` and `run_compat.py`'s `-ours` cases do. `tests/assets` is standalone (MIT) and starts the engine itself.
