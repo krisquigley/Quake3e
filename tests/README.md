@@ -25,7 +25,7 @@ this repo's QVMs, and a generated test sound (pink noise, fixed seed) in place o
 the retail footstep. The engine starts with `fs_basegame ciboot`, so it doesn't
 look for id's pak files. It runs these groups:
 
-- **imagesource:** the shoebox rooms against Allen and Berkley's images. The A/B half needs q3dm1.
+- **imagesource:** the shoebox rooms against Allen and Berkley's images, and a panel placed as a mover against the same panel built in place (#229). The A/B half needs q3dm1, the door check q3dm2.
 - **positional:** with the engine's renderers, ITD and ILD against the tables.
 - **distance:** air absorption against ISO 9613-1, and the Doppler pitch.
 - **motion:** repeatable renders.

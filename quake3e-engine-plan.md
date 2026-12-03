@@ -366,7 +366,7 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - first 10 ms: −4.5 to −0.2 dB (−11.8 to −5.6 without the fill);
       - first 100 ms: −5.3 to −0.1 dB (−7.9 to +0.2).
       - `s_reflectionFill 2`, the whole field with the image sources' share counted twice: first 10 ms +1.4 to +5.3, first 100 ms −1.1 to +2.0.
-      - 10–20 ms stays 9 to 12 dB low at three places in either mode, likely Steam Audio's reconstructor ramping each bin in from the one before (not verified).
+      - 10–20 ms stays 9 to 12 dB low at three places in either mode. Cause (#229): Steam Audio's reconstructor (`Linear`) ramps each bin's amplitude in from the bin before, so the bin after a strong one carries part of it: +8.9 and +8.2 dB at the two places checked, of the 12. The fill plays the field's bins where they arrive, and stays so.
     - **Cost, Linux x86-64, `four`, engine only, pull:** 15–16 µs a block at 64 frames and 35 µs at 128, under `s_reflectionFillMaxTaps` (1,024). The callback mean is 12–28 µs and 33–52 µs higher; no underruns.
     - **For #17 step 4:** the engine's own early part (image sources, fill, tail) now comes within a few dB of Steam Audio's over the first 100 ms with no Steam Audio at all. Still to do: by ear, 1 against 2 (q3e-coord #7).
   - **The image-voice pool by loudness (#212 item 8).**
@@ -374,7 +374,11 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     - **No chains:** a sound whose image voice a louder one took takes only free ones for a second. Without this, an 8-voice test pool gave about 90,000 steals for 1,850 sounds; with it, 889.
     - **In play:** the full pool of #16's measurement (12% of blocks) no longer happens after #202 and the idle release: no refusals on `four` or `cpma65`.
     - **8-voice stress test on `four`:** in the blocks where a sound found none free, the sounds with image voices carried 54% of the sends' loudness, against 28% without the rule.
-- Next: doors and platforms in reflections (they're only in occlusion so far).
+  - **Doors and platforms in the image sources and the fill (#229 item 2).**
+    - **How:** each inline model is read in its own frame, with faces of its own. Its pose (from the snapshot, at `cl.serverTime`) reaches the render side with the snapshot and the workers with their requests. The image sources' worker places the movers' faces at each check and builds a hierarchy of their triangles for the legs only when a pose has changed. The fill's tracer traces them as a second scene. A tap's path off a mover's face is placed anew every block.
+    - **Checks:** `s_imageSourceTest mover` (no retail data, in CI): a panel placed as a mover by four poses gives the paths of the same panel built in place, to 7e-5 units. At q3dm2's door, it gives a path to a listener in front of it, and the paths and the fill through its doorway go.
+    - **Cost, `cpma65` (q3dm7, two doors), pull, Linux x86-64:** the worker's check 155–157 µs → 166–169 µs; placing the movers anew 26 µs, in 35 of 2,200 checks. Callback mean at 64 frames 166 → 163 µs; at 128, over three runs each, 401 → 422 µs (main's own runs spread 379–429), image render 22.4 → 24.5 µs a block, fill render unchanged; no underruns.
+    - **Not covered:** a mover out of the snapshot (out of the client's PVS) has no faces. Steam Audio's scene and the tracer's field test (`SP_FieldTest`) stay world-only.
 
 ## Core principles
 

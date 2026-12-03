@@ -103,6 +103,7 @@ typedef struct {
 	vec3_t		listener;
 	int			ids[SP_IMAGE_VOICES];		// 0: none
 	vec3_t		origins[SP_IMAGE_VOICES];
+	spPoseSet_t	poses;						// the movers' (#229); its first SP_POSESET_BYTES are written
 } spImageRequest_t;
 
 // the worker's answer
@@ -119,6 +120,11 @@ typedef struct {
 	int64_t		us;
 	int			usMax;
 	isCounts_t	counts;
+	// the movers (#229): the updates that placed them anew, the time it took
+	int			moved;
+	int64_t		placeUs;
+	int			placeUsMax;
+	isPlaced_t	placed;			// the latest
 } spImageWorkStats_t;
 
 static struct {
@@ -186,6 +192,10 @@ float			sp_imageEarly[SND_SH_CHANNELS( 3 )][SP_MAX_BLOCK];
 qboolean		sp_imageEarlyFed;
 qboolean		sp_imageSend = qtrue;		// voices may take image voices: off while a test renders
 
+// the movers' poses as of the latest snapshot, and each model's (#229); render side
+spPoseSet_t		sp_moverPoses;
+const spPose_t	*sp_moverByModel[SP_MAX_MODELS];
+
 
 static void SP_ImageStopAll( void );
 
@@ -207,6 +217,7 @@ static void SP_ImageValidate( qboolean onlyNew ) {
 	spImageWorkStats_t st;
 	isSettings_t settings;
 	const int64_t start = Sys_Microseconds();
+	int64_t placeUs;
 	int i, us;
 	qboolean search;
 
@@ -214,6 +225,9 @@ static void SP_ImageValidate( qboolean onlyNew ) {
 	settings = sp_img.settings;
 	Snd_Unlock( &sp_img.lock );
 	Com_Memset( &st, 0, sizeof( st ) );
+	// the movers' faces and triangles where the request's poses put them (#229)
+	IS_PlaceMovers( sp_img.level, &sp_img.req.poses, &st.placed );
+	placeUs = Sys_Microseconds() - start;
 
 	IS_BeginQuery( sp_img.level, &sp_img.query, sp_img.req.listener, settings.vis );
 	for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
@@ -255,6 +269,13 @@ static void SP_ImageValidate( qboolean onlyNew ) {
 	sp_img.stats.counts.legs += st.counts.legs;
 	sp_img.stats.counts.valid += st.counts.valid;
 	sp_img.stats.counts.dropped += st.counts.dropped;
+	sp_img.stats.counts.moverPaths += st.counts.moverPaths;
+	if ( st.placed.moved ) {
+		sp_img.stats.moved++;
+		sp_img.stats.placeUs += placeUs;
+		sp_img.stats.placeUsMax = MAX( sp_img.stats.placeUsMax, (int)placeUs );
+	}
+	sp_img.stats.placed = st.placed;
 	Snd_Unlock( &sp_img.lock );
 }
 
@@ -487,6 +508,11 @@ void SP_ImageDescribe( const spStats_t *st ) {
 			ws.updates, ws.quick, (double)ws.us / ws.updates, ws.usMax, (double)ws.counts.sources / ws.updates,
 			(double)ws.counts.candidates / ws.updates, (double)ws.counts.pairs / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
 			(double)ws.counts.valid / ws.updates, (double)ws.counts.dropped / ws.updates );
+	if ( ws.updates && ( ws.placed.movers || ws.moved ) )
+		Com_Printf( "image sources: movers: %i placed with %i faces that reflect and %i triangles; placed anew in %i validations, mean %.0f us (longest %i us); "
+			"%.1f paths a validation off their faces\n",
+			ws.placed.movers, ws.placed.faces, ws.placed.tris, ws.moved, ws.moved ? (double)ws.placeUs / ws.moved : 0.0, ws.placeUsMax,
+			(double)ws.counts.moverPaths / ws.updates );
 	if ( st->imageRefused )
 		Com_Printf( "image sources: in the blocks where a sound found none free, the sounds with an image voice carried %.1f%% of the sends' loudness; %i image voices given up for a louder sound (6 dB or more)\n",
 			st->imageLoudShare * 100.0f, st->imageStolen );
@@ -501,6 +527,25 @@ void SP_ImageDescribe( const spStats_t *st ) {
 	if ( st->imageFirst )
 		Com_Printf( "image sources: a new sound's first paths came %.1f ms after its first send on average, %.1f ms at most (%i sounds)\n",
 			(double)st->imageFirstFrames / st->imageFirst * 1000.0 / sp_img.rate, st->imageFirstMax * 1000.0 / sp_img.rate, st->imageFirst );
+}
+
+
+int SP_ImageTestPaths( const isLevel_t *level, const vec3_t listener, const vec3_t source, isCounts_t *counts ) {
+	isSettings_t settings;
+	isQuery_t query;
+	isValid_t valid;
+	Com_Memset( counts, 0, sizeof( *counts ) );
+	if ( !sp_img.active || !level )
+		return 0;
+	Snd_Lock( &sp_img.lock );
+	settings = sp_img.settings;
+	Snd_Unlock( &sp_img.lock );
+	Com_Memset( &query, 0, sizeof( query ) );
+	valid.numPaths = 0;
+	IS_BeginQuery( level, &query, listener, settings.vis );
+	IS_Validate( level, &query, &settings, source, qtrue, &valid, counts );
+	IS_FreeQuery( &query );
+	return valid.numPaths;
 }
 
 
@@ -525,6 +570,24 @@ void SP_ImageSync( const isLevel_t *level, const isSettings_t *settings ) {
 // =======================================================================
 // Render side
 // =======================================================================
+
+void SP_SetMoverPoses( const spPoseSet_t *set ) {
+	int i;
+	for ( i = 0; i < sp_moverPoses.num; i++ )
+		sp_moverByModel[sp_moverPoses.pose[i].model] = NULL;
+	Com_Memcpy( &sp_moverPoses, set, SP_POSESET_BYTES( set ) );
+	for ( i = 0; i < sp_moverPoses.num; i++ ) {
+		const spPose_t *p = &sp_moverPoses.pose[i];
+		if ( p->model <= 0 || p->model >= SP_MAX_MODELS ) {
+			// none of ours: out of the set
+			sp_moverPoses.pose[i--] = sp_moverPoses.pose[--sp_moverPoses.num];
+			continue;
+		}
+		if ( !sp_moverByModel[p->model] )
+			sp_moverByModel[p->model] = p;
+	}
+}
+
 
 static float *SP_ImageLine( int voice ) {
 	return sp_img.lines + voice * 2 * sp_img.lineLen;
@@ -1015,6 +1078,17 @@ void SP_MixImages( void *hoaBus ) {
 		SP_ImageStopAll();		// the bus went (another renderer)
 		return;
 	}
+	// the paths off movers' faces, where this block's poses put them (#229)
+	if ( sp_moverPoses.num ) {
+		for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
+			if ( !sp_img.v[i].id )
+				continue;
+			for ( t = 0; t < SP_IMAGE_TAPS; t++ ) {
+				if ( sp_img.v[i].taps[t].used && !sp_img.v[i].taps[t].stale )		// not one of another level's, fading out
+					IS_PathPlace( &sp_img.v[i].taps[t].path, sp_moverByModel );
+			}
+		}
+	}
 	if ( sp_img.dest == SP_IMAGE_HOA5 ) {
 		order = 5;
 		for ( i = 0; i < SND_SH_CHANNELS( order ); i++ )
@@ -1176,6 +1250,7 @@ void SP_MixImages( void *hoaBus ) {
 		req->ids[i] = sp_img.v[i].bound ? sp_img.v[i].id : 0;
 		VectorCopy( sp_img.v[i].origin, req->origins[i] );
 	}
+	Com_Memcpy( &req->poses, &sp_moverPoses, SP_POSESET_BYTES( &sp_moverPoses ) );
 	SP_TriplePublish( &sp_img.reqLink );
 
 	sp_stats.imageUs += Sys_Microseconds() - start;

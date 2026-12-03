@@ -618,29 +618,130 @@ static void SPG_LoadVis( spVis_t *vis, const dplane_t *planes, int numPlanes, co
 }
 
 
+// the lumps a model's surfaces are read from
+typedef struct {
+	const dshader_t		*shaders;
+	const dsurface_t	*surfs;
+	const drawVert_t	*dverts;
+	const int			*dindexes;
+	int					numShaders, numSurfs, numDVerts, numDIndexes;
+} spgLumps_t;
+
+
+// the solid surfaces first .. first + count - 1 into b
+static void SPG_ReadSurfaces( spgBuild_t *b, const spgLumps_t *l, int first, int count ) {
+	int i, j;
+
+	if ( first < 0 || count < 0 || first + count > l->numSurfs )
+		return;
+	for ( i = first; i < first + count; i++ ) {
+		const dsurface_t *s = &l->surfs[i];
+		const int type = LittleLong( s->surfaceType );
+		const int shaderNum = LittleLong( s->shaderNum );
+		const int firstVert = LittleLong( s->firstVert ), numVerts = LittleLong( s->numVerts );
+		const int firstIndex = LittleLong( s->firstIndex ), numIndexes = LittleLong( s->numIndexes );
+		int surfaceFlags, contents, material;
+
+		if ( shaderNum < 0 || shaderNum >= l->numShaders )
+			continue;
+		if ( firstVert < 0 || numVerts < 0 || firstVert + numVerts > l->numDVerts )
+			continue;
+		surfaceFlags = LittleLong( l->shaders[shaderNum].surfaceFlags );
+		contents = LittleLong( l->shaders[shaderNum].contentFlags );
+		if ( surfaceFlags & ( SURF_SKY | SURF_NODRAW ) )
+			continue;
+		if ( !( contents & CONTENTS_SOLID ) )
+			continue;
+		material = SPG_Material( l->shaders[shaderNum].shader, surfaceFlags );
+		b->surface = i;
+		b->inPatch = ( type == MST_PATCH );
+
+		if ( type == MST_PLANAR || type == MST_TRIANGLE_SOUP ) {
+			const drawVert_t *dv = l->dverts + firstVert;
+			int base;
+			if ( firstIndex < 0 || numIndexes < 3 || firstIndex + numIndexes > l->numDIndexes )
+				continue;
+			SPG_Grow( b, numVerts, numIndexes / 3 );
+			base = b->numVerts;
+			for ( j = 0; j < numVerts; j++ ) {
+				b->verts[base + j][0] = LittleFloat( dv[j].xyz[0] );
+				b->verts[base + j][1] = LittleFloat( dv[j].xyz[1] );
+				b->verts[base + j][2] = LittleFloat( dv[j].xyz[2] );
+			}
+			b->numVerts += numVerts;
+			for ( j = 0; j + 2 < numIndexes; j += 3 ) {
+				const int i0 = LittleLong( l->dindexes[firstIndex + j] );
+				const int i1 = LittleLong( l->dindexes[firstIndex + j + 1] );
+				const int i2 = LittleLong( l->dindexes[firstIndex + j + 2] );
+				vec3_t nrm;
+				if ( i0 < 0 || i1 < 0 || i2 < 0 || i0 >= numVerts || i1 >= numVerts || i2 >= numVerts )
+					continue;
+				// face the way the surface does
+				nrm[0] = LittleFloat( dv[i0].normal[0] ) + LittleFloat( dv[i1].normal[0] ) + LittleFloat( dv[i2].normal[0] );
+				nrm[1] = LittleFloat( dv[i0].normal[1] ) + LittleFloat( dv[i1].normal[1] ) + LittleFloat( dv[i2].normal[1] );
+				nrm[2] = LittleFloat( dv[i0].normal[2] ) + LittleFloat( dv[i1].normal[2] ) + LittleFloat( dv[i2].normal[2] );
+				SPG_AddTri( b, base + i0, base + i1, base + i2, nrm, material );
+			}
+		} else if ( type == MST_PATCH ) {
+			const int w = LittleLong( s->patchWidth ), h = LittleLong( s->patchHeight );
+			if ( w * h != numVerts )
+				continue;
+			SPG_AddPatch( b, l->dverts + firstVert, w, h, material );
+		}
+	}
+}
+
+
+// b's triangles as a geometry (taking its arrays), with its faces; NULL and b freed if it has none
+static spGeometry_t *SPG_FromBuild( spgBuild_t *b, const char *name ) {
+	spGeometry_t *geom;
+	if ( !b->numTris ) {
+		free( b->verts );
+		free( b->tris );
+		free( b->materials );
+		free( b->surfaces );
+		free( b->patch );
+		Com_Memset( b, 0, sizeof( *b ) );
+		return NULL;
+	}
+	geom = calloc( 1, sizeof( *geom ) );
+	geom->verts = b->verts;
+	geom->numVerts = b->numVerts;
+	geom->tris = b->tris;
+	geom->materials = b->materials;
+	geom->triSurface = b->surfaces;
+	geom->triPatch = b->patch;
+	geom->numTris = b->numTris;
+	Q_strncpyz( geom->name, name, sizeof( geom->name ) );
+	Com_Memset( b, 0, sizeof( *b ) );
+	SP_BuildFaces( geom );
+	return geom;
+}
+
+
 /*
 ================
 SP_LoadMapGeometry
 
-Returns NULL if the map can't be read or has no usable surfaces.
+Returns NULL if the map can't be read or has no usable surfaces. The world
+model's surfaces are the geometry; each inline model's (doors, platforms and
+other brush entities, #229) are a geometry of its own in geom->models, in
+the model's frame.
 ================
 */
 spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	union { void *v; byte *b; } buf;
 	const dheader_t *header;
-	const dshader_t *shaders;
-	const dmodel_t *model;
-	const dsurface_t *surfs;
-	const drawVert_t *dverts;
-	const int *dindexes;
+	const dmodel_t *models;
 	const dplane_t *planes;
 	const dnode_t *nodes;
 	const dleaf_t *leafs;
 	const int *leafSurfaces;
 	const byte *visData;
-	int numShaders, numSurfs, numDVerts, numDIndexes, length, i, j;
+	int length, i, numModels;
 	int numPlanes, numNodes, numLeafs, numLeafSurfaces, visLen;
 	int first, count;
+	spgLumps_t l;
 	spgBuild_t b;
 	spGeometry_t *geom;
 
@@ -667,108 +768,121 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	( count = LittleLong( header->lumps[lump].filelen ) / (int)sizeof( type ), \
 	  (const type *)( buf.b + LittleLong( header->lumps[lump].fileofs ) ) )
 
-	shaders = LUMP( dshader_t, LUMP_SHADERS, numShaders );
-	surfs = LUMP( dsurface_t, LUMP_SURFACES, numSurfs );
-	dverts = LUMP( drawVert_t, LUMP_DRAWVERTS, numDVerts );
-	dindexes = LUMP( int, LUMP_DRAWINDEXES, numDIndexes );
-	model = LUMP( dmodel_t, LUMP_MODELS, count );
+	l.shaders = LUMP( dshader_t, LUMP_SHADERS, l.numShaders );
+	l.surfs = LUMP( dsurface_t, LUMP_SURFACES, l.numSurfs );
+	l.dverts = LUMP( drawVert_t, LUMP_DRAWVERTS, l.numDVerts );
+	l.dindexes = LUMP( int, LUMP_DRAWINDEXES, l.numDIndexes );
+	models = LUMP( dmodel_t, LUMP_MODELS, numModels );
 	planes = LUMP( dplane_t, LUMP_PLANES, numPlanes );
 	nodes = LUMP( dnode_t, LUMP_NODES, numNodes );
 	leafs = LUMP( dleaf_t, LUMP_LEAFS, numLeafs );
 	leafSurfaces = LUMP( int, LUMP_LEAFSURFACES, numLeafSurfaces );
 	visData = LUMP( byte, LUMP_VISIBILITY, visLen );
 #undef LUMP
-	if ( count < 1 ) {
+	if ( numModels < 1 ) {
 		FS_FreeFile( buf.v );
 		return NULL;
 	}
 
-	// the world model only
-	first = LittleLong( model->firstSurface );
-	count = LittleLong( model->numSurfaces );
-	if ( first < 0 || first + count > numSurfs )
+	// the world model
+	first = LittleLong( models[0].firstSurface );
+	count = LittleLong( models[0].numSurfaces );
+	if ( first < 0 || count < 0 || first + count > l.numSurfs )
 		count = 0;
-
 	Com_Memset( &b, 0, sizeof( b ) );
-	for ( i = first; i < first + count; i++ ) {
-		const dsurface_t *s = &surfs[i];
-		const int type = LittleLong( s->surfaceType );
-		const int shaderNum = LittleLong( s->shaderNum );
-		const int firstVert = LittleLong( s->firstVert ), numVerts = LittleLong( s->numVerts );
-		const int firstIndex = LittleLong( s->firstIndex ), numIndexes = LittleLong( s->numIndexes );
-		int surfaceFlags, contents, material;
-
-		if ( shaderNum < 0 || shaderNum >= numShaders )
-			continue;
-		if ( firstVert < 0 || numVerts < 0 || firstVert + numVerts > numDVerts )
-			continue;
-		surfaceFlags = LittleLong( shaders[shaderNum].surfaceFlags );
-		contents = LittleLong( shaders[shaderNum].contentFlags );
-		if ( surfaceFlags & ( SURF_SKY | SURF_NODRAW ) )
-			continue;
-		if ( !( contents & CONTENTS_SOLID ) )
-			continue;
-		material = SPG_Material( shaders[shaderNum].shader, surfaceFlags );
-		b.surface = i;
-		b.inPatch = ( type == MST_PATCH );
-
-		if ( type == MST_PLANAR || type == MST_TRIANGLE_SOUP ) {
-			int base;
-			if ( firstIndex < 0 || numIndexes < 3 || firstIndex + numIndexes > numDIndexes )
-				continue;
-			SPG_Grow( &b, numVerts, numIndexes / 3 );
-			base = b.numVerts;
-			for ( j = 0; j < numVerts; j++ ) {
-				b.verts[base + j][0] = LittleFloat( dverts[firstVert + j].xyz[0] );
-				b.verts[base + j][1] = LittleFloat( dverts[firstVert + j].xyz[1] );
-				b.verts[base + j][2] = LittleFloat( dverts[firstVert + j].xyz[2] );
-			}
-			b.numVerts += numVerts;
-			for ( j = 0; j + 2 < numIndexes; j += 3 ) {
-				const int i0 = LittleLong( dindexes[firstIndex + j] );
-				const int i1 = LittleLong( dindexes[firstIndex + j + 1] );
-				const int i2 = LittleLong( dindexes[firstIndex + j + 2] );
-				vec3_t nrm;
-				if ( i0 < 0 || i1 < 0 || i2 < 0 || i0 >= numVerts || i1 >= numVerts || i2 >= numVerts )
-					continue;
-				// face the way the surface does
-				nrm[0] = LittleFloat( dverts[firstVert + i0].normal[0] ) + LittleFloat( dverts[firstVert + i1].normal[0] ) + LittleFloat( dverts[firstVert + i2].normal[0] );
-				nrm[1] = LittleFloat( dverts[firstVert + i0].normal[1] ) + LittleFloat( dverts[firstVert + i1].normal[1] ) + LittleFloat( dverts[firstVert + i2].normal[1] );
-				nrm[2] = LittleFloat( dverts[firstVert + i0].normal[2] ) + LittleFloat( dverts[firstVert + i1].normal[2] ) + LittleFloat( dverts[firstVert + i2].normal[2] );
-				SPG_AddTri( &b, base + i0, base + i1, base + i2, nrm, material );
-			}
-		} else if ( type == MST_PATCH ) {
-			const int w = LittleLong( s->patchWidth ), h = LittleLong( s->patchHeight );
-			if ( w * h != numVerts )
-				continue;
-			SPG_AddPatch( &b, dverts + firstVert, w, h, material );
-		}
-	}
-	if ( !b.numTris ) {
+	SPG_ReadSurfaces( &b, &l, first, count );
+	geom = SPG_FromBuild( &b, bspName );
+	if ( !geom ) {
 		FS_FreeFile( buf.v );
-		free( b.verts );
-		free( b.tris );
-		free( b.materials );
-		free( b.surfaces );
-		free( b.patch );
 		return NULL;
 	}
-
-	geom = calloc( 1, sizeof( *geom ) );
-	geom->verts = b.verts;
-	geom->numVerts = b.numVerts;
-	geom->tris = b.tris;
-	geom->materials = b.materials;
-	geom->triSurface = b.surfaces;
-	geom->triPatch = b.patch;
-	geom->numTris = b.numTris;
-	Q_strncpyz( geom->name, bspName, sizeof( geom->name ) );
-
-	SP_BuildFaces( geom );
 	SPG_LoadVis( &geom->vis, planes, numPlanes, nodes, numNodes, leafs, numLeafs, visData, visLen );
 	SPG_FaceClusters( geom, leafs, numLeafs, leafSurfaces, numLeafSurfaces, first + count );
+
+	// the inline models, each on its own so that no face spans two
+	numModels = MIN( numModels, SP_MAX_MODELS );
+	geom->models = calloc( numModels, sizeof( *geom->models ) );
+	if ( geom->models ) {
+		geom->numModels = numModels;
+		for ( i = 1; i < numModels; i++ ) {
+			Com_Memset( &b, 0, sizeof( b ) );
+			SPG_ReadSurfaces( &b, &l, LittleLong( models[i].firstSurface ), LittleLong( models[i].numSurfaces ) );
+			geom->models[i] = SPG_FromBuild( &b, va( "%s *%i", bspName, i ) );
+		}
+	}
 	FS_FreeFile( buf.v );
 	return geom;
+}
+
+
+int SP_ModelTris( const spGeometry_t *geom, int *numVerts ) {
+	int i, n = 0, v = 0;
+	for ( i = 1; geom && i < geom->numModels; i++ ) {
+		if ( geom->models[i] ) {
+			n += geom->models[i]->numTris;
+			v += geom->models[i]->numVerts;
+		}
+	}
+	if ( numVerts )
+		*numVerts = v;
+	return n;
+}
+
+
+spGeometry_t *SP_CopyModels( const spGeometry_t *geom ) {
+	spGeometry_t *copy;
+	int i;
+	if ( !geom || !SP_ModelTris( geom, NULL ) )
+		return NULL;
+	copy = calloc( 1, sizeof( *copy ) );
+	copy->models = calloc( geom->numModels, sizeof( *copy->models ) );
+	copy->numModels = geom->numModels;
+	Q_strncpyz( copy->name, geom->name, sizeof( copy->name ) );
+	for ( i = 1; i < geom->numModels; i++ ) {
+		const spGeometry_t *m = geom->models[i];
+		spGeometry_t *c;
+		if ( !m )
+			continue;
+		c = copy->models[i] = calloc( 1, sizeof( *c ) );
+		c->verts = malloc( m->numVerts * sizeof( *c->verts ) );
+		c->tris = malloc( m->numTris * sizeof( *c->tris ) );
+		c->materials = malloc( m->numTris * sizeof( *c->materials ) );
+		Com_Memcpy( c->verts, m->verts, m->numVerts * sizeof( *c->verts ) );
+		Com_Memcpy( c->tris, m->tris, m->numTris * sizeof( *c->tris ) );
+		Com_Memcpy( c->materials, m->materials, m->numTris * sizeof( *c->materials ) );
+		c->numVerts = m->numVerts;
+		c->numTris = m->numTris;
+		Q_strncpyz( c->name, m->name, sizeof( c->name ) );
+	}
+	return copy;
+}
+
+
+int SP_PlaceModels( const spGeometry_t *geom, const spPoseSet_t *poses, vec3_t *verts, int (*tris)[3], int *materials ) {
+	byte placed[SP_MAX_MODELS];
+	int i, k, numVerts = 0, numTris = 0;
+	if ( !geom || !poses || poses->numModels != geom->numModels )
+		return 0;
+	Com_Memset( placed, 0, sizeof( placed ) );
+	for ( i = 0; i < poses->num; i++ ) {
+		const spPose_t *p = &poses->pose[i];
+		const spGeometry_t *m = ( p->model > 0 && p->model < geom->numModels ) ? geom->models[p->model] : NULL;
+		if ( !m || placed[p->model] )
+			continue;		// none, or placed already (the buffers hold each model once)
+		placed[p->model] = 1;
+		for ( k = 0; k < m->numVerts; k++ )
+			SP_PosePoint( p, m->verts[k], verts[numVerts + k] );
+		for ( k = 0; k < m->numTris; k++ ) {
+			tris[numTris][0] = m->tris[k][0] + numVerts;
+			tris[numTris][1] = m->tris[k][1] + numVerts;
+			tris[numTris][2] = m->tris[k][2] + numVerts;
+			if ( materials )
+				materials[numTris] = m->materials[k];
+			numTris++;
+		}
+		numVerts += m->numVerts;
+	}
+	return numTris;
 }
 
 
@@ -784,5 +898,11 @@ void SP_FreeGeometry( spGeometry_t *geom ) {
 	SP_FreeVis( &geom->vis );
 	free( geom->probes );
 	free( geom->pathCache );
+	if ( geom->models ) {
+		int i;
+		for ( i = 0; i < geom->numModels; i++ )
+			SP_FreeGeometry( geom->models[i] );
+		free( geom->models );
+	}
 	free( geom );
 }

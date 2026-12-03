@@ -112,6 +112,7 @@ typedef struct {
 	int				glideSpan;
 	int				updateSpan;		// frames of game time since the previous S_Respatialize; 0: none, or over a second (#15)
 	spChanInput_t	chans[MAX_CHANNELS];
+	spPoseSet_t		movers;			// the doors' and platforms' poses (#229)
 	int				numLoops;		// loops and live below: entities past it have no loop
 	spLoopInput_t	loops[MAX_GENTITIES];
 	spLoopLive_t	live[MAX_GENTITIES];

@@ -1501,6 +1501,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	b->respatSeq = ++sp_respatSeq;
 	b->listener = sp_gameListener;
 	b->glideSpan = sp_glideSpanNext;
+	SP_MoverPoses( &b->movers );
 
 	for ( i = 0; i < MAX_CHANNELS; i++ ) {
 		spGameChannel_t *ch = &sp_gameChannels[i];
@@ -2787,6 +2788,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	float fillEnergy[SND_BANDS][SP_FILL_MAX_BINS];
 	int fillBins = 0;
 	qboolean fill = qfalse;
+	static spPoseSet_t poses;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -2849,11 +2851,24 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		geom = map[0] ? SP_LoadMapGeometry( map ) : NULL;
 		images = geom ? IS_BuildLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE ) : NULL;
 		SP_FreeGeometry( geom );
-		if ( images )
+		// the movers where they are now (#229), for the paths and the fill;
+		// the render side's taps place their faces by the same poses
+		SP_UpdateMovers();
+		SP_MoverPoses( &poses );
+		SP_SetMoverPoses( &poses );
+		if ( images ) {
+			isPlaced_t placed;
+			isCounts_t counts;
+			int numPaths;
+			IS_PlaceMovers( images, &poses, &placed );
 			Com_Printf( "reflectiontest: image sources, %s, %s\n", sp_rs.imageDest == SP_IMAGE_HOA5 ? "order 5 on hoa5's bus" : "order 3 early part",
 				IS_DescribeLevel( images ) );
+			numPaths = SP_ImageTestPaths( images, listener.origin, source, &counts );
+			Com_Printf( "reflectiontest: image sources: %i movers placed with %i faces that reflect and %i triangles; %i paths, %i of them off movers\n",
+				placed.movers, placed.faces, placed.tris, numPaths, counts.moverPaths );
+		}
 		// the early fill (#212): its field at this place, now
-		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, fillEnergy, &fillBins ) ) {
+		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, &poses, fillEnergy, &fillBins ) ) {
 			int b, k;
 			fill = qtrue;
 			for ( b = 0; b < SND_BANDS; b++ ) {
@@ -3345,6 +3360,11 @@ s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>
 The image sources (#16) in a shoebox room [0, x] x [0, y] x [0, z] built in
 code, with the source at s and the listener at l: the paths of orders 1
 and 2 against Allen and Berkley's images (IS_BoxTest). Needs no level.
+
+s_imageSourceTest mover
+
+A panel as an inline model, placed by poses, against the same panel built
+in place (IS_MoverTest, #229). Needs no level.
 ================
 */
 static void S_Spatial_ImageSourceTest_f( void ) {
@@ -3357,7 +3377,11 @@ static void S_Spatial_ImageSourceTest_f( void ) {
 		IS_BoxTest( v[0], v[1], v[2], dma.speed );
 		return;
 	}
-	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n" );
+	if ( Cmd_Argc() == 2 && !Q_stricmp( Cmd_Argv( 1 ), "mover" ) ) {
+		IS_MoverTest();
+		return;
+	}
+	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n       s_imageSourceTest mover\n" );
 }
 
 /*

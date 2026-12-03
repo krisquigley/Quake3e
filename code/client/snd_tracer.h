@@ -128,6 +128,11 @@ void		TR_FieldOmni( const trField_t *field, int band, float *energy );
 // only from a caller in the default mode (as SP_FieldTest's worker is).
 void		TR_Trace( const trScene_t *scene, const trSettings_t *settings, const vec3_t listener,
 				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
+// the same over scene and a second, over (NULL for none: TR_Trace): a ray
+// hits the nearer of the two, and either blocks a shadow ray. The two share
+// the materials' numbering. For the movers (#229), placed in a scene of their own
+void		TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettings_t *settings, const vec3_t listener,
+				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
 
 // workers for this machine: half its logical processors (its cores, where
 // each runs two threads), 1 to TR_MAX_THREADS
