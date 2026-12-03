@@ -75,7 +75,17 @@ typedef struct {
 	int			borderPlanes[4+6+16];
 	int			borderInward[4+6+16];
 	qboolean	borderNoAdjust[4+6+16];
+	int			neighbours;		// bit j: edge j's border is the neighbouring facet's plane (#247)
 } facet_t;
+
+#define FACET_HULL_MAX_VERTS	( 4 + 4 + 6 + 16 )	// a square cut by every border
+
+// a facet's polygon, for capsules (#247): no corners, and capsules meet it
+// with id's square planes
+typedef struct {
+	int			firstVert, numVerts;	// in the patch's hullVerts, in order round the surface normal
+	vec3_t		bounds[2];
+} facetHull_t;
 
 typedef struct patchCollide_s {
 	vec3_t	bounds[2];
@@ -83,6 +93,8 @@ typedef struct patchCollide_s {
 	patchPlane_t	*planes;
 	int		numFacets;
 	facet_t	*facets;
+	facetHull_t	*hulls;			// numFacets of them, or NULL (bspc)
+	vec3_t	*hullVerts;
 } patchCollide_t;
 
 

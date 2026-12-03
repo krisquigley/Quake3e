@@ -35,6 +35,17 @@
  * Only a box or a point against a box is id's brush code, held to the looser
  * checks above.
  *
+ * Then capsules against a map of brushes (#242), and against a map of patches
+ * (#247): a floor with a hump and a valley, a pipe, a shallow bowl, a dome
+ * and a rounded wall corner. The reference for patches is the exact distance
+ * from the capsule's segment to each facet's polygon (CM_PatchFacetPolygon,
+ * checked against the curve and against CM_PatchFacetVertices). A facet stops
+ * a sweep only from its front, never one that starts within it, and a
+ * position test on either side. Capsules resting 0.06 and 0.01 over a facet
+ * slide across its seams: where the surface turns away they mustn't stop,
+ * and where it turns up into them (the valley, the bowl) they may stop only
+ * where they come within the epsilon of the patches and move in.
+ *
  * Exit status 0 pass, 1 fail.
  */
 #include "../../code/server/server.h"
@@ -1275,6 +1286,810 @@ static void check_seam( void ) {
 	}
 }
 
+/* ---- capsules against patches (#247) ---- */
+
+// a patch as its control points (quadratic, rows of width), and the
+// facets the engine made of it, as the polygons capsules meet
+typedef struct {
+	const char *name;
+	int width, height;
+	double p[25][3];
+	int surface;		// its surface number in the map
+} refPatch_t;
+
+typedef struct {
+	int patch;
+	int numVerts;
+	double v[32][3];
+	double n[3];		// the front, from the corners' order
+} refFacet_t;
+
+#define MAX_REF_PATCHES	5
+#define MAX_REF_FACETS	1024
+static refPatch_t ref_patches[MAX_REF_PATCHES];
+static int num_ref_patches;
+static refFacet_t ref_facets[MAX_REF_FACETS];
+static int num_ref_facets;
+
+static void rp_point( refPatch_t *rp, int i, int j, double x, double y, double z ) {
+	double *p = rp->p[j * rp->width + i];
+	p[0] = x;
+	p[1] = y;
+	p[2] = z;
+}
+
+static void define_patches( void ) {
+	static const double floor_z[5] = { 0, 64, 0, -64, 0 };
+	static const double pipe_x[5] = { -64, -64, 0, 64, 64 }, pipe_z[5] = { 0, 64, 64, 64, 0 };
+	refPatch_t *rp;
+	int i, j;
+
+	// a floor with a hump (convex seams) and a valley (concave seams),
+	// straight along y (flat seams)
+	rp = &ref_patches[num_ref_patches++];
+	rp->name = "curved floor";
+	rp->width = 5;
+	rp->height = 3;
+	for ( i = 0; i < 5; i++ ) for ( j = 0; j < 3; j++ ) {
+		rp_point( rp, i, j, -256 + 128 * i, -128 + 128 * j, floor_z[i] );
+	}
+	// a pipe lying along y, seen from outside
+	rp = &ref_patches[num_ref_patches++];
+	rp->name = "pipe";
+	rp->width = 5;
+	rp->height = 3;
+	for ( i = 0; i < 5; i++ ) for ( j = 0; j < 3; j++ ) {
+		rp_point( rp, i, j, 600 + pipe_x[i], -128 + 128 * j, pipe_z[i] );
+	}
+	// a wide, shallow bowl: one concave seam, 3.4 degrees, in its middle
+	rp = &ref_patches[num_ref_patches++];
+	rp->name = "shallow bowl";
+	rp->width = 3;
+	rp->height = 3;
+	for ( i = 0; i < 3; i++ ) for ( j = 0; j < 3; j++ ) {
+		rp_point( rp, i, j, -1024 + 1024 * i, 800 + 200 * j, i == 1 ? -60 : 0 );
+	}
+	// a dome, curved both ways, one corner raised: its cells are two
+	// triangles each, which meet on their diagonals
+	rp = &ref_patches[num_ref_patches++];
+	rp->name = "dome";
+	rp->width = 3;
+	rp->height = 3;
+	for ( i = 0; i < 3; i++ ) for ( j = 0; j < 3; j++ ) {
+		rp_point( rp, i, j, -160 + 160 * i, -760 + 160 * j, ( i == 1 ? 56 : 0 ) + ( j == 1 ? 56 : 0 ) + ( i + j == 4 ? 40 : 0 ) );
+	}
+	// a wall rounded round a corner, standing on z = 0
+	rp = &ref_patches[num_ref_patches++];
+	rp->name = "rounded corner";
+	rp->width = 3;
+	rp->height = 3;
+	for ( j = 0; j < 3; j++ ) {
+		rp_point( rp, 0, j, -800, 0, 128 - 64 * j );
+		rp_point( rp, 1, j, -700, 0, 128 - 64 * j );
+		rp_point( rp, 2, j, -700, -100, 128 - 64 * j );
+	}
+}
+
+// the patches as surfaces of the world, all in its one leaf
+static void write_patch_map( const char *path ) {
+	static byte buf[32768];
+	dheader_t *h = (dheader_t *)buf;
+	int ofs = sizeof( *h );
+	const char ents[] = "{\n\"classname\" \"worldspawn\"\n}\n";
+	dshader_t shader;
+	dplane_t plane;
+	drawVert_t verts[MAX_REF_PATCHES * 25];
+	dsurface_t surfs[MAX_REF_PATCHES];
+	int leafsurfaces[MAX_REF_PATCHES];
+	dnode_t node;
+	dleaf_t leafs[2];
+	dmodel_t model;
+	int i, j, nv = 0;
+
+	memset( buf, 0, sizeof( buf ) );
+	memset( verts, 0, sizeof( verts ) );
+	memset( surfs, 0, sizeof( surfs ) );
+	h->ident = BSP_IDENT;
+	h->version = BSP_VERSION;
+	for ( i = 0; i < num_ref_patches; i++ ) {
+		const refPatch_t *rp = &ref_patches[i];
+		surfs[i].shaderNum = 0;
+		surfs[i].fogNum = -1;
+		surfs[i].surfaceType = MST_PATCH;
+		surfs[i].firstVert = nv;
+		surfs[i].numVerts = rp->width * rp->height;
+		surfs[i].patchWidth = rp->width;
+		surfs[i].patchHeight = rp->height;
+		for ( j = 0; j < rp->width * rp->height; j++ ) {
+			VectorCopy( rp->p[j], verts[nv].xyz );
+			nv++;
+		}
+		leafsurfaces[i] = i;
+		ref_patches[i].surface = i;
+	}
+
+#define LUMP( n, data, len ) do { h->lumps[n].fileofs = ofs; h->lumps[n].filelen = (len); \
+	memcpy( buf + ofs, (data), (len) ); ofs += ( (len) + 3 ) & ~3; } while ( 0 )
+
+	LUMP( LUMP_ENTITIES, ents, sizeof( ents ) );
+	memset( &shader, 0, sizeof( shader ) );
+	strcpy( shader.shader, "curve" );
+	shader.contentFlags = CONTENTS_SOLID;
+	LUMP( LUMP_SHADERS, &shader, sizeof( shader ) );
+	memset( &plane, 0, sizeof( plane ) );
+	plane.normal[2] = 1;
+	plane.dist = -8192;
+	LUMP( LUMP_PLANES, &plane, sizeof( plane ) );
+	memset( &node, 0, sizeof( node ) );
+	node.children[0] = -1;
+	node.children[1] = -2;
+	LUMP( LUMP_NODES, &node, sizeof( node ) );
+	memset( leafs, 0, sizeof( leafs ) );
+	for ( i = 0; i < 2; i++ ) {
+		leafs[i].cluster = -1;
+	}
+	leafs[0].firstLeafSurface = 0;
+	leafs[0].numLeafSurfaces = num_ref_patches;
+	LUMP( LUMP_LEAFS, leafs, sizeof( leafs ) );
+	LUMP( LUMP_LEAFSURFACES, leafsurfaces, num_ref_patches * sizeof( leafsurfaces[0] ) );
+	LUMP( LUMP_SURFACES, surfs, num_ref_patches * sizeof( surfs[0] ) );
+	LUMP( LUMP_DRAWVERTS, verts, nv * sizeof( verts[0] ) );
+	memset( &model, 0, sizeof( model ) );
+	for ( i = 0; i < 3; i++ ) {
+		model.mins[i] = -4096;
+		model.maxs[i] = 4096;
+	}
+	LUMP( LUMP_MODELS, &model, sizeof( model ) );
+	for ( i = 0; i < HEADER_LUMPS; i++ ) {
+		if ( !h->lumps[i].filelen ) {
+			h->lumps[i].fileofs = ofs;
+		}
+	}
+#undef LUMP
+	write_file( path, buf, ofs );
+}
+
+// the closest points of segments [p1, q1] and [p2, q2], as seg_seg, into c1 and c2
+static double seg_seg_points( const double p1[3], const double q1[3], const double p2[3], const double q2[3],
+	double c1[3], double c2[3] ) {
+	double d1[3], d2[3], r[3], a, e, f, c, bb, denom, s, t;
+	int i;
+	for ( i = 0; i < 3; i++ ) {
+		d1[i] = q1[i] - p1[i];
+		d2[i] = q2[i] - p2[i];
+		r[i] = p1[i] - p2[i];
+	}
+	a = rb_dot( d1, d1 );
+	e = rb_dot( d2, d2 );
+	f = rb_dot( d2, r );
+	c = rb_dot( d1, r );
+	bb = rb_dot( d1, d2 );
+	if ( a <= 1e-12 && e <= 1e-12 ) {
+		s = t = 0;
+	} else if ( a <= 1e-12 ) {
+		s = 0;
+		t = f / e;
+		t = t < 0 ? 0 : t > 1 ? 1 : t;
+	} else if ( e <= 1e-12 ) {
+		t = 0;
+		s = -c / a;
+		s = s < 0 ? 0 : s > 1 ? 1 : s;
+	} else {
+		denom = a * e - bb * bb;
+		s = denom > 1e-12 ? ( bb * f - c * e ) / denom : 0;
+		s = s < 0 ? 0 : s > 1 ? 1 : s;
+		t = ( bb * s + f ) / e;
+		if ( t < 0 ) {
+			t = 0;
+			s = -c / a;
+			s = s < 0 ? 0 : s > 1 ? 1 : s;
+		} else if ( t > 1 ) {
+			t = 1;
+			s = ( bb - c ) / a;
+			s = s < 0 ? 0 : s > 1 ? 1 : s;
+		}
+	}
+	for ( i = 0; i < 3; i++ ) {
+		c1[i] = p1[i] + d1[i] * s;
+		c2[i] = p2[i] + d2[i] * t;
+		r[i] = c1[i] - c2[i];
+	}
+	return sqrt( rb_dot( r, r ) );
+}
+
+// whether y, on the facet's plane, is on the facet
+static int rf_contains( const refFacet_t *f, const double y[3] ) {
+	int i;
+	for ( i = 0; i < f->numVerts; i++ ) {
+		const double *a = f->v[i], *b = f->v[( i + 1 ) % f->numVerts];
+		const double e[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, w[3] = { y[0] - a[0], y[1] - a[1], y[2] - a[2] };
+		const double c[3] = { e[1] * w[2] - e[2] * w[1], e[2] * w[0] - e[0] * w[2], e[0] * w[1] - e[1] * w[0] };
+		if ( rb_dot( c, f->n ) < -1e-9 * rb_dot( e, e ) ) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+// the distance from the segment [p, q] to the facet's polygon, and the
+// closest points of each
+static double rf_distance( const refFacet_t *f, const double p[3], const double q[3], double onSeg[3], double onFacet[3] ) {
+	const double *ends[2] = { p, q };
+	double hp, hq, best = 1e30, d, y[3], c1[3], c2[3];
+	int i, k;
+
+	hp = rb_dot( f->n, p ) - rb_dot( f->n, f->v[0] );
+	hq = rb_dot( f->n, q ) - rb_dot( f->n, f->v[0] );
+	if ( ( hp <= 0 && hq >= 0 ) || ( hp >= 0 && hq <= 0 ) ) {
+		const double s = hp == hq ? 0 : hp / ( hp - hq );
+		for ( i = 0; i < 3; i++ ) {
+			y[i] = p[i] + ( q[i] - p[i] ) * s;
+		}
+		if ( rf_contains( f, y ) ) {
+			VectorCopy( y, onSeg );
+			VectorCopy( y, onFacet );
+			return 0;
+		}
+	}
+	for ( k = 0; k < 2; k++ ) {
+		const double h = k ? hq : hp;
+		for ( i = 0; i < 3; i++ ) {
+			y[i] = ends[k][i] - h * f->n[i];
+		}
+		if ( fabs( h ) < best && rf_contains( f, y ) ) {
+			best = fabs( h );
+			VectorCopy( ends[k], onSeg );
+			VectorCopy( y, onFacet );
+		}
+	}
+	for ( i = 0; i < f->numVerts; i++ ) {
+		d = seg_seg_points( p, q, f->v[i], f->v[( i + 1 ) % f->numVerts], c1, c2 );
+		if ( d < best ) {
+			best = d;
+			VectorCopy( c1, onSeg );
+			VectorCopy( c2, onFacet );
+		}
+	}
+	return best;
+}
+
+// a capsule mover at pos (an entity's origin) as its segment and radius
+static double mover_segment( int mi, const double pos[3], double p[3], double q[3] ) {
+	const brushMover_t *m = &brush_movers[mi];
+	const double hx = ( m->maxs[0] - m->mins[0] ) * 0.5, hy = ( m->maxs[1] - m->mins[1] ) * 0.5;
+	const double hz = ( m->maxs[2] - m->mins[2] ) * 0.5;
+	double r = hx < hy ? hx : hy;
+	int i;
+	r = r < hz ? r : hz;
+	for ( i = 0; i < 3; i++ ) {
+		p[i] = q[i] = pos[i] + ( m->mins[i] + m->maxs[i] ) * 0.5;
+	}
+	p[2] -= hz - r;
+	q[2] += hz - r;
+	return r;
+}
+
+// how far the capsule is from a facet (< 0 within it), and the touch's
+// normal against the facet's front: > 0 in front, < 0 behind
+static double facet_separation( int fi, int mi, const double pos[3], double *facing ) {
+	double p[3], q[3], onSeg[3], onFacet[3], d[3], r, len;
+	int i;
+	r = mover_segment( mi, pos, p, q );
+	len = rf_distance( &ref_facets[fi], p, q, onSeg, onFacet );
+	if ( facing ) {
+		for ( i = 0; i < 3; i++ ) {
+			d[i] = onSeg[i] - onFacet[i];
+		}
+		*facing = len > 1e-9 ? rb_dot( d, ref_facets[fi].n ) / len : 0;
+	}
+	return len - r;
+}
+
+static double patch_separation_all( int mi, const double pos[3] ) {
+	double best = 1e30, s;
+	int fi;
+	for ( fi = 0; fi < num_ref_facets; fi++ ) {
+		s = facet_separation( fi, mi, pos, NULL );
+		best = s < best ? s : best;
+	}
+	return best;
+}
+
+// the reference for one facet along a path: its separation is convex along it
+typedef struct {
+	double first, closest;
+	double touch;		// where it first comes within the epsilon, or 2
+	double facing;		// the normal there against the facet's front
+} facetExpect_t;
+
+static facetExpect_t facet_reference( int fi, int mi, const vec3_t start, const vec3_t end ) {
+	facetExpect_t e;
+	double p[3], lo = 0, hi = 1, tmin;
+	int n;
+
+	lerp( p, start, end, 0 );
+	e.first = e.closest = facet_separation( fi, mi, p, NULL );
+	e.touch = 2;
+	e.facing = 0;
+	for ( n = 0; n < 80; n++ ) {
+		double m0 = lo + ( hi - lo ) / 3, m1 = hi - ( hi - lo ) / 3, s0, s1;
+		lerp( p, start, end, m0 );
+		s0 = facet_separation( fi, mi, p, NULL );
+		lerp( p, start, end, m1 );
+		s1 = facet_separation( fi, mi, p, NULL );
+		if ( s0 < s1 ) {
+			hi = m1;
+		} else {
+			lo = m0;
+		}
+	}
+	tmin = ( lo + hi ) * 0.5;
+	lerp( p, start, end, tmin );
+	e.closest = facet_separation( fi, mi, p, NULL );
+	if ( e.closest > e.first ) {
+		e.closest = e.first;
+		tmin = 0;
+	}
+	if ( e.closest <= EPSILON && e.first > EPSILON ) {
+		lo = 0;
+		hi = tmin;
+		while ( hi - lo > 1e-10 ) {
+			double mid = ( lo + hi ) * 0.5;
+			lerp( p, start, end, mid );
+			if ( facet_separation( fi, mi, p, NULL ) <= EPSILON ) {
+				hi = mid;
+			} else {
+				lo = mid;
+			}
+		}
+		e.touch = hi;
+		lerp( p, start, end, hi );
+		facet_separation( fi, mi, p, &e.facing );
+	}
+	return e;
+}
+
+static int patch_checks, patch_hits, patch_startsolids, patch_skipped, patch_within;
+
+static void check_patch_trace( int mi, const vec3_t start, const vec3_t end, const char *what ) {
+	const brushMover_t *m = &brush_movers[mi];
+	const colProvider_t *col = Col_Provider();
+	trace_t tr, viaCol, viaSv;
+	double at[3], gap, first = 1e30, closest = 1e30, touch = 2, len;
+	char label[256];
+	qboolean front[MAX_REF_FACETS];	// the facets it doesn't meet from behind or start within
+	qboolean startsWithin = qfalse;
+	int fi;
+
+	Com_sprintf( label, sizeof( label ), "%s against the patches, %s (%.2f %.2f %.2f)->(%.2f %.2f %.2f)",
+		m->name, what, start[0], start[1], start[2], end[0], end[1], end[2] );
+	checks++;
+	patch_checks++;
+	cur_target = cur_mover = -1;
+
+	CM_BoxTrace( &tr, start, end, m->mins, m->maxs, 0, MASK_PLAYERSOLID, qtrue );
+	col->BoxTrace( &viaCol, start, end, m->mins, m->maxs, 0, MASK_PLAYERSOLID, qtrue );
+	SV_Trace( &viaSv, start, m->mins, m->maxs, end, ENTITYNUM_NONE, MASK_PLAYERSOLID, qtrue );
+	if ( !same_trace( &tr, &viaSv ) ) {
+		fail( "%s: SV_Trace differs from CM_*", label );
+	}
+	if ( !same_trace( &tr, &viaCol ) ) {
+		fail( "%s: the collision provider differs from CM_*", label );
+	}
+
+	if ( VectorCompare( start, end ) ) {
+		// a position test: inside a facet, on either side
+		lerp( at, start, end, 0 );
+		gap = patch_separation_all( mi, at );
+		if ( fabs( gap ) < 0.01 ) {
+			return;
+		}
+		if ( gap < 0 ) {
+			patch_startsolids++;
+		}
+		if ( ( gap < 0 ) != ( tr.startsolid != 0 ) || ( gap < 0 ) != ( tr.allsolid != 0 ) ) {
+			fail( "%s: %.4f from a facet, but startsolid %i allsolid %i", label, gap, tr.startsolid, tr.allsolid );
+		}
+		return;
+	}
+
+	// a sweep: patches never make it startsolid
+	if ( tr.startsolid || tr.allsolid ) {
+		fail( "%s: startsolid against patches", label );
+		return;
+	}
+	// a facet stops it from its front only (where the touch's normal faces
+	// out of its front), and not if it starts within it: those are left
+	// out, and the others must still stop it
+	for ( fi = 0; fi < num_ref_facets; fi++ ) {
+		const facetExpect_t e = facet_reference( fi, mi, start, end );
+		if ( e.first < -0.01 ) {
+			front[fi] = qfalse;
+			startsWithin = qtrue;
+			continue;
+		}
+		first = e.first < first ? e.first : first;
+		front[fi] = e.touch > 1 || e.facing > 0;
+		if ( e.touch > 1 ) {
+			if ( e.first > 0 && e.closest < closest ) {
+				closest = e.closest;
+			}
+			continue;
+		}
+		if ( fabs( e.facing ) < 0.05 ) {
+			patch_skipped++;
+			return;		// side on: either is fine
+		}
+		if ( e.facing > 0 ) {
+			closest = e.closest < closest ? e.closest : closest;
+			touch = e.touch < touch ? e.touch : touch;
+		}
+	}
+	if ( first <= EPSILON + 0.01 ) {
+		return;	// within the epsilon: stops if it moves in, unless it runs along a face
+	}
+	if ( startsWithin ) {
+		patch_within++;
+	}
+	if ( touch <= 1 ) {
+		patch_hits++;
+	}
+	if ( touch <= 1 && closest < EPSILON - 0.01 && tr.fraction >= 1 ) {
+		fail( "%s: comes within %.4f of a facet's front, but doesn't stop", label, closest );
+		return;
+	}
+	if ( touch > 1 && tr.fraction < 1 ) {
+		fail( "%s: stays clear of every facet's front (%.4f), but stops at %.4f", label, closest, tr.fraction );
+		return;
+	}
+	if ( tr.fraction >= 1 ) {
+		return;
+	}
+	len = Distance( start, end );
+	if ( ( tr.fraction - touch ) * len > 0.02 ) {
+		fail( "%s: stops at %.5f, past the first touch at %.5f", label, tr.fraction, touch );
+	}
+	lerp( at, start, end, tr.fraction );
+	gap = 1e30;
+	for ( fi = 0; fi < num_ref_facets; fi++ ) {
+		if ( front[fi] ) {
+			const double g = facet_separation( fi, mi, at, NULL );
+			gap = g < gap ? g : gap;
+		}
+	}
+	if ( fabs( gap - EPSILON ) > 0.01 ) {
+		fail( "%s: stops %.4f from the facets it meets from the front, not %g (fraction %.5f, first touch %.5f)", label, gap, EPSILON,
+			tr.fraction, touch );
+	}
+	if ( fabs( VectorLength( tr.plane.normal ) - 1 ) > 0.001 ) {
+		fail( "%s: the plane's normal isn't a unit vector", label );
+	} else {
+		vec3_t dir;
+		VectorSubtract( end, start, dir );
+		if ( DotProduct( dir, tr.plane.normal ) > 0 ) {
+			fail( "%s: the plane faces away from the trace (normal %.3f %.3f %.3f)", label,
+				tr.plane.normal[0], tr.plane.normal[1], tr.plane.normal[2] );
+		}
+	}
+	if ( tr.contents != CONTENTS_SOLID ) {
+		fail( "%s: contents %#x, not CONTENTS_SOLID", label, tr.contents );
+	}
+}
+
+// the polygons the engine made: facing the way each patch was built to
+// face, on the surface, and the same as the faces physics gets
+static void load_patch_facets( void ) {
+	vec3_t verts[64];
+	int pi, f, nf, nv, i, j, k, none = 0;
+	double worst_on = 0, worst_slab = 0;
+
+	num_ref_facets = 0;
+	for ( pi = 0; pi < num_ref_patches; pi++ ) {
+		const refPatch_t *rp = &ref_patches[pi];
+		nf = CM_PatchFacets( rp->surface );
+		if ( !nf ) {
+			fail( "%s: no facets", rp->name );
+		}
+		for ( f = 0; f < nf; f++ ) {
+			refFacet_t *rf = &ref_facets[num_ref_facets];
+			double c[3] = { 0, 0, 0 }, l, d, want[3];
+			nv = CM_PatchFacetPolygon( rp->surface, f, verts, 32 );
+			if ( nv <= 0 ) {
+				none++;
+				continue;
+			}
+			rf->patch = pi;
+			rf->numVerts = nv;
+			for ( i = 0; i < nv; i++ ) {
+				for ( j = 0; j < 3; j++ ) {
+					rf->v[i][j] = verts[i][j];
+					c[j] += verts[i][j] / nv;
+				}
+			}
+			// Newell's normal
+			rf->n[0] = rf->n[1] = rf->n[2] = 0;
+			for ( i = 0; i < nv; i++ ) {
+				const double *a = rf->v[i], *b = rf->v[( i + 1 ) % nv];
+				rf->n[0] += ( a[1] - b[1] ) * ( a[2] + b[2] );
+				rf->n[1] += ( a[2] - b[2] ) * ( a[0] + b[0] );
+				rf->n[2] += ( a[0] - b[0] ) * ( a[1] + b[1] );
+			}
+			l = sqrt( rb_dot( rf->n, rf->n ) );
+			for ( j = 0; j < 3; j++ ) {
+				rf->n[j] /= l;
+			}
+			// the way it should face: up, out of the pipe, out of the corner
+			if ( pi == 0 || pi == 2 || pi == 3 ) {
+				VectorSet( want, 0, 0, 1 );
+			} else if ( pi == 1 ) {
+				VectorSet( want, c[0] - 600, 0, c[2] );
+			} else {
+				VectorSet( want, c[0] + 800, c[1] + 100, 0 );
+			}
+			if ( rb_dot( rf->n, want ) <= 0 ) {
+				fail( "%s: facet %i faces (%.2f %.2f %.2f), the wrong way", rp->name, f, rf->n[0], rf->n[1], rf->n[2] );
+			}
+			// its corners against the slab's face physics gets
+			k = CM_PatchFacetVertices( rp->surface, f, 8, verts, 64 );
+			if ( k > 0 ) {
+				refFacet_t slab = *rf;
+				slab.numVerts = k / 2;
+				for ( i = 0; i < k / 2; i++ ) {
+					for ( j = 0; j < 3; j++ ) {
+						slab.v[i][j] = verts[i][j];
+					}
+				}
+				for ( i = 0; i < nv; i++ ) {
+					double y[3], z[3];
+					d = rf_distance( &slab, rf->v[i], rf->v[i], y, z );
+					worst_slab = d > worst_slab ? d : worst_slab;
+				}
+				for ( i = 0; i < k / 2; i++ ) {
+					double y[3], z[3], p[3] = { verts[i][0], verts[i][1], verts[i][2] };
+					d = rf_distance( rf, p, p, y, z );
+					worst_slab = d > worst_slab ? d : worst_slab;
+				}
+			}
+			// its corners on the curved surface, at the parameters the
+			// subdivision halves to
+			for ( i = 0; i < nv; i++ ) {
+				double best = 1e30;
+				int su, sv, a, b;
+				for ( su = 0; su < ( rp->width - 1 ) / 2; su++ ) for ( sv = 0; sv < ( rp->height - 1 ) / 2; sv++ ) {
+					for ( a = 0; a <= 64; a++ ) for ( b = 0; b <= 64; b++ ) {
+						const double u = a / 64.0, v = b / 64.0;
+						const double bu[3] = { ( 1 - u ) * ( 1 - u ), 2 * u * ( 1 - u ), u * u };
+						const double bv[3] = { ( 1 - v ) * ( 1 - v ), 2 * v * ( 1 - v ), v * v };
+						double x[3] = { 0, 0, 0 }, dd;
+						int ci, cj;
+						for ( ci = 0; ci < 3; ci++ ) for ( cj = 0; cj < 3; cj++ ) {
+							const double *cp = rp->p[( sv * 2 + cj ) * rp->width + su * 2 + ci];
+							for ( j = 0; j < 3; j++ ) {
+								x[j] += bu[ci] * bv[cj] * cp[j];
+							}
+						}
+						dd = ( x[0] - rf->v[i][0] ) * ( x[0] - rf->v[i][0] ) + ( x[1] - rf->v[i][1] ) * ( x[1] - rf->v[i][1] )
+							+ ( x[2] - rf->v[i][2] ) * ( x[2] - rf->v[i][2] );
+						best = dd < best ? dd : best;
+					}
+				}
+				best = sqrt( best );
+				worst_on = best > worst_on ? best : worst_on;
+			}
+			num_ref_facets++;
+		}
+	}
+	printf( "patches: %i facets with polygons, %i without; corners at most %.3f off the curve, %.3f off the "
+		"faces physics gets\n", num_ref_facets, none, worst_on, worst_slab );
+	if ( none ) {
+		fail( "%i facets have no polygon: capsules meet them with square edges", none );
+	}
+	if ( worst_on > 0.25 ) {
+		fail( "a facet's corner is %.3f off the curve", worst_on );
+	}
+	if ( worst_slab > 0.25 ) {
+		fail( "a facet's corner is %.3f off the face CM_PatchFacetVertices gives", worst_slab );
+	}
+}
+
+// every capsule mover at every patch, straight in from every side, at
+// random, and staying put
+static void check_patches( void ) {
+	vec3_t centre, start, end, d, aim;
+	int pi, mi, i, j, x, y, z;
+
+	for ( pi = 0; pi < num_ref_patches; pi++ ) {
+		const refPatch_t *rp = &ref_patches[pi];
+		double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+		for ( i = 0; i < rp->width * rp->height; i++ ) {
+			for ( j = 0; j < 3; j++ ) {
+				lo[j] = rp->p[i][j] < lo[j] ? rp->p[i][j] : lo[j];
+				hi[j] = rp->p[i][j] > hi[j] ? rp->p[i][j] : hi[j];
+			}
+		}
+		for ( j = 0; j < 3; j++ ) {
+			centre[j] = ( lo[j] + hi[j] ) * 0.5;
+		}
+		for ( mi = 0; mi < (int)ARRAY_LEN( brush_movers ); mi++ ) {
+			for ( x = -1; x <= 1; x++ ) for ( y = -1; y <= 1; y++ ) for ( z = -1; z <= 1; z++ ) {
+				if ( !x && !y && !z ) {
+					continue;
+				}
+				VectorSet( d, x, y, z );
+				VectorNormalize( d );
+				VectorMA( centre, 300, d, start );
+				VectorMA( centre, -300, d, end );
+				check_patch_trace( mi, start, end, "straight in" );
+			}
+			for ( i = 0; i < 400; i++ ) {
+				random_dir( d );
+				VectorMA( centre, 150 + 150 * unit(), d, start );
+				for ( j = 0; j < 3; j++ ) {
+					aim[j] = lo[j] + unit() * ( hi[j] - lo[j] );
+				}
+				VectorSubtract( aim, start, d );
+				VectorMA( start, 0.5 + unit() * 1.5, d, end );
+				check_patch_trace( mi, start, end, "random" );
+			}
+			for ( i = 0; i < 300; i++ ) {
+				for ( j = 0; j < 3; j++ ) {
+					start[j] = lo[j] - 20 + unit() * ( hi[j] - lo[j] + 40 );
+				}
+				check_patch_trace( mi, start, start, "random position" );
+			}
+			// sweeps from in among the patches, often from within a facet
+			for ( i = 0; i < 300; i++ ) {
+				for ( j = 0; j < 3; j++ ) {
+					start[j] = lo[j] - 20 + unit() * ( hi[j] - lo[j] + 40 );
+				}
+				random_dir( d );
+				VectorMA( start, 20 + unit() * 180, d, end );
+				check_patch_trace( mi, start, end, "from among them" );
+			}
+		}
+	}
+}
+
+// a capsule resting h over a facet's middle slides along its plane, towards
+// hint, rising off it 1 in 10,000: it may stop only where it comes within the epsilon of the patches
+// and is moving in (so not on a seam it is sliding across), never inside
+// them; where the surface only turns away (convex and flat seams), it
+// mustn't stop at all
+static int slides, slide_stops;
+
+static void check_slide( int mi, int fi, const double hint[3], double h, double len, qboolean mustPass,
+	const double *from ) {
+	const brushMover_t *m = &brush_movers[mi];
+	const refFacet_t *rf = &ref_facets[fi];
+	double c[3] = { 0, 0, 0 }, p[3], q[3], o, r, dir[3], l, at[3], s0, s1, zero[3] = { 0, 0, 0 };
+	vec3_t start, end;
+	trace_t tr;
+	int i, j;
+
+	for ( i = 0; i < rf->numVerts; i++ ) {
+		for ( j = 0; j < 3; j++ ) {
+			c[j] += rf->v[i][j] / rf->numVerts;
+		}
+	}
+	if ( from ) {
+		VectorCopy( from, c );
+	}
+	// the capsule's axis is vertical: its end nearest the plane is |n . o| nearer
+	r = mover_segment( mi, zero, p, q );
+	o = fabs( rf->n[2] * ( q[2] - p[2] ) * 0.5 );
+	for ( j = 0; j < 3; j++ ) {
+		start[j] = c[j] + rf->n[j] * ( r + h + o ) - ( m->mins[j] + m->maxs[j] ) * 0.5;
+	}
+	l = rb_dot( hint, rf->n );
+	for ( j = 0; j < 3; j++ ) {
+		dir[j] = hint[j] - l * rf->n[j];
+	}
+	l = sqrt( rb_dot( dir, dir ) );
+	if ( l < 1e-6 ) {
+		return;
+	}
+	// rising off the plane 1 in 10,000, as a clipped velocity does (exactly
+	// along a tilted plane, the start's rounding decides whether it moves in)
+	for ( j = 0; j < 3; j++ ) {
+		end[j] = start[j] + ( dir[j] / l + rf->n[j] * 1e-4 ) * len;
+	}
+	lerp( at, start, end, 0 );
+	s0 = patch_separation_all( mi, at );
+	if ( fabs( facet_separation( fi, mi, at, NULL ) - h ) > 0.002 || s0 < h - 0.002 ) {
+		return;	// not resting on this facet alone
+	}
+	checks++;
+	slides++;
+	CM_BoxTrace( &tr, start, end, m->mins, m->maxs, 0, MASK_PLAYERSOLID, qtrue );
+	if ( tr.startsolid ) {
+		fail( "%s resting %.2f on %s facet %i: startsolid", m->name, h, ref_patches[rf->patch].name, fi );
+		return;
+	}
+	// it never passes into the patches
+	for ( i = 0; i <= 400; i++ ) {
+		lerp( at, start, end, i / 400.0 );
+		s1 = patch_separation_all( mi, at );
+		if ( s1 < 0 && tr.fraction > i / 400.0 ) {
+			fail( "%s resting %.2f on %s facet %i, sliding (%.2f %.2f %.2f): passes %.3f into the patches at %.3f, "
+				"stops at %.4f", m->name, h, ref_patches[rf->patch].name, fi, dir[0] / l, dir[1] / l, dir[2] / l, -s1,
+				i / 400.0, tr.fraction );
+			return;
+		}
+	}
+	if ( tr.fraction >= 1 ) {
+		return;
+	}
+	slide_stops++;
+	lerp( at, start, end, tr.fraction );
+	s0 = patch_separation_all( mi, at );
+	lerp( at, start, end, tr.fraction + 0.02 / len );
+	s1 = patch_separation_all( mi, at );
+	if ( mustPass || s0 > EPSILON + 0.01 || s1 >= s0 ) {
+		fail( "%s resting %.2f on %s facet %i, sliding (%.2f %.2f %.2f): stops at %.4f, %.4f from the patches, "
+			"then %.4f (normal %.3f %.3f %.3f)", m->name, h, ref_patches[rf->patch].name, fi, dir[0] / l, dir[1] / l,
+			dir[2] / l, tr.fraction, s0, s1, tr.plane.normal[0], tr.plane.normal[1], tr.plane.normal[2] );
+	}
+}
+
+// slides across the seams: over the hump and the valley (both ways), along
+// the floor's straight direction, over the pipe and along it, round the
+// corner
+static void check_patch_seams( void ) {
+	static const double xs[3] = { 1, 0, 0 }, ys[3] = { 0, 1, 0 }, nx[3] = { -1, 0, 0 }, ny[3] = { 0, -1, 0 };
+	int mi, fi, k;
+
+	for ( mi = 0; mi < (int)ARRAY_LEN( brush_movers ); mi++ ) {
+		for ( k = 0; k < 2; k++ ) {
+			const double h = k ? 0.01 : 0.06;
+			for ( fi = 0; fi < num_ref_facets; fi++ ) {
+				const refFacet_t *rf = &ref_facets[fi];
+				double c[3] = { 0, 0, 0 };
+				int i, j;
+				for ( i = 0; i < rf->numVerts; i++ ) {
+					for ( j = 0; j < 3; j++ ) {
+						c[j] += rf->v[i][j] / rf->numVerts;
+					}
+				}
+				if ( rf->patch == 0 ) {
+					// the hump turns away from a tangent; the valley turns up
+					// into one, and a slide may stop there, moving in
+					const qboolean hump = c[0] < -40;
+					check_slide( mi, fi, xs, h, 96, hump && c[0] < -128, NULL );
+					check_slide( mi, fi, nx, h, 96, hump && c[0] > -128, NULL );
+					check_slide( mi, fi, ys, h, 160, qtrue, NULL );
+					check_slide( mi, fi, ny, h, 160, qtrue, NULL );
+				} else if ( rf->patch == 2 ) {
+					// the bowl's seam turns up into a slide: from 40 units off it
+					double near[3];
+					near[0] = c[0] < 0 ? -40 : 40;
+					near[1] = c[1];
+					near[2] = -30 + 30 * 40 / 1024.0;
+					check_slide( mi, fi, xs, h, 160, qfalse, near );
+					check_slide( mi, fi, nx, h, 160, qfalse, near );
+					check_slide( mi, fi, ys, h, 160, qtrue, NULL );
+					check_slide( mi, fi, ny, h, 160, qtrue, NULL );
+				} else if ( rf->patch == 3 ) {
+					// the dome turns away from every tangent
+					check_slide( mi, fi, xs, h, 96, qtrue, NULL );
+					check_slide( mi, fi, nx, h, 96, qtrue, NULL );
+					check_slide( mi, fi, ys, h, 96, qtrue, NULL );
+					check_slide( mi, fi, ny, h, 96, qtrue, NULL );
+				} else if ( rf->patch == 1 ) {
+					check_slide( mi, fi, xs, h, 96, qtrue, NULL );
+					check_slide( mi, fi, nx, h, 96, qtrue, NULL );
+					check_slide( mi, fi, ys, h, 160, qtrue, NULL );
+					check_slide( mi, fi, ny, h, 160, qtrue, NULL );
+				} else {
+					// round the corner, both ways: horizontal, along the wall
+					const double along[3] = { -rf->n[1], rf->n[0], 0 }, back[3] = { rf->n[1], -rf->n[0], 0 };
+					check_slide( mi, fi, along, h, 96, qtrue, NULL );
+					check_slide( mi, fi, back, h, 96, qtrue, NULL );
+				}
+			}
+		}
+	}
+}
+
 int __wrap_main( int argc, char **argv ) {
 	char dir[MAX_OSPATH], path[MAX_OSPATH * 2], cmdline[MAX_OSPATH * 3];
 	const char cfg[] = "// capsule_clip\n";
@@ -1316,6 +2131,16 @@ int __wrap_main( int argc, char **argv ) {
 	check_seam();
 	check_brushes();
 
+	// capsules against patches, in a map of their own (#247)
+	define_patches();
+	Com_sprintf( path, sizeof( path ), "%s/ciboot/maps/capsule_patches.bsp", dir );
+	write_patch_map( path );
+	CM_LoadMap( "maps/capsule_patches.bsp", qfalse, &checksum );
+	SV_ClearWorld();
+	load_patch_facets();
+	check_patch_seams();
+	check_patches();
+
 	for ( ti = 0; ti < (int)ARRAY_LEN( targets ); ti++ ) {
 		printf( "against %s:", target_names[ti] );
 		for ( mi = 0; mi < (int)ARRAY_LEN( movers ); mi++ ) {
@@ -1325,6 +2150,8 @@ int __wrap_main( int argc, char **argv ) {
 		printf( "\n" );
 	}
 	printf( "against brushes: %i traces, %i hits, %i startsolid\n", brush_checks, brush_hits, brush_startsolids );
+	printf( "against patches: %i traces, %i hits, %i startsolid, %i side on, %i starting within a facet; %i slides over seams, %i stopping\n",
+		patch_checks, patch_hits, patch_startsolids, patch_skipped, patch_within, slides, slide_stops );
 	if ( failures ) {
 		printf( "FAIL: %i of %i checks (first 40 above)\n", failures, checks );
 		return 1;

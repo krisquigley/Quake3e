@@ -1549,6 +1549,20 @@ int CM_PatchFacetVertices( int patch, int facet, float thickness, vec3_t *verts,
 }
 
 
+/*
+==================
+CM_PatchFacetPolygon
+
+The polygon a capsule meets on one facet of a patch (#247), its corners in
+order round the facet's normal: 0 if it has none (capsules meet that facet
+with id's square planes), -1 if there are more than maxVerts.
+==================
+*/
+int CM_PatchFacetPolygon( int patch, int facet, vec3_t *verts, int maxVerts ) {
+	return CM_PatchCollideFacetPolygon( CM_PatchCollide( patch ), facet, verts, maxVerts );
+}
+
+
 static qboolean CM_ShaderSurface( int shaderNum, char *shader, int shaderSize, int *surfaceFlags, int *contents ) {
 	const dshader_t *sh;
 	if ( shaderNum < 0 || shaderNum >= cm.numShaders ) {
