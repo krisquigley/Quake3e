@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * snd_sp_field.c    s_reflectionTest's energy fields: the engine's tracer against Steam Audio (game side)
  * snd_sp_drive.c    render output to the device; the mixer thread
  * snd_sp_speakers.c  the map's looping speakers, from its entities (game side)
+ * snd_sp_surfaces.c  a cooked level's own sound class for its surfaces (game side)
  */
 #ifndef SND_SP_LOCAL_H
 #define SND_SP_LOCAL_H
