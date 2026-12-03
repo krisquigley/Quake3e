@@ -134,8 +134,11 @@ driver opens a 320x240 window for each run. Checks:
               adds with S_AddRealLoopingSound must match a speaker, and no
               other loop. With check, a loop of S_AddLoopingSound's kind
               (CPMA's speakers) must match at each speaker's origin, and
-              not just off it.
-  cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
+              not just off it. On q3dm0 and q3dm17 (#159): the one-shot
+              speakers' sounds take the width with s_ambientOneShots 1, and
+              the global speakers' play local with s_globalSpeakersLocal 1;
+              neither with 0, nor anything else.
+  cost      s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
   demo        Plays a demo with video capture (fixed frame time, so audio is
@@ -2309,22 +2312,45 @@ def test_width(args, work, results):
 
 
 SPEAKER_MAPS = ("q3tourney1", "q3dm7")    # maps with looping target_speakers (#92)
+# maps with one-shot target_speakers (#159): q3dm0's are triggered and global, q3dm17's on the cgame's timer
+SPEAKER_KIND_MAPS = ("q3dm0", "q3dm17")
+
+
+def speaker_kind(noise, spawnflags):
+    """The kind a target_speaker plays as, in Use_Target_Speaker's order
+    (g_target.c), as SPK_KindOf (snd_sp_speakers.c) lists it: "loop" (looped on
+    or off), "global" (spawnflags 4), "one-shot" (at the speaker, triggered or
+    on a timer), or None: no noise, or played on its activator (spawnflags 8,
+    or a player sound '*')."""
+    if not noise or noise.startswith("*"):
+        return None
+    if spawnflags & 3:
+        return "loop"
+    if spawnflags & 8:
+        return None
+    return "global" if spawnflags & 4 else "one-shot"
+
+
+def map_speakers(basepath, mapname):
+    """The target_speakers of a map as the game registers them: (kind, sound
+    with ".wav" added to a noise without it, origin as s_mapSpeakers prints
+    it), for the listed kinds."""
+    out = []
+    for kv in map_entities(basepath, mapname):
+        if kv.get("classname") != "target_speaker":
+            continue
+        noise = kv.get("noise", "")
+        kind = speaker_kind(noise, int(kv.get("spawnflags", "0")))
+        if not kind:
+            continue
+        origin = (kv.get("origin", "0 0 0").split() + ["0", "0", "0"])[:3]
+        out.append((kind, noise if ".wav" in noise else noise + ".wav", " ".join("%.0f" % float(v) for v in origin)))
+    return out
 
 
 def looping_speakers(basepath, mapname):
-    """The looping target_speakers of a map as the game registers them:
-    looped on or off, not a player sound, ".wav" added to a noise without it.
-    (sound, origin as s_mapSpeakers prints it) pairs."""
-    out = []
-    for kv in map_entities(basepath, mapname):
-        noise = kv.get("noise", "")
-        if kv.get("classname") != "target_speaker" or not int(kv.get("spawnflags", "0")) & 3:
-            continue
-        if not noise or noise.startswith("*"):
-            continue
-        origin = (kv.get("origin", "0 0 0").split() + ["0", "0", "0"])[:3]
-        out.append((noise if ".wav" in noise else noise + ".wav", " ".join("%.0f" % float(v) for v in origin)))
-    return out
+    """The looping target_speakers of a map: (sound, origin) pairs."""
+    return [(sound, origin) for kind, sound, origin in map_speakers(basepath, mapname) if kind == "loop"]
 
 
 def test_speakers(args, work, results):
@@ -2368,6 +2394,58 @@ def test_speakers(args, work, results):
                     "PASS" if tried > 0 and at == tried else "FAIL", f"{at} of {tried}")
         results.add(f"[{mapname}] map speakers: an S_AddLoopingSound loop {check.group(4)} units off matches none",
                     "PASS" if off == 0 else "FAIL", f"{off} of {tried}")
+
+
+def test_speaker_kinds(args, work, results):
+    """#159: the one-shot and global target_speakers. The engine's lists match
+    the map's entities; each one-shot speaker's sound at its origin takes the
+    width with s_ambientOneShots on, not off, not just off its origin, and a
+    loop isn't one; each global speaker's sound on the listener's CHAN_AUTO
+    plays local with s_globalSpeakersLocal on, not off, not on another channel
+    or entity, and the other speakers' sounds there don't. s_mapSpeakers check
+    calls the decisions SP_StartSound makes."""
+    variant = "spatial"
+    for mapname in SPEAKER_KIND_MAPS:
+        print(f"speaker kinds test ({mapname})")
+        home = os.path.join(work, f"speaker-kinds-{mapname}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        out = run_engine(args, home, VARIANTS[variant] + [
+            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+devmap", mapname, "+wait 250", "+s_mapSpeakers check", "+quit"])
+        counts = re.search(r"mapspeakers: (\d+) one-shot speakers, (\d+) global speakers", out)
+        one = re.search(r"mapspeakers: check one-shots: of (\d+) speakers, (\d+) wide at their origin, (\d+) with "
+                        r"s_ambientOneShots 0, (\d+) (\S+) units off; (\d+) of (\d+) loops", out)
+        glob = re.search(r"mapspeakers: check globals: of (\d+) speakers, (\d+) local on the listener's CHAN_AUTO, (\d+) with "
+                         r"s_globalSpeakersLocal 0, (\d+) on CHAN_VOICE, (\d+) on the world; (\d+) of (\d+) other speakers' sounds", out)
+        if not counts or not one or not glob:
+            results.add(f"[{mapname}] speaker kinds", "FAIL", "missing s_mapSpeakers output; engine log:\n" + out[-2000:])
+            continue
+        want = map_speakers(args.basepath, mapname)
+        for kind, label in (("one-shot", "one-shot"), ("global", "global")):
+            w = sorted((sound.lower(), origin) for k, sound, origin in want if k == kind)
+            got = sorted((sound.lower(), origin) for origin, sound in
+                         re.findall(rf"^{label} speaker \d+: (\S+ \S+ \S+) (\S+)$", out, re.M))
+            results.add(f"[{mapname}] {kind} speakers: the list matches the map's entities, sounds and origins",
+                        "PASS" if got == w else "FAIL", f"{len(got)} listed, {len(w)} in the map")
+        tried, wide, off, away, dist, loops, loops_tried = one.groups()
+        tried, wide, off, away, loops, loops_tried = (int(v) for v in (tried, wide, off, away, loops, loops_tried))
+        if any(k == "one-shot" for k, _, _ in want):
+            results.add(f"[{mapname}] one-shot speakers: at its origin, each takes the width with s_ambientOneShots 1",
+                        "PASS" if tried > 0 and wide == tried else "FAIL", f"{wide} of {tried}")
+            results.add(f"[{mapname}] one-shot speakers: none takes it with s_ambientOneShots 0, nor {dist} units off",
+                        "PASS" if off == 0 and away == 0 else "FAIL", f"{off} and {away} of {tried}")
+        results.add(f"[{mapname}] one-shot speakers: a loop's sound at its speaker isn't a one-shot",
+                    "PASS" if loops == 0 else "FAIL", f"{loops} of {loops_tried}")
+        g_tried, g_local, g_off, g_chan, g_world, others, others_tried = (int(v) for v in glob.groups())
+        if any(k == "global" for k, _, _ in want):
+            results.add(f"[{mapname}] global speakers: each plays local on the listener's CHAN_AUTO with s_globalSpeakersLocal 1",
+                        "PASS" if g_tried > 0 and g_local == g_tried else "FAIL", f"{g_local} of {g_tried}")
+            results.add(f"[{mapname}] global speakers: none with s_globalSpeakersLocal 0, on CHAN_VOICE or on the world",
+                        "PASS" if g_off == 0 and g_chan == 0 and g_world == 0 else "FAIL",
+                        f"{g_off}, {g_chan} and {g_world} of {g_tried}")
+        results.add(f"[{mapname}] global speakers: the other speakers' sounds on the listener's CHAN_AUTO stay as they are",
+                    "PASS" if others == 0 else "FAIL", f"{others} of {others_tried}")
 
 
 def test_width_motion(variant, home, out, results, report):
@@ -2904,6 +2982,7 @@ def main():
         test_width(args, work, results)
     if args.only in (None, "speakers"):
         test_speakers(args, work, results)
+        test_speaker_kinds(args, work, results)
     if args.only in (None, "cost"):
         test_cost(args, work, results)
     if args.only in (None, "demo"):

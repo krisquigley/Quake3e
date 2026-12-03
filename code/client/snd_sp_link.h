@@ -50,6 +50,7 @@ typedef struct {
 	float		masterVol;
 	qboolean	headLocked;
 	qboolean	local;				// a local sound (#155): head-locked, and nothing to the reflections
+	qboolean	ambient;			// one of the map's one-shot speakers (#159): s_ambientRadius's width
 	spOccl_t	occl;
 } spStartCmd_t;
 

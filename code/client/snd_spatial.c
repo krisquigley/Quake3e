@@ -118,6 +118,8 @@ static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_spatialGlide;
 static cvar_t		*s_ambientRadius;
+static cvar_t		*s_ambientOneShots;
+static cvar_t		*s_globalSpeakersLocal;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
 static cvar_t		*s_hrtfInterpolation;
@@ -1102,13 +1104,53 @@ static void S_Spatial_StopAllSounds( void ) {
 
 /*
 ================
+SP_OneShotSpeaker
+
+Whether a one-shot sound at at is one of the map's one-shot target_speakers
+(#159): played at the speaker, when the map triggers it or on the cgame's
+timer, with the speaker's sound. With on (s_ambientOneShots) it takes the
+speakers' width, s_ambientRadius, as the loops do; its level stays the
+classic one-shot level, SP_MASTER_VOL. Game side.
+================
+*/
+static qboolean SP_OneShotSpeaker( const vec3_t at, const spSfx_t *sfx, qboolean on ) {
+	if ( !on )
+		return qfalse;
+	SPK_SetMap( SP_LevelName() );
+	return SPK_Match( SPK_ONESHOT, at, sfx->name );
+}
+
+
+/*
+================
+SP_GlobalSpeakerSound
+
+Whether a sound is one of the map's global target_speakers' (spawnflags 4,
+#159): the cgame plays them on the listener's entity on CHAN_AUTO, as if from
+the player's head (EV_GLOBAL_SOUND), so they are known by the sound alone.
+With on (s_globalSpeakersLocal) such a sound plays local (#155): head-locked
+as before, and nothing to the reflections. The powerups' global pickup and
+respawn sounds aren't speakers', and play as before. Game side.
+================
+*/
+static qboolean SP_GlobalSpeakerSound( int entityNum, int entchannel, const vec3_t origin, const spSfx_t *sfx, qboolean on ) {
+	if ( !on || origin || entityNum != sp_gameListener.entnum || entchannel != CHAN_AUTO )
+		return qfalse;
+	SPK_SetMap( SP_LevelName() );
+	return SPK_HasSound( SPK_GLOBAL, sfx->name );
+}
+
+
+/*
+================
 SP_StartSound
 
 local: started by S_StartLocalSound. A local sound (#155) plays head-locked
 and sends nothing to the reflections: the UI's and the announcer's (also
 CHAN_ANNOUNCER through S_StartSound), CHAN_LOCAL_SOUND's (hit beeps, chat),
 and any sound started with no level loaded (the menus). The listener's own
-sounds in the world, on its other channels, keep their reflections.
+sounds in the world, on its other channels, keep their reflections. A global
+speaker's sound can play local too, and a one-shot speaker's wide (#159).
 ================
 */
 static void SP_StartSound( const vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfxHandle, qboolean local ) {
@@ -1217,8 +1259,10 @@ static void SP_StartSound( const vec3_t origin, int entityNum, int entchannel, s
 	cmd.u.start.fixedOrigin = origin != NULL;
 	VectorCopy( origin ? origin : sp_gameEntities[entityNum].origin, cmd.u.start.origin );
 	cmd.u.start.masterVol = SP_MASTER_VOL;
-	cmd.u.start.local = local || entchannel == CHAN_ANNOUNCER || entchannel == CHAN_LOCAL_SOUND || !SP_LevelName()[0];
+	cmd.u.start.local = local || entchannel == CHAN_ANNOUNCER || entchannel == CHAN_LOCAL_SOUND || !SP_LevelName()[0]
+		|| SP_GlobalSpeakerSound( entityNum, entchannel, origin, sfx, s_globalSpeakersLocal->integer != 0 );
 	cmd.u.start.headLocked = cmd.u.start.local || entityNum == sp_gameListener.entnum;
+	cmd.u.start.ambient = !cmd.u.start.headLocked && SP_OneShotSpeaker( cmd.u.start.origin, sfx, s_ambientOneShots->integer != 0 );
 
 	ch = &sp_gameChannels[chosen];
 	occl = ch->occl;
@@ -1341,7 +1385,7 @@ again when the loop's sound or origin changes, or the map's list does.
 static qboolean SP_MatchSpeaker( spGameEntity_t *ent ) {
 	const int generation = SPK_SetMap( SP_LevelName() );
 	if ( ent->matchGeneration != generation || ent->matchSfx != ent->sfx || !VectorCompare( ent->matchOrigin, ent->origin ) ) {
-		ent->matched = SPK_Match( ent->origin, ent->sfx->name );
+		ent->matched = SPK_Match( SPK_LOOP, ent->origin, ent->sfx->name );
 		ent->matchGeneration = generation;
 		ent->matchSfx = ent->sfx;
 		VectorCopy( ent->origin, ent->matchOrigin );
@@ -3556,24 +3600,98 @@ s_mapSpeakers [check]: the looping speakers of the map's entities (#92),
 then how many of the loops playing now are map speakers: those that
 S_AddRealLoopingSound added and, of them, how many the entities match (all,
 when the cgame is baseq3's), and how many that S_AddLoopingSound added the
-entities match (CPMA's speakers). With check, a loop of S_AddLoopingSound's
-kind is put at each speaker's origin, playing its sound, and then
-SP_SPEAKER_CHECK_OFF units off on x: it must match at the origin and not
-off it.
+entities match (CPMA's speakers); then the one-shot and global speakers
+(#159). With check:
+- a loop of S_AddLoopingSound's kind is put at each looping speaker's
+  origin, playing its sound, and then SP_SPEAKER_CHECK_OFF units off on x:
+  it must match at the origin and not off it;
+- each one-shot speaker's sound, at its origin, must take the width with
+  s_ambientOneShots on and not off, and not SP_SPEAKER_CHECK_OFF units off;
+  a loop's sound at a loop's origin isn't a one-shot;
+- each global speaker's sound on the listener's CHAN_AUTO must play local
+  with s_globalSpeakersLocal on and not off, nor on another channel or
+  entity; the one-shot and looping speakers' sounds there aren't global.
+The checks call the decisions SP_StartSound makes (SP_MatchSpeaker,
+SP_OneShotSpeaker, SP_GlobalSpeakerSound).
 ================
 */
 #define SP_SPEAKER_CHECK_OFF	( SPK_MATCH_DIST + 1.0f )	// just past the match's reach
+
+// s_mapSpeakers check's one-shot and global speakers (#159)
+static void S_Spatial_SpeakerKindsCheck( void ) {
+	const int listener = sp_gameListener.entnum;
+	int i, tried = 0, wide = 0, off = 0, offAway = 0, loops = 0, loopsTried = 0;
+	int gTried = 0, gLocal = 0, gOff = 0, gChannel = 0, gEntity = 0, others = 0, othersTried = 0;
+	spkKind_t kind;
+
+	for ( i = 0; i < SPK_NumSpeakers( SPK_ONESHOT ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_ONESHOT, i );
+		const spSfx_t *sfx = SP_FindSfx( s->sound );
+		vec3_t away;
+		if ( !sfx || sfx->defaultSound )
+			continue;
+		tried++;
+		wide += SP_OneShotSpeaker( s->origin, sfx, qtrue ) ? 1 : 0;
+		off += SP_OneShotSpeaker( s->origin, sfx, qfalse ) ? 1 : 0;
+		VectorCopy( s->origin, away );
+		away[0] += SP_SPEAKER_CHECK_OFF;
+		offAway += SP_OneShotSpeaker( away, sfx, qtrue ) ? 1 : 0;
+	}
+	for ( i = 0; i < SPK_NumSpeakers( SPK_LOOP ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_LOOP, i );
+		const spSfx_t *sfx = SP_FindSfx( s->sound );
+		if ( !sfx || sfx->defaultSound )
+			continue;
+		loopsTried++;
+		loops += SP_OneShotSpeaker( s->origin, sfx, qtrue ) ? 1 : 0;
+	}
+	Com_Printf( "mapspeakers: check one-shots: of %i speakers, %i wide at their origin, %i with s_ambientOneShots 0, %i %g units off; %i of %i loops\n",
+		tried, wide, off, offAway, SP_SPEAKER_CHECK_OFF, loops, loopsTried );
+
+	for ( i = 0; i < SPK_NumSpeakers( SPK_GLOBAL ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_GLOBAL, i );
+		const spSfx_t *sfx = SP_FindSfx( s->sound );
+		if ( !sfx || sfx->defaultSound )
+			continue;
+		gTried++;
+		gLocal += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qtrue ) ? 1 : 0;
+		gOff += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qfalse ) ? 1 : 0;
+		gChannel += SP_GlobalSpeakerSound( listener, CHAN_VOICE, NULL, sfx, qtrue ) ? 1 : 0;
+		gEntity += SP_GlobalSpeakerSound( ENTITYNUM_WORLD, CHAN_AUTO, NULL, sfx, qtrue ) ? 1 : 0;
+	}
+	for ( kind = SPK_LOOP; kind <= SPK_ONESHOT; kind++ ) {
+		for ( i = 0; i < SPK_NumSpeakers( kind ); i++ ) {
+			const spkSpeaker_t *s = SPK_Speaker( kind, i );
+			const spSfx_t *sfx = SP_FindSfx( s->sound );
+			if ( !sfx || sfx->defaultSound || SPK_HasSound( SPK_GLOBAL, s->sound ) )
+				continue;		// a sound that a global speaker plays too is global wherever it plays
+			othersTried++;
+			others += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qtrue ) ? 1 : 0;
+		}
+	}
+	Com_Printf( "mapspeakers: check globals: of %i speakers, %i local on the listener's CHAN_AUTO, %i with s_globalSpeakersLocal 0, %i on CHAN_VOICE, %i on the world; %i of %i other speakers' sounds\n",
+		gTried, gLocal, gOff, gChannel, gEntity, others, othersTried );
+}
 
 static void S_Spatial_MapSpeakers_f( void ) {
 	int i, n, real = 0, realMatched = 0, other = 0, otherMatched = 0;
 
 	SPK_SetMap( SP_LevelName() );
-	n = SPK_NumSpeakers();
+	n = SPK_NumSpeakers( SPK_LOOP );
 	Com_Printf( "mapspeakers: %s: %i looping speakers\n", SPK_MapName()[0] ? SPK_MapName() : "no map", n );
 	for ( i = 0; i < n; i++ ) {
-		const spkSpeaker_t *s = SPK_Speaker( i );
+		const spkSpeaker_t *s = SPK_Speaker( SPK_LOOP, i );
 		Com_Printf( "speaker %i: %.0f %.0f %.0f %s %s\n", i, s->origin[0], s->origin[1], s->origin[2],
 			( s->spawnflags & 1 ) ? "looped-on" : "looped-off", s->sound );
+	}
+	Com_Printf( "mapspeakers: %i one-shot speakers, %i global speakers\n", SPK_NumSpeakers( SPK_ONESHOT ), SPK_NumSpeakers( SPK_GLOBAL ) );
+	for ( i = 0; i < SPK_NumSpeakers( SPK_ONESHOT ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_ONESHOT, i );
+		Com_Printf( "one-shot speaker %i: %.0f %.0f %.0f %s\n", i, s->origin[0], s->origin[1], s->origin[2], s->sound );
+	}
+	for ( i = 0; i < SPK_NumSpeakers( SPK_GLOBAL ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_GLOBAL, i );
+		Com_Printf( "global speaker %i: %.0f %.0f %.0f %s\n", i, s->origin[0], s->origin[1], s->origin[2], s->sound );
 	}
 	for ( i = 0; i < sp_gameLoopsHigh; i++ ) {
 		spGameEntity_t *ent = &sp_gameEntities[i];
@@ -3593,7 +3711,7 @@ static void S_Spatial_MapSpeakers_f( void ) {
 	if ( Cmd_Argc() > 1 && !Q_stricmp( Cmd_Argv( 1 ), "check" ) ) {
 		int tried = 0, at = 0, off = 0;
 		for ( i = 0; i < n; i++ ) {
-			const spkSpeaker_t *s = SPK_Speaker( i );
+			const spkSpeaker_t *s = SPK_Speaker( SPK_LOOP, i );
 			spGameEntity_t ent;
 			Com_Memset( &ent, 0, sizeof( ent ) );
 			ent.kill = qtrue;		// as S_AddLoopingSound adds it
@@ -3608,6 +3726,7 @@ static void S_Spatial_MapSpeakers_f( void ) {
 		}
 		Com_Printf( "mapspeakers: check: of %i speakers, %i matched by a loop at their origin, %i by one %g units off\n",
 			tried, at, off, SP_SPEAKER_CHECK_OFF );
+		S_Spatial_SpeakerKindsCheck();
 	}
 }
 
@@ -4075,6 +4194,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_ambientRadius = Cvar_Get( "s_ambientRadius", "192", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_ambientRadius, "0", "1024", CV_FLOAT );
 	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. Below 500 Hz, and for the share ((1 + cos w) / 2)^2 of the power above, a wide sound plays as a point at its direction; the rest is decorrelated over the directions its width w covers (snd_spread.c). Needs the HRTF tables (s_hrtfData); without them, and at 0, the sounds play as point sources. Takes effect at once." );
+	s_ambientOneShots = Cvar_Get( "s_ambientOneShots", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_ambientOneShots, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_ambientOneShots, "Spatial backend: 1 gives the one-shot sounds of the map's target_speakers (growls, choirs, bubbles: triggered by the map, or on the speaker's timer) the width of s_ambientRadius, as the looping ones have; their level stays the classic one-shot level. 0 plays them as points, as before (#159). For sounds started after it is set." );
+	s_globalSpeakersLocal = Cvar_Get( "s_globalSpeakersLocal", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_globalSpeakersLocal, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_globalSpeakersLocal, "Spatial backend: 1 plays the sounds of the map's global target_speakers (drones, klaxons, q3dm0's narration), which the game plays as if from the player's head, as local sounds: nothing to the reflections, like the announcer. 0 lets them send reflections from the player's position, as before (#159). The powerups' global pickup and respawn sounds aren't changed. For sounds started after it is set." );
 
 	// the device period for pull rendering: from the four demo's callbacks
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128

@@ -1499,6 +1499,12 @@ static void SP_Limit( float *buf, int frames ) {
 const spSnapshot_t	*sp_snapFront;	// the last snapshot taken
 int					sp_snapTime;	// sp_mixtime when it was taken
 
+// a one-shot's size: a point, or a map speaker's (#159), which follows s_ambientRadius as the loops do
+static float SP_ChannelRadius( const spChannel_t *ch ) {
+	return ch->ambient ? sp_rs.ambientRadius : 0.0f;
+}
+
+
 static void SP_ApplyStart( const spStartCmd_t *c ) {
 	spChannel_t *ch = &sp_channels[c->slot];
 
@@ -1506,6 +1512,7 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	ch->sfx = c->sfx;
 	ch->seq = c->seq;
 	ch->masterVol = c->masterVol;
+	ch->ambient = c->ambient;
 
 	// this slot's HRTF filter: drop any tail from its previous sound
 	ch->spatial.hrtf = sp_chanHRTF[c->slot];
@@ -1518,7 +1525,7 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	ch->spatial.reflKey = c->local ? 0 : 1 + ( c->fixedOrigin ? MAX_GENTITIES + c->slot : c->entnum );
 
 	// spatialize now so the first block has the right gains
-	SP_Spatialize( &ch->spatial, &sp_listener, c->origin, ch->masterVol, 0.0f, c->headLocked, &c->occl );
+	SP_Spatialize( &ch->spatial, &sp_listener, c->origin, ch->masterVol, SP_ChannelRadius( ch ), c->headLocked, &c->occl );
 }
 
 
@@ -1538,7 +1545,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 		if ( !ch->sfx || in->seq != ch->seq )
 			continue;
 		// the listener's own sounds are always full volume and centred
-		SP_Spatialize( &ch->spatial, &sp_listener, in->origin, ch->masterVol, 0.0f, in->headLocked, &in->occl );
+		SP_Spatialize( &ch->spatial, &sp_listener, in->origin, ch->masterVol, SP_ChannelRadius( ch ), in->headLocked, &in->occl );
 	}
 
 	for ( i = 0, ent = sp_entities; i < MAX_GENTITIES; i++, ent++ ) {

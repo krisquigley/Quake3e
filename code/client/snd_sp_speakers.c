@@ -19,7 +19,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 /*
- * snd_sp_speakers.c -- the map's looping speakers (game side, #92)
+ * snd_sp_speakers.c -- the map's speakers (game side, #92, #159)
  * (see snd_sp_speakers.h)
  */
 
@@ -37,24 +37,48 @@ static struct {
 
 /*
 ================
+SPK_KindOf
+
+The kind a target_speaker plays as, in Use_Target_Speaker's order
+(g_target.c): looped (spawnflags 1 or 2), on its activator (8, or a player
+sound '*', which SP_target_speaker makes an activator one), global (4), else
+at the speaker. -1 for one that isn't listed: no noise, or on the activator.
+================
+*/
+static int SPK_KindOf( const char *noise, int spawnflags ) {
+	if ( !noise[0] || noise[0] == '*' )
+		return -1;
+	if ( spawnflags & 3 )
+		return SPK_LOOP;
+	if ( spawnflags & 8 )
+		return -1;
+	if ( spawnflags & 4 )
+		return SPK_GLOBAL;
+	return SPK_ONESHOT;
+}
+
+
+/*
+================
 SPK_AddEntity
 
-Adds one entity of the lump to the list if it is a looping target_speaker:
-looped on or off (spawnflags 1 or 2), with a noise that is not a player
-sound ('*', which the game plays on the activator). The sound name follows
-SP_target_speaker in g_target.c, which adds ".wav" to a noise without it.
+Adds one entity of the lump to the list if it is a target_speaker of a
+listed kind. The sound name follows SP_target_speaker in g_target.c, which
+adds ".wav" to a noise without it.
 ================
 */
 static void SPK_AddEntity( const char *classname, const char *noise, const vec3_t origin, int spawnflags ) {
+	const int kind = SPK_KindOf( noise, spawnflags );
 	spkSpeaker_t *s;
 
-	if ( Q_stricmp( classname, "target_speaker" ) || !( spawnflags & 3 ) || !noise[0] || noise[0] == '*' )
+	if ( Q_stricmp( classname, "target_speaker" ) || kind < 0 )
 		return;
 	if ( spk.num >= SPK_MAX_SPEAKERS )
 		return;
 	s = &spk.speakers[spk.num++];
 	VectorCopy( origin, s->origin );
 	s->spawnflags = spawnflags;
+	s->kind = (spkKind_t)kind;
 	if ( !strstr( noise, ".wav" ) )
 		Com_sprintf( s->sound, sizeof( s->sound ), "%s.wav", noise );
 	else
@@ -66,7 +90,7 @@ static void SPK_AddEntity( const char *classname, const char *noise, const vec3_
 ================
 SPK_Read
 
-Reads the looping speakers from the loaded map's entity lump.
+Reads the speakers from the loaded map's entity lump.
 ================
 */
 static void SPK_Read( void ) {
@@ -135,12 +159,22 @@ static qboolean SPK_SameSound( const char *a, const char *b ) {
 }
 
 
-qboolean SPK_Match( const vec3_t origin, const char *sound ) {
+qboolean SPK_Match( spkKind_t kind, const vec3_t origin, const char *sound ) {
 	int i;
 	for ( i = 0; i < spk.num; i++ ) {
 		const spkSpeaker_t *s = &spk.speakers[i];
-		if ( fabsf( s->origin[0] - origin[0] ) <= SPK_MATCH_DIST && fabsf( s->origin[1] - origin[1] ) <= SPK_MATCH_DIST
+		if ( s->kind == kind && fabsf( s->origin[0] - origin[0] ) <= SPK_MATCH_DIST && fabsf( s->origin[1] - origin[1] ) <= SPK_MATCH_DIST
 			&& fabsf( s->origin[2] - origin[2] ) <= SPK_MATCH_DIST && SPK_SameSound( s->sound, sound ) )
+			return qtrue;
+	}
+	return qfalse;
+}
+
+
+qboolean SPK_HasSound( spkKind_t kind, const char *sound ) {
+	int i;
+	for ( i = 0; i < spk.num; i++ ) {
+		if ( spk.speakers[i].kind == kind && SPK_SameSound( spk.speakers[i].sound, sound ) )
 			return qtrue;
 	}
 	return qfalse;
@@ -152,11 +186,19 @@ const char *SPK_MapName( void ) {
 }
 
 
-int SPK_NumSpeakers( void ) {
-	return spk.num;
+int SPK_NumSpeakers( spkKind_t kind ) {
+	int i, n = 0;
+	for ( i = 0; i < spk.num; i++ )
+		n += spk.speakers[i].kind == kind;
+	return n;
 }
 
 
-const spkSpeaker_t *SPK_Speaker( int i ) {
-	return ( i >= 0 && i < spk.num ) ? &spk.speakers[i] : NULL;
+const spkSpeaker_t *SPK_Speaker( spkKind_t kind, int i ) {
+	int k;
+	for ( k = 0; k < spk.num; k++ ) {
+		if ( spk.speakers[k].kind == kind && i-- == 0 )
+			return &spk.speakers[k];
+	}
+	return NULL;
 }
