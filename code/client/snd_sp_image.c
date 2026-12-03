@@ -63,6 +63,7 @@ typedef struct {
 	qboolean	primed;				// the values below are the last block's end
 	qboolean	on;					// renders this block: counts against s_imageSourceMaxTaps
 	qboolean	muted;				// over s_imageSourceMaxTaps: fades out though live
+	qboolean	silent;				// reads only silence this block: not rendered, nor started
 	float		rank;				// this block's loudness for the limit
 	float		fade;
 	float		delay;				// samples after the direct sound, the kernel's SND_FD_HALF included
@@ -880,10 +881,20 @@ void SP_MixImages( void *hoaBus ) {
 				continue;
 			if ( !v->bound && v->quiet > sp_img.maxDelay + 2 * SND_FD_HALF + sp_block )
 				tap->live = qfalse;		// rung out: let it go
-			if ( v->quiet && SP_ImageTapSilent( tap, v ) ) {
-				SP_ImageTapOff( tap );
+			tap->silent = v->quiet && SP_ImageTapSilent( tap, v );
+			if ( tap->silent ) {
 				silent++;
-				continue;
+				if ( !tap->on || tap->muted || !tap->live ) {
+					// nothing to hear: one fading out stops, and none starts
+					if ( tap->on )
+						SP_ImageTapOff( tap );
+					continue;
+				}
+				// a playing tap keeps its place and its fade, so its echo comes
+				// back at once with its sound; it starts again from where the
+				// path is then (primed afresh), and the split's state has rung out
+				tap->primed = qfalse;
+				tap->split.lp1 = tap->split.lp2 = 0.0f;
 			}
 			if ( tap->on )
 				numOn++;
@@ -916,7 +927,7 @@ void SP_MixImages( void *hoaBus ) {
 				continue;
 			for ( t = 0; t < SP_IMAGE_TAPS; t++ ) {
 				const spImageTap_t *tap = &sp_img.v[i].taps[t];
-				if ( tap->used && tap->live && !tap->on && tap->rank >= wantRank )
+				if ( tap->used && tap->live && !tap->on && !tap->silent && tap->rank >= wantRank )
 					sp_img.ranks[numStart++] = tap->rank;
 			}
 		}
@@ -945,6 +956,8 @@ void SP_MixImages( void *hoaBus ) {
 				continue;
 			}
 			any = qtrue;
+			if ( tap->silent && !tap->on )
+				continue;
 			if ( tap->live ) {
 				const qboolean wanted = tap->rank >= wantRank;
 				if ( tap->on ) {
@@ -955,7 +968,7 @@ void SP_MixImages( void *hoaBus ) {
 					room--;
 				}
 			}
-			if ( !tap->on )
+			if ( !tap->on || tap->silent )
 				continue;
 			muted += tap->muted;
 			SP_ImageRenderTap( tap, in, v->origin, order, order == 5 ? sp_listener.axis : NULL, busGain, fadeStep, bus );
