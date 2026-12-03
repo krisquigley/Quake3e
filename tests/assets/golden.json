@@ -13,6 +13,15 @@
         "bspc": "10d23c5ebd042ddc5d03e17de0f560f5076649dc",
         "q3map2": "270af88f3c2471f6773bded0b5760a3115b52965"
       }
+    },
+    "models": {
+      "files": {
+        "kqprop.iqm": "72f891388d872d31caa897472d8e693307c3babc97729c3dcbedfdd9e46e6a12",
+        "kqprop.md3": "ceeb94104dc88458adbd0fa47c608771b6dee100691bfe54b7e7e76ed7e085f2",
+        "kqrig.iqm": "80d11c4f45e7f3ac1aa4d57e41dedb0e7ac0691dab3869789b068cd5513b6159"
+      },
+      "fps": 30.0,
+      "scale": 64.0
     }
   }
 }
