@@ -4067,7 +4067,7 @@ static void S_Spatial_SurfaceMaterials_f( void ) {
 		SP_LoadedMap( map, sizeof( map ) );
 	}
 	if ( !map[0] ) {
-		Com_Printf( "usage: s_surfaceMaterials [map], with no map when a level is loaded\n" );
+		Com_Printf( "usage: s_surfaceMaterials [map]; with no map, the level loaded\n" );
 		return;
 	}
 	SP_PrintSurfaceMaterials( map );
