@@ -224,6 +224,10 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 			"reverb times %s\n", sa->rays, sa->bounces, sa->duration, sa->order, sa->simUs / 1000.0, sa->sources, sa->threads,
 			sa->reverbTimes[0] > 0.0f ? va( "%.3f %.3f %.3f s", sa->reverbTimes[0], sa->reverbTimes[1], sa->reverbTimes[2] )
 			: "none (it reports them for its parametric and hybrid tails only)" );
+		Com_Printf( "reflectiontest: steamaudio: simulation alone: %.2f / %.2f / %.2f ms for 1 / 4 / 32 sources on %i threads, "
+			"%.2f / %.2f / %.2f ms on %i\n", sa->timedUs[0][0] / 1000.0, sa->timedUs[0][1] / 1000.0, sa->timedUs[0][2] / 1000.0,
+			sa->timedThreads[0], sa->timedUs[1][0] / 1000.0, sa->timedUs[1][1] / 1000.0, sa->timedUs[1][2] / 1000.0,
+			sa->timedThreads[1] );
 		Com_Printf( "reflectiontest: steamaudio: fitted to its reconstructor's bands, %.2f%% of the response's energy left; "
 			"round trip %.2f dB RMS, %.2f dB at most\n", sa->fitResidual * 100.0f, sa->roundTripRms, sa->roundTripMax );
 		for ( b = 0; b < SND_BANDS; b++ )
