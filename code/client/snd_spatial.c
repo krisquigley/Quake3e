@@ -4458,7 +4458,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_imageSourceMaxPaths, "Spatial backend: with s_reflectionEarly imagesource, the most reflection paths each sound plays; the strongest are kept." );
 	s_imageSourceEdge = Cvar_Get( "s_imageSourceEdge", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceEdge, "0", "64", CV_FLOAT );
-	Cvar_SetDescription( s_imageSourceEdge, "Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at a face's edges: a reflection starts when it lands this far inside the face and stops when it lands this far outside, so it doesn't flicker on the edge." );
+	Cvar_SetDescription( s_imageSourceEdge, "Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at a face's edges: a reflection starts when it lands this far inside the face and stops when it lands this far outside, so it doesn't flicker on the edge. s_info counts the paths that come and go a second (on cpma65, 16 at 8 against 27 at 0)." );
 	s_imageSourceFade = Cvar_Get( "s_imageSourceFade", "20", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceFade, "1", "500", CV_FLOAT );
 	Cvar_SetDescription( s_imageSourceFade, "Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears. A new sound's reflections don't fade in: they start with it, as its direct sound does (#212)." );

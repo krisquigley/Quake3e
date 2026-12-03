@@ -330,7 +330,7 @@ If the one chosen can't run (voice and hoa5 need s_hrtfData), another that can i
 
 Default `8`; archived; 0 to 64, number.
 
-Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at a face's edges: a reflection starts when it lands this far inside the face and stops when it lands this far outside, so it doesn't flicker on the edge.
+Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at a face's edges: a reflection starts when it lands this far inside the face and stops when it lands this far outside, so it doesn't flicker on the edge. s_info counts the paths that come and go a second (on cpma65, 16 at 8 against 27 at 0).
 
 #### `s_imageSourceFade`
 
