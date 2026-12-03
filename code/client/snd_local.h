@@ -448,6 +448,20 @@ typedef struct {
 	float	total[SPH_ORDERTEST_BINS];	// in all orders
 } sphOrderTest_t;
 qboolean	SPH_ReflectionsOrderTest( int slot, sphOrderTest_t *t );
+// s_reflectionTest (#17): Steam Audio's response from source to listener,
+// its omnidirectional channel's energy per band (SND_BANDS) per bin
+#define SPH_ENERGY_BINS		400
+typedef struct {
+	int		bins;
+	float	binSeconds;
+	float	energy[SND_BANDS][SPH_ENERGY_BINS];
+	float	reverbTimes[SND_BANDS];		// as Steam Audio reports them with the response
+	int64_t	simUs;						// its simulation's time
+	int		sources, threads;			// the simulation's
+	int		rays, bounces, order;
+	float	duration;
+} sphEnergyTest_t;
+qboolean	SPH_ReflectionsEnergyTest( const vec3_t listener, vec3_t axis[3], const vec3_t source, sphEnergyTest_t *t );
 
 // Optional requests from the active backend to the device layer, read by
 // SNDDMA_Init. Zero means "no preference". Drivers may ignore them.

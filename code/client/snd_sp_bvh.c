@@ -45,6 +45,7 @@ struct bvhTree_s {
 	bvhNode_t	*nodes;
 	int			numNodes;
 	float		(*tris)[9];		// v0, e1 = v1 - v0, e2 = v2 - v0, in leaf order
+	int			*index;			// each one's number in the triangles given to BVH_Build
 	int			numTris;
 	int			depth;
 };
@@ -222,7 +223,7 @@ bvhTree_t *BVH_Build( const vec3_t *verts, const int (*tris)[3], int numTris ) {
 			tree->tris[i][6 + k] = v2[k] - v0[k];
 		}
 	}
-	free( b.order );
+	tree->index = b.order;
 	free( b.centroid );
 	free( b.bmin );
 	free( b.bmax );
@@ -235,6 +236,7 @@ void BVH_Free( bvhTree_t **tree ) {
 		return;
 	free( ( *tree )->nodes );
 	free( ( *tree )->tris );
+	free( ( *tree )->index );
 	free( *tree );
 	*tree = NULL;
 }
@@ -247,6 +249,14 @@ int BVH_NumNodes( const bvhTree_t *tree ) {
 
 int BVH_Depth( const bvhTree_t *tree ) {
 	return tree ? tree->depth : 0;
+}
+
+
+size_t BVH_Bytes( const bvhTree_t *tree ) {
+	if ( !tree )
+		return 0;
+	return sizeof( *tree ) + 2 * tree->numTris * sizeof( *tree->nodes )
+		+ tree->numTris * ( sizeof( *tree->tris ) + sizeof( *tree->index ) );
 }
 
 
@@ -292,8 +302,9 @@ static ID_INLINE float BVH_Triangle( const float *tri, const float *o, const flo
 }
 
 
-// the nearest crossing in (t0, t1), or any one when anyHit; t1 when none
-static float BVH_Cast( const bvhTree_t *tree, const vec3_t start, const vec3_t end, float t0, float t1, qboolean anyHit ) {
+// the nearest crossing in (t0, t1), or any one when anyHit; t1 when none.
+// hit: the crossed triangle's place in leaf order, untouched when none
+static float BVH_Cast( const bvhTree_t *tree, const vec3_t start, const vec3_t end, float t0, float t1, qboolean anyHit, int *hit ) {
 	int stack[BVH_STACK], sp = 0, k;
 	vec3_t d;
 	float inv[3];
@@ -312,6 +323,8 @@ static float BVH_Cast( const bvhTree_t *tree, const vec3_t start, const vec3_t e
 				const float t = BVH_Triangle( tree->tris[i], start, d );
 				if ( t > t0 && t < t1 ) {
 					t1 = t;
+					if ( hit )
+						*hit = i;
 					if ( anyHit )
 						return t;
 				}
@@ -332,12 +345,25 @@ qboolean BVH_Blocked( const bvhTree_t *tree, const vec3_t start, const vec3_t en
 		return qfalse;
 	t0 = margin / len;
 	t1 = 1.0f - t0;
-	return BVH_Cast( tree, start, end, t0, t1, qtrue ) < t1 ? qtrue : qfalse;
+	return BVH_Cast( tree, start, end, t0, t1, qtrue, NULL ) < t1 ? qtrue : qfalse;
 }
 
 
 float BVH_Trace( const bvhTree_t *tree, const vec3_t start, const vec3_t end ) {
 	if ( !tree )
 		return 1.0f;
-	return BVH_Cast( tree, start, end, 0.0f, 1.0f, qfalse );
+	return BVH_Cast( tree, start, end, 0.0f, 1.0f, qfalse, NULL );
+}
+
+
+float BVH_TraceTri( const bvhTree_t *tree, const vec3_t start, const vec3_t end, int *tri ) {
+	int leaf = -1;
+	float t;
+	*tri = -1;
+	if ( !tree )
+		return 1.0f;
+	t = BVH_Cast( tree, start, end, 0.0f, 1.0f, qfalse, &leaf );
+	if ( leaf >= 0 )
+		*tri = tree->index[leaf];
+	return t;
 }

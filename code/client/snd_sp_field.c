@@ -1,0 +1,197 @@
+/*
+===========================================================================
+This file is part of Quake III Arena source code.
+
+Quake III Arena source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+
+Quake III Arena source code is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Quake III Arena source code; if not, write to the Free Software
+Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+===========================================================================
+*/
+
+/*
+ * snd_sp_field.c -- the energy fields of s_reflectionTest (#17, step 1):
+ * the engine's tracer (snd_tracer.c) and Steam Audio's response at the same
+ * listener and source, side by side. Game side.
+ * (see snd_sp_local.h for how the files divide)
+ *
+ * The tracer gets the scene Steam Audio is given (SP_LoadMapGeometry: the
+ * level's draw surfaces with their materials) and the live settings' rays,
+ * bounces and duration. It traces on a worker thread, as it would live, and
+ * is timed there: for the one source, and for 4 (Steam Audio's test
+ * simulation has 4) and SP_REFL_SLOTS at the same place, as a cost per
+ * update. Each side prints its decay times per band (Schroeder's backward
+ * integration, TR_Decay) and its energy per band in 10 ms bins, in dB over
+ * a unit source's at 1 m, the time counted from the direct sound.
+ */
+
+#include "snd_sp_local.h"
+#include "snd_tracer.h"
+
+#define SP_FIELD_SEED		0x5eed1u
+
+static const int sp_fieldCounts[] = { 1, 4, SP_REFL_SLOTS };	// sources timed
+
+static struct {
+	const trScene_t	*scene;
+	trSettings_t	set;
+	vec3_t			listener;
+	vec3_t			sources[SP_REFL_SLOTS];
+	int				numSources;
+	trField_t		*fields;
+	trStats_t		stats;
+} sp_fieldJob;
+
+static void SP_FieldWorker( void ) {
+	const int64_t t0 = Sys_Microseconds();
+	TR_Trace( sp_fieldJob.scene, &sp_fieldJob.set, sp_fieldJob.listener, (const vec3_t *)sp_fieldJob.sources,
+		sp_fieldJob.numSources, sp_fieldJob.fields, &sp_fieldJob.stats );
+	sp_fieldJob.stats.us = Sys_Microseconds() - t0;
+}
+
+// runs the job on a worker and waits for it; on this thread if none starts
+static qboolean SP_FieldRun( void ) {
+	sndThread_t thread;
+	if ( Snd_ThreadStart( &thread, SP_FieldWorker ) ) {
+		Snd_ThreadJoin( &thread );
+		return qtrue;
+	}
+	SP_FieldWorker();
+	return qfalse;
+}
+
+
+static void SP_FieldPrint( const char *who, const float *energy[SND_BANDS], int bins, float binSeconds ) {
+	char line[8192];
+	trDecay_t d[SND_BANDS];
+	int b, i;
+
+	for ( b = 0; b < SND_BANDS; b++ )
+		TR_Decay( energy[b], bins, binSeconds, &d[b] );
+	Com_Printf( "reflectiontest: %s decay (s): EDT %.3f %.3f %.3f, T20 %.3f %.3f %.3f, T30 %.3f %.3f %.3f\n", who,
+		d[0].edt, d[1].edt, d[2].edt, d[0].t20, d[1].t20, d[2].t20, d[0].t30, d[1].t30, d[2].t30 );
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		int len = 0;
+		line[0] = '\0';
+		for ( i = 0; i < bins && len < (int)sizeof( line ) - 16; i++ )
+			len += Com_sprintf( line + len, sizeof( line ) - len, " %.1f",
+				energy[b][i] > 1e-30f ? 10.0f * log10f( energy[b][i] ) : -300.0f );
+		Com_Printf( "reflectiontest: %s energy band %i (dB per %.0f ms, total %.2f dB):%s\n", who, b,
+			binSeconds * 1000.0f, d[b].total > 0.0f ? 10.0f * log10f( d[b].total ) : -300.0f, line );
+	}
+}
+
+
+/*
+================
+SP_FieldTest
+
+map: the level loaded ("" for none). rays, bounces, duration and order as
+the live reflections'. Main thread; the trace itself on a worker.
+================
+*/
+void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const vec3_t source,
+		int rays, int bounces, float duration, int order ) {
+	float absorption[SP_NUM_MATERIALS][SND_BANDS], scattering[SP_NUM_MATERIALS];
+	trField_t fields[SP_REFL_SLOTS];
+	const float *energy[SND_BANDS];
+	float omni[SND_BANDS][SPH_ENERGY_BINS];
+	spGeometry_t *geom;
+	trScene_t *scene;
+	sphEnergyTest_t *sa;
+	int64_t t0, buildUs, us[ARRAY_LEN( sp_fieldCounts )], casts = 0;
+	qboolean worker = qtrue;
+	int i, b, n;
+
+	geom = map[0] ? SP_LoadMapGeometry( map ) : NULL;
+	if ( !geom ) {
+		Com_Printf( "reflectiontest: tracer: no level geometry\n" );
+		return;
+	}
+	for ( i = 0; i < SP_NUM_MATERIALS; i++ ) {
+		for ( b = 0; b < SND_BANDS; b++ )
+			absorption[i][b] = spg_acoustics[i].absorption[b];
+		scattering[i] = spg_acoustics[i].scattering;
+	}
+	t0 = Sys_Microseconds();
+	scene = TR_BuildScene( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->materials, geom->numTris,
+		(const float (*)[SND_BANDS])absorption, scattering, SP_NUM_MATERIALS );
+	buildUs = Sys_Microseconds() - t0;
+	SP_FreeGeometry( geom );
+	if ( !scene ) {
+		Com_Printf( "reflectiontest: tracer: no triangles\n" );
+		return;
+	}
+
+	duration = Com_Clamp( TR_BIN_SECONDS, SPH_ENERGY_BINS * TR_BIN_SECONDS, duration );
+	order = Com_Clamp( 0, TR_MAX_ORDER, order );
+	Com_Memset( fields, 0, sizeof( fields ) );
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		if ( !TR_FieldAlloc( &fields[i], order, duration ) ) {
+			Com_Printf( "reflectiontest: tracer: out of memory\n" );
+			for ( n = 0; n < i; n++ )
+				TR_FieldFree( &fields[n] );
+			TR_FreeScene( &scene );
+			return;
+		}
+	}
+
+	// the largest count first, then the one source the fields are printed for
+	sp_fieldJob.scene = scene;
+	sp_fieldJob.set.rays = rays;
+	sp_fieldJob.set.bounces = bounces;
+	sp_fieldJob.set.duration = duration;
+	sp_fieldJob.set.order = order;
+	sp_fieldJob.set.minDistance = 1.0f;		// as the engine gives Steam Audio
+	sp_fieldJob.set.seed = SP_FIELD_SEED;
+	VectorCopy( listener, sp_fieldJob.listener );
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		VectorCopy( source, sp_fieldJob.sources[i] );
+	sp_fieldJob.fields = fields;
+	for ( n = ARRAY_LEN( sp_fieldCounts ) - 1; n >= 0; n-- ) {
+		sp_fieldJob.numSources = sp_fieldCounts[n];
+		worker &= SP_FieldRun();
+		us[n] = sp_fieldJob.stats.us;
+		if ( n == 0 )
+			casts = sp_fieldJob.stats.casts;
+	}
+	Com_Printf( "reflectiontest: tracer: %i rays, %i bounces, %.2f s, order %i, %i triangles: %.2f ms for 1 source, "
+		"%.2f ms for %i, %.2f ms for %i, on %s (%lli rays and shadow rays for 1, %i hits); "
+		"scene %.0f kB built in %.1f ms, field %.1f kB a source\n",
+		rays, bounces, duration, order, TR_SceneTris( scene ), us[0] / 1000.0, us[1] / 1000.0, sp_fieldCounts[1],
+		us[2] / 1000.0, sp_fieldCounts[2], worker ? "a worker thread" : "the main thread", (long long)casts,
+		sp_fieldJob.stats.hits, TR_SceneBytes( scene ) / 1024.0, buildUs / 1000.0, TR_FieldBytes( &fields[0] ) / 1024.0 );
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		TR_FieldOmni( &fields[0], b, omni[b] );
+		energy[b] = omni[b];
+	}
+	SP_FieldPrint( "tracer", energy, fields[0].bins, TR_BIN_SECONDS );
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		TR_FieldFree( &fields[i] );
+	TR_FreeScene( &scene );
+
+	// Steam Audio's, at the same places
+	if ( !sp_reflActive )
+		return;
+	sa = malloc( sizeof( *sa ) );
+	if ( sa && SPH_ReflectionsEnergyTest( listener, axis, source, sa ) ) {
+		Com_Printf( "reflectiontest: steamaudio: %i rays, %i bounces, %.2f s, order %i: %.2f ms for %i sources on %i threads; "
+			"reverb times %.3f %.3f %.3f s\n", sa->rays, sa->bounces, sa->duration, sa->order, sa->simUs / 1000.0,
+			sa->sources, sa->threads, sa->reverbTimes[0], sa->reverbTimes[1], sa->reverbTimes[2] );
+		for ( b = 0; b < SND_BANDS; b++ )
+			energy[b] = sa->energy[b];
+		SP_FieldPrint( "steamaudio", energy, sa->bins, sa->binSeconds );
+	} else {
+		Com_Printf( "reflectiontest: steamaudio: no response\n" );
+	}
+	free( sa );
+}

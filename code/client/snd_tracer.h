@@ -1,0 +1,124 @@
+/*
+===========================================================================
+This file is part of Quake III Arena source code.
+
+Quake III Arena source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+
+Quake III Arena source code is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Quake III Arena source code; if not, write to the Free Software
+Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+===========================================================================
+*/
+/*
+ * snd_tracer.h -- the engine's own diffuse ray tracer (#17, step 1): energy
+ * fields from a listener to sources over the level's triangles, and their
+ * decay per band
+ *
+ * Rays leave the listener and bounce off the triangles of the sound
+ * geometry (snd_geometry.c) through the hierarchy of snd_sp_bvh.c. At each
+ * hit a shadow ray to each source adds the energy the surface sends it back
+ * along the ray (diffuse rain, Schroeder 2011), into an energy field in
+ * Steam Audio's layout: channels (spherical harmonics of the direction the
+ * ray left the listener, order 0 to TR_MAX_ORDER) x SND_BANDS bands x 10 ms
+ * bins, the time counted from the direct sound's arrival. The surfaces are
+ * Steam Audio's model, so the two compare: a Lambertian part in proportion
+ * to the material's scattering, a specular lobe for the rest, and the
+ * absorption per band.
+ *
+ * A scene is read-only once built, so a trace may run on any thread; the
+ * engine runs it on a worker, never on the audio callback. A trace is
+ * deterministic: the same scene, settings and positions give the same field.
+ * Needs no other code of the engine.
+ */
+
+#ifndef SND_TRACER_H
+#define SND_TRACER_H
+
+#include "../qcommon/q_shared.h"
+#include "snd_acoustics.h"
+#include "snd_sp_bvh.h"
+
+#define TR_BIN_SECONDS		0.01f		// Steam Audio's EnergyField::kBinDuration
+#define TR_MAX_ORDER		2
+#define TR_MAX_CHANNELS		( ( TR_MAX_ORDER + 1 ) * ( TR_MAX_ORDER + 1 ) )
+#define TR_SPECULAR_EXP		100.0f		// the specular lobe's exponent, Steam Audio's
+#define TR_SURFACE_OFFSET	0.01f		// m: a hit point is moved this far off its surface
+
+typedef struct trScene_s trScene_t;
+
+// an energy field: data[( channel * SND_BANDS + band ) * bins + bin], the
+// energy over a unit source's at 1 m, weighted by the real orthonormal
+// spherical harmonics (ACN) of the arrival direction in game axes (x
+// forward, y left, z up). Channel 0 over TR_Y00 is the energy from all round.
+typedef struct {
+	int		order;
+	int		channels;
+	int		bins;
+	float	*data;
+} trField_t;
+
+#define TR_Y00				0.28209479f		// 1 / sqrt( 4 pi )
+#define TR_FIELD( f, c, b, i )	( (f)->data[( (c) * SND_BANDS + (b) ) * (f)->bins + (i)] )
+
+typedef struct {
+	int		rays;			// from the listener
+	int		bounces;		// hits per ray, the first included
+	float	duration;		// s of the field
+	int		order;			// 0 to TR_MAX_ORDER
+	float	minDistance;	// m: a hit closer to a source counts as this far (Steam Audio's irradianceMinDistance)
+	unsigned seed;			// of the bounces' random choices
+} trSettings_t;
+
+typedef struct {
+	int64_t	us;				// the trace's time, for the caller to fill
+	int64_t	casts;			// rays and shadow rays tested
+	int		hits;			// surfaces reached
+} trStats_t;
+
+// a scene of numTris triangles (wound so the right-hand normal faces out;
+// either side reflects), each of a material: numMaterials of them, with
+// absorption per band and a scattering each. Copies what it keeps. NULL
+// when there are no triangles.
+trScene_t	*TR_BuildScene( const vec3_t *verts, const int (*tris)[3], const int *materials, int numTris,
+				const float (*absorption)[SND_BANDS], const float *scattering, int numMaterials );
+void		TR_FreeScene( trScene_t **scene );
+size_t		TR_SceneBytes( const trScene_t *scene );
+int			TR_SceneTris( const trScene_t *scene );
+
+qboolean	TR_FieldAlloc( trField_t *field, int order, float duration );
+void		TR_FieldFree( trField_t *field );
+void		TR_FieldClear( trField_t *field );
+size_t		TR_FieldBytes( const trField_t *field );
+// channel 0's energy in band b over TR_Y00: from all round, per bin
+void		TR_FieldOmni( const trField_t *field, int band, float *energy );
+
+// traces from listener to numSources sources (game units) into fields[i],
+// which must have been allocated at settings' order and duration; clears
+// them first
+void		TR_Trace( const trScene_t *scene, const trSettings_t *settings, const vec3_t listener,
+				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
+
+// decay times from energy per bin by Schroeder's backward integration (1965):
+// the time to fall 60 dB from the slope of the decay curve, fitted by least
+// squares over 0 to -10 dB (EDT), -5 to -25 dB (T20) and -5 to -35 dB (T30).
+// 0 where the curve doesn't fall that far.
+typedef struct {
+	float	edt, t20, t30;
+	float	total;			// the energy summed
+} trDecay_t;
+void		TR_Decay( const float *energy, int bins, float binSeconds, trDecay_t *decay );
+
+// energy per band (below SND_XOVER_LOW, between, above SND_XOVER_HIGH) in
+// bins of binSamples, of the signal x of n samples at rate: Linkwitz-Riley
+// crossovers of order 4. energy[b] holds bins values.
+void		TR_BandEnergy( const float *x, int n, int rate, int binSamples, int bins, float *energy[SND_BANDS] );
+
+#endif

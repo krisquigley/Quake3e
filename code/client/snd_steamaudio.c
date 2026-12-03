@@ -64,6 +64,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../steamaudio/include/phonon.h"
 
 #include "snd_thread.h"
+#include "snd_tracer.h"
 
 typedef IPLerror				(IPLCALL *pContextCreate_t)( IPLContextSettings*, IPLContext* );
 typedef void					(IPLCALL *pContextRelease_t)( IPLContext* );
@@ -2556,6 +2557,7 @@ typedef struct {
 	IPLSource		src[SA_TEST_SOURCES];
 	int				order;
 	float			duration;
+	int64_t			runUs;		// SimulatorRunReflections' time
 } saTestSim_t;
 
 static float SA_TestDiff( float **a, float **b, int c0, int c1, int n ) {
@@ -2639,7 +2641,9 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	shared.order = order;
 	shared.irradianceMinDistance = 1.0f;
 	sa.SimulatorSetSharedInputs( t->sim, IPL_SIMULATIONFLAGS_REFLECTIONS, &shared );
+	t->runUs = Sys_Microseconds();
 	sa.SimulatorRunReflections( t->sim );
+	t->runUs = Sys_Microseconds() - t->runUs;
 	return qtrue;
 }
 
@@ -2823,6 +2827,106 @@ qboolean SPH_ReflectionsOrderTest( int slot, sphOrderTest_t *t ) {
 		SA_TestSimFree( &sims[k] );
 	t->earlySeconds = (float)sar.earlyIrSize / sa.audio.samplingRate;
 	return ok;
+}
+
+
+/*
+================
+SPH_ReflectionsEnergyTest
+
+For s_reflectionTest (#17, step 1): Steam Audio's response from source to
+listener (game coordinates; axis as SPH_ReflectionsUpdate's) as energy per
+band in 10 ms bins, to set beside the engine's tracer at the same place. A
+simulator of its own at the live one's rays, bounces, duration and main
+order (as s_reflectionOrderTest's), then an impulse through an effect of
+that order; the omnidirectional channel is split into the bands
+(TR_BandEnergy). Also the reverb times Steam Audio reports with the
+response, and how long its simulation ran. A test: main thread, sync mode.
+================
+*/
+qboolean SPH_ReflectionsEnergyTest( const vec3_t listenerOrigin, vec3_t axis[3], const vec3_t source, sphEnergyTest_t *t ) {
+	saTestSim_t sim;
+	IPLReflectionEffect effect = NULL;
+	IPLReflectionEffectSettings res;
+	IPLReflectionEffectParams p;
+	IPLCoordinateSpace3 listener;
+	IPLAudioBuffer in, amb;
+	float *inData[1], *acc[SA_MAX_CHANNELS], *mono, *ir, *bands[SND_BANDS];
+	vec3_t right;
+	const int n = sar.frame;
+	const int binSize = sa.audio.samplingRate * SA_TEST_BIN_MS / 1000;
+	qboolean ok;
+	int c, i, b, pos, channels;
+
+	Com_Memset( t, 0, sizeof( *t ) );
+	if ( !sar.active || !sar.scene )
+		return qfalse;
+	VectorNegate( axis[1], right );
+	listener.origin = SA_Position( listenerOrigin );
+	listener.right = SA_Direction( right );
+	listener.up = SA_Direction( axis[2] );
+	listener.ahead = SA_Direction( axis[0] );
+
+	Snd_Lock( &sar.simLock );		// the scene stays
+	ok = SA_TestSim( &sim, sar.simOrder, sar.duration, SA_Position( source ), listener );
+	Snd_Unlock( &sar.simLock );
+	if ( !ok )
+		return qfalse;
+	t->simUs = sim.runUs;
+	t->sources = SA_TEST_SOURCES;
+	t->threads = SA_SIM_THREADS;
+	t->rays = sar.rays;
+	t->bounces = sar.bounces;
+	t->duration = sar.duration;
+	t->order = sar.simOrder;
+	SA_TestResponse( &sim, 0, &p );
+	for ( b = 0; b < SND_BANDS; b++ )
+		t->reverbTimes[b] = p.reverbTimes[b];
+	channels = ( sar.simOrder + 1 ) * ( sar.simOrder + 1 );
+	Com_Memset( &res, 0, sizeof( res ) );
+	res.type = sar.type;
+	res.irSize = sar.irSize;
+	res.numChannels = channels;
+	if ( !p.ir || sa.ReflectionCreate( sa.context, &sar.audio, &res, &effect ) != IPL_STATUS_SUCCESS ) {
+		SA_TestSimFree( &sim );
+		return qfalse;
+	}
+
+	for ( c = 0; c < SA_MAX_CHANNELS; c++ )
+		acc[c] = calloc( n, sizeof( float ) );
+	mono = calloc( n, sizeof( float ) );
+	ir = calloc( sar.irSize, sizeof( float ) );
+	inData[0] = mono;
+	in.numChannels = 1;
+	in.numSamples = n;
+	in.data = inData;
+	amb.numSamples = n;
+	amb.numChannels = p.numChannels = channels;
+	amb.data = acc;
+	p.irSize = sar.irSize;
+	// after two silent blocks, as s_reflectionOrderTest's profile
+	for ( pos = -2 * n; pos < sar.irSize; pos += n ) {
+		Com_Memset( mono, 0, n * sizeof( float ) );
+		if ( pos == 0 )
+			mono[0] = 1.0f;
+		sa.ReflectionApply( effect, &p, &in, &amb, NULL );
+		for ( i = 0; pos >= 0 && i < n && pos + i < sar.irSize; i++ )
+			ir[pos + i] = acc[0][i];
+	}
+	sa.ReflectionRelease( &effect );
+
+	t->bins = MIN( SPH_ENERGY_BINS, sar.irSize / binSize );
+	t->binSeconds = SA_TEST_BIN_MS / 1000.0f;
+	for ( b = 0; b < SND_BANDS; b++ )
+		bands[b] = t->energy[b];
+	TR_BandEnergy( ir, sar.irSize, sa.audio.samplingRate, binSize, t->bins, bands );
+
+	for ( c = 0; c < SA_MAX_CHANNELS; c++ )
+		free( acc[c] );
+	free( mono );
+	free( ir );
+	SA_TestSimFree( &sim );
+	return qtrue;
 }
 
 
