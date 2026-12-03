@@ -366,7 +366,7 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - first 10 ms: −4.5 to −0.2 dB (−11.8 to −5.6 without the fill);
       - first 100 ms: −5.3 to −0.1 dB (−7.9 to +0.2).
       - `s_reflectionFill 2`, the whole field with the image sources' share counted twice: first 10 ms +1.4 to +5.3, first 100 ms −1.1 to +2.0.
-      - 10–20 ms stays 9 to 12 dB low at three places in either mode, likely Steam Audio's reconstructor ramping each bin in from the one before (not verified).
+      - 10–20 ms stays 9 to 12 dB low at three places in either mode. Cause (#229): Steam Audio's reconstructor (`Linear`) ramps each bin's amplitude in from the bin before, so the bin after a strong one carries part of it: +8.9 and +8.2 dB at the two places checked, of the 12. The fill plays the field's bins where they arrive, and stays so.
     - **Cost, Linux x86-64, `four`, engine only, pull:** 15–16 µs a block at 64 frames and 35 µs at 128, under `s_reflectionFillMaxTaps` (1,024). The callback mean is 12–28 µs and 33–52 µs higher; no underruns.
     - **For #17 step 4:** the engine's own early part (image sources, fill, tail) now comes within a few dB of Steam Audio's over the first 100 ms with no Steam Audio at all. Still to do: by ear, 1 against 2 (q3e-coord #7).
   - **The image-voice pool by loudness (#212 item 8).**
