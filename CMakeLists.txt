@@ -23,6 +23,10 @@ SET(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules)
 # target (collision on client and server, deterministic maths for QVMs)
 IF(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 	add_compile_options(-ffp-contract=off)
+	# a pointer passed as another type is an error, not a warning: typed
+	# opaque handles then catch at compile time what a void * hid (#187,
+	# #197). C only: it isn't a C++ option
+	add_compile_options($<$<COMPILE_LANGUAGE:C>:-Werror=incompatible-pointer-types>)
 ENDIF()
 
 AUX_SOURCE_DIRECTORY(code/qcommon QCOMMON_SRCS)
