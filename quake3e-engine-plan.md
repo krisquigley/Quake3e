@@ -380,7 +380,7 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     - **The fix:** taps start whole while what they read is still the silence before the sound, and the worker finds a new sound's paths within about a millisecond.
     - **Result:** on `four`, a new sound's first paths come 1.4 ms after its first send on average, against 19 ms before. With a click, the first 10 ms against Steam Audio went from −36..−48 dB to −5.6..−11.8 dB.
   - **The early fill (#212): `s_reflectionFill`, on by default with the engine's tail and the image sources.**
-    - **What it plays:** the tracer's field (#188) over the first `s_reflectionEarlyTime`, less the image sources' specular paths. It is traced on a thread of its own every `s_reflectionInterval` (4 threads, 3.5 ms mean on `four`).
+    - **What it plays:** the tracer's field (#188) over the first `s_reflectionEarlyTime`, less the image sources' specular paths. It is traced every `s_reflectionInterval` (4 threads, 3.5 ms mean on `four`), and at once for a new slot. Since #253 the traces are a kept job on the sound worker, which the render side asks for without a lock, ahead of the rooms' jobs.
     - **How:** about 140 velvet-noise taps per slot from all round, at order 1, into the tail's field, with no added latency. The level per band is calibrated against Steam Audio's render (+25.0, +24.3, +32.0 dB over the field's energy).
     - **The tail (item 6):** it starts at the early part's end (an 80 ms pre-delay) and is lowered per band by its own decay over that delay. After 150 ms it is unchanged (±0.2 dB); 100–150 ms is +0.7 dB, the network's first pass.
     - **Sound, click, six places on q3dm1 and q3dm6, against Steam Audio's order-1 response:**

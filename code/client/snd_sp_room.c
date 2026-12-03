@@ -38,8 +38,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * room, 0 behind its walls, between the two through a doorway, measured again
  * when the listener has moved SP_ROOM_LISTENER_MOVE since. One job at a time
  * on the worker does up to SP_ROOM_ESTIMATES rooms and SP_ROOM_COUPLINGS
- * couplings; the next frame after it is done sends them. During video
- * capture each frame's are done here, at once, so captures stay repeatable.
+ * couplings; the next frame after it is done sends them. A job stops after
+ * the room or coupling in hand when the early fill has asked the worker for
+ * a trace (#253), so the fill waits for one room at most; the rest come in
+ * the next job. During video capture each frame's are done here, at once,
+ * so captures stay repeatable.
  *
  * The scene is the level's triangles (SP_LoadMapGeometry), the ones Steam
  * Audio and the image sources get, each with its material's absorption:
@@ -88,8 +91,9 @@ typedef struct {
 	const spRoomModel_t		*model;
 	spRoomSettings_t		settings;
 	int						generation;		// sp_roomGeneration's when posted
+	qboolean				yield;			// on the worker: stops early for a kept job asked for (SP_WorkerAsked)
 	vec3_t					listener;
-	int						count;
+	int						count;			// done, once run
 	struct {
 		int			slot;
 		qboolean	newRoom;		// a new room; else only how much of it is heard
@@ -309,6 +313,10 @@ static void SP_RoomRunJob( spJob_t *job ) {
 			j->behind += j->item[i].room.behind;
 		}
 		j->item[i].coupling = j->model->Heard( j->scene, j->listener, &j->item[i].room );
+		if ( j->yield && i + 1 < j->count && SP_WorkerAsked() ) {
+			j->count = i + 1;		// the early fill's trace first; the rest are collected again
+			break;
+		}
 	}
 	j->us = Sys_Microseconds() - t0;
 }
@@ -439,12 +447,14 @@ void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 		// time: the tracer on this thread alone, whatever its floating-point
 		// mode and the machine's cores
 		if ( SP_RoomCollect( listener, SP_REFL_SLOTS, SP_REFL_SLOTS, 1 ) ) {
+			sp_roomJob.yield = qfalse;
 			SP_WorkerRun( &sp_roomJob.job );
 			SP_RoomApply();
 		}
 		return;
 	}
 	if ( SP_RoomCollect( listener, SP_ROOM_ESTIMATES, SP_ROOM_COUPLINGS, SP_ROOM_THREADS ) ) {
+		sp_roomJob.yield = qtrue;
 		SP_WorkerPost( &sp_roomJob.job );
 		sp_roomJobOut = !SP_WorkerDone( &sp_roomJob.job );
 		if ( !sp_roomJobOut )

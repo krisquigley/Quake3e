@@ -23,13 +23,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 /*
  * snd_sp_worker.c -- one worker thread for the game side's slow sound jobs
  * (see snd_sp_worker.h). The idle worker sleeps on a wake signal
- * (snd_thread.h, #181) that each posted job sets, so a job starts at once
- * and an idle worker costs nothing. A post isn't lost (a semaphore counts,
- * an event stays set), so the wait's timeout is only for seeing the quit
- * flag, and stopping posts too.
+ * (snd_thread.h, #181) that each posted job and each ask for a kept job
+ * sets, so a job starts at once and an idle worker costs nothing. A post
+ * isn't lost (a semaphore counts, an event stays set), so the wait's
+ * timeout is only for seeing the quit flag, and stopping posts too.
  */
 
 #include "snd_sp_worker.h"
+#include "../qcommon/qcommon.h"
 
 #define SP_WORKER_WAIT_MS	100		// the idle worker's longest sleep between looks at the quit flag
 
@@ -40,6 +41,14 @@ static struct {
 	sndAtomic_t	quit;
 	qboolean	running;
 	spJob_t		*head, *tail;
+	spJob_t		*kept;			// the kept jobs, in the order kept
+
+	// under the lock, for s_spatialProfile: since the last SP_WorkerDescribe
+	int			runs;
+	int			keptRuns;		// of them, kept jobs'
+	int64_t		busyUs;
+	int			maxUs;
+	int64_t		since;
 } sp_worker;
 
 
@@ -49,21 +58,51 @@ void SP_WorkerRun( spJob_t *job ) {
 }
 
 
+// the next job, under the lock: a kept job that was asked for, before the
+// queue's first. Taking a kept job clears its ask, so an ask from then on
+// runs it again
+static spJob_t *SP_WorkerNext( qboolean *kept ) {
+	spJob_t *job;
+	*kept = qtrue;
+	for ( job = sp_worker.kept; job; job = job->next ) {
+		if ( Snd_AtomicExchange( &job->asked, 0 ) ) {
+			Snd_AtomicSet( &job->done, 0 );		// running: SP_WorkerRelease waits for it
+			return job;
+		}
+	}
+	*kept = qfalse;
+	job = sp_worker.head;
+	if ( job ) {
+		sp_worker.head = job->next;
+		if ( !sp_worker.head )
+			sp_worker.tail = NULL;
+	}
+	return job;
+}
+
+
 static void SP_WorkerMain( void ) {
 	while ( !Snd_AtomicGet( &sp_worker.quit ) ) {
 		spJob_t *job;
+		qboolean kept;
+		int64_t t0;
+		int us;
 		Snd_Lock( &sp_worker.lock );
-		job = sp_worker.head;
-		if ( job ) {
-			sp_worker.head = job->next;
-			if ( !sp_worker.head )
-				sp_worker.tail = NULL;
-		}
+		job = SP_WorkerNext( &kept );
 		Snd_Unlock( &sp_worker.lock );
-		if ( job )
-			SP_WorkerRun( job );
-		else
+		if ( !job ) {
 			Snd_SignalWait( &sp_worker.wake, SP_WORKER_WAIT_MS );
+			continue;
+		}
+		t0 = Sys_Microseconds();
+		SP_WorkerRun( job );		// the job may be posted again from here on: not read after
+		us = (int)( Sys_Microseconds() - t0 );
+		Snd_Lock( &sp_worker.lock );
+		sp_worker.runs++;
+		sp_worker.keptRuns += kept;
+		sp_worker.busyUs += us;
+		sp_worker.maxUs = MAX( sp_worker.maxUs, us );
+		Snd_Unlock( &sp_worker.lock );
 	}
 }
 
@@ -76,6 +115,10 @@ qboolean SP_WorkerStart( void ) {
 		return qfalse;
 	Snd_MutexInit( &sp_worker.lock );
 	sp_worker.head = sp_worker.tail = NULL;
+	sp_worker.kept = NULL;
+	sp_worker.runs = sp_worker.keptRuns = sp_worker.maxUs = 0;
+	sp_worker.busyUs = 0;
+	sp_worker.since = Sys_Microseconds();
 	Snd_AtomicSet( &sp_worker.quit, 0 );
 	sp_worker.running = Snd_ThreadStart( &sp_worker.thread, SP_WorkerMain );
 	if ( !sp_worker.running ) {
@@ -95,6 +138,7 @@ void SP_WorkerStop( void ) {
 	Snd_MutexDestroy( &sp_worker.lock );
 	Snd_SignalDestroy( &sp_worker.wake );
 	sp_worker.head = sp_worker.tail = NULL;
+	sp_worker.kept = NULL;
 	sp_worker.running = qfalse;
 }
 
@@ -124,4 +168,94 @@ void SP_WorkerPost( spJob_t *job ) {
 
 qboolean SP_WorkerDone( spJob_t *job ) {
 	return Snd_AtomicGet( &job->done ) != 0;
+}
+
+
+// =======================================================================
+// Kept jobs (#253)
+// =======================================================================
+
+void SP_WorkerKeep( spJob_t *job ) {
+	spJob_t **p;
+	Snd_AtomicSet( &job->done, 1 );
+	Snd_AtomicSet( &job->asked, 0 );
+	job->next = NULL;
+	job->kept = sp_worker.running;
+	if ( !job->kept )
+		return;		// the game side runs it (SP_WorkerRunAsked)
+	Snd_Lock( &sp_worker.lock );
+	for ( p = &sp_worker.kept; *p; p = &( *p )->next )
+		;
+	*p = job;
+	Snd_Unlock( &sp_worker.lock );
+}
+
+
+void SP_WorkerRelease( spJob_t *job ) {
+	spJob_t **p;
+	if ( !job->kept )
+		return;
+	job->kept = qfalse;
+	if ( !sp_worker.running )
+		return;		// stopped: no run in progress, and its list let go
+	Snd_Lock( &sp_worker.lock );
+	for ( p = &sp_worker.kept; *p; p = &( *p )->next ) {
+		if ( *p == job ) {
+			*p = job->next;
+			break;
+		}
+	}
+	Snd_Unlock( &sp_worker.lock );
+	// the worker no longer takes it; a run it took before goes to its end
+	while ( !SP_WorkerDone( job ) )
+		Snd_SleepMs( 1 );
+}
+
+
+void SP_WorkerAsk( spJob_t *job ) {
+	Snd_AtomicSet( &job->asked, 1 );
+	if ( sp_worker.running )		// set and cleared only while the render side is stopped
+		Snd_SignalPost( &sp_worker.wake );		// callback-safe: no lock, no allocation
+}
+
+
+void SP_WorkerRunAsked( spJob_t *job ) {
+	if ( !job->kept && Snd_AtomicExchange( &job->asked, 0 ) )
+		SP_WorkerRun( job );
+}
+
+
+qboolean SP_WorkerAsked( void ) {
+	spJob_t *job;
+	qboolean asked = qfalse;
+	if ( !sp_worker.running )
+		return qfalse;
+	Snd_Lock( &sp_worker.lock );
+	for ( job = sp_worker.kept; job && !asked; job = job->next )
+		asked = Snd_AtomicGet( &job->asked ) != 0;
+	Snd_Unlock( &sp_worker.lock );
+	return asked;
+}
+
+
+// for s_spatialProfile: the worker's load since the last call
+void SP_WorkerDescribe( void ) {
+	int runs, keptRuns, maxUs;
+	int64_t busyUs, now;
+	double span;
+	if ( !sp_worker.running )
+		return;
+	now = Sys_Microseconds();
+	Snd_Lock( &sp_worker.lock );
+	runs = sp_worker.runs;
+	keptRuns = sp_worker.keptRuns;
+	busyUs = sp_worker.busyUs;
+	maxUs = sp_worker.maxUs;
+	span = (double)( now - sp_worker.since );
+	sp_worker.runs = sp_worker.keptRuns = sp_worker.maxUs = 0;
+	sp_worker.busyUs = 0;
+	sp_worker.since = now;
+	Snd_Unlock( &sp_worker.lock );
+	Com_Printf( "profile, sound worker: %i jobs (%i of them kept jobs' runs) in %.1f s, busy %.1f ms (%.2f%% of the time), longest %.2f ms\n",
+		runs, keptRuns, span / 1e6, busyUs / 1000.0, span > 0.0 ? 100.0 * busyUs / span : 0.0, maxUs / 1000.0 );
 }
