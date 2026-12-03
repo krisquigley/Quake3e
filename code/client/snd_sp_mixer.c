@@ -538,8 +538,11 @@ and Y play as wide stereo, at the level of a sound panned ahead.
 */
 #define SP_TAIL_STEREO		0.35355339f		// 0.5 / sqrt(2): W + Y at a centred pan's power per ear
 #define SP_TAIL_GLIDE		0.1f			// s for a slot's coupling to move most of the way to a new value
-// calibration against Steam Audio's reflections on q3dm1 (#17, quake3e-engine-plan.md)
-#define SP_TAIL_LEVEL		1.2f			// the tail's level over the room's, past the decay's scale
+// calibration against Steam Audio's reflections (#17, quake3e-engine-plan.md):
+// fitted again for the rooms on the level's triangles (#189), on q3dm1, q3dm6
+// and q3dm7, as the median of 40 places in the source's room (it was 1.2 on
+// the collision model, fitted on q3dm1)
+#define SP_TAIL_LEVEL		3.08f			// the tail's level over the room's, past the decay's scale
 #define SP_TAIL_NEAR		64.0f			// game units: past this, the send falls 3 dB each doubling of distance
 
 /*
