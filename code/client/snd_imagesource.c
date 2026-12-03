@@ -399,6 +399,18 @@ static void IS_Keep( isValid_t *out, float *strength, int maxPaths, const isPath
 }
 
 
+// whether the source's cluster (-1: no vis) may see the face
+static qboolean IS_SourceSees( const isLevel_t *level, int sourceCluster, const isFace_t *f ) {
+	int k;
+	if ( sourceCluster < 0 || !f->numClusters )
+		return qtrue;
+	for ( k = 0; k < f->numClusters; k++ )
+		if ( SP_ClusterSees( &level->vis, sourceCluster, level->clusters[f->firstCluster + k] ) )
+			return qtrue;
+	return qfalse;
+}
+
+
 // the path over faces f1 then f2, if valid: into out among the strongest
 static void IS_TryPair( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, int f1, int f2,
 	const vec3_t source, float window, const isValid_t *valid, isValid_t *out, float *strength, int maxPaths, isCounts_t *c ) {
@@ -466,7 +478,7 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 	const int maxPaths = MIN( MAX( settings->maxPaths, 0 ), IS_MAX_PATHS );
 	const qboolean second = settings->order >= 2 && query->first;
 	isCounts_t c;
-	int sourceCluster, numFirst = 0, i, k;
+	int sourceCluster, numFirst = 0, i;
 
 	Com_Memset( &c, 0, sizeof( c ) );
 	c.sources = 1;
@@ -488,13 +500,8 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 		len = Distance( image, query->listener );
 		if ( len > window )
 			continue;
-		if ( sourceCluster >= 0 && f->numClusters ) {
-			for ( k = 0; k < f->numClusters; k++ )
-				if ( SP_ClusterSees( &level->vis, sourceCluster, level->clusters[f->firstCluster + k] ) )
-					break;
-			if ( k == f->numClusters )
-				continue;
-		}
+		if ( !IS_SourceSees( level, sourceCluster, f ) )
+			continue;
 		if ( second ) {
 			query->first[numFirst] = i;
 			VectorCopy( image, query->firstImage[numFirst] );
@@ -567,7 +574,13 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 		// between searches: the paths of order 2 valid at the last update, checked again
 		for ( i = 0; i < valid->numPaths; i++ ) {
 			const isPath_t *p = &valid->paths[i];
+			const isFace_t *f2;
 			if ( p->order != 2 )
+				continue;
+			// as in the search: the last face seen from the listener, the first from the source
+			f2 = &level->faces[p->face[1]];
+			if ( DotProduct( f2->plane, query->listener ) - f2->plane[3] <= 0.0f || !query->seen[p->face[1]]
+				|| !IS_SourceSees( level, sourceCluster, &level->faces[p->face[0]] ) )
 				continue;
 			c.pairs++;
 			IS_TryPair( level, query, settings, p->face[0], p->face[1], source, window, valid, &out, strength, maxPaths, &c );
@@ -771,6 +784,7 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 		isValid_t valid;
 		isValid_t again;
 		int kept = 0, theirs = 0, missed = 0, still = 0;
+		isCounts_t counts;
 		Com_Memset( &settings, 0, sizeof( settings ) );
 		settings.order = 2;
 		settings.window = 1e9f;
@@ -779,7 +793,8 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 		Com_Memset( &query, 0, sizeof( query ) );
 		Com_Memset( &valid, 0, sizeof( valid ) );
 		IS_BeginQuery( level, &query, listener, qfalse );
-		IS_Validate( level, &query, &settings, source, qtrue, &valid, NULL );
+		Com_Memset( &counts, 0, sizeof( counts ) );
+		IS_Validate( level, &query, &settings, source, qtrue, &valid, &counts );
 		// and an update without the search keeps them all
 		again = valid;
 		IS_Validate( level, &query, &settings, source, qfalse, &again, NULL );
@@ -813,9 +828,10 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 			}
 		}
 		kept = valid.numPaths;
-		ok = ok && kept == MIN( numOurs, IS_MAX_PATHS ) && theirs == kept && !missed && still == kept && again.numPaths == kept;
+		ok = ok && kept == MIN( numOurs, IS_MAX_PATHS ) && theirs == kept && !missed && still == kept && again.numPaths == kept && counts.valid == numOurs;
 		Com_Printf( "imagesourcetest box: validation at order 2: %i paths kept of %i, %i of them the search's, %i stronger left out; "
-			"without the search %i kept, %i of them the same\n", kept, numOurs, theirs, missed, again.numPaths, still );
+			"without the search %i kept, %i of them the same; %i valid before the limit\n", kept, numOurs, theirs, missed, again.numPaths, still,
+			counts.valid );
 	}
 	IS_FreeLevel( &level );
 	free( geom.faces );
