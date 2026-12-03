@@ -9,7 +9,9 @@ sound backends and the output drivers (SOURCES), and writes between the
 guide's markers one section per source file, with its cvars in alphabetical
 order: the default, the flags, the range and the description. A cvar that two
 files register (s_khz by both backends, s_driver by each platform's driver)
-shows in each, as the code has it.
+shows in each, as the code has it. The #if branches aren't followed: a section
+lists every cvar its file can register, so some exist only in some builds, and
+a #define with a value per branch shows each, "by build".
 
     python3 tools/docs/cvar_reference.py           rewrite the reference
     python3 tools/docs/cvar_reference.py --check   exit 1 if it is out of date
@@ -29,8 +31,8 @@ END = "<!-- END cvar reference -->"
 # the backends, then the output drivers, which register s_driver and their own cvars
 SOURCES = ["code/client/snd_*.c", "code/sdl/sdl_snd.c", "code/unix/coreaudio_snd.c",
            "code/unix/pipewire_snd.c", "code/unix/linux_snd.c", "code/win32/win_snd.c"]
-# where a range bound's #define may live
-DEFINES = ["code/client/snd_*.h", "code/client/snd_*.c", "code/qcommon/q_shared.h"]
+# the shared headers a #define may come from; the registering file's own come first
+DEFINES = ["code/client/snd_*.h", "code/qcommon/q_shared.h"]
 
 # flag -> what the reference calls it; CVAR_ARCHIVE_ND is CVAR_ARCHIVE | CVAR_NODEFAULT
 FLAGS = [("CVAR_ARCHIVE", "archived"), ("CVAR_ARCHIVE_ND", "archived"), ("CVAR_LATCH", "latched"),
@@ -101,7 +103,9 @@ def call_args(src, open_paren):
 
 def literal(expr):
     """The text of expr if it is only string literals (adjacent ones joined), else None.
-    Console colour macros between them (S_COLOR_CYAN) are dropped: they only colour the console."""
+    Console colour macros between them (S_COLOR_CYAN) are dropped: they only colour the console.
+    So are preprocessor lines between them: a line under an #ifdef is in the text."""
+    expr = re.sub(r"(?m)^[ \t]*#.*$", "", expr)
     expr = re.sub(r"\bS_COLOR_\w+\b", "", expr)
     parts = re.findall(r'"((?:[^"\\]|\\.)*)"', expr)
     if not parts or re.sub(r'"(?:[^"\\]|\\.)*"', "", expr).strip():
@@ -109,23 +113,44 @@ def literal(expr):
     return re.sub(r"\\(.)", lambda m: ESCAPES.get(m.group(1), m.group(1)), "".join(parts))
 
 
-def defines():
-    """#define NAME value, for the range bounds"""
+def defines(path):
+    """{NAME: [value, ...]} of the object-like #defines: the file's own, then the
+    shared headers' (DEFINES). A name defined in several #if branches keeps
+    each distinct value."""
     out = {}
-    for pattern in DEFINES:
-        for path in sorted(glob.glob(os.path.join(ROOT, pattern))):
-            for m in re.finditer(r"^\s*#\s*define\s+(\w+)\s+([^\n/]+)", open(path, errors="replace").read(), re.M):
-                out.setdefault(m.group(1), m.group(2).strip())
+    paths = [path] + [p for pattern in DEFINES for p in sorted(glob.glob(os.path.join(ROOT, pattern)))]
+    for p in paths:
+        found = {}
+        for m in re.finditer(r"^[ \t]*#[ \t]*define[ \t]+(\w+)[ \t]+([^\n]+)", strip_comments(open(p, errors="replace").read()), re.M):
+            values = found.setdefault(m.group(1), [])
+            if m.group(2).strip() not in values:
+                values.append(m.group(2).strip())
+        for name, values in found.items():
+            out.setdefault(name, values)
     return out
+
+
+def resolve(expr, defs):
+    """expr's text: a literal, or a #define of one, with each value it has by
+    build; None when it is neither."""
+    s = literal(expr)
+    if s is not None:
+        return [s]
+    name = expr.strip()
+    if re.fullmatch(r"\w+", name) and name in defs:
+        values = [literal(v) for v in defs[name]]
+        if all(v is not None for v in values):
+            return values
+    return None
 
 
 def text(expr, defs):
     """An argument as text: literals decoded; va( fmt, ... ) with each
     conversion shown as the C expression that fills it at run time, in a code
     span, or resolved when it is a #define; anything else as its C expression."""
-    s = literal(expr)
-    if s is not None:
-        return s
+    values = resolve(expr, defs)
+    if values is not None:
+        return "\n".join(values)
     m = re.match(r"va\s*\(", expr)
     if m:
         args, _ = call_args(expr, m.end() - 1)
@@ -135,7 +160,9 @@ def text(expr, defs):
                 if conv.group(0) == "%%":
                     return "%"
                 arg = rest.pop(0) if rest else "?"
-                return defs.get(arg, "`%s`" % arg) if re.fullmatch(r"\w+", arg) else "`%s`" % arg
+                if arg in defs and len(defs[arg]) == 1:
+                    return resolve(arg, defs)[0] if resolve(arg, defs) else defs[arg][0]
+                return "`%s`" % arg
             return re.sub(r"%%|%[-+ #0]*\d*(?:\.\d+)?[hlLqjzt]*[diouxXeEfgGcsp]", fill, fmt)
     return "`%s`" % " ".join(expr.split())
 
@@ -146,8 +173,9 @@ def target(arg):
     return ("name", m.group(1)) if m else ("var", re.sub(r"\s+", "", arg))
 
 
-def parse(path, defs):
+def parse(path):
     """{name: {"defaults": [...], "flags": [...], "range": str or None, "desc": str or None}}"""
+    defs = defines(path)
     src = strip_comments(open(path, errors="replace").read())
     cvars, var_names = {}, {}
     for m in CALL.finditer(src):
@@ -158,10 +186,16 @@ def parse(path, defs):
             if name is None or len(args) < 3:
                 continue                    # a lookup by a computed name, not a registration
             c = cvars.setdefault(name, {"defaults": [], "flags": [], "range": None, "desc": None})
-            default = literal(args[1])
-            default = "`%s`" % default if default else ("(empty)" if default == "" else text(args[1], defs) + " (set in the code)")
-            if default not in c["defaults"]:
-                c["defaults"].append(default)
+            values = resolve(args[1], defs)
+            if values is None:
+                values = [text(args[1], defs) + " (set in the code)"]
+            else:
+                values = ["`%s`" % v if v else "(empty)" for v in values]
+                if len(values) > 1:
+                    values[-1] += ", by build"
+            for v in values:
+                if v not in c["defaults"]:
+                    c["defaults"].append(v)
             for flag, word in FLAGS:
                 if re.search(r"\b%s\b" % flag, args[2]) and word not in c["flags"]:
                     c["flags"].append(word)
@@ -230,14 +264,15 @@ def description(desc):
 
 
 def reference():
-    defs = defines()
-    out = ["Generated from the code; each description is its cvar's `Cvar_SetDescription`. Flags:", ""]
+    out = ["Generated from the code; each description is its cvar's `Cvar_SetDescription`. "
+           "A section lists every cvar its file can register, and some exist only in some builds: "
+           "`win_snd.c`'s only on Windows without SDL, `linux_snd.c`'s and `snd_dma.c`'s `s_device` only without SDL. Flags:", ""]
     out += ["- **%s**: %s" % (word, what) for word, what in LEGEND]
     paths = []
     for pattern in SOURCES:
         paths += sorted(glob.glob(os.path.join(ROOT, pattern)))
     for path in paths:
-        cvars = parse(path, defs)
+        cvars = parse(path)
         if not cvars:
             continue
         out += ["", "### `%s`" % os.path.relpath(path, ROOT).replace(os.sep, "/")]
