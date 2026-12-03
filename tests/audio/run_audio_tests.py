@@ -1486,8 +1486,11 @@ def test_imagesource_fill(args, work, results):
     if REFL_MAGLS_VARIANT not in VARIANTS or REFL_ENGINE_VARIANT not in VARIANTS:
         results.add("early fill", "SKIP", "needs --steamaudio and --hrtf-data")
         return
-    print("early fill")
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if len(spawns) <= max(REFL_SPAWNS):
+        results.add("early fill", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    print("early fill")
     runs = {"sa": VARIANTS[REFL_MAGLS_VARIANT] + ["+set", "s_reflectionBlock", "0", "+set", "s_hrtfRenderer", "hoa5"],
             "fill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
             "nofill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "0"]}
