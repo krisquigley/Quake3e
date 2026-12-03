@@ -1,0 +1,49 @@
+#!/bin/sh
+# Builds and runs the small regression tests in tools/tests, each with the
+# command in its own header, from the repository root. Linux with gcc, clang,
+# and the ALSA and libcurl headers. Exit status 1 when any fails.
+#
+#     tools/tests/run_all.sh [work dir]
+
+set -u
+cd "$(dirname "$0")/../.."
+ROOT=$(pwd)
+OUT=${1:-${TMPDIR:-/tmp}/q3e-unit-tests}
+mkdir -p "$OUT"
+failed=0
+
+check() {
+	name=$1
+	shift
+	if "$@" > "$OUT/$name.log" 2>&1; then
+		echo "pass $name"
+	else
+		echo "FAIL $name"
+		cat "$OUT/$name.log"
+		failed=1
+	fi
+}
+
+check audio_threads sh -c "gcc -O2 -fno-strict-aliasing -DUSE_ALSA_STATIC -Werror=incompatible-pointer-types \
+	-ffunction-sections -fdata-sections tools/tests/audio_threads.c -Wl,--gc-sections \
+	-Wl,--wrap=snd_pcm_mmap_commit -Wl,--wrap=snd_pcm_writei -lasound -pthread -o '$OUT/audio-test' \
+	&& timeout 10 '$OUT/audio-test'"
+check download_url sh -c "gcc -O2 -fno-strict-aliasing -DUSE_CURL -ffunction-sections -fdata-sections \
+	tools/tests/download_url.c code/client/cl_curl.c code/qcommon/q_shared.c -Wl,--gc-sections -lcurl \
+	-o '$OUT/download-test' && '$OUT/download-test'"
+check extension_validation sh -c "gcc -O2 -fno-strict-aliasing -fsanitize=address,pointer-compare \
+	-ffunction-sections -fdata-sections tools/tests/extension_validation.c code/qcommon/files.c \
+	code/qcommon/q_shared.c -Wl,--gc-sections -o '$OUT/extension-test' \
+	&& ASAN_OPTIONS=detect_invalid_pointer_pairs=2 '$OUT/extension-test'"
+check png_header_layout gcc -fsyntax-only tools/tests/png_header_layout.c
+check zlib_allocators sh -c "gcc -O2 -ffunction-sections -fdata-sections tools/tests/zlib_allocators.c \
+	-Wl,--gc-sections -o '$OUT/zlib-test' && '$OUT/zlib-test'"
+# these two link the dedicated server with the test's own main (Jolt left out:
+# the LDFLAGS would reach its CMake build)
+check bot_move_result sh -c "make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/bot-move-result' \
+	LDFLAGS='$ROOT/tools/tests/bot_move_result.c -Wl,--wrap=main -lm -ldl' \
+	&& '$OUT'/bot-move-result/release-linux-*/quake3e.ded.*"
+check native_dispatch sh -c "make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/native-dispatch' \
+	CC=clang LDFLAGS='$ROOT/tools/tests/native_dispatch.c -Wl,--wrap=main -lm -ldl' \
+	&& '$OUT'/native-dispatch/release-linux-*/quake3e.ded.*"
+exit $failed

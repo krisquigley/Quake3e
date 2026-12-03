@@ -1,0 +1,89 @@
+# Tests
+
+## What CI runs
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`.
+Its jobs run in parallel. Nothing in it downloads, caches or uploads id's retail
+Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
+
+| Job | What it checks |
+|---|---|
+| Linux gcc, engine tests | `make release` with gcc, with warnings annotated on the PR; `make qvm-pk3` (q3lcc); `tools/tests/run_all.sh`; `tests/audio/run_retail_free.py` |
+| Linux native tests | `tests/physics`, `tests/skeleton`, `tests/detmath`, `tests/rollback` (30 s of play per row), and the asset cook (`tests/assets`, `--only cook`) |
+| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln` (client with OpenGL), the dedicated server, then the Vulkan renderer and client |
+| Windows MinGW x64 | `make release USE_SDL=0` under MSYS2 |
+| macOS arm64 clang | `make release` and `make qvm-pk3` |
+
+When a job fails, its JSON and text results are kept as an artifact of the run.
+
+### Audio without retail data
+
+`tests/audio/run_retail_free.py` runs groups of `run_audio_tests.py` on a game
+folder made from this repository alone. That folder holds a stub `default.cfg`,
+this repo's QVMs, and a generated test sound (pink noise, fixed seed) in place of
+the retail footstep. The engine starts with `fs_basegame ciboot`, so it doesn't
+look for id's pak files. It runs these groups:
+
+- **imagesource:** the shoebox rooms against Allen and Berkley's images. The A/B half needs q3dm1.
+- **positional:** with the engine's renderers, ITD and ILD against the tables.
+- **distance:** air absorption against ISO 9613-1, and the Doppler pitch.
+- **motion:** repeatable renders.
+- **width** and **cost:** reported.
+
+They run with HRTF tables cooked in CI from SADIE II D1, and with Steam Audio
+4.8.1's `libphonon.so`.
+
+The golden hashes are not checked there. They are renders of the retail sound,
+kept per build (`linux-x86_64` is Kris's machine, `darwin-aarch64` Matt's), and
+they change with the compiler and CPU. CI checks only what holds on any machine:
+
+- symmetry;
+- tolerances against the HRTF tables and ISO 9613-1;
+- Allen and Berkley's images to float rounding;
+- the same render twice giving the same bytes.
+
+The asset cook works the same way: the two cooks must be byte-identical, and the
+goldens are only reported.
+
+Downloads, pinned by SHA-256 and cached:
+
+- **SADIE II D1:** from [Zenodo 12092466](https://zenodo.org/records/12092466), Apache-2.0 (University of York).
+- **Steam Audio 4.8.1:** from [its GitHub release](https://github.com/ValveSoftware/steam-audio/releases/tag/v4.8.1), Apache-2.0. Its binary bundles Intel IPP, under Intel's Simplified Software License.
+- **q3map2 and bspc:** built at their pinned commits by `tools/assets/build_maptools.py`. They are GPL tools that the cook only runs.
+
+## What stays local
+
+These tests need the retail data (`--basepath`, default `~/Downloads/q3a`), so
+they are run by hand before a PR:
+
+```sh
+make -j$(nproc) release qvm-pk3
+tests/audio/run_audio_tests.py --hrtf-data D1.hrtf --steamaudio libphonon.so --hrtf-file D1_cooked.sofa
+tests/assets/run_asset_tests.py                 # load, bots and stale need pak0; cook doesn't
+tests/renderer/run_screenshot_tests.py          # goldens per machine, in ~/.cache
+tests/benchmark/run_timedemo.py                 # baseline per machine
+tests/determinism/run_determinism.py
+tests/compat/run_compat.py
+tests/bots/run_bot_speed.py
+tests/physics/run_qvm_physics.py
+tests/skeleton/run_qvm_skeleton.py
+```
+
+The audio groups that need maps or the retail sounds stay local too:
+
+- the audio golden hashes;
+- `occlusion`, `reflection`, `pathing`, `speakers`, `demo`, `pull`, `latency` and `lead`;
+- the image-source A/B.
+
+## Running CI's tests locally
+
+```sh
+make -j$(nproc) release qvm-pk3
+tools/tests/run_all.sh
+tests/audio/run_retail_free.py [--hrtf-data D1.hrtf --steamaudio libphonon.so --hrtf-file D1_cooked.sofa]
+tests/physics/run_physics_tests.py && tests/skeleton/run_skeleton_tests.py && tests/detmath/run_detmath.py
+tests/rollback/run_rollback.py --seconds 30
+tests/assets/run_asset_tests.py --only cook
+```
+
+The Python tests need numpy, scipy and h5py (`tests/requirements.txt` has the versions CI uses).
