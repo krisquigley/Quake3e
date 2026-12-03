@@ -322,7 +322,7 @@ extern int			sp_block;
 extern float		sp_hrtfGain;
 extern float		sp_saGain;
 extern const sndRenderer_t	*sp_renderer;
-extern void			*sp_bus;
+extern srBus_t		*sp_bus;
 extern sprBus_t		*sp_spread;
 extern qboolean		sp_reflActive;
 extern spSfx_t		sp_sfx[SP_MAX_SFX];

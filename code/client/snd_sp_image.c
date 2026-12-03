@@ -1012,7 +1012,7 @@ hoa5, in the listener's frame, or sp_imageEarly at order 3 in the world's),
 then the voices' positions out to the worker. Render side.
 ================
 */
-void SP_MixImages( void *hoaBus ) {
+void SP_MixImages( srBus_t *hoaBus ) {
 	const int64_t start = Sys_Microseconds();
 	const spImageResult_t *res;
 	spImageRequest_t *req;

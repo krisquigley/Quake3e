@@ -48,6 +48,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // Each property of a voice that a renderer needs per block is a field here,
 // so a new one (#13's distance) changes this struct and not every provider's
 // Process.
+// A provider's bus (CreateBus): opaque to everyone but the provider that
+// makes it, which defines struct srBus_s privately in its own file (hoa5's in
+// snd_hoa.c), so a caller that reaches into one is a compile error (#187).
+typedef struct srBus_s srBus_t;
+
 typedef struct {
 	vec3_t	dir;		// unit vector to the source's centre (forward, left, up)
 	float	width;		// half-angle of the cone the source fills, radians: 0 for
@@ -65,7 +70,7 @@ typedef struct {
 	void		(*Shutdown)( void );
 	const char	*(*Describe)( void );
 
-	void		*(*CreateVoice)( void *bus );	// NULL on failure; bus: from CreateBus, NULL without
+	void		*(*CreateVoice)( srBus_t *bus );	// NULL on failure; bus: from CreateBus, NULL without
 	void		(*ReleaseVoice)( void **voice );	// sets *voice to NULL
 	void		(*ResetVoice)( void *voice );		// silence: a new sound starts
 
@@ -76,17 +81,17 @@ typedef struct {
 	// the next block of output after the input stopped; qtrue while more remains
 	qboolean	(*Tail)( void *voice, float *outL, float *outR );
 
-	void		*(*CreateBus)( void );			// NULL on failure
-	void		(*ReleaseBus)( void **bus );		// sets *bus to NULL
+	srBus_t		*(*CreateBus)( void );			// NULL on failure
+	void		(*ReleaseBus)( srBus_t **bus );	// sets *bus to NULL
 	// one block of the bus's sound, after its voices' Process calls; writes
 	// (does not add) outL and outR, and empties the bus for the next block
-	void		(*MixBus)( void *bus, float *outL, float *outR );
+	void		(*MixBus)( srBus_t *bus, float *outL, float *outR );
 } sndRenderer_t;
 
 extern const sndRenderer_t	sr_steamAudio;	// snd_steamaudio.c
 extern const sndRenderer_t	sr_voice;		// snd_binaural.c
 extern const sndRenderer_t	sr_hoa5;		// snd_hoa.c
-void *HOA_FarBus( void *bus );				// an sr_hoa5 bus's ambBus_t at order 5 (snd_ambisonics.h)
+struct ambBus_s *HOA_FarBus( srBus_t *bus );	// an sr_hoa5 bus's ambBus_t at order 5 (snd_ambisonics.h)
 
 // the provider named name, or NULL
 const sndRenderer_t	*SR_Find( const char *name );

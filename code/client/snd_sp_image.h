@@ -61,7 +61,7 @@ extern qboolean	sp_imageSend;		// voices may take image voices; off while a test
 // and its taps at theirs while what they read is still the line's silence
 void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean fresh );
 void		SP_ImageRelease( spSpatial_t *sp );
-void		SP_MixImages( void *hoaBus );
+void		SP_MixImages( srBus_t *hoaBus );
 // the movers' poses (#229), as of the latest snapshot: for the taps' paths
 // off their faces, and the image sources' and the early fill's workers
 extern spPoseSet_t		sp_moverPoses;
