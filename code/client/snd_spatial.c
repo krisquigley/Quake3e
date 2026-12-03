@@ -4532,9 +4532,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	// field by default, chosen by ear over the estimate on q3dm1, q3dm6, q3dm7 and cpm22 (#267)
 	s_reflectionTail = Cvar_Get( "s_reflectionTail", "field", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_reflectionTail, "Spatial backend, with s_reflectionEngine engine: where the late reverb's room comes from, at each sound position (#216).\n"
-		" estimate - estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 1 ms a room on the sound worker\n"
+		" estimate - estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 0.3 ms a room on the sound worker\n"
 		" field    - the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. "
-		"About 8 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)\n"
+		"About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)\n"
 		"Takes effect at once: each position's room is made again." );
 	s_reflectionType = Cvar_Get( "s_reflectionType", "convolution", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionType, "Spatial backend: \"convolution\" convolves each whole reflection response; \"hybrid\" convolves the first 0.2 s and models the rest (usually slower with few positions). Requires snd_restart." );

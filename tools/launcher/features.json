@@ -128,7 +128,7 @@
           "values": ["estimate", "field"],
           "set": "s_reflectionTail", "probe": "s_reflectionTail", "modes": ["play", "menu", "connect"],
           "when": { "sound_profile": ["reflections-low", "reflections", "reflections-high"] },
-          "help": "With the engine's reverb (Reflections setup engine, or Reflections engine engine): where the room round each sound comes from (#216). field (default, chosen by ear, #267): the engine's ray tracer's energy field there, traced with the profile's rays, bounces and length; its decay per band plays as traced. About 8 ms a room on the sound worker, 9 to 14% of a core in play, none on the audio callback. estimate: estimated from rays round the sound, from the room's volume and its surfaces' absorption, its length set by Reverb length; about 1 ms a room. Switchable in game (s_reflectionTail)." },
+          "help": "With the engine's reverb (Reflections setup engine, or Reflections engine engine): where the room round each sound comes from (#216). field (default, chosen by ear, #267): the engine's ray tracer's energy field there, traced with the profile's rays, bounces and length; its decay per band plays as traced. About 7 ms a room on the sound worker, 9 to 14% of a core in play, none on the audio callback. estimate: estimated from rays round the sound, from the room's volume and its surfaces' absorption, its length set by Reverb length; about 0.3 ms a room. Switchable in game (s_reflectionTail)." },
         { "id": "reflection_decay", "label": "Reverb length (engine)", "type": "choice", "default": "0.2",
           "values": ["0.2", "0.35", "0.5", "1"],
           "set": "s_reflectionDecayScale", "probe": "s_reflectionDecayScale", "modes": ["play", "menu", "connect"],

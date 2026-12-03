@@ -64,7 +64,7 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
   - [`s_reflectionDecoder`](#s_reflectiondecoder) `magls` (the default, #11) decodes them with the tables' MagLS decoder, rotated to the listener every block.
 - **The engine's** (`engine`, #17) are a late reverb for each sound position: a feedback delay network playing the room round it, from the level's triangles. They need no Steam Audio.
   - [`s_reflectionTail`](#s_reflectiontail) says where the room comes from: the engine's ray tracer's energy field there (`field`, #216; the default, chosen by ear, #267), or estimated from rays round the position (`estimate`).
-  - The field's decays play as traced. It costs about 8 ms a room on the sound worker, against the estimate's 1 ms: 9 to 14% of a core on the `four` and `cpma65` demos, none of it on the audio callback.
+  - The field's decays play as traced. It costs about 7 ms a room on the sound worker, against the estimate's 0.3 ms: 9 to 14% of a core on the `four` and `cpma65` demos, none of it on the audio callback.
   - [`s_reflectionDecayScale`](#s_reflectiondecayscale) sets the estimate's reverb length.
 - **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16) give the early reflections.
   - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
@@ -588,8 +588,8 @@ Default `field`; archived.
 
 Spatial backend, with s_reflectionEngine engine: where the late reverb's room comes from, at each sound position (#216).
 
-- `estimate`: estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 1 ms a room on the sound worker
-- `field`: the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. About 8 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)
+- `estimate`: estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 0.3 ms a room on the sound worker
+- `field`: the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)
 
 Takes effect at once: each position's room is made again.
 
