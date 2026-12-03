@@ -377,7 +377,7 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
   - **Doors and platforms in the image sources and the fill (#229 item 2).**
     - **How:** each inline model is read in its own frame, with faces of its own. Its pose (from the snapshot, at `cl.serverTime`) reaches the render side with the snapshot and the workers with their requests. The image sources' worker places the movers' faces at each check and builds a hierarchy of their triangles for the legs only when a pose has changed. The fill's tracer traces them as a second scene. A tap's path off a mover's face is placed anew every block.
     - **Checks:** `s_imageSourceTest mover` (no retail data, in CI): a panel placed as a mover by four poses gives the paths of the same panel built in place, to 7e-5 units. At q3dm2's door, it gives a path to a listener in front of it, and the paths and the fill through its doorway go.
-    - **Cost, `cpma65` (q3dm7, two doors), pull, Linux x86-64:** the worker's check 155–157 µs → 166–169 µs; placing the movers anew 26 µs, in 35 of 2,200 checks. The callback and the per-block render are unchanged within run-to-run noise at 64 and 128 frames.
+    - **Cost, `cpma65` (q3dm7, two doors), pull, Linux x86-64:** the worker's check 155–157 µs → 166–169 µs; placing the movers anew 26 µs, in 35 of 2,200 checks. Callback mean at 64 frames 166 → 163 µs; at 128, over three runs each, 401 → 422 µs (main's own runs spread 379–429), image render 22.4 → 24.5 µs a block, fill render unchanged; no underruns.
     - **Not covered:** a mover out of the snapshot (out of the client's PVS) has no faces. Steam Audio's scene and the tracer's field test (`SP_FieldTest`) stay world-only.
 
 ## Core principles
