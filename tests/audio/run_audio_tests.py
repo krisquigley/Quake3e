@@ -1730,6 +1730,13 @@ NEAR_STEP_DB = 0.25                        # the largest ILD step there, on agai
 NEAR_WIDE_RADIUS = 192                     # units (s_ambientRadius's map speakers): the same pass with a source this size...
 NEAR_WIDE_DB = 0.5                         # ...keeps the ILD from 100 to 500 Hz at closest approach within this of off's
 NEAR_BOOST = 3.0                           # s_nearFieldMaxBoost under SADIE II's 6.3 dB, so it bites
+NF_TEST_MODES = ("toggle", "on", "off", "mix", "near", "far")   # s_nearFieldTest's renders (#163)
+NF_TEST_SWITCH = 0.5                       # s between toggle's switches of s_nearField
+NF_TEST_CROSSINGS = (0.345, 1.655)         # s: mix's near voice crosses 1.2 m (38.4 units, from 8 to 96 units in 1 s)
+NF_TEST_SKIP = 0.05                        # s: the sines' onset, and after a switch before a half second is compared
+NF_TEST_HF = 2000.0                        # Hz: a step shows above this; the sines (250, 700 Hz) and their glides don't
+NF_TEST_HF_DB = -60.0                      # energy above it in any 10 ms window, re the render's power, at most
+NF_TEST_RESIDUAL_DB = -60.0                # a render against the one it must equal, re that one's power, at most
 DOPPLER_VARIANT = "spatial"                # stereo panning: an HRTF's delays between the ears change with direction, which the delay track would take for Doppler
 
 
@@ -1867,6 +1874,72 @@ def check_near_field(args, ok, wav):
        "100-500 Hz ILD at closest approach %+.1f dB, off %+.1f (within %.1f)" % (wide[1], wide[0], NEAR_WIDE_DB))
 
 
+def hf_windows_db(audio, rate, window=0.01):
+    """Each 10 ms window's power above NF_TEST_HF, both ears, in dB re the
+    whole render's power; and the windows' centres in seconds."""
+    n = int(window * rate)
+    win = np.hanning(n)
+    hi = np.fft.rfftfreq(n, 1 / rate) >= NF_TEST_HF
+    ref = np.mean(audio ** 2) + 1e-20
+    starts = np.arange(0, len(audio) - n, n // 2)
+    db = []
+    for s in starts:
+        spec = np.fft.rfft(audio[s:s + n] * win[:, None], axis=0)
+        db.append(10 * np.log10(2 * (np.abs(spec[hi]) ** 2).sum() / n / (win ** 2).sum() / 2 / ref + 1e-30))
+    return (starts + n / 2) / rate, np.array(db)
+
+
+def residual_db(a, b):
+    """a against b, in dB re b's power"""
+    return 10 * np.log10(np.mean((a - b) ** 2) / (np.mean(b ** 2) + 1e-20) + 1e-30)
+
+
+def check_near_field_cases(ok, wav):
+    """s_nearFieldTest (#163): s_nearField switched while a voice is near, and
+    a near and a far voice in one mix. Sines, so a step shows as energy above
+    NF_TEST_HF. The switches bring none, and each half second after one ends
+    as the render held at that setting does: nothing is left in a filter.
+    The mix is the near and the far voice's renders summed, while the near
+    one crosses the set's distance, and the crossings bring no step."""
+    r = {m: read_wav(wav(f"nf-{m}")) for m in NF_TEST_MODES}
+    rate = r["toggle"][1]
+    a = {m: r[m][0] for m in NF_TEST_MODES}
+
+    def worst_hf(audio, near_times):
+        t, db = hf_windows_db(audio, rate)
+        keep = t >= NF_TEST_SKIP
+        at = [float(db[keep & (np.abs(t - x) <= 0.05)].max()) for x in near_times]
+        return float(db[keep].max()), at
+
+    switches = [NF_TEST_SWITCH * k for k in (1, 2, 3)]
+    hf, at = worst_hf(a["toggle"], switches)
+    steady = max(worst_hf(a[m], switches)[0] for m in ("on", "off"))
+    ok("near field: switching s_nearField while a voice is near brings no step", hf <= NF_TEST_HF_DB,
+       "energy above %g Hz in any 10 ms window %.1f dB (at most %.0f); within 50 ms of the switches at %s s: %s dB; held on or off: %.1f dB"
+       % (NF_TEST_HF, hf, NF_TEST_HF_DB, ", ".join("%g" % x for x in switches), ", ".join("%.1f" % x for x in at), steady))
+    worst, rows = -999.0, []
+    for k in range(4):
+        held = "on" if k % 2 == 0 else "off"
+        lo, hi = int((k * NF_TEST_SWITCH + NF_TEST_SKIP) * rate), int((k + 1) * NF_TEST_SWITCH * rate)
+        d = residual_db(a["toggle"][lo:hi], a[held][lo:hi])
+        worst = max(worst, d)
+        rows.append("%g-%g s (%s) %.1f dB" % (k * NF_TEST_SWITCH + NF_TEST_SKIP, (k + 1) * NF_TEST_SWITCH, held, d))
+    ok("near field: after each switch the voice plays as with s_nearField held there", worst <= NF_TEST_RESIDUAL_DB,
+       "each half second, from %g s after its switch, against the render held on or off: %s (at most %.0f)"
+       % (NF_TEST_SKIP, "; ".join(rows), NF_TEST_RESIDUAL_DB))
+    ok("near field: switching it on changes the near voice", residual_db(a["off"], a["on"]) > -20.0,
+       "held off against held on: %.1f dB" % residual_db(a["off"], a["on"]))
+
+    lo = int(NF_TEST_SKIP * rate)
+    d = residual_db(a["mix"][lo:], (a["near"] + a["far"])[lo:])
+    ok("near field: a near and a far voice in one mix are their renders summed", d <= NF_TEST_RESIDUAL_DB,
+       "the mix against the near voice's and the far voice's renders, each alone, summed: %.1f dB (at most %.0f)" % (d, NF_TEST_RESIDUAL_DB))
+    hf, at = worst_hf(a["mix"], NF_TEST_CROSSINGS)
+    ok("near field: in the mix, the near voice crosses the set's distance with no step", hf <= NF_TEST_HF_DB,
+       "energy above %g Hz in any 10 ms window %.1f dB (at most %.0f); within 50 ms of the crossings at %s s: %s dB"
+       % (NF_TEST_HF, hf, NF_TEST_HF_DB, ", ".join("%g" % x for x in NF_TEST_CROSSINGS), ", ".join("%.1f" % x for x in at)))
+
+
 def check_near_field_without(args, work, ok, variant):
     """Tables cooked before #13, without the shelves: with s_nearField 1 the
     renderer says it has no near field, and renders as with it off."""
@@ -1886,6 +1959,16 @@ def check_near_field_without(args, work, ok, variant):
     ok("near field: tables without the shelves say so, and render as off", said and all(map(os.path.exists, files)) and md5(files[0]) == md5(files[1]),
        "the renderer's line %s; the renders %s" % ("printed" if said else "MISSING",
                                                  "match" if all(map(os.path.exists, files)) and md5(files[0]) == md5(files[1]) else "differ or are missing"))
+
+    # shelves whose angles run the wrong way (#163): NF_Locate needs them ascending
+    rate, chunks = hrtf_tables.read(args.hrtf_data)
+    chunks["NFTH"] = chunks["NFTH"][::-1].copy()
+    backwards = os.path.join(home, "angles-descending.hrtf")
+    hrtf_tables.write(backwards, rate, chunks)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_hrtfData", backwards, "+set", "s_nearField", "1"] + ["+quit"])
+    said = "no near field (s_nearField): near-field angles not ascending" in out
+    ok("near field: shelves with descending angles are refused", said,
+       "the renderer's line %s" % ("printed" if said else "MISSING; engine log:\n" + out[-1500:]))
 
 
 def test_distance(args, work, results, variant):
@@ -1913,6 +1996,7 @@ def test_distance(args, work, results, variant):
         cmds.append(f"s_spatialSweepTest nearpass{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]} 0 {NEAR_PASS[3]}")
         cmds.append(f"s_spatialSweepTest nearwide{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]} {NEAR_WIDE_RADIUS} {NEAR_PASS[3]}")
     if near:
+        cmds += [f"s_nearFieldTest nf-{m}.wav {m}" for m in NF_TEST_MODES]
         cmds += [f"set s_nearFieldMaxBoost {NEAR_BOOST}", f"s_spatialTest {POSITIONAL_SOUND} nearboost-{NEAR_DISTANCES[0]}.wav {NEAR_DISTANCES[0]}",
                  "reset s_nearFieldMaxBoost", "set s_nearField 0"]
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"] + exec_script(home, "distance", cmds) + ["+quit"])
@@ -1920,7 +2004,8 @@ def test_distance(args, work, results, variant):
     stems = ([f"air{on}-{d}" for on in (0, 1) for d in AIR_DISTANCES] + [sweep(on, r) for on in (0, 1) for r in runs]
              + [f"near{on}-{d}" for on in ((0, 1) if near else ()) for d in NEAR_DISTANCES + (NEAR_FAR,)]
              + [f"near{kind}{on}" for on in ((0, 1) if near else ()) for kind in ("pass", "wide")]
-             + ([f"nearboost-{NEAR_DISTANCES[0]}"] if near else []))
+             + ([f"nearboost-{NEAR_DISTANCES[0]}"] if near else [])
+             + [f"nf-{m}" for m in (NF_TEST_MODES if near else ())])
     if not all(os.path.exists(wav(s)) for s in stems + [sweep(1, r) + "-repeat" for r in runs[:1]]):
         results.add(f"[{variant}] distance renders", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
@@ -1952,6 +2037,7 @@ def test_distance(args, work, results, variant):
 
     if near:
         check_near_field(args, ok, wav)
+        check_near_field_cases(ok, wav)
         check_near_field_without(args, work, ok, variant)
 
     # one-shot Doppler: the pass with it against without; it is applied as the
