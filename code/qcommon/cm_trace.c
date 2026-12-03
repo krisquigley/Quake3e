@@ -97,12 +97,20 @@ So the centre's first touch, with the epsilon, is its first entry into one
 of: a slab over each moved face, a slab over each parallelogram, a cylinder
 round each segment (an edge at either end, a corner swept), and a sphere at
 each corner at either end. This is CM_RoundedBoxEntry's test for a brush,
-and like it, it is exact and computed in double precision. id's planes, moved
-out by the radius, are kept first: a trace that stays in front of one of
-them (or runs along one within the epsilon, as a capsule sliding over a
-floor of several brushes does) can't reach the brush, and is left alone as
-before. A brush with no hull (cm_load.c) is still id's square planes, and so
-are patches.
+and like it, it is exact and computed in double precision.
+
+id's planes, moved out by the radius, are kept first, and make it cheap:
+  - a trace that stays in front of one of them (or runs along one within the
+    epsilon, as a capsule sliding over a floor of several brushes does)
+    can't reach the brush, and is left alone, as id's code has it;
+  - the brush with its edges rounded lies inside them, so a trace that
+    leaves one before entering another misses it, and the last one it
+    enters is the soonest it can touch; when it enters that one over its
+    face, that is where it touches, and nothing more is needed;
+  - a start the epsilon in front of one is neither inside nor within the
+    epsilon.
+A brush with no hull (cm_load.c) is still id's square planes, and so are
+patches.
 
 ===============================================================================
 */
@@ -367,14 +375,21 @@ CM_HullEntry
 
 When the centre, moving from p0 to p0 + dir, first comes within radius of
 the brush swept along [-o, o]: the least t in [0, 1], or -1. p0 must be
-farther than radius from it.
+farther than radius from it, and the entry, if any, between from and to.
 ================
 */
 static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double dir[3], const double o[3],
-	double radius ) {
+	double radius, double from, double to ) {
 	const qboolean straight = o[0] != 0 || o[1] != 0 || o[2] != 0;
-	double best = 2, t, n[3], y[3], e[3], a[3], c[3], a2[3], c2[3], h0, nd, h, mu, lambda;
+	double best = 2, t, n[3], y[3], e[3], a[3], c[3], a2[3], c2[3], h0, nd, h, mu, lambda, lo[3], hi[3];
 	int i, j, s;
+
+	// the box the centre's path from from to to and its reach cover, past
+	// which no edge or corner can be met
+	for ( j = 0; j < 3; j++ ) {
+		lo[j] = p0[j] + ( dir[j] < 0 ? to : from ) * dir[j] - radius - fabs( o[j] ) - 0.01;
+		hi[j] = p0[j] + ( dir[j] < 0 ? from : to ) * dir[j] + radius + fabs( o[j] ) + 0.01;
+	}
 
 	// the slabs over the moved faces
 	for ( i = 0; i < b->numHullFaces; i++ ) {
@@ -406,6 +421,14 @@ static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double 
 	for ( i = 0; i < b->numHullEdges; i++ ) {
 		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][0], a );
 		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][1], c );
+		for ( j = 0; j < 3; j++ ) {
+			if ( ( a[j] < lo[j] && c[j] < lo[j] ) || ( a[j] > hi[j] && c[j] > hi[j] ) ) {
+				break;
+			}
+		}
+		if ( j < 3 ) {
+			continue;
+		}
 		for ( s = 1; s >= -1; s -= 2 ) {
 			for ( j = 0; j < 3; j++ ) {
 				a2[j] = a[j] + s * o[j];
@@ -451,6 +474,9 @@ static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double 
 	// the corners: swept, a cylinder, and a sphere at each end
 	for ( i = 0; i < b->numHullVerts; i++ ) {
 		CM_HullVert( b->firstHullVert + i, a );
+		if ( a[0] < lo[0] || a[1] < lo[1] || a[2] < lo[2] || a[0] > hi[0] || a[1] > hi[1] || a[2] > hi[2] ) {
+			continue;
+		}
 		for ( j = 0; j < 3; j++ ) {
 			a2[j] = a[j] - o[j];
 			c2[j] = a[j] + o[j];
@@ -478,8 +504,8 @@ static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double 
 ================
 CM_TraceCapsuleThroughHull
 
-A capsule against a brush with a hull, once id's planes haven't ruled it
-out: exact, with the brush's edges and corners rounded. Startsolid and
+A capsule against a brush with a hull: exact, with the brush's edges and
+corners rounded, and id's planes first (see above). Startsolid and
 allsolid as against id's planes; a trace starting within the epsilon stops
 only if it moves in (the distance along the trace is convex). The plane is
 the side's own on a face, as id's code gives it; on an edge or a corner it
@@ -489,8 +515,9 @@ the same way.
 ================
 */
 static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
-	double p0[3], p1[3], dir[3], o[3], q[3], onSwept[3], onBrush[3], n[3], r, d0, t, len, most;
-	int i, side;
+	double p0[3], p1[3], dir[3], o[3], q[3], onSwept[3], onBrush[3], n[3], r, d0, t, tH, tL, len, most;
+	int i, j, side, lead;
+	qboolean far;
 
 	r = tw->sphere.radius;
 	for ( i = 0; i < 3; i++ ) {
@@ -500,15 +527,57 @@ static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
 		o[i] = tw->sphere.offset[i];
 	}
 
-	d0 = CM_HullDistance( b, p0, o, onSwept, onBrush, &side );
-	if ( d0 <= r ) {
-		tw->trace.startsolid = qtrue;
-		if ( CM_HullDistance( b, p1, o, onSwept, onBrush, &side ) <= r ) {
-			tw->trace.allsolid = qtrue;
-			tw->trace.fraction = 0;
-			tw->trace.contents = b->contents;
+	// id's planes again, in double: those the start is at least the epsilon
+	// in front of (moved out by the radius) mean it isn't inside or within
+	// the epsilon, and the last one the centre crosses into, moved out by
+	// the epsilon too, is where the exact entry can be soonest
+	far = qfalse;
+	tH = 0;
+	tL = 1;
+	lead = -1;
+	for ( i = 0; i < b->numsides; i++ ) {
+		const cplane_t *plane = b->sides[i].plane;
+		double h0, h1, k;
+		for ( j = 0; j < 3; j++ ) {
+			n[j] = plane->normal[j];
 		}
-		return;
+		k = fabs( CM_Dot( n, o ) ) + plane->dist + r;
+		h0 = CM_Dot( n, p0 ) - k;
+		h1 = CM_Dot( n, p1 ) - k;
+		if ( h0 > 0 && ( h1 >= SURFACE_CLIP_EPSILON || h1 >= h0 ) ) {
+			return;	// in front of it all the way, as id's code has it
+		}
+		if ( h0 < SURFACE_CLIP_EPSILON ) {
+			if ( h1 > SURFACE_CLIP_EPSILON ) {
+				// where it leaves them
+				t = ( SURFACE_CLIP_EPSILON - h0 ) / ( h1 - h0 );
+				if ( t < tL ) {
+					tL = t;
+				}
+			}
+			continue;
+		}
+		far = qtrue;
+		t = ( h0 - SURFACE_CLIP_EPSILON ) / ( h0 - h1 );
+		if ( t > tH ) {
+			tH = t;
+			lead = i;
+		}
+	}
+
+	if ( !far ) {
+		d0 = CM_HullDistance( b, p0, o, onSwept, onBrush, &side );
+		if ( d0 <= r ) {
+			tw->trace.startsolid = qtrue;
+			if ( CM_HullDistance( b, p1, o, onSwept, onBrush, &side ) <= r ) {
+				tw->trace.allsolid = qtrue;
+				tw->trace.fraction = 0;
+				tw->trace.contents = b->contents;
+			}
+			return;
+		}
+	} else {
+		d0 = r + SURFACE_CLIP_EPSILON;
 	}
 	if ( dir[0] == 0 && dir[1] == 0 && dir[2] == 0 ) {
 		return;
@@ -521,20 +590,50 @@ static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
 			return;
 		}
 		t = 0;
+		side = -1;
 	} else {
-		t = CM_HullEntry( b, p0, dir, o, r + SURFACE_CLIP_EPSILON );
+		if ( tH > 1 || tH >= tw->trace.fraction || tH > tL ) {
+			return;	// too late, or it leaves one before it enters another
+		}
+		// entering the last plane over its face: that is the entry
+		t = -1;
+		side = -1;
+		for ( i = 0; i < b->numHullFaces && lead >= 0; i++ ) {
+			const cHullFace_t *f = &cm.hullFaces[b->firstHullFace + i];
+			if ( f->side == lead ) {
+				double s;
+				for ( j = 0; j < 3; j++ ) {
+					n[j] = b->sides[lead].plane->normal[j];
+				}
+				s = CM_Dot( n, o ) >= 0 ? 1 : -1;
+				for ( j = 0; j < 3; j++ ) {
+					q[j] = p0[j] + tH * dir[j] - s * o[j];
+				}
+				if ( CM_HullFaceContains( f, n, q ) ) {
+					t = tH;
+					side = lead;
+				}
+				break;
+			}
+		}
 		if ( t < 0 ) {
-			return;
+			t = CM_HullEntry( b, p0, dir, o, r + SURFACE_CLIP_EPSILON, tH, tL );
+			if ( t < 0 ) {
+				return;
+			}
 		}
 	}
 	if ( t >= tw->trace.fraction ) {
 		return;
 	}
 
-	for ( i = 0; i < 3; i++ ) {
-		q[i] = p0[i] + t * dir[i];
+	if ( side < 0 ) {
+		// an edge or a corner, perhaps: what it stops at
+		for ( i = 0; i < 3; i++ ) {
+			q[i] = p0[i] + t * dir[i];
+		}
+		len = CM_HullDistance( b, q, o, onSwept, onBrush, &side );
 	}
-	len = CM_HullDistance( b, q, o, onSwept, onBrush, &side );
 	if ( side >= 0 ) {
 		tw->trace.plane = *b->sides[side].plane;
 		tw->trace.surfaceFlags = b->sides[side].surfaceFlags;
@@ -577,6 +676,17 @@ static qboolean CM_CapsuleInHull( const traceWork_t *tw, const cbrush_t *b ) {
 	for ( i = 0; i < 3; i++ ) {
 		x[i] = tw->start[i];
 		o[i] = tw->sphere.offset[i];
+	}
+	// in front of one of id's planes, moved out by the radius: clear
+	for ( i = 0; i < b->numsides; i++ ) {
+		const cplane_t *plane = b->sides[i].plane;
+		double n[3];
+		n[0] = plane->normal[0];
+		n[1] = plane->normal[1];
+		n[2] = plane->normal[2];
+		if ( CM_Dot( n, x ) - fabs( CM_Dot( n, o ) ) - plane->dist - tw->sphere.radius > 0 ) {
+			return qfalse;
+		}
 	}
 	return CM_HullDistance( b, x, o, onSwept, onBrush, &side ) <= tw->sphere.radius ? qtrue : qfalse;
 }
@@ -859,6 +969,12 @@ static void CM_TraceThroughBrush( traceWork_t *tw, const cbrush_t *brush ) {
 
 	c_brush_traces++;
 
+	// a capsule: exact, with the brush's edges and corners rounded (#242)
+	if ( tw->sphere.use && brush->numHullFaces ) {
+		CM_TraceCapsuleThroughHull( tw, brush );
+		return;
+	}
+
 	getout = qfalse;
 	startout = qfalse;
 
@@ -1007,13 +1123,6 @@ static void CM_TraceThroughBrush( traceWork_t *tw, const cbrush_t *brush ) {
 				}
 			}
 		}
-	}
-
-	// a capsule that id's planes, moved out by its radius, don't rule out:
-	// exact, with the brush's edges and corners rounded (#242)
-	if ( tw->sphere.use && brush->numHullFaces ) {
-		CM_TraceCapsuleThroughHull( tw, brush );
-		return;
 	}
 
 	//
