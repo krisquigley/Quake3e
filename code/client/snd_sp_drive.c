@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_sp_mixer.h"
+#include "snd_sp_lane.h"
 #include "snd_noise.h"
 #include "snd_sinc.h"
 
@@ -414,6 +415,7 @@ void SP_PullStart( void ) {
 	sp_pullLastStart = 0;
 	sp_snapTime = sp_mixtime;		// the game side has been publishing: not stale
 	SPH_SetRealtime( qtrue );
+	SP_LaneThread( sp_lane, qtrue );		// the reflections' lane (#14) on its own thread
 	dma.pull = 1;
 	SNDDMA_Submit();
 }
@@ -423,6 +425,7 @@ void SP_PullStop( void ) {
 	SNDDMA_BeginPainting();
 	dma.pull = 0;
 	sp_pullActive = qfalse;
+	SP_LaneThread( sp_lane, qfalse );
 	SPH_SetRealtime( qfalse );
 	// the ring wasn't written while the callback rendered: push rendering
 	// starts from silence at the device's position

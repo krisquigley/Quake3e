@@ -57,7 +57,8 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
 [`s_reflections`](#s_reflections) turns on the reflections and the reverb of the level. [`s_reflectionEngine`](#s_reflectionengine) picks what makes them. [`s_reflectionGain`](#s_reflectiongain) sets their level.
 
 - **Steam Audio's** (the default) trace rays over the level's triangles ([`s_reflectionRays`](#s_reflectionrays), [`s_reflectionBounces`](#s_reflectionbounces)).
-  - They do this every [`s_reflectionInterval`](#s_reflectioninterval) ms, for up to [`s_reflectionSources`](#s_reflectionsources) sound positions. Each response is [`s_reflectionDuration`](#s_reflectionduration) s long and is convolved on the render side.
+  - They do this every [`s_reflectionInterval`](#s_reflectioninterval) ms, for up to [`s_reflectionSources`](#s_reflectionsources) sound positions. Each response is [`s_reflectionDuration`](#s_reflectionduration) s long.
+  - They are convolved in a lane of their own, off the device callback (#14), in blocks of [`s_reflectionBlock`](#s_reflectionblock) frames. That costs them the block plus a period of delay: 16 ms at 512 frames with a 256-frame period. Steam Audio's paths, the image sources and the engine's reverb stay in the mix block with no added delay. `s_reflectionBlock 0` convolves them in the mix block, as before.
   - They use Embree where the library has it ([`s_reflectionEmbree`](#s_reflectionembree)).
   - [`s_reflectionOrder 3`](#s_reflectionorder) renders the first [`s_reflectionEarlyTime`](#s_reflectionearlytime) s at order 3 (#12), for sharper directions.
   - [`s_reflectionDecoder`](#s_reflectiondecoder) `magls` (the default, #11) decodes them with the tables' MagLS decoder, rotated to the listener every block.
@@ -68,7 +69,7 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
   - **Hand-over:** over Steam Audio's reflections, [`s_imageSourceHandOver`](#s_imagesourcehandover) sets what Steam Audio keeps. With the engine's reverb, they are its early part.
   - **Order:** first order only for now; #154 adds the second.
 
-The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's reflections at order 1 took 22% of a core on the audio callback, and need a 256-frame period. The engine's reverb with image sources took 11%, at 128 frames ([#148](https://github.com/krisquigley/Quake3e/issues/148)).
+The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's reflections at order 1 took 22% of a core on the audio callback, and need a 256-frame period, before the lane. On Linux, the lane brought the callback down from 37% to 9% of its period with the `reflections` profile, and from 81% to 9% with `reflections-high`. The engine's reverb with image sources took 11%, at 128 frames ([#148](https://github.com/krisquigley/Quake3e/issues/148)).
 
 ### The output
 
@@ -88,7 +89,7 @@ The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's
 
 [`s_spatialDriver`](#s_spatialdriver) picks how the mix reaches the device:
 - **In the device's callback.** `auto` renders there with SDL, PipeWire and Core Audio. [`s_spatialPeriod`](#s_spatialperiod) 0 picks the period: 128 frames (2.7 ms at 48 kHz), or 256 with Steam Audio's reflections. The mix block is made no larger than the period.
-- **Pushed ahead.** Otherwise the mix is pushed into the device's buffer ahead of playback ([`s_spatialMixAhead`](#s_spatialmixahead)), on a thread of its own ([`s_spatialThread`](#s_spatialthread)) or on the main thread. `auto` also falls back to push when Steam Audio's reflections are heavier than the `reflections` profile (the engine's never are), or after the callback has run late repeatedly.
+- **Pushed ahead.** Otherwise the mix is pushed into the device's buffer ahead of playback ([`s_spatialMixAhead`](#s_spatialmixahead)), on a thread of its own ([`s_spatialThread`](#s_spatialthread)) or on the main thread. `auto` also falls back to push after the callback has run late repeatedly, or with `s_reflectionBlock 0` when Steam Audio's reflections are heavier than the `reflections` profile. In their lane, the default, they never are.
 
 `s_info` prints the driver, the period and the latency below the callback. For example: Core Audio on a MacBook's speakers, 926 frames (19.3 ms) at a 128-frame period. To measure from key press to sound with a microphone, use `s_latencyTest`; [`tools/audio/README.md`](../tools/audio/README.md#measuring-key-to-sound-latency-s_latencytest-7) has the procedure.
 
@@ -409,6 +410,17 @@ Default `96`; archived; 48 to 256, number.
 
 Spatial backend: distance between pathing probes in game units. Smaller is more precise but bakes for longer. Applies from the next level.
 
+#### `s_reflectionBlock`
+
+Default `512`; archived, latched.
+
+Spatial backend, with Steam Audio's reflections: frames in each block of their convolution, which runs in a lane of its own, off the device callback (#14).
+
+- `0`: no lane: the reflections are convolved in the mix block, with the rest of the mix
+- `256/512`: a lane of that block (512, the default, costs least); the reflections then play the block plus two device periods less a mix block later than the direct sound (16 ms at 512 with a 256-frame period and mix block), and Steam Audio's paths, the image sources and the engine's tail stay in the mix block with no added delay
+
+Requires snd_restart.
+
 #### `s_reflectionBounces`
 
 Default `8`; archived; 1 to 64, integer.
@@ -453,7 +465,7 @@ Takes effect at once.
 
 Default `0.1`; archived, latched; 0 to 3, number.
 
-Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the mix block; 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart.
+Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the reflections' block (the mix block, or s_reflectionBlock's lane); 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart.
 
 #### `s_reflectionEmbree`
 
@@ -532,7 +544,7 @@ Default `auto`; archived, latched.
 
 Spatial backend: how audio reaches the device.
 
-- `auto`: rendered in the device's callback where that is measured to work (SDL, PipeWire, Core Audio), otherwise push; push also with reflections heavier than s_profile reflections, or after the callback runs late repeatedly (until snd_restart)
+- `auto`: rendered in the device's callback where that is measured to work (SDL, PipeWire, Core Audio), otherwise push; push also with reflections heavier than s_profile reflections with no lane (s_reflectionBlock 0), or after the callback runs late repeatedly (until snd_restart)
 - `pull`: rendered in the device's callback with any driver that can (SDL; WASAPI, experimental: not yet tested on Windows)
 - `push`: mixed ahead into the device's buffer, on the mixer thread (s_spatialThread) or the main thread
 

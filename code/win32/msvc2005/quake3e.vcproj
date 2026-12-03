@@ -680,6 +680,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_sp_lane.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_sp_speakers.c"
 				>
 			</File>
@@ -938,6 +942,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sp_mixer.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_lane.h"
 				>
 			</File>
 			<File
