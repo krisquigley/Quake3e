@@ -1091,7 +1091,7 @@ FIELD_RE = re.compile(
     r"(?P<ms1>[\d.]+) ms for 1 source, (?P<ms4>[\d.]+) ms for (?P<n4>\d+), (?P<ms32>[\d.]+) ms for (?P<n32>\d+), "
     r"on (?P<threads>\d+) threads from (?P<from>a worker|the main thread) "
     r"\(on (?P<threads2>\d+): (?P<ms1_2>[\d.]+) / (?P<ms4_2>[\d.]+) / (?P<ms32_2>[\d.]+) ms; "
-    r"on (?P<threads1>\d+): (?P<ms1_1>[\d.]+) / (?P<ms4_1>[\d.]+) / (?P<ms32_1>[\d.]+) ms; the same fields on each: (?P<same>yes|no)\) "
+    r"on (?P<threads1>\d+): (?P<ms1_1>[\d.]+) / (?P<ms4_1>[\d.]+) / (?P<ms32_1>[\d.]+) ms; the same fields on each: (?P<same>yes|no), hash (?P<hash>[0-9a-f]{8}) for 1 source\) "
     r"\((?P<casts>\d+) rays and shadow rays for 1, (?P<hits>\d+) hits\); scene (?P<scene>\d+) kB built in ([\d.]+) ms, "
     r"field (?P<field>[\d.]+) kB a source$", re.M)
 FIELD_DECAY_RE = r"^reflectiontest: {who} decay \(s\): EDT (\S+) (\S+) (\S+), T20 (\S+) (\S+) (\S+), T30 (\S+) (\S+) (\S+)$"

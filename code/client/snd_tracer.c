@@ -194,6 +194,15 @@ static unsigned TR_Seed( unsigned seed, int ray ) {
 }
 
 
+// x^TR_SPECULAR_EXP (100) by squaring: x^64 x^32 x^4
+static ID_INLINE float TR_Pow100( float x ) {
+	const float x2 = x * x, x4 = x2 * x2, x8 = x4 * x4, x16 = x8 * x8, x32 = x16 * x16;
+	return x32 * x32 * x32 * x4;
+}
+
+
+
+
 // a cosine-weighted direction about unit normal n
 static void TR_Diffuse( const vec3_t n, unsigned *rng, vec3_t out ) {
 	const float u1 = TR_Random( rng ), u2 = TR_Random( rng );
@@ -360,7 +369,7 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 			VectorSubtract( toSrc, dir, half );
 			VectorNormalize( half );
 			spec = DotProduct( half, normal );
-			brdf = scat * cosS / M_PI + ( spec > 0.0f ? ( 1.0f - scat ) * lobeNorm * powf( spec, TR_SPECULAR_EXP ) : 0.0f );
+			brdf = scat * cosS / M_PI + ( spec > 0.0f ? ( 1.0f - scat ) * lobeNorm * TR_Pow100( spec ) : 0.0f );
 			e = scalar * brdf / ( 4.0f * M_PI * d * d );
 			for ( b = 0; b < SND_BANDS; b++ ) {
 				const float air = set->air[b] > 0.0f ? expf( -set->air[b] * delay * SND_SPEED_OF_SOUND ) : 1.0f;

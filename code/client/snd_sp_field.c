@@ -199,12 +199,12 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 	}
 	Com_Printf( "reflectiontest: tracer: %i rays, %i bounces, %.2f s, order %i, %i triangles: %.2f ms for 1 source, "
 		"%.2f ms for %i, %.2f ms for %i, on %i threads from %s (on %i: %.2f / %.2f / %.2f ms; on %i: %.2f / %.2f / %.2f ms; "
-		"the same fields on each: %s) (%.0f rays and shadow rays for 1, %i hits); "
+		"the same fields on each: %s, hash %08x for 1 source) (%.0f rays and shadow rays for 1, %i hits); "
 		"scene %.0f kB built in %.1f ms, field %.1f kB a source\n",
 		rays, bounces, duration, order, TR_SceneTris( scene ), us[0][0] / 1000.0, us[0][1] / 1000.0, sp_fieldCounts[1],
 		us[0][2] / 1000.0, sp_fieldCounts[2], threads[0], worker ? "a worker" : "the main thread",
 		threads[1], us[1][0] / 1000.0, us[1][1] / 1000.0, us[1][2] / 1000.0,
-		threads[2], us[2][0] / 1000.0, us[2][1] / 1000.0, us[2][2] / 1000.0, same ? "yes" : "no", (double)casts,
+		threads[2], us[2][0] / 1000.0, us[2][1] / 1000.0, us[2][2] / 1000.0, same ? "yes" : "no", hash[0][0], (double)casts,
 		sp_fieldJob.stats.hits, TR_SceneBytes( scene ) / 1024.0, buildUs / 1000.0, TR_FieldBytes( &fields[0] ) / 1024.0 );
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		TR_FieldOmni( &fields[0], b, omni[b] );
