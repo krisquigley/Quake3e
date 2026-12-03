@@ -4017,7 +4017,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_imageSourceEdge, "Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at a face's edges: a reflection starts when it lands this far inside the face and stops when it lands this far outside, so it doesn't flicker on the edge." );
 	s_imageSourceFade = Cvar_Get( "s_imageSourceFade", "20", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceFade, "1", "500", CV_FLOAT );
-	Cvar_SetDescription( s_imageSourceFade, "Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears." );
+	Cvar_SetDescription( s_imageSourceFade, "Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears. A new sound's reflections don't fade in: they start with it, as its direct sound does (#212)." );
 	s_imageSourceMaxTaps = Cvar_Get( "s_imageSourceMaxTaps", "128", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceMaxTaps, "0", "2048", CV_INTEGER );
 	Cvar_SetDescription( s_imageSourceMaxTaps, "Spatial backend: with s_reflectionEarly imagesource, the most reflections rendered in a mix block, over all sounds; 0 for no limit. "
@@ -4031,7 +4031,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_imageSourceMinArea, "Spatial backend: with s_reflectionEarly imagesource, square metres a flat face needs to reflect (1 m is 32 game units). Applies from the next level." );
 	s_imageSourceInterval = Cvar_Get( "s_imageSourceInterval", "33", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceInterval, "5", "500", CV_INTEGER );
-	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block." );
+	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block, and a new sound's paths are found within a few ms rather than at the next check (#212)." );
 	s_imageSourceHandOver = Cvar_Get( "s_imageSourceHandOver", "keep", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_imageSourceHandOver, "Spatial backend: with s_reflectionEarly imagesource over Steam Audio's reflections, what Steam Audio keeps. "
 		"keep: its whole response at order 1, with the image sources' paths sharp at the higher orders on top; "

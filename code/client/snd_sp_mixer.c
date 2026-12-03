@@ -1357,9 +1357,10 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 	if ( SP_UseHRTF( sp ) ) {
 		float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 		const float g0 = sp->monoCurrent, dg = ( sp->end[2] - sp->monoCurrent ) * step;
+		const qboolean fresh = *phase == 0.0;		// the sound's first block, from its start
 		n = SP_Read( sfx, phase, rate, loop, a, NULL );
 		SP_ReflSend( sp, a );
-		SP_ImageSendBlock( sp, a, sp->imageTarget );
+		SP_ImageSendBlock( sp, a, sp->imageTarget, fresh );
 		SP_Occlude( sp, a, NULL );
 		SP_AirAbsorb( sp, a, NULL );
 		for ( i = 0; i < sp_block; i++ )
