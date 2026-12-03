@@ -45,9 +45,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * Audio and the image sources get, each with its material's absorption:
  * collision traces can't leave the main thread (cm.checkcount, and the
  * collision map goes with the level). So sky, nodraw and non-solid surfaces
- * are openings, clip brushes aren't there, and movers are left out. A ray
- * that first meets a triangle from behind started behind a surface, as in a
- * solid, and counts as that.
+ * are openings, and clip brushes aren't there. A ray that first meets a
+ * triangle from behind started behind a surface, as in a solid, and counts
+ * as that.
+ *
+ * The movers (doors, platforms, #273) are a second scene, placed where each
+ * job's poses put them, as the early fill has them (#230): a ray meets the
+ * nearer of the two. A room is made with the movers where they were when it
+ * was made; when they move, each slot's coupling is measured again, so a
+ * door that closes between the listener and a room shuts it off.
  */
 
 #include "snd_sp_mixer.h"
@@ -56,6 +62,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_tracer.h"
 
 #define SP_ROOM_MOVE			64.0f		// a slot moved this far (2 m) is estimated again
+#define SP_ROOM_POSE_MOVE		2.0f		// a mover moved this far, or turned
+#define SP_ROOM_POSE_TURN		0.035f		// this far (about 2 degrees), measures the couplings again
 #define SP_ROOM_ESTIMATES		2			// rooms made in one job, at most (about 0.8 ms each estimated, 7 to 9 ms traced)
 #define SP_ROOM_LISTENER_MOVE	32.0f		// the listener moved this far (1 m): a slot's coupling is measured again
 #define SP_ROOM_COUPLINGS		8			// couplings measured in one job, at most (RM_RAYS traces each)
@@ -71,6 +79,7 @@ struct spRoomScene_s {
 	char		map[MAX_QPATH];				// its file, for the messages
 	char		key[MAX_QPATH + 16];		// the level it was built for, as SP_LevelKey tells levels apart (#159)
 	trScene_t	*tracer;
+	spMoverScene_t	movers;					// placed by the job running (SP_RoomRunJob), or the main thread with none out
 	int			numTris;
 	int			buildMs;					// building it, at level load
 };
@@ -84,9 +93,12 @@ typedef struct {
 // the work of one job, its results filled on the worker
 typedef struct {
 	spJob_t					job;
-	const spRoomScene_t		*scene;
+	spRoomScene_t			*scene;
 	const spRoomModel_t		*model;
 	spRoomSettings_t		settings;
+	spPoseSet_t				poses;			// the movers' (SP_MoverPoses), placed in the scene before the job's rooms
+	qboolean				moved;			// out: they were placed anew
+	int64_t					placeUs;		// out: placing them
 	int						generation;		// sp_roomGeneration's when posted
 	vec3_t					listener;
 	int						count;
@@ -120,6 +132,9 @@ static char			sp_roomLevel[MAX_QPATH + 16];	// the level the estimates are of (i
 static int			sp_roomEstimates;				// since the start, for s_info
 static int64_t		sp_roomUs;						// their time
 static int			sp_roomBehind;					// rays that first met a triangle from behind (main thread: added from each job)
+static spPoseSet_t	sp_roomPoses;					// the movers' when the couplings were last measured again
+static int			sp_roomMoved;					// jobs that placed the movers anew
+static int64_t		sp_roomPlaceUs;					// their time placing them
 
 
 // =======================================================================
@@ -130,6 +145,7 @@ static void SP_RoomFreeScene( spRoomScene_t **scene ) {
 	if ( !*scene )
 		return;
 	TR_FreeScene( &( *scene )->tracer );
+	SP_MoverSceneFree( &( *scene )->movers );
 	free( *scene );
 	*scene = NULL;
 }
@@ -152,6 +168,7 @@ static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom, const char *k
 		SP_RoomFreeScene( &s );
 		return NULL;
 	}
+	SP_MoverSceneSet( &s->movers, geom );
 	s->buildMs = (int)( ( Sys_Microseconds() - t0 ) / 1000 );
 	return s;
 }
@@ -209,6 +226,16 @@ static void SP_RoomTrace( void *ctx, const vec3_t start, const vec3_t end, rmHit
 	int tri, b;
 
 	hit->fraction = BVH_TraceTri( TR_SceneTree( s ), start, end, &tri );
+	if ( c->scene->movers.scene ) {
+		// the movers', when nearer
+		int moverTri;
+		const float f = BVH_TraceTri( TR_SceneTree( c->scene->movers.scene ), start, end, &moverTri );
+		if ( moverTri >= 0 && ( tri < 0 || f < hit->fraction ) ) {
+			s = c->scene->movers.scene;
+			tri = moverTri;
+			hit->fraction = f;
+		}
+	}
 	hit->open = tri < 0;
 	if ( tri < 0 ) {
 		VectorClear( hit->normal );
@@ -253,7 +280,8 @@ static float SP_RoomHeardModel( const spRoomScene_t *scene, const vec3_t listene
 	if ( !room->walls )
 		return 1.0f;
 	for ( i = 0; i < room->walls; i++ ) {
-		if ( !BVH_Blocked( TR_SceneTree( scene->tracer ), listener, room->wall[i], 0.0f ) )
+		if ( !BVH_Blocked( TR_SceneTree( scene->tracer ), listener, room->wall[i], 0.0f )
+			&& !( scene->movers.scene && BVH_Blocked( TR_SceneTree( scene->movers.scene ), listener, room->wall[i], 0.0f ) ) )
 			seen++;
 	}
 	return (float)seen / room->walls;
@@ -284,6 +312,11 @@ const trScene_t *SP_RoomSceneTracer( const spRoomScene_t *scene ) {
 }
 
 
+const trScene_t *SP_RoomSceneMovers( const spRoomScene_t *scene ) {
+	return scene->movers.scene;
+}
+
+
 // a room of the model, with the model's calibration, as the tail takes it
 static void SP_RoomParams( const spRoomModel_t *model, const spRoom_t *room, spRoomParams_t *p ) {
 	p->room = room->params;
@@ -302,6 +335,8 @@ static void SP_RoomRunJob( spJob_t *job ) {
 	int i;
 	j->estimates = 0;
 	j->behind = 0;
+	j->moved = SP_MoverScenePlace( &j->scene->movers, &j->poses );
+	j->placeUs = Sys_Microseconds() - t0;
 	for ( i = 0; i < j->count; i++ ) {
 		if ( j->item[i].newRoom ) {
 			j->model->Estimate( j->scene, &j->settings, j->item[i].at, &j->item[i].room );
@@ -316,6 +351,24 @@ static void SP_RoomRunJob( spJob_t *job ) {
 
 // the slots that need a room or a coupling, into the job; qfalse for none.
 // threads: the tracer's, for a model that traces
+// whether the movers moved enough from b to a, or came or went, that the
+// couplings measured with b are out of date: a mover that keeps moving (a
+// func_bobbing or func_rotating) then measures them again only every few units
+static qboolean SP_RoomPosesMoved( const spPoseSet_t *a, const spPoseSet_t *b ) {
+	int i, k;
+	if ( a->numModels != b->numModels || a->num != b->num )
+		return qtrue;
+	for ( i = 0; i < a->num; i++ ) {
+		const spPose_t *p = &a->pose[i], *q = &b->pose[i];
+		if ( p->model != q->model || DistanceSquared( p->origin, q->origin ) > SP_ROOM_POSE_MOVE * SP_ROOM_POSE_MOVE )
+			return qtrue;
+		for ( k = 0; k < 3; k++ )
+			if ( DistanceSquared( p->axis[k], q->axis[k] ) > SP_ROOM_POSE_TURN * SP_ROOM_POSE_TURN )
+				return qtrue;
+	}
+	return qfalse;
+}
+
 static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int couplings, int threads ) {
 	static int next;
 	const spSlotView_t *view = SP_SlotView();
@@ -330,6 +383,13 @@ static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int coupli
 	j->generation = sp_roomGeneration;
 	VectorCopy( listener, j->listener );
 	j->count = 0;
+	SP_MoverPoses( &j->poses );
+	if ( j->scene && j->scene->movers.models && SP_RoomPosesMoved( &j->poses, &sp_roomPoses ) ) {
+		// the movers moved: every slot's coupling is measured again
+		for ( i = 0; i < SP_REFL_SLOTS; i++ )
+			VectorSet( sp_roomHeardFrom[i], 1e9f, 1e9f, 1e9f );
+		Com_Memcpy( &sp_roomPoses, &j->poses, SP_POSESET_BYTES( &j->poses ) );
+	}
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
 		const int s = ( next + i ) % SP_REFL_SLOTS;
 		const spSlotState_t *slot = &view->slots[s];
@@ -368,6 +428,8 @@ static void SP_RoomApply( void ) {
 
 	sp_roomEstimates += j->estimates;
 	sp_roomBehind += j->behind;
+	sp_roomMoved += j->moved;
+	sp_roomPlaceUs += j->placeUs;
 	sp_roomUs += j->us;
 	if ( !j->scene || Q_stricmp( j->scene->key, sp_roomLevel ) )
 		return;		// of a level gone since
@@ -455,10 +517,18 @@ void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 
 // for s_reflectionTest: the room at origin on the level loaded (map, whose key
 // is level), with its model's calibration, and how much of it listener hears;
-// a level of 0 without a scene. Main thread
-float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p ) {
+// a level of 0 without a scene. With alone, the same without the movers into
+// alone and *aloneHeard (#273); alone's level is 0 when the level has none
+// placed. Main thread
+float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p,
+		spRoomParams_t *alone, float *aloneHeard ) {
 	spRoomSettings_t settings = sp_roomSettings;
 	spRoom_t room;
+	if ( alone ) {
+		Com_Memset( &room, 0, sizeof( room ) );
+		SP_RoomParams( sp_roomModel, &room, alone );
+		*aloneHeard = 0.0f;
+	}
 	SP_RoomSettle();
 	SP_RoomTakePending();
 	if ( !sp_roomScene || Q_stricmp( sp_roomScene->key, level ) ) {
@@ -470,7 +540,20 @@ float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t ori
 	SP_RoomParams( sp_roomModel, &room, p );
 	if ( !sp_roomScene )
 		return 0.0f;
+	{
+		spPoseSet_t poses;
+		SP_MoverPoses( &poses );
+		SP_MoverScenePlace( &sp_roomScene->movers, &poses );
+	}
 	settings.threads = 1;		// repeatable, as a capture's
+	if ( alone && sp_roomScene->movers.scene ) {
+		trScene_t *movers = sp_roomScene->movers.scene;
+		sp_roomScene->movers.scene = NULL;
+		sp_roomModel->Estimate( sp_roomScene, &settings, origin, &room );
+		SP_RoomParams( sp_roomModel, &room, alone );
+		*aloneHeard = sp_roomModel->Heard( sp_roomScene, listener, &room );
+		sp_roomScene->movers.scene = movers;
+	}
 	sp_roomModel->Estimate( sp_roomScene, &settings, origin, &room );
 	SP_RoomParams( sp_roomModel, &room, p );
 	return sp_roomModel->Heard( sp_roomScene, listener, &room );
@@ -533,4 +616,7 @@ void SP_RoomInfo( void ) {
 		sp_roomEstimates, sp_roomEstimates ? sp_roomUs / 1000.0 / sp_roomEstimates : 0.0, sp_roomBehind );
 	Com_Printf( "rooms: scene %s, %i triangles, built in %i ms\n", sp_roomScene ? sp_roomScene->map : "none",
 		sp_roomScene ? sp_roomScene->numTris : 0, sp_roomScene ? sp_roomScene->buildMs : 0 );
+	Com_Printf( "rooms: movers: %i triangles in inline models; placed anew for %i jobs, %.0f us each on average\n",
+		sp_roomScene ? SP_ModelTris( sp_roomScene->movers.models, NULL ) : 0, sp_roomMoved,
+		sp_roomMoved ? (double)sp_roomPlaceUs / sp_roomMoved : 0.0 );
 }

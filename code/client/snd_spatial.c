@@ -3092,15 +3092,21 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	if ( sp_tailActive ) {
 		// the engine's tail (#17): the room estimated at the source
 		char map[MAX_QPATH];
+		spRoomParams_t alone;
+		float aloneHeard;
 		tail = sp_refl[slot].tail;
 		SP_LoadedMap( map, sizeof( map ) );
 		SP_TailModel();
-		coupling = SP_TailHeard( SP_RoomEstimateHeard( map, SP_LevelKeyOf( map ), source, listener.origin, &room ) );
+		coupling = SP_TailHeard( SP_RoomEstimateHeard( map, SP_LevelKeyOf( map ), source, listener.origin, &room, &alone, &aloneHeard ) );
 		SP_TailRoom( &room, &tuned );
 		Com_Printf( "reflectiontest: room at the source: decay %.2f %.2f %.2f s, level %.3f %.3f %.3f; heard %.2f; "
 			"the tail's decay %.2f %.2f %.2f s, level %.3f %.3f %.3f\n",
 			room.room.decay[0], room.room.decay[1], room.room.decay[2], room.room.level[0], room.room.level[1], room.room.level[2], coupling,
 			tuned.decay[0], tuned.decay[1], tuned.decay[2], tuned.level[0], tuned.level[1], tuned.level[2] );
+		if ( alone.room.level[1] > 0.0f )
+			Com_Printf( "reflectiontest: room at the source without the movers (#273): decay %.2f %.2f %.2f s, level %.3f %.3f %.3f; heard %.2f\n",
+				alone.room.decay[0], alone.room.decay[1], alone.room.decay[2], alone.room.level[0], alone.room.level[1], alone.room.level[2],
+				SP_TailHeard( aloneHeard ) );
 	} else {
 		// simulate just this position, in step with the test
 		Com_Memset( active, 0, sizeof( active ) );
@@ -3626,6 +3632,7 @@ S_Spatial_ImageSourceTest_f
 s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>
 s_imageSourceTest air <height> <output.wav>
 s_imageSourceTest mover
+s_imageSourceTest faces
 
 box: the image sources (#16) in a shoebox room [0, x] x [0, y] x [0, z]
 built in code, with the source at s and the listener at l: the paths of
@@ -3637,6 +3644,9 @@ absorption off (left) and on (right), SP_IMAGE_AIR_TEST_SECONDS of white
 noise, both scaled by one factor (#218). Needs the image sources.
 mover: a panel as an inline model, placed by poses, against the same panel
 built in place (IS_MoverTest, #229). Needs no level.
+faces: the faces the image sources reflect off, merged across a T-junction
+and kept on their planes on a curved wall (IS_FacesTest, #273). Needs no
+level.
 ================
 */
 #define SP_IMAGE_AIR_TEST_SECONDS	2.0f
@@ -3652,6 +3662,10 @@ static void S_Spatial_ImageSourceTest_f( void ) {
 	}
 	if ( Cmd_Argc() == 2 && !Q_stricmp( Cmd_Argv( 1 ), "mover" ) ) {
 		IS_MoverTest();
+		return;
+	}
+	if ( Cmd_Argc() == 2 && !Q_stricmp( Cmd_Argv( 1 ), "faces" ) ) {
+		IS_FacesTest();
 		return;
 	}
 	if ( Cmd_Argc() == 4 && !Q_stricmp( Cmd_Argv( 1 ), "air" ) ) {
@@ -3701,7 +3715,8 @@ static void S_Spatial_ImageSourceTest_f( void ) {
 	}
 	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n"
 		"       s_imageSourceTest air <height> <output.wav>\n"
-		"       s_imageSourceTest mover\n" );
+		"       s_imageSourceTest mover\n"
+		"       s_imageSourceTest faces\n" );
 }
 
 /*

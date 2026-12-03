@@ -93,7 +93,7 @@ static void SP_RoomFieldModel( const spRoomScene_t *scene, const spRoomSettings_
 	ts.seed = SP_FIELD_SEED;
 	ts.threads = MAX( set->threads, 1 );
 	VectorCopy( origin, source );
-	TR_Trace( SP_RoomSceneTracer( scene ), &ts, origin, (const vec3_t *)&source, 1, &field, &stats );
+	TR_TraceOver( SP_RoomSceneTracer( scene ), SP_RoomSceneMovers( scene ), &ts, origin, (const vec3_t *)&source, 1, &field, &stats );
 
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		double after = 0.0;
@@ -125,5 +125,5 @@ static float SP_RoomFieldHeard( const spRoomScene_t *scene, const vec3_t listene
 }
 
 
-const spRoomModel_t sp_roomField = { "field", "the tracer's fields (TR_Trace) on the level's triangles",
+const spRoomModel_t sp_roomField = { "field", "the tracer's fields (TR_TraceOver) on the level's triangles and its movers'",
 	qfalse, SP_FIELD_LEVEL, SP_RoomFieldModel, SP_RoomFieldHeard };

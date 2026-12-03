@@ -159,5 +159,8 @@ qboolean	IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 // s_imageSourceTest mover: the faces of an inline model placed by a pose,
 // against the same faces built in place (#229); prints the result
 qboolean	IS_MoverTest( void );
+// s_imageSourceTest faces: SP_BuildFaces across a T-junction, on a curved
+// wall and on a patch (#273); prints the result
+qboolean	IS_FacesTest( void );
 
 #endif
