@@ -27,6 +27,15 @@
         "bspc": "engine",
         "q3map2": "270af88f3c2471f6773bded0b5760a3115b52965"
       }
+    },
+    "models": {
+      "files": {
+        "kqprop.iqm": "72f891388d872d31caa897472d8e693307c3babc97729c3dcbedfdd9e46e6a12",
+        "kqprop.md3": "521f6722d3300e08792cb9c987f8b84cad765fd9dd3382e4c9deb8d828bdb36b",
+        "kqrig.iqm": "0224974237ca83b095683d5fba7bd57aef90d306f83cf6eca461717a0c73be53"
+      },
+      "fps": 30.0,
+      "scale": 64.0
     }
   }
 }
