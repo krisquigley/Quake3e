@@ -290,6 +290,15 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
 
     `s_spatialMixAhead` defaults to 0, which picks 0.02 s with the mixer thread and 0.04 s on the main thread (`SP_MixAhead`); a set value still wins.
   - **macOS against Linux.** The reflection tail's ear correlation above 1 kHz measures 0.81–0.83 on macOS (harness limit 0.75; ≈0.2–0.35 on Linux), where Steam Audio uses its built-in ray tracer because Embree is not loaded. Spawn 0's T60 measured 0.78–0.99 s over three runs. The renders without Steam Audio (`positional/spatial`, `occlusion/spatial`) hash the same on macOS arm64 and Linux x86-64.
+  - **The reflection lane (#14, `s_reflectionBlock`, default 512).**
+    - **What moved:** Steam Audio's reflection convolution, diffusion and decode left the device callback for a thread of their own (`snd_sp_lane.c`). They work in blocks of 512 frames, and play the block plus two periods less a mix block after the direct sound (16 ms at a 256-frame period).
+    - **What stays in the mix block:** the paths, the image sources and the engine's tail.
+    - **`auto`:** it now renders heavy settings in the callback, where before it mixed them ahead (#106). `s_reflectionBlock 0` restores the old path.
+    - **Cost:** Linux, 256-frame period, before → after.
+      - Callback mean: four reflections 37% → 9%; four reflections-high 81% → 9% of the period; bots reflections-high 45% → 6%.
+      - Device underruns under pull with reflections-high: four 960 → 0; bots 832 → 0.
+      - The lane at 512 uses 10–28% of its block on average. At 256 it costs about twice as much.
+    - **Follow-ups:** waking the lane instead of polling it, an exact `cut`, and the extra delay by ear.
 - Next: doors and platforms in reflections (they're only in occlusion so far).
 
 ## Core principles
