@@ -211,6 +211,7 @@ static cvar_t		*s_imageSourceFade;
 static cvar_t		*s_imageSourceMaxTaps;
 static cvar_t		*s_reflectionFill;
 static cvar_t		*s_reflectionFillMaxTaps;
+static cvar_t		*s_reflectionFillDirection;
 static cvar_t		*s_reflectionEarlyTone;
 static cvar_t		*s_reflectionEarlyLevel;
 static cvar_t		*s_imageSourceOrder;
@@ -1136,7 +1137,8 @@ static void SP_SyncSettings( void ) {
 		// the early part's tone and strength, the image sources' and the fill's (#275)
 		SP_EarlyGains( s_reflectionEarlyTone->value, s_reflectionEarlyLevel->value, s.earlyGain );
 		// 1 leaves out the specular paths the image sources play; 2 plays the whole field
-		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer );
+		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer,
+			s_reflectionFillDirection->integer != 0 );
 		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
 			if ( why )
@@ -3054,8 +3056,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	const int64_t tapsBefore = sp_stats.imageTaps;
 	const int blocksBefore = sp_stats.imageBlocks;
 	qboolean hadImages;
-	float fillEnergy[SND_BANDS][SP_FILL_MAX_BINS];
-	int fillBins = 0;
+	static spFillField_t fillField;
 	qboolean fill = qfalse;
 	static spPoseSet_t poses;
 	int segment, total, p, i;
@@ -3146,15 +3147,15 @@ static void S_Spatial_ReflectionTest_f( void ) {
 				placed.movers, placed.faces, placed.tris, numPaths, counts.moverPaths );
 		}
 		// the early fill (#212): its field at this place, now
-		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, &poses, fillEnergy, &fillBins ) ) {
+		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, &poses, &fillField ) ) {
 			int b, k;
 			fill = qtrue;
 			for ( b = 0; b < SND_BANDS; b++ ) {
 				char line[1024];
 				int len = 0;
 				line[0] = '\0';
-				for ( k = 0; k < fillBins; k++ )
-					len += Com_sprintf( line + len, sizeof( line ) - len, " %.1f", fillEnergy[b][k] > 1e-30f ? 10.0f * log10f( fillEnergy[b][k] ) : -300.0f );
+				for ( k = 0; k < fillField.bins; k++ )
+					len += Com_sprintf( line + len, sizeof( line ) - len, " %.1f", fillField.energy[b][k] > 1e-30f ? 10.0f * log10f( fillField.energy[b][k] ) : -300.0f );
 				Com_Printf( "reflectiontest: early fill band %i (dB per 10 ms):%s\n", b, line );
 			}
 			Com_Printf( "reflectiontest: early fill, the tail starting %.0f ms later\n", SP_FillTailDelay() * 1000.0f );
@@ -3184,7 +3185,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 			RVB_Reset( tail );
 			RVB_Set( tail, &tuned );
 			if ( fill )
-				SP_FillTestSet( slot, (const float (*)[SP_FILL_MAX_BINS])fillEnergy, fillBins );
+				SP_FillTestSet( slot, &fillField );
 		} else {
 			SPH_ReflectionsReset( slot );
 			SPH_ReflectionsSimulate();		// also picks up the level if it is new
@@ -4657,6 +4658,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionFillMaxTaps, "Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions "
 		"(each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. "
 		"The engine's tail starts after the early part for every position, its fill playing or not, so a position over the limit has the image sources alone until then. Takes effect at once." );
+	s_reflectionFillDirection = Cvar_Get( "s_reflectionFillDirection", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionFillDirection, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_reflectionFillDirection, "Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). "
+		"0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, "
+		"so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace." );
 	s_reflectionEarlyTone = Cvar_Get( "s_reflectionEarlyTone", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionEarlyTone, "0.1", "1", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionEarlyTone, "Spatial backend: the tone of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275): "
