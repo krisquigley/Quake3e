@@ -6,6 +6,10 @@
     "painted_wood": {"friction": 0.6, "restitution": 0.2, "density": 600, "sound": "wood"},
     "slate": {"friction": 0.8, "restitution": 0.05, "density": 2700, "sound": "stone"}
   },
+  "surfaces": [
+    {"shader": "textures/kqcook/floor", "material": "slate"},
+    {"shader": "textures/kqcook/*", "material": "painted_wood"}
+  ],
   "props": [
     {"id": "panel", "model": "models/kqprop.gltf", "origin": [0, 448, 0], "angles": [0, 0, 0],
      "body": {"type": "static", "material": "painted_wood"}},

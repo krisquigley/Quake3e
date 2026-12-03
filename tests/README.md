@@ -9,9 +9,9 @@ Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
 | Job | What it checks |
 |---|---|
 | Linux gcc, engine tests | `make release` with gcc, with warnings annotated on the PR; `make qvm-pk3` (q3lcc); `tools/tests/run_all.sh`; `tests/audio/run_retail_free.py` |
-| Linux native tests | `tests/physics`, `tests/skeleton`, `tests/detmath`, `tests/rollback` (30 s of play per row) |
+| Linux native tests | `tests/physics`, `tests/skeleton`, `tests/detmath`, `tests/rollback` (30 s of play per row); `tests/launcher` |
 | Asset cook | `tests/assets --only cook` with q3map2 and bspc at their pinned commits, on Ubuntu (#184) |
-| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln` (client with OpenGL), the dedicated server, then the Vulkan renderer and client |
+| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln` (client with OpenGL), the dedicated server, then the Vulkan renderer and client; `tests/launcher` |
 | Windows MinGW x64 | `make release USE_SDL=0` under MSYS2 |
 | macOS arm64 clang | `make release` and `make qvm-pk3`; on pushes to main and by hand (`workflow_dispatch`) only, and not blocking: macOS runners are scarce |
 
@@ -71,6 +71,7 @@ tests/assets/run_asset_tests.py                 # load, bots and stale need pak0
 tests/renderer/run_screenshot_tests.py          # goldens per machine, in ~/.cache
 tests/benchmark/run_timedemo.py                 # baseline per machine
 tests/determinism/run_determinism.py
+tests/relevance/run_relevance.py              # bsp, everyone and interest providers
 tests/compat/run_compat.py
 tests/bots/run_bot_speed.py
 tests/physics/run_qvm_physics.py
@@ -91,6 +92,7 @@ tools/tests/run_all.sh
 tests/audio/run_retail_free.py [--hrtf-data D1.hrtf --steamaudio libphonon.so --hrtf-file D1_cooked.sofa]
 tests/physics/run_physics_tests.py && tests/skeleton/run_skeleton_tests.py && tests/detmath/run_detmath.py
 tests/rollback/run_rollback.py --seconds 30
+tests/launcher/run_launcher_tests.py
 tests/assets/run_asset_tests.py --only cook
 ```
 
@@ -98,4 +100,6 @@ The Python tests need numpy, scipy and h5py (`tests/requirements.txt` has the ve
 
 ## Starting the engine
 
-Every harness starts the engine through `engine_command(binary, basepath, homepath)` in `tests/common/engine_launch.py`, so that a run reads only the game data the harness chose. A macOS build also reads the game folder beside its binary (`fs_apppath`). `make qvm-pk3` above puts this repo's QVMs there, over the retail ones (#207), so the helper points `fs_apppath` at an empty folder. A harness that wants this repo's QVMs copies `zz-quake3e-game.pk3` into its home, as `run_qvm_physics.py` and `run_compat.py`'s `-ours` cases do. `tests/assets` is standalone (MIT) and starts the engine itself.
+Every harness starts the engine through `engine_command(binary, basepath, homepath)` and `engine_env(**variables)` in `tests/common/engine_launch.py`, so that a run reads only the game data the harness chose and leaves the keyboard and mouse alone. A macOS build also reads the game folder beside its binary (`fs_apppath`). `make qvm-pk3` above puts this repo's QVMs there, over the retail ones (#207), so the helper points `fs_apppath` at an empty folder. A harness that wants this repo's QVMs copies `zz-quake3e-game.pk3` into its home, as `run_qvm_physics.py` and `run_compat.py`'s `-ours` cases do. `tests/assets` is standalone (MIT) and starts the engine itself.
+
+The command sets `in_mouse 0` on every platform, so the engine never grabs the mouse. On macOS the environment has `SDL_MAC_BACKGROUND_APP=1`, so an engine's window opens behind the other windows and doesn't take the keyboard (#270). Set `SDL_MAC_BACKGROUND_APP=0` to bring the windows to the front. `tests/assets` does the same in its own `engine_cmd` and `run_engine`. The engine runs only the first 32 `+` commands of its command line, and the helper's command uses 4 of them.

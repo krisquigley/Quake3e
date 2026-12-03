@@ -72,7 +72,9 @@ def main():
             print(r.stdout, r.stderr)
             failed = True
         r = subprocess.run([exe, "hashes", str(args.frames)], capture_output=True, text=True, check=True)
-        hashes[label] = r.stdout.split("\n")
+        # then the per-surface materials scene (CheckMaterials), 300 frames
+        m = subprocess.run([exe, "materials", "300"], capture_output=True, text=True, check=True)
+        hashes[label] = r.stdout.split("\n") + ["materials " + l for l in m.stdout.split("\n")]
 
     if len(hashes) > 1:
         ref_label, ref = next(iter(hashes.items()))
@@ -81,14 +83,14 @@ def main():
                 continue
             diff = next((i for i, (a, b) in enumerate(zip(ref, h)) if a != b), None)
             if diff is None and len(ref) == len(h):
-                print(f"pass {label} matches {ref_label} for {args.frames} frames")
+                print(f"pass {label} matches {ref_label} for {args.frames} frames, and the materials scene for 300")
             elif diff is None:
                 print(f"FAIL {label} gave {len(h) - 1} hashes, {ref_label} gave {len(ref) - 1}")
                 failed = True
             else:
                 print(f"FAIL {label} differs from {ref_label} at line {diff}: {ref[diff]!r} vs {h[diff]!r}")
                 failed = True
-        print(f"final hash {ref[-2] if len(ref) > 1 else '?'}")
+        print(f"final hash {ref[args.frames - 1] if len(ref) > args.frames else '?'}, materials {ref[-2]}")
 
     print("FAILED" if failed else "all passed")
     return 1 if failed else 0

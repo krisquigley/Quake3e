@@ -10,13 +10,28 @@ Groups (--only <group>):
   views        q3dm7 with two bots: with sv_relevance everyone, each client's
                view sends every candidate of the last snapshot; with bsp,
                fewer.
+  interest     q3dm7 with two bots and sv_relevance interest (#170), budget
+               4: relevance_test's interest checks pass (the budget holds,
+               every ranked entity is updated within some frames with a
+               snapshot every frame, 2nd or 3rd, save, run, restore, run
+               gives the same state), and the budget cuts.
+  client       a real client (headless, SDL_VIDEODRIVER=offscreen) on the
+               loopback network, 20 s on q3dm17 with four bots, sv_relevance
+               interest and budget 1, so most entities keep old states: it
+               enters the game, gets its snapshots, and neither side reports
+               a bad delta or a held state whose storage was reused.
+               Skipped without a client build.
   fallback     an unknown sv_relevance warns and uses bsp.
   determinism  tests/determinism/run_determinism.py --snapshots (frames,
                snapshots and R lines) with each provider, on q3dm14, where
-               bots open doors. With --against <binary>, bsp must also match
-               that build, e.g. main without this change.
+               bots open doors; interest with budget 4, so it cuts. With
+               --against <binary>, bsp must also match that build, e.g. main
+               without this change. And interest with a budget above any
+               snapshot sends what bsp does: its snapshots match bsp's. With
+               budget 4 it holds states back: the same entities as bsp (S
+               lines) but other states (U lines).
 
-    make release BUILD_CLIENT=0
+    make release
     tests/relevance/run_relevance.py [--basepath ~/Downloads/q3a] [--against <main build>/quake3e.ded.x64]
 
 Needs retail baseq3 (pak0.pk3). Exit status 0 pass, 1 fail, 2 setup missing.
@@ -27,16 +42,20 @@ import glob
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 DOOR_MAPS = ["q3dm2", "q3dm8", "q3dm12", "q3dm14"]
 PORTALS = re.compile(r"relevance_test: portals (\S+)(.*)")
 VIEW = re.compile(r"relevance_test: view (\S+) client (\d+) relevant (\d+) of (\d+) linked")
+INTEREST = re.compile(r"relevance_test: interest client (\d+) ranked (\d+) always (\d+) selected (\d+) budget (\d+) "
+                      r"starve (\S+) \(all sent within (-?\d+) frames\) over (\d+) restore (\S+)")
 
 results = []
 
@@ -52,7 +71,8 @@ def engine_run(args, work, label, extra, timeout=90):
     cmd = engine_command(args.engine, args.basepath, home) + [
            "+set", "sv_pure", "0", "+set", "dedicated", "1", "+set", "net_enabled", "0"] + extra + ["+quit"]
     try:
-        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+                           env=engine_env())
         return r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         return "TIMEOUT"
@@ -82,6 +102,75 @@ def check_views(args, work):
             report(all(r < n for c, r, n in views), f"views/{provider}", f"the PVS leaves some out: {text}")
 
 
+def check_interest(args, work):
+    bots = ["+map", "q3dm7", "+addbot", "sarge", "4", "+addbot", "doom", "4", "+wait", "50", "+relevance_test"]
+    out = engine_run(args, work, "interest", ["+set", "sv_relevance", "interest", "+set", "sv_interestBudget", "4"]
+                     + bots, timeout=180)
+    lines = INTEREST.findall(out)
+    if len(lines) < 2:
+        report(False, "interest/checks", f"{len(lines)} interest lines (wanted 2)")
+        return
+    for c, ranked, always, sel, budget, starve, within, over, restore in lines:
+        ok = starve == "none" and over == "0" and restore == "ok" and int(sel) <= int(budget) \
+            and int(sel) == min(int(ranked), int(budget))
+        report(ok, f"interest/client {c}", f"ranked {ranked}, always {always}, selected {sel} of budget {budget}, "
+               f"all sent within {within} frames, over budget {over}, restore {restore}")
+    cut = any(int(r) > int(b) for c, r, a, s, b, *_ in lines)
+    report(cut, "interest/cuts", "the budget left some out" if cut else "every client ranked no more than the budget")
+
+
+def check_client(args, work):
+    client = os.path.join(os.path.dirname(args.engine), os.path.basename(args.engine).replace(".ded", ""))
+    if not os.path.isfile(client):
+        print(f"skip client: no client build beside {args.engine}")
+        return
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    shome, chome = os.path.join(work, "client-server"), os.path.join(work, "client-client")
+    os.makedirs(shome, exist_ok=True)
+    os.makedirs(chome, exist_ok=True)
+    scmd = engine_command(args.engine, args.basepath, shome) + [
+        "+set", "sv_pure", "0", "+set", "dedicated", "1", "+set", "net_ip", "127.0.0.1", "+set", "net_port", str(port),
+        "+set", "developer", "1", "+set", "sv_relevance", "interest", "+set", "sv_interestBudget", "1",
+        "+map", "q3dm17", "+addbot", "sarge", "3", "+addbot", "doom", "3", "+addbot", "major", "3", "+addbot", "keel", "3"]
+    slog_path = os.path.join(work, "client-server.log")
+    slog = open(slog_path, "w")
+    sp = subprocess.Popen(scmd, stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT, env=engine_env())
+    try:
+        time.sleep(3)
+        ccmd = engine_command(client, args.basepath, chome) + [
+            "+set", "sv_pure", "0", "+set", "s_initsound", "0", "+set", "r_mode", "-2", "+set", "com_maxfps", "125",
+            "+set", "developer", "1", "+set", "cl_shownet", "1",
+            "+set", "activeAction", "wait 2500; quit", "+connect", f"127.0.0.1:{port}"]
+        try:
+            r = subprocess.run(ccmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                               timeout=90, env=engine_env(SDL_VIDEODRIVER="offscreen"))
+            out = r.stdout + r.stderr
+        except subprocess.TimeoutExpired:
+            out = "TIMEOUT"
+    finally:
+        sp.terminate()
+        try:
+            sp.wait(10)
+        except subprocess.TimeoutExpired:
+            sp.kill()
+        slog.close()
+    with open(slog_path, errors="replace") as f:
+        sout = f.read()
+    entered = out.find("entered the game")
+    packets = 0
+    for line in out[entered:].splitlines() if entered >= 0 else []:
+        m = re.match(r"^((?:\d+ )+)", line)  # cl_shownet 1: message sizes
+        if m:
+            packets += len(m.group(1).split())
+    bad = [l for l in (out + sout).splitlines()
+           if re.search(r"delta|out of date|ERROR|overwritten", l, re.I) and "GL_" not in l]
+    report(entered >= 0 and packets >= 100 and not bad, "client",
+           f"entered {'yes' if entered >= 0 else 'NO'}, {packets} messages, "
+           + (f"bad: {bad[:3]}" if bad else "no delta errors"))
+
+
 def check_fallback(args, work):
     out = engine_run(args, work, "fallback", ["+set", "sv_relevance", "nonesuch", "+map", "q3dm17",
                                               "+addbot", "sarge", "4", "+wait", "20", "+relevance_test"])
@@ -93,17 +182,33 @@ def check_fallback(args, work):
 
 def check_determinism(args, work):
     script = os.path.join(REPO, "tests", "determinism", "run_determinism.py")
-    for provider in ("bsp", "everyone"):
-        cmd = [sys.executable, script, "--engine", args.engine, "--basepath", args.basepath,
-               "--map", "q3dm14", "--snapshots", "--relevance", provider]
-        if provider == "bsp" and args.against:
-            cmd += ["--against", args.against]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+    base = [sys.executable, script, "--engine", args.engine, "--basepath", args.basepath,
+            "--map", "q3dm14", "--snapshots"]
+    runs = [("bsp", ["--relevance", "bsp"] + (["--against", args.against] if args.against else [])),
+            ("everyone", ["--relevance", "everyone"]),
+            ("interest", ["--relevance", "interest", "--set", "sv_interestBudget", "4"]),
+            # a budget above any snapshot: interest sends what bsp does
+            ("interest-as-bsp", ["--relevance", "interest", "--set", "sv_interestBudget", "256",
+                                 "--against", args.engine, "--against-relevance", "bsp", "--no-seed-check"])]
+    for name, extra in runs:
+        r = subprocess.run(base + extra, capture_output=True, text=True)
         lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "FAIL", "WARNING"))]
-        report(r.returncode == 0, f"determinism/{provider}", "; ".join(lines) or r.stdout[-300:])
+        report(r.returncode == 0, f"determinism/{name}", "; ".join(lines) or r.stdout[-300:])
+    # budget 4 against bsp: the snapshots carry the same entities all the way (with the
+    # states left out of the comparison), and the states do differ
+    held = base + ["--relevance", "interest", "--set", "sv_interestBudget", "4", "--against", args.engine,
+                   "--against-relevance", "bsp", "--no-seed-check"]
+    r = subprocess.run(held + ["--against-skip", "update"], capture_output=True, text=True)
+    same = "PASS: against matches" in r.stdout
+    r2 = subprocess.run(held, capture_output=True, text=True)
+    diverge = [l for l in r2.stdout.splitlines() if l.startswith("FAIL: against diverges")]
+    report(r.returncode == 0 and same and bool(diverge), "determinism/interest-holds",
+           ("the same entities as bsp for every frame; " if same else "entities DIFFER from bsp; ")
+           + (diverge[0] if diverge else "interest at budget 4 sent exactly what bsp does: nothing held back"))
 
 
-GROUPS = {"portals": check_portals, "views": check_views, "fallback": check_fallback,
+GROUPS = {"portals": check_portals, "views": check_views, "interest": check_interest, "client": check_client,
+          "fallback": check_fallback,
           "determinism": check_determinism}
 
 

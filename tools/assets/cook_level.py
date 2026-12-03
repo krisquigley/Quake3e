@@ -23,6 +23,9 @@ The manifest (JSON; every key below is the only one allowed where it is):
     "materials": {                         optional
       "wood": {"friction": 0.6, "restitution": 0.2, "density": 600, "sound": "wood"}
     },
+    "surfaces": [                          optional; the first that matches wins
+      {"shader": "textures/kqcook/floor*", "material": "wood"}
+    ],
     "props": [                             optional; in this order in the generated .map
       {"id": "panel", "model": "models/kqprop.gltf",
        "origin": [0, 448, 0], "angles": [0, 180, 0], "scale": 1,
@@ -35,6 +38,14 @@ The manifest (JSON; every key below is the only one allowed where it is):
              for the physics, and sound, the acoustic material the audio
              uses for the surface: one of SOUND_CLASSES, the names of
              spg_acoustics in code/client/snd_geometry.c (spMaterial_t).
+  surfaces   the level geometry's materials, for physics and sound alike: each
+             brush and curved surface whose shader matches a pattern (1-63
+             letters, digits, _ . - / and *, which matches any run of
+             characters; case ignored) is made of that material, the first
+             match winning. Unmatched ones keep the game's defaults. In the
+             props file in this order, each with its material's fields, for
+             the game to hand to the engine (PB_SET_MAP_MATERIALS in
+             code/physics/phys_batch.h).
   props      id: letters, digits, _ and -, unique. model: a .gltf or .glb
              under the content root, as a normalised path of letters,
              digits, _ . - and / (its buffer files too). origin in game
@@ -54,7 +65,8 @@ The level name is 1-48 letters, digits, _ and -.
 
 Writes, beside cook_map.py's <out>/maps/<level>.bsp and .aas:
   <out>/maps/<level>.props.json  each prop's cooked model, place, body type and
-                                 its material's fields, for the game (nothing
+                                 its material's fields, and the surfaces (if
+                                 any) with theirs, for the game (nothing
                                  reads it yet)
   <out>/<level>.map              the generated .map
 and adds to <out>/cook.json a "level" entry: the SHA-256 of everything in the
@@ -89,6 +101,9 @@ import cook_model  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMAT = 1
 # spMaterial_t / spg_acoustics in code/client/snd_local.h and snd_geometry.c, in their order
+# PB_MATERIAL_PATTERN (code/physics/phys_batch.h) is 64 bytes with the NUL.
+# These are used with fullmatch: $ alone would let a final newline through
+SHADER_PATTERN_RE = re.compile(r"^[A-Za-z0-9_./*-]{1,63}$")
 SOUND_CLASSES = ("stone", "metal", "wood", "glass", "tile", "soft", "fabric")
 BODY_TYPES = {"static": 2, "none": 0}  # misc_model spawnflags: 2, q3map2 clips the model from its triangles
 DEFAULT_SCALE = 64.0
@@ -105,7 +120,7 @@ class ManifestError(Exception):
 
 
 def check_level(level):
-    if not isinstance(level, str) or not ID_RE.match(level):
+    if not isinstance(level, str) or not ID_RE.fullmatch(level):
         raise ManifestError(f"level {level!r}: names are 1-48 letters, digits, _ and -")
 
 
@@ -160,7 +175,7 @@ def _name(v, where, choices):
 
 def _inside(root, rel, where):
     """rel (a normalised /-separated path of letters, digits, _ . -) under root, as an absolute path."""
-    if not isinstance(rel, str) or not PATH_RE.match(rel) or posixpath.normpath(rel) != rel or \
+    if not isinstance(rel, str) or not PATH_RE.fullmatch(rel) or posixpath.normpath(rel) != rel or \
             rel.split("/")[0] == "..":
         raise ManifestError(f"{where} {rel!r} must be a normalised relative path of letters, digits, "
                             "_ . - and / separators")
@@ -226,7 +241,7 @@ def load_manifest(content, level):
         doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
         raise ManifestError(f"{where}: {e}") from None
-    _keys(doc, where, ("format", "map"), ("cook", "materials", "props"))
+    _keys(doc, where, ("format", "map"), ("cook", "materials", "surfaces", "props"))
     if type(doc["format"]) is not int or doc["format"] != FORMAT:
         raise ManifestError(f"{where}: format {doc['format']!r}; this cooker reads format {FORMAT}")
     maps_dir = os.path.dirname(path)
@@ -246,13 +261,26 @@ def load_manifest(content, level):
         raise ManifestError(f"{where}: materials must be an object")
     for name, m in mats.items():
         w = f"{where}: material {name!r}"
-        if not ID_RE.match(name):
+        if not ID_RE.fullmatch(name):
             raise ManifestError(f"{w}: names are 1-48 letters, digits, _ and -")
         _keys(m, w, ("friction", "restitution", "density", "sound"))
         materials[name] = {"friction": _number(m["friction"], f"{w}: friction", 0, 1000),
                            "restitution": _number(m["restitution"], f"{w}: restitution", 0, 1),
                            "density": _number(m["density"], f"{w}: density", 0, 1e6, lo_open=True),
                            "sound": _name(m["sound"], f"{w}: sound", SOUND_CLASSES)}
+
+    surfaces = []
+    slist = doc.get("surfaces", [])
+    if not isinstance(slist, list):
+        raise ManifestError(f"{where}: surfaces must be a list")
+    for k, s in enumerate(slist):
+        w = f"{where}: surfaces[{k}]"
+        _keys(s, w, ("shader", "material"))
+        if not isinstance(s["shader"], str) or not SHADER_PATTERN_RE.fullmatch(s["shader"]):
+            raise ManifestError(f"{w}: shader must be 1-63 letters, digits, _ . - / and *")
+        if not isinstance(s["material"], str) or s["material"] not in materials:
+            raise ManifestError(f"{w}: no material {s['material']!r}")
+        surfaces.append({"shader": s["shader"], "material": s["material"]})
 
     props, ids, cooked = [], set(), {}
     plist = doc.get("props", [])
@@ -261,7 +289,7 @@ def load_manifest(content, level):
     for k, p in enumerate(plist):
         w = f"{where}: props[{k}]"
         _keys(p, w, ("id", "model", "origin", "body"), ("angles", "scale"))
-        if not isinstance(p["id"], str) or not ID_RE.match(p["id"]):
+        if not isinstance(p["id"], str) or not ID_RE.fullmatch(p["id"]):
             raise ManifestError(f"{w}: id must be 1-48 letters, digits, _ and -")
         if p["id"] in ids:
             raise ManifestError(f"{w}: id {p['id']!r} is used twice")
@@ -290,7 +318,7 @@ def load_manifest(content, level):
                       "scale": _number(p.get("scale", 1), f"{w}: scale", *SCALE_RANGE),
                       "body": {"type": body["type"], "material": body["material"]}})
     return {"path": path, "map": doc["map"], "source_map": source_map, "scale": scale,
-            "materials": materials, "props": props}
+            "materials": materials, "surfaces": surfaces, "props": props}
 
 
 def number(v):
@@ -329,6 +357,9 @@ def props_file(level, man):
                       "angles": p["angles"], "scale": p["scale"], "body": p["body"]["type"],
                       "material": dict(man["materials"][p["body"]["material"]], name=p["body"]["material"])}
                      for p in man["props"]]}
+    if man["surfaces"]:
+        doc["surfaces"] = [{"shader": s["shader"], "material": dict(man["materials"][s["material"]], name=s["material"])}
+                           for s in man["surfaces"]]
     return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode()
 
 
