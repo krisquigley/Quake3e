@@ -200,6 +200,8 @@ static cvar_t		*s_imageSourceInterval;
 static cvar_t		*s_imageSourceHandOver;
 static cvar_t		*s_airAbsorption;
 static cvar_t		*s_dopplerOneShot;
+static cvar_t		*s_nearField;
+static cvar_t		*s_nearFieldMaxBoost;
 extern cvar_t		*s_khz;
 extern cvar_t		*s_show;
 
@@ -1072,6 +1074,8 @@ static void SP_SyncSettings( void ) {
 	s.ambientRadius = s_ambientRadius->value;
 	s.airAbsorption = s_airAbsorption->integer != 0;
 	s.dopplerOneShot = s_dopplerOneShot->integer != 0;
+	s.nearField = s_nearField->integer != 0;
+	s.nearFieldMaxBoost = s_nearFieldMaxBoost->value;
 
 	if ( sp_settingsValid && !memcmp( &s, &sp_settingsSent, sizeof( s ) ) )
 		return;
@@ -1880,8 +1884,9 @@ static void S_Spatial_SoundInfo( void ) {
 		} else {
 			Com_Printf( "limiter: off\n" );
 		}
-		Com_Printf( "distance cues: air absorption %s, one-shot Doppler %s\n",
-			s_airAbsorption->integer ? "on (ISO 9613-1, 20 C, 50% humidity)" : "off", s_dopplerOneShot->integer ? "on" : "off" );
+		Com_Printf( "distance cues: air absorption %s, one-shot Doppler %s, near field %s\n",
+			s_airAbsorption->integer ? "on (ISO 9613-1, 20 C, 50% humidity)" : "off", s_dopplerOneShot->integer ? "on" : "off",
+			s_nearField->integer ? va( "on (at most +%g dB)", s_nearFieldMaxBoost->value ) : "off" );
 		if ( sp_pullRunning ) {
 			// the frames of the last callback; before the first, what the device took
 			const int frames = st->pullFrames ? st->pullFrames : ( dma.period > 0 ? dma.period : sp_pullPeriod );
@@ -2208,7 +2213,7 @@ static void S_Spatial_Test_f( void ) {
 
 
 // the pose of s_spatialSweepTest at a time in seconds
-static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t *listener, vec3_t origin ) {
+static void SP_SweepPose( qboolean yaw, float rate, float offset, double seconds, spListener_t *listener, vec3_t origin ) {
 	VectorClear( listener->origin );
 	if ( yaw ) {
 		const float a = (float)DEG2RAD( rate * seconds );
@@ -2220,7 +2225,7 @@ static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t
 		VectorSet( listener->axis[0], 1.0f, 0.0f, 0.0f );
 		VectorSet( listener->axis[1], 0.0f, 1.0f, 0.0f );
 		VectorSet( listener->axis[2], 0.0f, 0.0f, 1.0f );
-		VectorSet( origin, (float)( -640.0 + rate * seconds ), 32.0f, 0.0f );
+		VectorSet( origin, (float)( -640.0 + rate * seconds ), offset, 0.0f );
 	}
 }
 
@@ -2229,15 +2234,15 @@ static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t
 ================
 S_Spatial_SweepTest_f
 
-s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius]
+s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius] [offset]
 
 Renders pink noise through SP_Spatialize and SP_MixVoice with the timing of
 live play, so the harness can measure how the interaural cues follow
 movement:
   yaw   the listener at the origin turns left at <rate> degrees per second,
         the source 200 units ahead at the start; two turns, at least 2 s
-  pass  the listener faces +X; the source passes 32 units (1 m) to its left
-        at <rate> units per second, from x = -640 to x = +640
+  pass  the listener faces +X; the source passes <offset> units (default 32,
+        1 m) to its left at <rate> units per second, from x = -640 to +640
 The voice's parameters are set <updateHz> times per second from the pose at
 that time. The noise plays as a one-shot that starts with the render, so
 with s_dopplerOneShot 1 it has its Doppler (#15). The device position advances <chunk> frames at a time (default
@@ -2265,13 +2270,13 @@ static void S_Spatial_SweepTest_f( void ) {
 	qboolean yaw, deviceMix, diffuse;
 	srPose_t prev;
 	float dirStep = 0.0f, widthStep = 0.0f;
-	float rate, updateHz, radius, seconds, tmp[SP_MAX_BLOCK], *buf;
+	float rate, updateHz, radius, offset, seconds, tmp[SP_MAX_BLOCK], *buf;
 	double updateStep, phase = 0.0;
 	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, savedUpdateSpan, i, j;
 	short *pcm;
 
 	if ( Cmd_Argc() < 5 ) {
-		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius]\n" );
+		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius] [offset]\n" );
 		return;
 	}
 	if ( !sp_started ) {
@@ -2288,11 +2293,12 @@ static void S_Spatial_SweepTest_f( void ) {
 	chunk = ( Cmd_Argc() > 5 ) ? atoi( Cmd_Argv( 5 ) ) : SP_DEVICE_FRAMES;
 	deviceMix = ( Cmd_Argc() > 6 && !Q_stricmp( Cmd_Argv( 6 ), "device" ) );
 	radius = ( Cmd_Argc() > 7 ) ? atof( Cmd_Argv( 7 ) ) : 0.0f;
+	offset = ( Cmd_Argc() > 8 ) ? atof( Cmd_Argv( 8 ) ) : 32.0f;
 	// a "set s_hrtfInterpolation" in the same frame has not reached S_Spatial_Update yet
 	if ( s_hrtfInterpolation->modified )
 		SP_ApplyHRTFInterpolation();
-	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 || radius < 0.0f ) {
-		Com_Printf( "s_spatialSweepTest: rate, updateHz and chunk must be positive, and radius not negative\n" );
+	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 || radius < 0.0f || offset <= 0.0f ) {
+		Com_Printf( "s_spatialSweepTest: rate, updateHz, chunk and offset must be positive, and radius not negative\n" );
 		return;
 	}
 
@@ -2343,7 +2349,7 @@ static void S_Spatial_SweepTest_f( void ) {
 			// the mixer thread mixes when the device position moves; every
 			// update made before then has set the voice's targets
 			while ( update * updateStep <= soundtime ) {
-				SP_SweepPose( yaw, rate, update * updateStep / dma.speed, &listener, origin );
+				SP_SweepPose( yaw, rate, offset, update * updateStep / dma.speed, &listener, origin );
 				SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, radius );
 				update++;
 			}
@@ -2351,7 +2357,7 @@ static void S_Spatial_SweepTest_f( void ) {
 			// the game thread mixes right after each update, up to the lead
 			// past the last device position
 			const double t = update * updateStep;
-			SP_SweepPose( yaw, rate, t / dma.speed, &listener, origin );
+			SP_SweepPose( yaw, rate, offset, t / dma.speed, &listener, origin );
 			SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, radius );
 			soundtime = (int)( t / chunk ) * chunk;
 			update++;
@@ -3231,6 +3237,7 @@ static void S_Spatial_CostTest_f( void ) {
 		SND_PinkNoiseInit( &pink[v], 1000 + v );
 		VectorSet( poses[v].dir, 1.0f, 0.0f, 0.0f );
 		poses[v].width = width;
+		poses[v].distance = 0.0f;
 	}
 
 	for ( b = 0; b < blocks && numVoices; b++ ) {
@@ -3244,6 +3251,7 @@ static void S_Spatial_CostTest_f( void ) {
 			SND_PinkNoiseFill( &pink[v], in[v], sp_block );
 			VectorSet( ends[v].dir, (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
 			ends[v].width = width;
+			ends[v].distance = 0.0f;
 		}
 		t0 = Sys_Microseconds();
 		for ( v = 0; v < numVoices; v++ ) {
@@ -3452,6 +3460,15 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_dopplerOneShot, "Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls "
 		"and lower while it grows, by the speed at which the distance changes over the speed of sound (a player running past at 320 units/s: 3%, half a semitone). "
 		"Adds no delay. Looping sounds keep the game's own Doppler (s_doppler)." );
+	s_nearField = Cvar_Get( "s_nearField", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_nearField, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_nearField, "Spatial backend: a sound nearer than the HRTF set's measurement distance (1.2 m, 38 units, for SADIE II) "
+		"changes each ear as it does near a head: the near ear louder, most at low frequencies, and the far ear quieter, most at high ones. "
+		"With the engine's renderers (s_hrtfRenderer voice and hoa5) and tables cooked since #13. Takes effect at once." );
+	s_nearFieldMaxBoost = Cvar_Get( "s_nearFieldMaxBoost", "9", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_nearFieldMaxBoost, "0", "24", CV_FLOAT );
+	Cvar_SetDescription( s_nearFieldMaxBoost, "Spatial backend, with s_nearField 1: the most the near field may raise an ear, in dB. "
+		"With SADIE II the near ear gains at most 6.3 dB, for a sound 0.2 m away or nearer. Takes effect at once." );
 	s_pathingRender = Cvar_Get( "s_pathingRender", "ambisonic", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_pathingRender, "Spatial backend, with pathing: \"ambisonic\" renders sound that comes round obstacles at order 1 with the reflections; \"source\" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1)." );
 	// engine by default, chosen by ear over Steam Audio's pathing (#87); it needs no Steam Audio

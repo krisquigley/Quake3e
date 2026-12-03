@@ -30,6 +30,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_noise.h"
 #include "snd_sh.h"
 #include "snd_sinc.h"
+#include "snd_nearfield.h"
 
 // ---- render side ----
 
@@ -775,6 +776,9 @@ static void SP_GlideBlock( spSpatial_t *sp ) {
 		else
 			VectorCopy( sp->toPose.dir, sp->endPose.dir );
 		sp->endPose.width = sp->fromPose.width + ( sp->toPose.width - sp->fromPose.width ) * f;
+		// 0 is none, not nearest: from or to none, the target (the shelves glide per block)
+		sp->endPose.distance = ( sp->fromPose.distance > 0.0f && sp->toPose.distance > 0.0f )
+			? sp->fromPose.distance + ( sp->toPose.distance - sp->fromPose.distance ) * f : sp->toPose.distance;
 	}
 }
 
@@ -855,6 +859,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 
 	sp->headLocked = headLocked;
 	sp->width = 0.0f;
+	sp->distance = 0.0f;
 	VectorCopy( headLocked ? listener->origin : origin, sp->origin );
 	// Steam Audio's reflections handle their own distance falloff and carry
 	// its normalisation; the engine's tail's send is set below
@@ -871,6 +876,17 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		dist = VectorNormalize( dir );
 		straight = dist;
 		sp->width = SP_Width( radius, dist );
+		if ( sp_rs.nearField ) {
+			// on top of the listener counts as nearest, not as none. A wide
+			// source's shelf fades with its width (#13 review): its distance
+			// moves out as the cone grows, twice as far at a half-angle of
+			// 90 degrees and past any set's distance as the cone closes round
+			// the listener, so a point keeps its whole shelf, a source all
+			// round the listener has none, and nothing steps in between
+			const float point = 1.0f - sp->width / (float)M_PI;
+			if ( point > 1e-3f )
+				sp->distance = MAX( dist, 1.0f ) / SP_UNITS_PER_METRE / point;
+		}
 
 		if ( dist < 1.0f ) {
 			// on top of the listener: no meaningful direction
@@ -947,6 +963,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		Com_Memset( &sp->split, 0, sizeof( sp->split ) );
 		VectorCopy( sp->dir, sp->toPose.dir );
 		sp->toPose.width = sp->width;
+		sp->toPose.distance = sp->distance;
 		sp->fromPose = sp->endPose = sp->toPose;
 		VectorCopy( sp->dir, sp->prevDir );
 	} else {
@@ -954,6 +971,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		sp->fromPose = sp->endPose;
 		VectorCopy( sp->dir, sp->toPose.dir );
 		sp->toPose.width = sp->width;
+		sp->toPose.distance = sp->distance;
 		if ( sp_rs.glide == 2 && sp_glideSpan > 0 ) {
 			// reach where the direction will be by the next update, if it keeps turning as it did
 			vec3_t ahead;
@@ -1550,6 +1568,7 @@ void SP_Drain( void ) {
 		case SPC_SETTINGS: {
 			const float decay = sp_rs.tailDecay;
 			sp_rs = c->u.settings;
+			NF_SetMaxBoost( sp_rs.nearFieldMaxBoost );
 			if ( sp_rs.tailDecay != decay )
 				SP_TailsRetune();
 			break;

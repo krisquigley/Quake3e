@@ -555,7 +555,14 @@ static int AAS_ClientMovementPrediction( aas_clientmove_t *move,
 		//if on the ground or swimming
 		if (onground || swimming)
 		{
+#ifdef BSPC
+			// bspc (code/bspc, #143) keeps id's reversed friction, which ioq3
+			// fixed here: AAS_Reachability_Jump was tuned to it, and with the
+			// fix bspc creates no jump reachabilities at all
+			friction = swimming ? phys_friction : phys_waterfriction;
+#else
 			friction = swimming ? phys_waterfriction : phys_friction;
+#endif
 			//apply friction
 			VectorScale(frame_test_vel, 1/frametime, frame_test_vel);
 			AAS_ApplyFriction(frame_test_vel, friction, phys_stopspeed, frametime);

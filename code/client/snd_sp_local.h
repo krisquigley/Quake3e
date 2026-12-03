@@ -183,6 +183,8 @@ typedef struct {
 	qboolean	profile;			// s_spatialProfile: time each stage (#148)
 	qboolean	airAbsorption;		// s_airAbsorption (#15)
 	qboolean	dopplerOneShot;		// s_dopplerOneShot (#15), for one-shot sounds that start after it is set
+	qboolean	nearField;			// s_nearField (#13)
+	float		nearFieldMaxBoost;	// s_nearFieldMaxBoost, dB
 } spSettings_t;
 
 // per-voice spatial state (render side)
@@ -193,6 +195,7 @@ typedef struct {
 	float		monoCurrent;
 	vec3_t		dir;				// direction to the source in the listener frame (forward, left, up)
 	float		width;				// half-angle of the cone the source fills (srPose_t), from its radius (#88)
+	float		distance;			// metres from the head's centre (srPose_t), with s_nearField; 0: none (#13)
 	qboolean	headLocked;			// the listener's own sounds: not positioned
 	qboolean	primed;				// current values are valid
 	void		*hrtf;				// binaural state, NULL without Steam Audio

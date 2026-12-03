@@ -543,6 +543,7 @@ static float SPR_Calibrate( const sndRenderer_t *r ) {
 		s.pose[v].width = 0.0f;
 	}
 	all.width = (float)M_PI;
+	all.distance = 0.0f;
 	for ( b = 0; b < SPR_WIDTH_WARMUP + SPR_WIDTH_BLOCKS; b++ ) {
 		Com_Memset( s.sumL, 0, n * sizeof( float ) );
 		Com_Memset( s.sumR, 0, n * sizeof( float ) );
