@@ -13,7 +13,8 @@ on:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # superseded PR runs only: every push to main keeps its result
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -131,6 +132,11 @@ jobs:
     name: Linux native tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@v7
         with:
@@ -139,7 +145,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get -qq update
-          sudo apt-get -y -qq install --no-install-recommends clang ninja-build gcc-multilib \
+          sudo apt-get -y -qq install --no-install-recommends clang ninja-build ccache gcc-multilib \
             libglib2.0-dev libxml2-dev libpng-dev libjpeg-dev
 
       - uses: actions/setup-python@v7
@@ -149,12 +155,14 @@ jobs:
           cache-dependency-path: tests/requirements.txt
       - run: pip install -q -r tests/requirements.txt
 
-      - name: Cache physics and rollback builds
+      # ccache, not the CMake trees: checkout gives every source a new mtime,
+      # so restored build trees would rebuild everything anyway
+      - name: Cache ccache (physics and rollback builds)
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/native
-          key: native-${{ hashFiles('.gitmodules', 'code/physics/**', 'tests/physics/**', 'tests/rollback/**') }}-${{ github.sha }}
-          restore-keys: native-${{ hashFiles('.gitmodules', 'code/physics/**', 'tests/physics/**', 'tests/rollback/**') }}-
+          path: /home/runner/.cache/ccache
+          key: ccache-native-${{ github.sha }}
+          restore-keys: ccache-native-
 
       - name: Physics
         run: python3 tests/physics/run_physics_tests.py --build-dir "$RUNNER_TEMP/native/physics" 2>&1 | tee -a results.txt
@@ -171,12 +179,13 @@ jobs:
       # q3map2 and bspc at their pinned commits (GPL, run only, never linked)
       - name: Cache map tools
         id: maptools
+        if: success() || failure()
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/maptools/bin
           key: maptools-${{ hashFiles('tools/assets/build_maptools.py') }}
       - name: Build map tools
-        if: steps.maptools.outputs.cache-hit != 'true'
+        if: (success() || failure()) && steps.maptools.outputs.cache-hit != 'true'
         run: python3 tools/assets/build_maptools.py --prefix "$RUNNER_TEMP/maptools"
       # The goldens in tests/assets/golden.json are per machine (gcc and CPU),
       # so here two cooks must be byte-identical; the goldens are reported.
