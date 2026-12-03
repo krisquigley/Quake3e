@@ -73,6 +73,9 @@ driver opens a 320x240 window for each run. Checks:
               part must stay as it was; over the engine's tail the image
               sources must add to the early part and be repeatable. The
               early parts' levels and the lag between them are reported.
+              A one-sample click over the engine's tail checks that a new
+              sound's attack keeps its reflections (#212): its image sources'
+              first 10 ms must be heard, not faded in.
   field       The engine's tracer (#17, step 1): s_reflectionTest's energy
               fields on q3dm1, q3dm6, q3dm7, q3dm17 and q3tourney2, at three
               spawn points a map, the source 5 m ahead of each. The tracer must run
@@ -291,6 +294,9 @@ IS_AB_AHEAD = (128, 64)              # units from the listener to the source: th
 IS_AB_UNITS_PER_S = 340.0 * 32       # the speed of sound in units
 IS_AB_ONSET_DB = 20.0                # an early part's onset: its envelope within this of its peak
 IS_AB_REPEAT = 1e-4                  # the engine's tail with the image sources is repeatable: largest difference, of the peak
+IS_CLICK = "sound/test/click.wav"     # written by the A/B: one sample at full scale, then 100 ms of silence
+IS_CLICK_FIRST = 0.01                # s: the attack's window
+IS_CLICK_MIN_DB = -30.0              # the image sources' energy in it over the direct sound's, at least (#212: about -16; faded in, -45)
 AB_REFL_MIN_ENVELOPE_CORR = 0.75
 AB_REFL_MAX_LEVEL_DIFF_DB = 3.0
 EYE_HEIGHT = 26
@@ -1379,6 +1385,7 @@ def test_imagesource_ab(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         tail = base == "spatial-refl-engine"
+        write_click(home)
         # renders: Steam Audio's early part, then the image sources' (with
         # Steam Audio, keeping its response, then cutting it at the early time).
         # The second run repeats the first over the engine's tail; with Steam
@@ -1396,6 +1403,10 @@ def test_imagesource_ab(args, work, results):
                     pos = (x, y, z + EYE_HEIGHT, x + ahead, y, z + EYE_HEIGHT)
                     names.append(f"ab-{tag}-{i}-{run}.wav")
                     cmds.append(f"s_reflectionTest {POSITIONAL_SOUND} {names[-1]} " + " ".join("%g" % v for v in pos))
+                    if tail and tag == "imagesource" and run == 1:
+                        # a click: the attack's reflections (#212)
+                        names.append(f"ab-click-{i}.wav")
+                        cmds.append(f"s_reflectionTest {IS_CLICK} {names[-1]} " + " ".join("%g" % v for v in pos))
         out = run_engine(args, home, VARIANTS[base] + extra + ["+set", "s_reflectionOrder", "3", "+map", OCCLUSION_MAP]
                          + exec_script(home, "ab", cmds) + ["+quit"])
         wrote = re.findall(r"^reflectiontest: wrote (\S+) \((.*)\)$", out, re.M)
@@ -1427,6 +1438,16 @@ def test_imagesource_ab(args, work, results):
                 diff = np.abs(im[3] - again).max() / max(np.abs(im[3]).max(), 1e-12)
                 results.add(f"{where}: repeatable", "PASS" if diff <= IS_AB_REPEAT else "FAIL",
                             "largest difference between two runs %.2g of the peak (at most %g)" % (diff, IS_AB_REPEAT))
+                # the click: the direct sound plus its reflections, less the
+                # direct sound alone, in its first 10 ms (the tail starts at 20)
+                audio, rate = read_wav(os.path.join(home, "baseq3", f"ab-click-{i}.wav"))
+                seg = len(audio) // 3
+                dry = audio[:seg].astype(np.float64)
+                refl = audio[seg:2 * seg].astype(np.float64) - dry
+                first = (refl[:int(IS_CLICK_FIRST * rate)] ** 2).sum()
+                results.add(f"{where}: a new sound's attack keeps its reflections", "PASS" if db(first, (dry ** 2).sum()) >= IS_CLICK_MIN_DB else "FAIL",
+                            "a click's reflections in its first %.0f ms %+.1f dB over its direct sound (at least %+.0f)" % (
+                                IS_CLICK_FIRST * 1000, db(first, (dry ** 2).sum()), IS_CLICK_MIN_DB))
                 continue
             keep, cut = f("keep", 1), f("cut", 1)
             results.add(f"{where}: keep, the early part's level stays", "PASS" if abs(db(keep[0], sa[0])) <= IS_AB_KEEP_DB else "FAIL",
@@ -1447,6 +1468,18 @@ def test_imagesource_ab(args, work, results):
                         "first %.0f ms %+.1f dB with first-order image sources alone, against Steam Audio's (at least %+.0f; silent taps leave almost nothing)" % (
                             IS_AB_EARLY * 1000, db(cut[0], sa[0]), IS_AB_ADDED_DB))
             results.add(f"{where}: cut, onsets", "INFO", "at -%.0f dB, " % IS_AB_ONSET_DB + "; ".join(onsets))
+
+
+def write_click(home):
+    """IS_CLICK under home's baseq3: 48 kHz, one sample at full scale, then silence."""
+    path = os.path.join(home, "baseq3", IS_CLICK)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    rate, n = 48000, 4800
+    data = np.zeros(n, "<i2")
+    data[0] = 32767
+    with open(path, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", 36 + 2 * n) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+                + b"data" + struct.pack("<I", 2 * n) + data.tobytes())
 
 
 def onset_ms(env, rate):
