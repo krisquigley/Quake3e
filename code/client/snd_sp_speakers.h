@@ -32,6 +32,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   (EV_GLOBAL_SOUND), so it is known by its sound alone.
  * A speaker whose noise is a player sound ('*') or that plays on its activator
  * (spawnflags 8) plays as that player's sound, and isn't listed.
+ * Each listed speaker has a size (#159 item 3): its entity's radius key, else
+ * the measured size of its sound's source (SPK_SizeOf's table), else none.
  */
 #ifndef SND_SP_SPEAKERS_H
 #define SND_SP_SPEAKERS_H
@@ -48,23 +50,36 @@ typedef enum {
 	SPK_KINDS
 } spkKind_t;
 
+typedef enum {
+	SPK_SIZE_NONE,					// no size of its own
+	SPK_SIZE_KEY,					// the entity's radius key
+	SPK_SIZE_TABLE					// its sound's, measured on the retail maps
+} spkSizeFrom_t;
+
 typedef struct {
 	vec3_t		origin;
 	char		sound[MAX_QPATH];	// as the game registers it, with ".wav" added when the noise key lacks it
 	int			spawnflags;			// 1 looped on, 2 looped off, 4 global
 	spkKind_t	kind;
+	float		size;				// its radius in game units; 0 for none
+	spkSizeFrom_t	sizeFrom;
 } spkSpeaker_t;
 
 // keeps the list on the map that the client has loaded (cl.mapname, "" for
 // none), read from CM_EntityString when the name changes. Returns the list's
 // generation, which changes with every rebuild and is never 0.
 int					SPK_SetMap( const char *mapname );
-// qtrue when a sound at origin playing sound is one of the listed speakers of kind
-qboolean			SPK_Match( spkKind_t kind, const vec3_t origin, const char *sound );
+// the listed speaker of kind that a sound at origin playing sound is; NULL for none
+const spkSpeaker_t	*SPK_Match( spkKind_t kind, const vec3_t origin, const char *sound );
 // qtrue when sound is one of the listed speakers of kind, wherever it plays
 qboolean			SPK_HasSound( spkKind_t kind, const char *sound );
 const char			*SPK_MapName( void );
 int					SPK_NumSpeakers( spkKind_t kind );
 const spkSpeaker_t	*SPK_Speaker( spkKind_t kind, int i );		// the kind's i-th
+// a speaker's size from its entity's radius key (0 or less: none) and its
+// sound: the key, else the table's size for the sound, else 0 (from: which)
+float				SPK_SizeOf( const char *sound, float radiusKey, spkSizeFrom_t *from );
+// the table's i-th sound and its size; NULL past its end
+const char			*SPK_TableSize( int i, float *size );
 
 #endif

@@ -119,6 +119,7 @@ static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_spatialGlide;
 static cvar_t		*s_ambientRadius;
 static cvar_t		*s_ambientOneShots;
+static cvar_t		*s_ambientSizes;
 static cvar_t		*s_globalSpeakersLocal;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
@@ -1106,18 +1107,33 @@ static void S_Spatial_StopAllSounds( void ) {
 ================
 SP_OneShotSpeaker
 
-Whether a one-shot sound at at is one of the map's one-shot target_speakers
-(#159): played at the speaker, when the map triggers it or on the cgame's
-timer, with the speaker's sound. With on (s_ambientOneShots) it takes the
-speakers' width, s_ambientRadius, as the loops do; its level stays the
-classic one-shot level, SP_MASTER_VOL. Game side.
+The map's one-shot target_speaker that a one-shot sound at at is (#159):
+played at the speaker, when the map triggers it or on the cgame's timer,
+with the speaker's sound; NULL for none, or with on (s_ambientOneShots) 0.
+Such a sound takes the speakers' width, as the loops do (SP_SpeakerSize);
+its level stays the classic one-shot level, SP_MASTER_VOL. Game side.
 ================
 */
-static qboolean SP_OneShotSpeaker( const vec3_t at, const spSfx_t *sfx, qboolean on ) {
+static const spkSpeaker_t *SP_OneShotSpeaker( const vec3_t at, const spSfx_t *sfx, qboolean on ) {
 	if ( !on )
-		return qfalse;
+		return NULL;
 	SPK_SetMap( SP_LevelName() );
 	return SPK_Match( SPK_ONESHOT, at, sfx->name );
+}
+
+
+/*
+================
+SP_SpeakerSize
+
+The size a map speaker's sound plays at (#159 item 3): with s_ambientSizes,
+the speaker's own (its entity's radius key, or its sound's measured size,
+SPK_SizeOf); 0 for s_ambientRadius, which the render side reads live. Game
+side.
+================
+*/
+static float SP_SpeakerSize( float speakerSize ) {
+	return s_ambientSizes->integer ? speakerSize : 0.0f;
 }
 
 
@@ -1262,7 +1278,11 @@ static void SP_StartSound( const vec3_t origin, int entityNum, int entchannel, s
 	cmd.u.start.local = local || entchannel == CHAN_ANNOUNCER || entchannel == CHAN_LOCAL_SOUND || !SP_LevelName()[0]
 		|| SP_GlobalSpeakerSound( entityNum, entchannel, origin, sfx, s_globalSpeakersLocal->integer != 0 );
 	cmd.u.start.headLocked = cmd.u.start.local || entityNum == sp_gameListener.entnum;
-	cmd.u.start.ambient = !cmd.u.start.headLocked && SP_OneShotSpeaker( cmd.u.start.origin, sfx, s_ambientOneShots->integer != 0 );
+	{
+		const spkSpeaker_t *speaker = cmd.u.start.headLocked ? NULL : SP_OneShotSpeaker( cmd.u.start.origin, sfx, s_ambientOneShots->integer != 0 );
+		cmd.u.start.ambient = speaker != NULL;
+		cmd.u.start.ambientSize = speaker ? SP_SpeakerSize( speaker->size ) : 0.0f;
+	}
 
 	ch = &sp_gameChannels[chosen];
 	occl = ch->occl;
@@ -1385,7 +1405,9 @@ again when the loop's sound or origin changes, or the map's list does.
 static qboolean SP_MatchSpeaker( spGameEntity_t *ent ) {
 	const int generation = SPK_SetMap( SP_LevelName() );
 	if ( ent->matchGeneration != generation || ent->matchSfx != ent->sfx || !VectorCompare( ent->matchOrigin, ent->origin ) ) {
-		ent->matched = SPK_Match( SPK_LOOP, ent->origin, ent->sfx->name );
+		const spkSpeaker_t *speaker = SPK_Match( SPK_LOOP, ent->origin, ent->sfx->name );
+		ent->matched = speaker != NULL;
+		ent->matchSize = speaker ? speaker->size : 0.0f;
 		ent->matchGeneration = generation;
 		ent->matchSfx = ent->sfx;
 		VectorCopy( ent->origin, ent->matchOrigin );
@@ -1562,6 +1584,8 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		in->sfx = ent->sfx;
 		// a map speaker by the call baseq3's cgame plays them with, or by the map's entities
 		in->mapSpeaker = !ent->kill || SP_MatchSpeaker( ent );
+		// its size, when the map's entities have it (the match is cached)
+		in->size = ( in->mapSpeaker && s_ambientSizes->integer && SP_MatchSpeaker( ent ) ) ? SP_SpeakerSize( ent->matchSize ) : 0.0f;
 		in->voice = ent->voice;
 		VectorCopy( ent->origin, in->origin );
 		// the render side starts a loop afresh unless it plays this sound
@@ -3617,6 +3641,31 @@ SP_OneShotSpeaker, SP_GlobalSpeakerSound).
 */
 #define SP_SPEAKER_CHECK_OFF	( SPK_MATCH_DIST + 1.0f )	// just past the match's reach
 
+static const char *SP_SizeFromName( spkSizeFrom_t from ) {
+	return from == SPK_SIZE_KEY ? "key" : from == SPK_SIZE_TABLE ? "table" : "none";
+}
+
+// s_mapSpeakers check's sizes (#159 item 3): SPK_SizeOf's order on made-up
+// speakers, a radius key over the table over none, for a sound in the table
+// and one that isn't; the table's own first sound and a wind
+static void S_Spatial_SpeakerSizesCheck( void ) {
+	static const struct {
+		const char	*sound;		// NULL: the table's first sound
+		float		key;
+	} cases[] = { { NULL, 100.0f }, { NULL, 0.0f }, { "sound/world/wind1.wav", 72.0f }, { "sound/world/wind1.wav", 0.0f } };
+	float tableSize;
+	const char *inTable = SPK_TableSize( 0, &tableSize );
+	int i;
+
+	for ( i = 0; i < (int)ARRAY_LEN( cases ); i++ ) {
+		const char *sound = cases[i].sound ? cases[i].sound : inTable;
+		spkSizeFrom_t from;
+		const float size = SPK_SizeOf( sound, cases[i].key, &from );
+		Com_Printf( "mapspeakers: check sizes: %s with radius key %g: %g from %s (the table has %g)\n", sound, cases[i].key, size,
+			SP_SizeFromName( from ), cases[i].sound ? 0.0f : tableSize );
+	}
+}
+
 // s_mapSpeakers check's one-shot and global speakers (#159)
 static void S_Spatial_SpeakerKindsCheck( void ) {
 	const int listener = sp_gameListener.entnum;
@@ -3693,6 +3742,19 @@ static void S_Spatial_MapSpeakers_f( void ) {
 		const spkSpeaker_t *s = SPK_Speaker( SPK_GLOBAL, i );
 		Com_Printf( "global speaker %i: %.0f %.0f %.0f %s\n", i, s->origin[0], s->origin[1], s->origin[2], s->sound );
 	}
+	// the sizes (#159 item 3): the table, and each looping speaker's with where it came from
+	for ( i = 0; ; i++ ) {
+		float size;
+		const char *sound = SPK_TableSize( i, &size );
+		if ( !sound )
+			break;
+		Com_Printf( "speaker size table %i: %s %g\n", i, sound, size );
+	}
+	for ( i = 0; i < n; i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_LOOP, i );
+		Com_Printf( "speaker size %i: %.0f %.0f %.0f %s %g %s\n", i, s->origin[0], s->origin[1], s->origin[2], s->sound, s->size,
+			SP_SizeFromName( s->sizeFrom ) );
+	}
 	for ( i = 0; i < sp_gameLoopsHigh; i++ ) {
 		spGameEntity_t *ent = &sp_gameEntities[i];
 		if ( !ent->active || !ent->sfx )
@@ -3709,7 +3771,7 @@ static void S_Spatial_MapSpeakers_f( void ) {
 		real, realMatched, other, otherMatched );
 
 	if ( Cmd_Argc() > 1 && !Q_stricmp( Cmd_Argv( 1 ), "check" ) ) {
-		int tried = 0, at = 0, off = 0;
+		int tried = 0, at = 0, off = 0, sized = 0;
 		for ( i = 0; i < n; i++ ) {
 			const spkSpeaker_t *s = SPK_Speaker( SPK_LOOP, i );
 			spGameEntity_t ent;
@@ -3721,11 +3783,13 @@ static void S_Spatial_MapSpeakers_f( void ) {
 			tried++;
 			VectorCopy( s->origin, ent.origin );
 			at += SP_MatchSpeaker( &ent ) ? 1 : 0;
+			sized += ( ent.matched && ent.matchSize == s->size ) ? 1 : 0;
 			ent.origin[0] += SP_SPEAKER_CHECK_OFF;
 			off += SP_MatchSpeaker( &ent ) ? 1 : 0;
 		}
-		Com_Printf( "mapspeakers: check: of %i speakers, %i matched by a loop at their origin, %i by one %g units off\n",
-			tried, at, off, SP_SPEAKER_CHECK_OFF );
+		Com_Printf( "mapspeakers: check: of %i speakers, %i matched by a loop at their origin, %i by one %g units off; %i with their own size\n",
+			tried, at, off, SP_SPEAKER_CHECK_OFF, sized );
+		S_Spatial_SpeakerSizesCheck();
 		S_Spatial_SpeakerKindsCheck();
 	}
 }
@@ -4197,6 +4261,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_ambientOneShots = Cvar_Get( "s_ambientOneShots", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_ambientOneShots, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_ambientOneShots, "Spatial backend: 1 gives the one-shot sounds of the map's target_speakers (growls, choirs, bubbles: triggered by the map, or on the speaker's timer) the width of s_ambientRadius, as the looping ones have; their level stays the classic one-shot level. 0 plays them as points, as before (#159). For sounds started after it is set." );
+	s_ambientSizes = Cvar_Get( "s_ambientSizes", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_ambientSizes, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_ambientSizes, "Spatial backend: 1 sizes each of the map's speakers by its own source (#159): the entity's radius key when the map sets one, else the measured size of its sound's source (fires 24 to 40 units, lava 64), else s_ambientRadius (wind, drones and other areas). 0 gives every speaker s_ambientRadius, as before. Takes effect at once for the loops, and for one-shots started after it is set." );
 	s_globalSpeakersLocal = Cvar_Get( "s_globalSpeakersLocal", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_globalSpeakersLocal, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_globalSpeakersLocal, "Spatial backend: 1 plays the sounds of the map's global target_speakers (drones, klaxons, q3dm0's narration), which the game plays as if from the player's head, as local sounds: nothing to the reflections, like the announcer. 0 lets them send reflections from the player's position, as before (#159). The powerups' global pickup and respawn sounds aren't changed. For sounds started after it is set." );

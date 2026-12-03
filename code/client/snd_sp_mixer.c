@@ -1499,9 +1499,15 @@ static void SP_Limit( float *buf, int frames ) {
 const spSnapshot_t	*sp_snapFront;	// the last snapshot taken
 int					sp_snapTime;	// sp_mixtime when it was taken
 
-// a one-shot's size: a point, or a map speaker's (#159), which follows s_ambientRadius as the loops do
+// a map speaker's radius: its own size (s_ambientSizes, #159 item 3), else s_ambientRadius, live
+static float SP_AmbientRadius( float size ) {
+	return size > 0.0f ? size : sp_rs.ambientRadius;
+}
+
+
+// a one-shot's size: a point, or a map speaker's (#159), as the loops have
 static float SP_ChannelRadius( const spChannel_t *ch ) {
-	return ch->ambient ? sp_rs.ambientRadius : 0.0f;
+	return ch->ambient ? SP_AmbientRadius( ch->ambientSize ) : 0.0f;
 }
 
 
@@ -1513,6 +1519,7 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	ch->seq = c->seq;
 	ch->masterVol = c->masterVol;
 	ch->ambient = c->ambient;
+	ch->ambientSize = c->ambientSize;
 
 	// this slot's HRTF filter: drop any tail from its previous sound
 	ch->spatial.hrtf = sp_chanHRTF[c->slot];
@@ -1565,7 +1572,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 			}
 			fresh = !ent->spatial.primed;
 			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->mapSpeaker ? SP_SPHERE_VOL : SP_MASTER_VOL,
-				in->mapSpeaker ? sp_rs.ambientRadius : 0.0f, qfalse, &in->occl );
+				in->mapSpeaker ? SP_AmbientRadius( in->size ) : 0.0f, qfalse, &in->occl );
 			if ( ent->fadeIn ) {
 				// back after the stale fade (pull rendering): a loop that faded
 				// all the way out glides up from silence instead of starting at
