@@ -198,7 +198,7 @@ OCCLUSION_MAP = "q3dm1"
 REFL_VARIANT = "spatial-refl"
 REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine's MagLS decoder (--hrtf-data)
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
-REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12), the reflection test only
+REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12): the reflection test, and the demo test for its cost
 REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder 3: Steam Audio's own decoder at order 3 (#124), the reflection test only
 REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17), no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
 REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT, REFL_ENGINE_VARIANT)  # decoded by the tables' MagLS decoders
@@ -218,7 +218,7 @@ REFL_REPEAT_DB = 1.5                 # run-to-run tolerance (ray tracing is rand
 REFL_REPEAT_T60 = 0.2                # relative
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
-REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz (0.01 apart on macOS arm64)
+REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
 # the reflection lane (#14): s_reflectionTest with s_reflectionBlock 0 (no
 # lane) against each lane block; the reflections must come the lane's delay
 # later, at the same level and decay (separate simulations: randomised rays)
@@ -900,9 +900,12 @@ def test_steam_decoder_order3(work, results):
     """Steam Audio's own decoder at s_reflectionOrder 3 (#124), against itself
     at order 1, from test_reflections' renders of both variants: the same
     spawns, on the same machine, each the mean of its two runs. The first
-    REFL3_EARLY s, which order 3 decodes at order 3, keeps its level; the
-    tail, at order 1 in both, stays as diffuse. Relative, so a platform's own
-    difference in Steam Audio's tail (#135, macOS arm64) cancels."""
+    REFL3_EARLY s, which order 3 decodes at order 3, keeps its level; and the
+    tail is no less diffuse. The tail's window (reflection_metrics) starts
+    0.15 s in, past REFL3_EARLY, but the footstep's own length carries some of
+    the order-3 early part into it, so a fault in that decode shows there too.
+    Relative, so a platform's own difference in Steam Audio's tail (#135,
+    macOS arm64) cancels."""
     def measure(variant, i):
         early, corr = [], []
         for run in (1, 2):
@@ -915,12 +918,21 @@ def test_steam_decoder_order3(work, results):
     def ok(name, cond, detail):
         results.add(f"[{REFL3_SA_VARIANT}] {name}", "PASS" if cond else "FAIL", detail)
 
+    # test_reflections returns early on a setup or render failure, which it reports
+    missing = [os.path.join(f"reflection-{v}", "baseq3", f"refl-{i}-{run}.wav") for v in (REFL_VARIANT, REFL3_SA_VARIANT)
+               for i in REFL_SPAWNS for run in (1, 2)
+               if not os.path.exists(os.path.join(work, f"reflection-{v}", "baseq3", f"refl-{i}-{run}.wav"))]
+    if missing:
+        results.add(f"[{REFL3_SA_VARIANT}] against order 1", "SKIP", "renders missing (see the reflection test's rows): " + ", ".join(missing))
+        return
+
     for i in REFL_SPAWNS:
         (e1, c1), (e3, c3) = measure(REFL_VARIANT, i), measure(REFL3_SA_VARIANT, i)
         ok(f"spawn {i}: the early part keeps order 1's level", abs(e3 - e1) <= REFL3_SA_EARLY_DB,
            "first %g s of the reflections %+.2f dB against order 1 (within %.1f)" % (REFL3_EARLY, e3 - e1, REFL3_SA_EARLY_DB))
-        ok(f"spawn {i}: the tail is as diffuse as at order 1", abs(c3 - c1) <= REFL3_SA_CORR,
-           "ear correlation above 1 kHz %.3f, order 1 %.3f (within %.2f)" % (c3, c1, REFL3_SA_CORR))
+        # one-sided: less correlated is more diffuse, which is no fault
+        ok(f"spawn {i}: the tail is as diffuse as at order 1", c3 - c1 <= REFL3_SA_CORR,
+           "ear correlation above 1 kHz %.3f, order 1 %.3f (at most %.2f above it)" % (c3, c1, REFL3_SA_CORR))
 
 
 def refl_envelope(path, seconds=0.4):
