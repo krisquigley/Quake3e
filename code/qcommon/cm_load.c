@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "../bspc/l_qfiles.h"
 
+#ifndef BSPC_ENGINE_NAMES_H	// code/bspc links q_math.c, which has it
 void SetPlaneSignbits( cplane_t *out ) {
 	int	bits, j;
 
@@ -39,6 +40,7 @@ void SetPlaneSignbits( cplane_t *out ) {
 	}
 	out->signbits = bits;
 }
+#endif
 #endif //BSPC
 
 // to allow boxes to be treated as brush models, we allocate

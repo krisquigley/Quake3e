@@ -197,7 +197,7 @@ int PS_ReadToken(script_t *script, token_t *token);
 int PS_ExpectTokenType(script_t *script, int type, int subtype, token_t *token);
 //expect a token
 int PS_ExpectAnyToken(script_t *script, token_t *token);
-#if 0
+#ifdef BSPC // unused by the engine; bspc (code/bspc) calls these
 //expect a certain token
 int PS_ExpectTokenString(script_t *script, const char *string);
 //returns true when the token is available
@@ -206,6 +206,8 @@ int PS_CheckTokenString(script_t *script, const char *string);
 int PS_CheckTokenType(script_t *script, int type, int subtype, token_t *token);
 //skip tokens until the given token string is read
 int PS_SkipUntilString(script_t *script, const char *string);
+#endif
+#if 0
 //unread the given token
 void PS_UnreadToken(script_t *script, token_t *token);
 //returns the next character of the read white space, returns NULL if none
