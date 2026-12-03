@@ -44,6 +44,7 @@ static const int sp_fieldCounts[] = { 1, 4, SP_REFL_SLOTS };	// sources timed
 
 static struct {
 	const trScene_t	*scene;
+	const trScene_t	*over;			// the movers' (#273), or NULL
 	trSettings_t	set;
 	vec3_t			listener;
 	vec3_t			sources[SP_REFL_SLOTS];
@@ -54,7 +55,7 @@ static struct {
 
 static void SP_FieldWorker( void ) {
 	const int64_t t0 = Sys_Microseconds();
-	TR_Trace( sp_fieldJob.scene, &sp_fieldJob.set, sp_fieldJob.listener, (const vec3_t *)sp_fieldJob.sources,
+	TR_TraceOver( sp_fieldJob.scene, sp_fieldJob.over, &sp_fieldJob.set, sp_fieldJob.listener, (const vec3_t *)sp_fieldJob.sources,
 		sp_fieldJob.numSources, sp_fieldJob.fields, &sp_fieldJob.stats );
 	sp_fieldJob.stats.us = Sys_Microseconds() - t0;
 }
@@ -134,6 +135,61 @@ trScene_t *SP_TracerScene( const spGeometry_t *geom ) {
 
 /*
 ================
+The movers' scene (#273)
+
+The inline models (#229) as the tracer's second scene (TR_TraceOver), where
+a pose set puts them, as the early fill has them (#230). Placed anew only
+when the poses change.
+================
+*/
+void SP_MoverSceneFree( spMoverScene_t *ms ) {
+	SP_FreeGeometry( ms->models );
+	free( ms->geom.verts );
+	free( ms->geom.tris );
+	free( ms->geom.materials );
+	TR_FreeScene( &ms->scene );
+	Com_Memset( ms, 0, sizeof( *ms ) );
+}
+
+
+void SP_MoverSceneSet( spMoverScene_t *ms, const spGeometry_t *geom ) {
+	int numVerts = 0, numTris;
+	SP_MoverSceneFree( ms );
+	ms->models = SP_CopyModels( geom );
+	numTris = SP_ModelTris( ms->models, &numVerts );
+	if ( !numTris ) {
+		SP_FreeGeometry( ms->models );
+		ms->models = NULL;
+		return;
+	}
+	ms->geom.verts = malloc( numVerts * sizeof( *ms->geom.verts ) );
+	ms->geom.tris = malloc( numTris * sizeof( *ms->geom.tris ) );
+	ms->geom.materials = malloc( numTris * sizeof( *ms->geom.materials ) );
+	if ( !ms->geom.verts || !ms->geom.tris || !ms->geom.materials )
+		SP_MoverSceneFree( ms );
+}
+
+
+qboolean SP_MoverScenePlace( spMoverScene_t *ms, const spPoseSet_t *poses ) {
+	const int64_t t0 = Sys_Microseconds();
+	if ( !ms->models )
+		return qfalse;
+	if ( ms->placed && !memcmp( poses, &ms->poses, SP_POSESET_BYTES( poses ) ) )
+		return qfalse;
+	TR_FreeScene( &ms->scene );
+	ms->geom.numTris = SP_PlaceModels( ms->models, poses, ms->geom.verts, ms->geom.tris, ms->geom.materials );
+	if ( ms->geom.numTris )
+		ms->scene = SP_TracerScene( &ms->geom );
+	Com_Memcpy( &ms->poses, poses, SP_POSESET_BYTES( poses ) );
+	ms->placed = qtrue;
+	ms->moved++;
+	ms->us += Sys_Microseconds() - t0;
+	return qtrue;
+}
+
+
+/*
+================
 SP_FieldTest
 
 map: the level loaded ("" for none). rays, bounces, duration and order as
@@ -147,6 +203,8 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 	float omni[SND_BANDS][SPH_ENERGY_BINS];
 	spGeometry_t *geom;
 	trScene_t *scene;
+	spMoverScene_t movers;
+	spPoseSet_t poses;
 	sphEnergyTest_t *sa;
 	int64_t t0, buildUs, us[3][ARRAY_LEN( sp_fieldCounts )], casts = 0;
 	unsigned hash[3][ARRAY_LEN( sp_fieldCounts )];
@@ -162,9 +220,15 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 	t0 = Sys_Microseconds();
 	scene = SP_TracerScene( geom );
 	buildUs = Sys_Microseconds() - t0;
+	// the movers where they are now, for the second trace
+	Com_Memset( &movers, 0, sizeof( movers ) );
+	SP_MoverSceneSet( &movers, geom );
+	SP_MoverPoses( &poses );
+	SP_MoverScenePlace( &movers, &poses );
 	SP_FreeGeometry( geom );
 	if ( !scene ) {
 		Com_Printf( "reflectiontest: tracer: no triangles\n" );
+		SP_MoverSceneFree( &movers );
 		return;
 	}
 
@@ -177,6 +241,7 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 			for ( n = 0; n < i; n++ )
 				TR_FieldFree( &fields[n] );
 			TR_FreeScene( &scene );
+			SP_MoverSceneFree( &movers );
 			return;
 		}
 	}
@@ -187,6 +252,7 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 	threads[1] = 2;
 	threads[2] = 1;
 	sp_fieldJob.scene = scene;
+	sp_fieldJob.over = NULL;		// the world's alone, as Steam Audio's scene is
 	sp_fieldJob.set.rays = rays;
 	sp_fieldJob.set.bounces = bounces;
 	sp_fieldJob.set.duration = duration;
@@ -229,9 +295,41 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 		energy[b] = omni[b];
 	}
 	SP_FieldPrint( "tracer", energy, fields[0].bins, TR_BIN_SECONDS );
+
+	// with the movers (#273), as the rooms' fields trace them: one source on
+	// each thread count, against the world's alone
+	if ( movers.scene ) {
+		trDecay_t world[SND_BANDS], with[SND_BANDS];
+		unsigned moverHash[ARRAY_LEN( threads )];
+		qboolean moverSame = qtrue;
+		for ( b = 0; b < SND_BANDS; b++ )
+			TR_Decay( omni[b], fields[0].bins, TR_BIN_SECONDS, &world[b] );
+		sp_fieldJob.over = movers.scene;
+		sp_fieldJob.numSources = 1;
+		for ( t = 0; t < ARRAY_LEN( threads ); t++ ) {
+			sp_fieldJob.set.threads = threads[t];
+			SP_FieldRun();
+			us[t][0] = sp_fieldJob.stats.us;
+			moverHash[t] = SP_FieldHash( fields, 1 );
+			moverSame &= moverHash[t] == moverHash[0];
+		}
+		for ( b = 0; b < SND_BANDS; b++ ) {
+			TR_FieldOmni( &fields[0], b, omni[b] );
+			TR_Decay( omni[b], fields[0].bins, TR_BIN_SECONDS, &with[b] );
+		}
+#define SP_FIELD_DB( x ) ( (x) > 0.0f ? 10.0f * log10f( x ) : -300.0f )
+		Com_Printf( "reflectiontest: tracer with the movers: %i placed, %i triangles: %.2f / %.2f / %.2f ms for 1 source on %i / %i / %i threads; "
+			"the same fields on each: %s, hash %08x; energy per band %.2f %.2f %.2f dB, the world's alone %.2f %.2f %.2f dB\n",
+			poses.num, TR_SceneTris( movers.scene ), us[0][0] / 1000.0, us[1][0] / 1000.0, us[2][0] / 1000.0, threads[0], threads[1], threads[2],
+			moverSame ? "yes" : "no", moverHash[0], SP_FIELD_DB( with[0].total ), SP_FIELD_DB( with[1].total ), SP_FIELD_DB( with[2].total ),
+			SP_FIELD_DB( world[0].total ), SP_FIELD_DB( world[1].total ), SP_FIELD_DB( world[2].total ) );
+#undef SP_FIELD_DB
+		sp_fieldJob.over = NULL;
+	}
 	for ( i = 0; i < SP_REFL_SLOTS; i++ )
 		TR_FieldFree( &fields[i] );
 	TR_FreeScene( &scene );
+	SP_MoverSceneFree( &movers );
 
 	// Steam Audio's, at the same places
 	if ( !sp_reflActive )

@@ -28,10 +28,12 @@ driver opens a 320x240 window for each run. Checks:
               HRTF variants run with s_reflections 0 to stay bit-exact. The
               same at s_reflectionOrder 3 ("spatial-refl3-magls", with
               --hrtf-data), and with the engine's own late tail and no Steam
-              Audio ("spatial-refl-engine", with --hrtf-data, #17), whose
+              Audio ("spatial-refl-engine", with --hrtf-data, #17, its rooms
+              from the estimate, s_reflectionTail estimate), whose
               coherence must follow the tables' diffuse field as MagLS's does;
               and that tail with its rooms from the engine's tracer
-              ("spatial-refl-field", s_reflectionTail field, #216).
+              ("spatial-refl-field", s_reflectionTail field, #216, the
+              default since #267).
               Steam Audio's own decoder at order 3 ("spatial-refl3", #124)
               must be in use and keep order 1's early level and tail
               correlation, measured against "spatial-refl" on the same
@@ -88,9 +90,14 @@ driver opens a 320x240 window for each run. Checks:
               model by poses (moved, turned, tilted): its paths must be those
               of the same panel built in place, it must block a wall's path,
               keep its paths' faces as it moves less than the edge, and go
-              with no pose. At q3dm2's door, s_reflectionTest: the closed
+              with no pose. s_imageSourceTest faces (#273): a floor split
+              by a T-junction must be one face with no outline on the seam,
+              a curved wall's faces must stay on their planes, and a patch
+              must be in none. At q3dm2's door, s_reflectionTest: the closed
               door must reflect, and block the paths and the early fill
-              through the doorway.
+              through the doorway; the tail's room through it must not be
+              heard, and the tracer's fields with the movers must be blocked
+              by it, the same on any number of threads (#273).
               A one-sample click over the engine's tail checks that a new
               sound's attack keeps its reflections (#212): its image sources'
               first 10 ms must be heard, not faded in. Then the early fill
@@ -270,8 +277,8 @@ REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine'
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
 REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12): the reflection test, and the demo test for its cost
 REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder 3: Steam Audio's own decoder at order 3 (#124), the reflection test only
-REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17), no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
-REFL_FIELD_VARIANT = "spatial-refl-field"    # that tail with its rooms from the tracer's fields (#216); repeatable too
+REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17) with the estimate's rooms, no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
+REFL_FIELD_VARIANT = "spatial-refl-field"    # that tail with its rooms from the tracer's fields (#216), the default (#267); repeatable too
 ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT)
 REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT) + ENGINE_TAIL_VARIANTS  # decoded by the tables' MagLS decoders
 REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
@@ -1922,6 +1929,33 @@ def test_imagesource_mover(args, work, results):
     results.add("image sources: a mover: blocks, moves, and goes", "PASS" if total.group(2) == "ok" else "FAIL", line)
 
 
+def test_imagesource_faces(args, work, results):
+    """s_imageSourceTest faces (#273): the faces the image sources reflect
+    off, merged across a T-junction and kept on their planes on a curved
+    wall; a patch's triangles in none."""
+    print("image source test: faces")
+    home = os.path.join(work, "imagesource-faces")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS["spatial"] + ["+s_imageSourceTest faces", "+quit"])
+    m = re.search(r"imagesourcetest faces: floor across a T-junction: (\d+) faces, (\d+) outline edges (\S+) units long \((\S+) on the seam\), "
+                  r"(\d+) paths off the seam at edge 0 and (\d+) at edge 8; curved wall of (\d+) facets (\S+) degrees apart: (\d+) faces of at most (\d+) triangles, "
+                  r"a triangle at most (\S+) degrees off its face's normal and (\S+) units off its plane; patch: (\d+) of its (\d+) triangles in faces: (ok|FAILED)$",
+                  out, re.M)
+    if not m:
+        results.add("image sources: faces", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    g = m.groups()
+    results.add("image sources: faces: one face across a T-junction", "PASS" if g[0] == "1" and g[1] == "4" and float(g[3]) == 0 and g[4] == g[5] == "1" else "FAIL",
+                f"a floor of two surfaces with a T-junction on their seam: {g[0]} faces (1), {g[1]} outline edges (4) {g[2]} units long (512), "
+                f"{g[3]} on the seam (0); a reflection off the seam: {g[4]} paths at s_imageSourceEdge 0 and {g[5]} at 8 (1 each)")
+    results.add("image sources: faces: a curved wall's faces stay on their planes", "PASS" if int(g[8]) > 1 and float(g[10]) <= 1.0 and float(g[11]) <= 0.5 else "FAIL",
+                f"{g[6]} facets {g[7]} degrees apart: {g[8]} faces of at most {g[9]} triangles, a triangle at most {g[10]} degrees off its face's normal (1) "
+                f"and {g[11]} units off its plane (0.5)")
+    results.add("image sources: faces: a patch is in none", "PASS" if g[12] == "0" else "FAIL", f"{g[12]} of its {g[13]} triangles in faces")
+    results.add("image sources: faces: all", "PASS" if g[14] == "ok" else "FAIL", g[14])
+
+
 IS_DOOR_FRONT = (-1950, -2680, 60, -1990, -2640, 60)  # q3dm2: listener and source both in front of the closed door
 IS_DOOR_THROUGH = DOOR_LISTENER + DOOR_SOURCE           # and the door between them
 
@@ -1939,10 +1973,15 @@ def test_imagesource_door(args, work, results):
     home = os.path.join(work, "imagesource-door")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    # the view commands go in the script too, to stay within the engine's 32 command-line commands
-    cmds = ["wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500"] + [
-        f"s_reflectionTest {POSITIONAL_SOUND} {name}.wav " + " ".join("%g" % v for v in pos)
-        for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
+    # the view commands go in the script too, to stay within the engine's 32
+    # command-line commands; then each place with the estimate's rooms, then
+    # with the tracer's fields' (#273)
+    cmds = ["wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500"]
+    for tail in ("estimate", "field"):
+        cmds.append(f"set s_reflectionTail {tail}")
+        cmds += [f"s_reflectionTest {POSITIONAL_SOUND} {name}-{tail}.wav " + " ".join("%g" % v for v in pos)
+                 for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
+    cmds.append("s_info")
     out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
         "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
         "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
@@ -1950,21 +1989,49 @@ def test_imagesource_door(args, work, results):
     paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
                        r"(\d+) paths, (\d+) of them off movers", out)
     fills = re.findall(r"reflectiontest: early fill band 1 \(dB per 10 ms\):(.*)", out)
-    if len(paths) != 2 or len(fills) != 2:
+    room = r"decay (\S+) (\S+) (\S+) s, level (\S+) (\S+) (\S+); heard ([\d.]+)"
+    rooms = re.findall(r"reflectiontest: room at the source: " + room, out)
+    alone = re.findall(r"reflectiontest: room at the source without the movers \(#273\): " + room, out)
+    traced = re.findall(r"reflectiontest: tracer with the movers: (\d+) placed, (\d+) triangles: .*; the same fields on each: (yes|no), hash ([0-9a-f]{8}); "
+                        r"energy per band (\S+) (\S+) (\S+) dB, the world's alone (\S+) (\S+) (\S+) dB", out)
+    live = (re.findall(r"rooms: movers: (\d+) triangles in inline models; placed anew for (\d+) jobs", out) or [None])[-1]
+    if len(paths) != 4 or len(fills) != 4 or len(rooms) != 4 or len(alone) != 4 or len(traced) != 4 or not live:
         results.add("image sources: a door", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
-    front, through = paths
+    front, through = paths[:2]
     results.add("image sources: a door: the closed door reflects", "PASS" if int(front[0]) >= 1 and int(front[4]) >= 1 else "FAIL",
                 f"in front of it: {front[0]} movers placed ({front[1]} faces, {front[2]} triangles), {front[3]} paths, {front[4]} off movers")
-    energy = [sum(10 ** (float(v) / 10) for v in f.split()) for f in fills]
+    energy = [sum(10 ** (float(v) / 10) for v in f.split()) for f in fills[:2]]
     db = lambda e: 10 * np.log10(e) if e > 0 else float("-inf")
     results.add("image sources: a door: it blocks the paths and the fill through the doorway",
                 "PASS" if int(through[3]) == 0 and energy[1] < energy[0] * 10 ** (-IS_DOOR_FILL_DB / 10) else "FAIL",
                 f"through it: {through[3]} paths; the early fill's mid band over its first 100 ms {db(energy[1]):.1f} dB, "
                 f"in front of it {db(energy[0]):.1f} dB (at least {IS_DOOR_FILL_DB:.0f} dB less)")
+    # the engine's tail's rooms and the tracer's fields take the door too (#273)
+    for i, tail in ((1, "estimate"), (3, "field")):
+        with_, without = rooms[i], alone[i]
+        changed = abs(math.log(float(with_[4]) / float(without[4]))) if float(with_[4]) > 0 and float(without[4]) > 0 else float("inf")
+        results.add(f"image sources: a door: the tail's rooms take it ({tail})",
+                    "PASS" if float(with_[6]) <= IS_DOOR_HEARD and float(without[6]) > IS_DOOR_HEARD and changed >= IS_DOOR_ROOM_CHANGE else "FAIL",
+                    f"through the closed door the source's room is heard {with_[6]} (at most {IS_DOOR_HEARD}), {without[6]} without the movers; "
+                    f"its mid band decay {with_[1]} s and level {with_[4]}, without the movers {without[1]} s and {without[4]} "
+                    f"(the level at least {IS_DOOR_ROOM_CHANGE * 4.343:.1f} dB apart)")
+    results.add("image sources: a door: the rooms' jobs place the movers live",
+                "PASS" if int(live[0]) > 0 and int(live[1]) >= 1 else "FAIL",
+                f"{live[0]} triangles in inline models, placed anew for {live[1]} jobs")
+    mid = [(float(t[5]), float(t[8])) for t in traced]
+    results.add("image sources: a door: the tracer's fields take it", "PASS" if mid[1][0] <= mid[1][1] - IS_DOOR_FILL_DB else "FAIL",
+                "mid band through the door %.1f dB with the movers, %.1f dB the world's alone (at least %.0f dB less); in front of it %.1f and %.1f dB"
+                % (mid[1][0], mid[1][1], IS_DOOR_FILL_DB, mid[0][0], mid[0][1]))
+    results.add("image sources: a door: the tracer's fields with the movers, the same on any number of threads",
+                "PASS" if all(t[2] == "yes" for t in traced) and traced[0][3] == traced[2][3] and traced[1][3] == traced[3][3] else "FAIL",
+                "; ".join(f"{t[0]} movers placed, {t[1]} triangles: the same: {t[2]}, hash {t[3]}" for t in traced[:2])
+                + "; the same hashes again with the other tail: " + ("yes" if traced[0][3] == traced[2][3] and traced[1][3] == traced[3][3] else "no"))
 
 
 IS_DOOR_FILL_DB = 20.0                # through the closed door, the fill at least this far under the one in front of it (measured: none at all)
+IS_DOOR_HEARD = 0.1                   # through the closed door, the share of the source's room the listener hears, at most (measured 0; 0.73 without the movers)
+IS_DOOR_ROOM_CHANGE = 0.1             # through it, the source's room's mid level with the door against without it, at least this apart (ln; measured 0.92 estimate, 0.55 field)
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
@@ -3587,9 +3654,11 @@ def main():
                                  "+set", "s_hrtfRenderer", renderer, "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
         # Steam-free: the engine's renderer and its own pathing, deterministic, so it has goldens
         VARIANTS[PATHS_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_pathing", "1", "+set", "s_pathingEngine", "engine"]
-        # Steam-free reflections: the engine's late tail (#17)
-        VARIANTS[REFL_ENGINE_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
-        VARIANTS[REFL_FIELD_VARIANT] = VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionTail", "field"]
+        # Steam-free reflections: the engine's late tail (#17), each variant
+        # naming its rooms' model, since the default is field (#267)
+        engine_tail = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
+        VARIANTS[REFL_ENGINE_VARIANT] = engine_tail + ["+set", "s_reflectionTail", "estimate"]
+        VARIANTS[REFL_FIELD_VARIANT] = engine_tail + ["+set", "s_reflectionTail", "field"]
 
     golden_file, golden = ({}, NoGolden()) if args.no_golden else load_golden(build)
     results = Results()
@@ -3634,6 +3703,7 @@ def main():
         test_imagesource_box(args, work, results)
         test_imagesource_air(args, work, results)
         test_imagesource_mover(args, work, results)
+        test_imagesource_faces(args, work, results)
         test_imagesource_ab(args, work, results)
         test_imagesource_fill(args, work, results)
         test_imagesource_door(args, work, results)

@@ -541,22 +541,43 @@ and Y play as wide stereo, at the level of a sound panned ahead.
 #define SP_TAIL_NEAR		64.0f			// game units: past this, the send falls 3 dB each doubling of distance
 
 /*
+The tail's tone (s_reflectionTailHighDecay, #261): band b's decay time over
+the room's, as air and soft surfaces take more of the highs than the lows.
+The highest band's is the setting, the lowest band's 1, and the bands
+between lie on a geometric line, so the middle band's is the setting's
+square root.
+*/
+static float SP_TailTone( int band ) {
+	return powf( MAX( sp_rs.tailHighDecay, 0.05f ), (float)band / ( SND_BANDS - 1 ) );
+}
+
+/*
 The tail's parameters for a slot's room. The room comes with its model's
 calibration (spRoomParams_t, snd_sp_room.c; #216). Where the model says so
 (the estimate), the decay times are scaled by s_reflectionDecayScale and
 the level by the scale's inverse, so the reverb keeps its energy: a shorter
 one starts louder. Then the level is scaled by the model's own factor.
+Last, for every model, the listener's tone and strength (#261): each band's
+decay by SP_TailTone, with its level by the same factor, so the tail starts
+as loud and dies sooner (duller, with the highs' setting below 1); and the
+level by s_reflectionTailLevel dB, apart from the length.
 */
 void SP_TailRoom( const spRoomParams_t *room, rvbParams_t *tail ) {
 	const float scale = room->decayScaled ? MAX( sp_rs.tailDecay, 0.05f ) : 1.0f;
+	const float strength = powf( 10.0f, 0.1f * sp_rs.tailLevel );
 	int b;
 	for ( b = 0; b < SND_BANDS; b++ ) {
+		const float tone = SP_TailTone( b );
 		tail->decay[b] = room->room.decay[b] * scale;
 		tail->level[b] = room->room.level[b] * room->levelScale / scale;
 		// with the early fill the tail starts later, by what it would have
 		// decayed meanwhile, so that from the end of the early part on it is
 		// as it was (#212): a factor of its own, after the room's level
 		tail->level[b] *= SP_FillTailLevel( tail->decay[b] );
+		// the tone from where the tail starts: it joins the early part as
+		// before. The fill's own tilt, so the two agree, is to come (#261)
+		tail->decay[b] *= tone;
+		tail->level[b] *= tone * strength;
 	}
 }
 
@@ -566,7 +587,7 @@ float SP_TailHeard( float share ) {
 	return sqrtf( Com_Clamp( 0.0f, 1.0f, share ) );
 }
 
-// the slots' tails to s_reflectionDecayScale, after a change
+// the slots' tails to s_reflectionDecayScale, the tone and the strength, after a change
 void SP_TailsRetune( void ) {
 	int i;
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
@@ -1732,11 +1753,11 @@ void SP_Drain( void ) {
 				sp_respatApplied = sp_snapFront->respatSeq - 1;
 			break;
 		case SPC_SETTINGS: {
-			const float decay = sp_rs.tailDecay;
+			const float decay = sp_rs.tailDecay, highDecay = sp_rs.tailHighDecay, level = sp_rs.tailLevel;
 			const qboolean fill = sp_rs.fill;
 			sp_rs = c->u.settings;
 			NF_SetMaxBoost( sp_rs.nearFieldMaxBoost );
-			if ( sp_rs.tailDecay != decay || sp_rs.fill != fill )
+			if ( sp_rs.tailDecay != decay || sp_rs.tailHighDecay != highDecay || sp_rs.tailLevel != level || sp_rs.fill != fill )
 				SP_TailsRetune();		// the fill moves the tail's start, and its level with it (#212)
 			break;
 		}

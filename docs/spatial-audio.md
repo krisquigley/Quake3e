@@ -56,6 +56,8 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
 
 [`s_reflections`](#s_reflections) turns on the reflections and the reverb of the level. [`s_reflectionEngine`](#s_reflectionengine) picks what makes them. [`s_reflectionGain`](#s_reflectiongain) sets their level.
 
+What the level is made of sets how much each surface absorbs and scatters: stone, metal, wood, glass, tile, soft or fabric. A level cooked from a manifest (`tools/assets/cook_level.py`) can name the material of its surfaces by shader pattern, in its `surfaces` (#257). These are the same entries the physics takes, so a surface is one material for both, the first entry that matches it. Other surfaces, and every surface of a level without them (the retail maps), get a material guessed from the shader's flags and name. `s_surfaceMaterials` lists what each shader of the level gets, and from where.
+
 - **Steam Audio's** (the default) trace rays over the level's triangles ([`s_reflectionRays`](#s_reflectionrays), [`s_reflectionBounces`](#s_reflectionbounces)).
   - They do this every [`s_reflectionInterval`](#s_reflectioninterval) ms, for up to [`s_reflectionSources`](#s_reflectionsources) sound positions. Each response is [`s_reflectionDuration`](#s_reflectionduration) s long.
   - They are convolved in a lane of their own, off the device callback (#14), in blocks of [`s_reflectionBlock`](#s_reflectionblock) frames. That costs them the block plus a period of delay: 16 ms at 512 frames with a 256-frame period. Steam Audio's paths, the image sources and the engine's reverb stay in the mix block with no added delay. `s_reflectionBlock 0` convolves them in the mix block, as before.
@@ -63,13 +65,18 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
   - [`s_reflectionOrder 3`](#s_reflectionorder) renders the first [`s_reflectionEarlyTime`](#s_reflectionearlytime) s at order 3 (#12), for sharper directions.
   - [`s_reflectionDecoder`](#s_reflectiondecoder) `magls` (the default, #11) decodes them with the tables' MagLS decoder, rotated to the listener every block.
 - **The engine's** (`engine`, #17) are a late reverb for each sound position: a feedback delay network playing the room round it, from the level's triangles. They need no Steam Audio.
-  - [`s_reflectionTail`](#s_reflectiontail) says where the room comes from: estimated from rays round the position (`estimate`, the default), or the engine's ray tracer's energy field there (`field`, #216).
+  - [`s_reflectionTail`](#s_reflectiontail) says where the room comes from: the engine's ray tracer's energy field there (`field`, #216; the default, chosen by ear, #267), or estimated from rays round the position (`estimate`).
+  - The field's decays play as traced. It costs about 7 ms a room on the sound worker, against the estimate's 0.3 ms: 9 to 14% of a core on the `four` and `cpma65` demos, none of it on the audio callback.
   - [`s_reflectionDecayScale`](#s_reflectiondecayscale) sets the estimate's reverb length.
+  - [`s_reflectionTailHighDecay`](#s_reflectiontailhighdecay) and [`s_reflectionTailLevel`](#s_reflectiontaillevel) set its tone and strength, with either room (#261): how much faster its highs die away than its lows, and its level in dB apart from its length.
 - **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16) give the early reflections.
   - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
   - **Validity:** each path is checked for a clear line on a thread of its own, every [`s_imageSourceInterval`](#s_imagesourceinterval) ms.
   - **A new sound's attack** (#212): its paths are found within a few ms of its start, not at the next check (1.3 ms on average on `four`, against 19 ms), and they start whole while what they read is still the silence before the sound, so the first reflections of a gunshot or a footstep are heard rather than faded in.
   - **Doors and platforms** (#229): the faces of the level's brush entities (doors, platforms, `func_static` and the rest) reflect too, and their triangles block the paths' legs and the early fill's rays. Each is read in its own frame and placed where the latest snapshot has it, for the entities the snapshot holds. The worker places them at each check, building a small hierarchy of their triangles anew only when one has moved, and a reflection off a moving door follows it every block. On q3dm2, a closed door gives a path to a listener in front of it, and the paths and the fill through its doorway are gone. `s_imageSourceTest mover` checks a panel placed as a mover against the same panel built in place.
+    - **The engine's reverb takes them too** (#273): the rooms it plays (the estimate and the tracer's fields) trace the movers where each job finds them, and a mover that moves measures again how much of each room the listener hears. Through q3dm2's closed door, the listener hears none of the source's room (0.73 before). A room is made with the movers where they were when it was made. Steam Audio's scene stays the world's alone.
+    - **Movers out of view:** a mover the snapshot doesn't hold (out of the listener's potentially visible set) has no faces. The listener can't see it, so no first-order path reaches the listener off it. On `cpma65` (q3dm7: 7 brush entities, 3 of them with faces that reflect, 1.4 in the snapshot on average), keeping every mover at its last known or spawn position changed nothing measurable: 9.5 paths a check against 9.4, none off a mover either way, and the same paths coming and going (#273). So it isn't done.
+  - **Faces** (#273): the level's triangles are merged into flat faces of one material. Triangles meet where their edges overlap on a line, so a face that a T-junction split is still one face (on an edge along an axis or of a simple slope: on a slanted one the split's vertex is rarely on the line in the 1/8-unit grid, and the face stays split), with no outline on its seam for [`s_imageSourceEdge`](#s_imagesourceedge) to keep a reflection away from. A face grows from its largest triangle and keeps that triangle's plane, so a curved wall of small facets can't drift off it a degree at a time. Curved patches are never faces. On the retail maps the compiler had already fixed the T-junctions, so this changes little there: q3dm1 has 3,627 faces (3,828 before), q3dm7 7,141 (7,357). `s_imageSourceTest faces` checks a T-junction, a curved wall and a patch.
   - **Hand-over:** over Steam Audio's reflections, [`s_imageSourceHandOver`](#s_imagesourcehandover) sets what Steam Audio keeps. With the engine's reverb, they are its early part.
   - **The pool of image voices** (64, #212). When every one is in use, a sound 6 dB louder than the quietest (its send level over its distance) takes that one: the quiet sound's reflections fade out, and the voice is held 50 ms for the loud one. A sound whose image voice a louder one took takes only a free one for a second, so one loud sound displaces one quiet one rather than a chain. In play the pool is rarely full: never on `four` or `cpma65`. With 8 voices on `four`, in the blocks where a sound found none free, the sounds with image voices carried 54% of the sends' loudness, against 28% before. `s_info` shows the share and the count.
   - **The early fill** ([`s_reflectionFill`](#s_reflectionfill), #212), with the engine's reverb. The image sources play only specular paths off one or two faces. Steam Audio's early response carries much more: higher orders and the walls' diffuse share. The fill plays that energy:
@@ -583,14 +590,26 @@ Spatial backend: most sound positions with their own reflections (each costs CPU
 
 #### `s_reflectionTail`
 
-Default `estimate`; archived.
+Default `field`; archived.
 
 Spatial backend, with s_reflectionEngine engine: where the late reverb's room comes from, at each sound position (#216).
 
-- `estimate`: estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), scaled by s_reflectionDecayScale (default)
-- `field`: the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, and the level of its late part. Costs more on the sound worker
+- `estimate`: estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 0.3 ms a room on the sound worker
+- `field`: the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)
 
 Takes effect at once: each position's room is made again.
+
+#### `s_reflectionTailHighDecay`
+
+Default `1`; archived; 0.1 to 1, number.
+
+Spatial backend, with s_reflectionEngine engine: the late reverb's tone (#261). Its decay time above 8 kHz as a share of the room's; from 800 Hz to 8 kHz the share's square root, and below 800 Hz as the room gives, as air and soft surfaces take more of the highs. Each band starts as loud and dies sooner, so lower is duller. 1 (the default) is the room's. With either s_reflectionTail; the image sources and the early fill keep their own. Takes effect at once.
+
+#### `s_reflectionTailLevel`
+
+Default `0`; archived; -12 to 12, number.
+
+Spatial backend, with s_reflectionEngine engine: the late reverb's strength (#261), its level in dB, apart from its length. 0 (the default) is as calibrated against Steam Audio's. With either s_reflectionTail; the image sources and the early fill keep their own level (s_reflectionGain sets all of them). Takes effect at once.
 
 #### `s_reflectionType`
 

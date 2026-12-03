@@ -1326,3 +1326,194 @@ qboolean IS_MoverTest( void ) {
 	IS_TestGeomFree( &panelGeom );
 	return ok;
 }
+
+
+// =======================================================================
+// s_imageSourceTest faces
+// =======================================================================
+
+#define IS_FT_ARC_FACETS	100			// the curved wall's facets
+#define IS_FT_ARC_STEP		0.9f		// degrees between them: each pair within SP_BuildFaces' 1
+#define IS_FT_ARC_RADIUS	512.0f
+#define IS_FT_PATCH_STEPS	8			// the patch's columns
+
+// a level's paths of order 1 with s_imageSourceEdge edge, from none before
+static int IS_FacesTestPaths( const isLevel_t *level, float edge, const vec3_t source, const vec3_t listener ) {
+	isSettings_t settings;
+	isQuery_t query;
+	isValid_t valid;
+	Com_Memset( &settings, 0, sizeof( settings ) );
+	settings.order = 1;
+	settings.window = 1e9f;
+	settings.fromEmission = qtrue;
+	settings.edge = edge;
+	settings.maxPaths = IS_MAX_PATHS;
+	Com_Memset( &query, 0, sizeof( query ) );
+	valid.numPaths = 0;
+	IS_BeginQuery( level, &query, listener, qfalse );
+	IS_Validate( level, &query, &settings, source, qtrue, &valid, NULL );
+	IS_FreeQuery( &query );
+	return valid.numPaths;
+}
+
+/*
+================
+IS_FacesTest
+
+SP_BuildFaces (#273) on three pieces of geometry built in code:
+- a floor 128 x 128 of two draw surfaces whose seam is a T-junction: the
+  left half two triangles, the right half three round a vertex half way
+  along the seam. It must be one face, outlined by its 4 sides with nothing
+  on the seam, and a reflection off the seam must be found with
+  s_imageSourceEdge 8 as with 0;
+- a curved wall, a quarter circle of facets IS_FT_ARC_STEP degrees apart:
+  each pair is within the merge's degree, so facets must merge (a face of
+  2 facets or more), but no face may hold a triangle more than a degree off
+  its normal or half a unit off its plane;
+- a curved patch: none of its triangles may be in a face.
+================
+*/
+qboolean IS_FacesTest( void ) {
+	// the floor: the left half's 4 corners, then the right half's 5
+	static const float floorXY[9][2] = {
+		{ 0, 0 }, { 64, 0 }, { 64, 128 }, { 0, 128 },
+		{ 64, 0 }, { 128, 0 }, { 128, 128 }, { 64, 128 }, { 64, 64 },
+	};
+	static const int floorTris[5][3] = { { 0, 1, 2 }, { 0, 2, 3 }, { 4, 5, 8 }, { 5, 6, 8 }, { 6, 7, 8 } };
+	static const vec3_t source = { 40.0f, 64.0f, 48.0f }, listener = { 88.0f, 64.0f, 48.0f };	// the reflection lands on the seam
+	const int arcVerts = ( IS_FT_ARC_FACETS + 1 ) * 2, patchVerts = ( IS_FT_PATCH_STEPS + 1 ) * 2;
+	vec3_t floorV[9], *arcV, *patchV;
+	int floorT[5][3], floorM[5], floorS[5];
+	int (*arcT)[3], *arcM, *arcS;
+	int (*patchT)[3], *patchM, *patchS;
+	byte *patchP;
+	spGeometry_t floorGeom, arcGeom, patchGeom;
+	isLevel_t *floorLevel;
+	float outline = 0.0f, seam = 0.0f, arcPlane = 0.0f, arcAngle = 0.0f;
+	int i, j, k, paths0 = 0, paths8 = 0, arcMost = 0, patchInFaces = 0;
+	qboolean ok;
+
+	// the floor, facing up: two surfaces, the halves
+	for ( i = 0; i < 9; i++ )
+		VectorSet( floorV[i], floorXY[i][0], floorXY[i][1], 0.0f );
+	for ( i = 0; i < 5; i++ ) {
+		for ( k = 0; k < 3; k++ )
+			floorT[i][k] = floorTris[i][k];
+		floorM[i] = SP_MAT_STONE;
+		floorS[i] = i < 2 ? 0 : 1;
+	}
+	Com_Memset( &floorGeom, 0, sizeof( floorGeom ) );
+	floorGeom.verts = floorV;
+	floorGeom.numVerts = 9;
+	floorGeom.tris = floorT;
+	floorGeom.materials = floorM;
+	floorGeom.triSurface = floorS;
+	floorGeom.numTris = 5;
+	SP_BuildFaces( &floorGeom );
+	for ( i = 0; i < floorGeom.numFaceEdges; i++ ) {
+		const vec3_t *e = floorGeom.faceEdges[i];
+		outline += Distance( e[0], e[1] );
+		if ( e[0][0] > 1.0f && e[0][0] < 127.0f && e[1][0] > 1.0f && e[1][0] < 127.0f )
+			seam += Distance( e[0], e[1] );		// between the floor's sides
+	}
+	floorLevel = IS_BuildLevel( &floorGeom, 0.0f );
+	if ( floorLevel ) {
+		paths0 = IS_FacesTestPaths( floorLevel, 0.0f, source, listener );
+		paths8 = IS_FacesTestPaths( floorLevel, 8.0f, source, listener );
+	}
+
+	// the curved wall: facets of a quarter circle round the z axis, facing in
+	arcV = malloc( arcVerts * sizeof( *arcV ) );
+	arcT = malloc( IS_FT_ARC_FACETS * 2 * sizeof( *arcT ) );
+	arcM = malloc( IS_FT_ARC_FACETS * 2 * sizeof( *arcM ) );
+	arcS = malloc( IS_FT_ARC_FACETS * 2 * sizeof( *arcS ) );
+	for ( i = 0; i <= IS_FT_ARC_FACETS; i++ ) {
+		const float a = DEG2RAD( i * IS_FT_ARC_STEP );
+		VectorSet( arcV[i * 2], IS_FT_ARC_RADIUS * cosf( a ), IS_FT_ARC_RADIUS * sinf( a ), 0.0f );
+		VectorSet( arcV[i * 2 + 1], IS_FT_ARC_RADIUS * cosf( a ), IS_FT_ARC_RADIUS * sinf( a ), 128.0f );
+	}
+	for ( i = 0; i < IS_FT_ARC_FACETS * 2; i++ ) {
+		// (b - a) x (c - a) points to the axis
+		const int a0 = ( i / 2 ) * 2;
+		if ( i & 1 ) {
+			arcT[i][0] = a0 + 2; arcT[i][1] = a0 + 1; arcT[i][2] = a0 + 3;
+		} else {
+			arcT[i][0] = a0; arcT[i][1] = a0 + 1; arcT[i][2] = a0 + 2;
+		}
+		arcM[i] = SP_MAT_STONE;
+		arcS[i] = 0;
+	}
+	Com_Memset( &arcGeom, 0, sizeof( arcGeom ) );
+	arcGeom.verts = arcV;
+	arcGeom.numVerts = arcVerts;
+	arcGeom.tris = arcT;
+	arcGeom.materials = arcM;
+	arcGeom.triSurface = arcS;
+	arcGeom.numTris = IS_FT_ARC_FACETS * 2;
+	SP_BuildFaces( &arcGeom );
+	for ( i = 0; i < arcGeom.numFaces; i++ ) {
+		const spFace_t *f = &arcGeom.faces[i];
+		arcMost = MAX( arcMost, f->numTris );
+		for ( j = 0; j < f->numTris; j++ ) {
+			const int *t = arcGeom.tris[arcGeom.faceTris[f->firstTri + j]];
+			vec3_t e1, e2, n;
+			VectorSubtract( arcV[t[1]], arcV[t[0]], e1 );
+			VectorSubtract( arcV[t[2]], arcV[t[0]], e2 );
+			CrossProduct( e1, e2, n );
+			VectorNormalize( n );
+			arcAngle = MAX( arcAngle, RAD2DEG( acosf( Com_Clamp( -1.0f, 1.0f, DotProduct( n, f->normal ) ) ) ) );
+			for ( k = 0; k < 3; k++ )
+				arcPlane = MAX( arcPlane, fabsf( DotProduct( arcV[t[k]], f->normal ) - f->dist ) );
+		}
+	}
+
+	// the patch: the wall's first facets, as a tessellated patch's
+	patchV = malloc( patchVerts * sizeof( *patchV ) );
+	patchT = malloc( IS_FT_PATCH_STEPS * 2 * sizeof( *patchT ) );
+	patchM = malloc( IS_FT_PATCH_STEPS * 2 * sizeof( *patchM ) );
+	patchS = malloc( IS_FT_PATCH_STEPS * 2 * sizeof( *patchS ) );
+	patchP = malloc( IS_FT_PATCH_STEPS * 2 );
+	Com_Memcpy( patchV, arcV, patchVerts * sizeof( *patchV ) );
+	Com_Memcpy( patchT, arcT, IS_FT_PATCH_STEPS * 2 * sizeof( *patchT ) );
+	for ( i = 0; i < IS_FT_PATCH_STEPS * 2; i++ ) {
+		patchM[i] = SP_MAT_STONE;
+		patchS[i] = 0;
+		patchP[i] = 1;
+	}
+	Com_Memset( &patchGeom, 0, sizeof( patchGeom ) );
+	patchGeom.verts = patchV;
+	patchGeom.numVerts = patchVerts;
+	patchGeom.tris = patchT;
+	patchGeom.materials = patchM;
+	patchGeom.triSurface = patchS;
+	patchGeom.triPatch = patchP;
+	patchGeom.numTris = IS_FT_PATCH_STEPS * 2;
+	SP_BuildFaces( &patchGeom );
+	for ( i = 0; i < patchGeom.numFaces; i++ )
+		patchInFaces += patchGeom.faces[i].numTris;
+
+	ok = floorGeom.numFaces == 1 && floorGeom.numFaceEdges == 4 && fabsf( outline - 512.0f ) < 0.01f && seam == 0.0f
+		&& paths0 == 1 && paths8 == 1
+		&& arcGeom.numFaces > 1 && arcMost >= 4 && arcAngle <= 1.0f && arcPlane <= 0.5f
+		&& !patchInFaces;
+	Com_Printf( "imagesourcetest faces: floor across a T-junction: %i faces, %i outline edges %.1f units long (%.1f on the seam), "
+		"%i paths off the seam at edge 0 and %i at edge 8; curved wall of %i facets %.1f degrees apart: %i faces of at most %i triangles, "
+		"a triangle at most %.2f degrees off its face's normal and %.3f units off its plane; patch: %i of its %i triangles in faces: %s\n",
+		floorGeom.numFaces, floorGeom.numFaceEdges, outline, seam, paths0, paths8, IS_FT_ARC_FACETS, IS_FT_ARC_STEP,
+		arcGeom.numFaces, arcMost, arcAngle, arcPlane, patchInFaces, patchGeom.numTris, ok ? "ok" : "FAILED" );
+
+	IS_FreeLevel( &floorLevel );
+	IS_TestGeomFree( &floorGeom );
+	IS_TestGeomFree( &arcGeom );
+	IS_TestGeomFree( &patchGeom );
+	free( arcV );
+	free( arcT );
+	free( arcM );
+	free( arcS );
+	free( patchV );
+	free( patchT );
+	free( patchM );
+	free( patchS );
+	free( patchP );
+	return ok;
+}
