@@ -267,6 +267,7 @@ static qboolean TR_PassesNear( const vec3_t start, const vec3_t dir, float len, 
 // what one trace shares between its workers
 typedef struct {
 	const trScene_t		*scene;
+	const trScene_t		*over;			// a second scene, or NULL (TR_TraceOver)
 	const trSettings_t	*set;
 	const float			*listener;
 	const vec3_t		*sources;
@@ -326,6 +327,7 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 	for ( bounce = 0; bounce < set->bounces; bounce++ ) {
 		const float reach = MIN( budget - path, 2048.0f ) * upm;	// units
 		vec3_t end, hit, normal;
+		const trScene_t *hitScene;
 		const float *refl;
 		float frac, dist, scat;
 		int tri, mat;
@@ -335,6 +337,17 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 		VectorMA( start, reach, dir, end );
 		frac = BVH_TraceTri( scene->bvh, start, end, &tri );
 		stats->casts++;
+		hitScene = scene;
+		if ( w->over ) {
+			// the nearer of the two scenes' hits
+			int overTri;
+			const float overFrac = BVH_TraceTri( w->over->bvh, start, end, &overTri );
+			if ( overTri >= 0 && ( tri < 0 || overFrac < frac ) ) {
+				frac = overFrac;
+				tri = overTri;
+				hitScene = w->over;
+			}
+		}
 		if ( tri < 0 )
 			break;		// out of the level
 		dist = frac * reach / upm;
@@ -342,14 +355,14 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 			break;		// against a surface
 		if ( bounce > 0 && TR_PassesNear( start, dir, frac * reach, w->listener, sources, numSources ) )
 			break;		// through the listener or a source
-		VectorCopy( scene->normals[tri], normal );
+		VectorCopy( hitScene->normals[tri], normal );
 		if ( DotProduct( normal, dir ) > 0.0f )
 			VectorNegate( normal, normal );		// either side reflects
 		VectorMA( start, frac * reach, dir, hit );
 		VectorMA( hit, TR_SURFACE_OFFSET * upm, normal, hit );
-		mat = scene->materials[tri];
-		refl = scene->reflect[mat];
-		scat = scene->scattering[mat];
+		mat = hitScene->materials[tri];
+		refl = hitScene->reflect[mat];
+		scat = hitScene->scattering[mat];
 		path += dist;
 		stats->hits++;
 
@@ -368,7 +381,7 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 			if ( d < 1e-3f )
 				continue;
 			stats->casts++;
-			if ( BVH_Blocked( scene->bvh, hit, sources[k], 0.1f ) )
+			if ( BVH_Blocked( scene->bvh, hit, sources[k], 0.1f ) || ( w->over && BVH_Blocked( w->over->bvh, hit, sources[k], 0.1f ) ) )
 				continue;
 			VectorScale( toSrc, 1.0f / d, toSrc );
 			cosS /= d;
@@ -475,6 +488,12 @@ int TR_DefaultThreads( void ) {
 
 void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t listener,
 		const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats ) {
+	TR_TraceOver( scene, NULL, set, listener, sources, numSources, fields, stats );
+}
+
+
+void TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettings_t *set, const vec3_t listener,
+		const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats ) {
 	trWork_t w;
 	trWorker_t *workers;
 	int k, i, numWorkers;
@@ -498,6 +517,7 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 
 	Com_Memset( &w, 0, sizeof( w ) );
 	w.scene = scene;
+	w.over = over;
 	w.set = set;
 	w.listener = listener;
 	w.sources = sources;

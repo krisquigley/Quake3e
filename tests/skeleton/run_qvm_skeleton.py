@@ -37,6 +37,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(REPO, "tests", "common"))
+from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 sys.path.insert(0, HERE)
 import iqm  # noqa: E402
 
@@ -88,18 +90,20 @@ def main():
     with open(os.path.join(home, "baseq3", "client.cfg"), "w") as f:
         f.write("wait 300\ncg_skeltest\nskeltest\nquit\n")
 
-    common = ["+set", "fs_basepath", basepath, "+set", "fs_homepath", home, "+set", "sv_pure", "0"]
+    common = ["+set", "sv_pure", "0"]
+    ded_cmd = engine_command(ded, basepath, home) + common
+    client_cmd = engine_command(client, basepath, home) + common
     results = []
     for vm in ("1", "2"):
-        out = run([ded] + common + ["+set", "dedicated", "1", "+set", "vm_game", vm,
-                                    "+map", args.map, "+wait", "5", "+exec", "ded.cfg"])
+        out = run(ded_cmd + ["+set", "dedicated", "1", "+set", "vm_game", vm,
+                             "+map", args.map, "+wait", "5", "+exec", "ded.cfg"])
         results.append((f"dedicated vm_game {vm}", out, 3, 0))
         if True:
             env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")
-            out = run([client] + common + ["+set", "vm_game", vm, "+set", "vm_cgame", vm, "+set", "vm_ui", "2",
-                                           "+set", "r_mode", "-1", "+set", "r_customwidth", "320",
-                                           "+set", "r_customheight", "240", "+set", "s_initsound", "0",
-                                           "+map", args.map, "+exec", "client.cfg"], env=env)
+            out = run(client_cmd + ["+set", "vm_game", vm, "+set", "vm_cgame", vm, "+set", "vm_ui", "2",
+                                    "+set", "r_mode", "-1", "+set", "r_customwidth", "320",
+                                    "+set", "r_customheight", "240", "+set", "s_initsound", "0",
+                                    "+map", args.map, "+exec", "client.cfg"], env=env)
             results.append((f"client cgame+game vm {vm}", out, 2, 1))
 
     # between frames the renderer slerps and the module nlerps: the tags must

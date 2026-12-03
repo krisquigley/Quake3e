@@ -61,7 +61,7 @@ int			sp_block = SP_MAX_BLOCK;	// frames per mix block (s_spatialBlock, latched)
 float		sp_hrtfGain = SP_HRTF_FRONT_LEVEL;	// direct sound, through sp_renderer
 float		sp_saGain = SP_HRTF_FRONT_LEVEL;	// reflections and paths, through Steam Audio's HRTF
 const sndRenderer_t	*sp_renderer;		// HRTF of the direct sound; NULL: stereo pan
-void			*sp_bus;				// the main mix's bus, for a renderer with buses
+srBus_t		*sp_bus;				// the main mix's bus, for a renderer with buses
 sprBus_t		*sp_spread;				// the main mix's spread bus: the diffuse share of wide sources (#88)
 qboolean		sp_reflActive;
 static qboolean	sp_tailActive;		// the engine's late tail plays the reflections (s_reflectionEngine engine, #17)
@@ -118,7 +118,52 @@ static cvar_t		*s_spatialBlock;
 static cvar_t		*s_spatialShow;
 static cvar_t		*s_spatialHRTF;
 static cvar_t		*s_spatialGlide;
+static cvar_t		*s_spatialProfile;
+
+// s_spatialProfile on the game side (#148): microseconds per stage per frame,
+// since the last s_info
+typedef enum {
+	SPG_MOVERS,			// doors and platforms for occlusion (SP_UpdateMovers)
+	SPG_VOICES,			// the voices' occlusion traces and the snapshot
+	SPG_PATHS,			// the engine's path searches (SP_PathSearch)
+	SPG_ROOMS,			// the engine's tail's room estimates (SP_RoomUpdate)
+	SPG_LEVEL,			// a level's geometry, probes and bakes
+	SPG_MUSIC,			// music decoding (SP_UpdateBackgroundTrack)
+	SPG_PUMP,			// mixing on this thread, without the mixer thread or the callback
+	SPG_COUNT
+} spGameStage_t;
+static const char *const sp_gameStageNames[SPG_COUNT] = {
+	"movers", "voices' occlusion and snapshot", "path searches", "room estimates", "level loads and bakes", "music", "mixing on this thread"
+};
+static int64_t	sp_gameNow[SPG_COUNT];		// this frame's
+static struct {
+	int64_t		us[SPG_COUNT];
+	int			max[SPG_COUNT];
+	int64_t		frameUs;
+	int			frameMax;
+	int			frames;
+} sp_gameProfile;
+
+// this frame's stages into sp_gameProfile
+static void SP_GameProfileFrame( void ) {
+	int64_t frame = 0;
+	int s;
+	if ( !s_spatialProfile->integer )
+		return;
+	for ( s = 0; s < SPG_COUNT; s++ ) {
+		sp_gameProfile.us[s] += sp_gameNow[s];
+		sp_gameProfile.max[s] = MAX( sp_gameProfile.max[s], (int)sp_gameNow[s] );
+		frame += sp_gameNow[s];
+		sp_gameNow[s] = 0;
+	}
+	sp_gameProfile.frameUs += frame;
+	sp_gameProfile.frameMax = MAX( sp_gameProfile.frameMax, (int)frame );
+	sp_gameProfile.frames++;
+}
 static cvar_t		*s_ambientRadius;
+static cvar_t		*s_ambientOneShots;
+static cvar_t		*s_ambientSizes;
+static cvar_t		*s_globalSpeakersLocal;
 static cvar_t		*s_steamAudioLib;
 static cvar_t		*s_hrtfFile;
 static cvar_t		*s_hrtfInterpolation;
@@ -1029,6 +1074,7 @@ static void SP_SyncSettings( void ) {
 	// voice (with s_spatialHRTF), "ambisonic" at order 1 with the reflections
 	s.pathSource = s_spatialHRTF->integer && !Q_stricmp( s_pathingRender->string, "source" );
 	s.glide = s_spatialGlide->integer;
+	s.profile = s_spatialProfile->integer != 0;
 	{
 		const char *why;
 		isSettings_t is;
@@ -1118,13 +1164,74 @@ static void S_Spatial_StopAllSounds( void ) {
 
 /*
 ================
+SP_OneShotSpeaker
+
+The map's one-shot target_speaker that a one-shot sound at at is (#159):
+played at the speaker, when the map triggers it or on the cgame's timer,
+with the speaker's sound; NULL for none, or with on (s_ambientOneShots) 0.
+Such a sound takes the speakers' width, as the loops do (SP_SpeakerSize);
+its level stays the classic one-shot level, SP_MASTER_VOL. Game side.
+================
+*/
+static const spkSpeaker_t *SP_OneShotSpeaker( const vec3_t at, const spSfx_t *sfx, qboolean on ) {
+	if ( !on )
+		return NULL;
+	SPK_SetMap( SP_LevelName() );
+	return SPK_Match( SPK_ONESHOT, at, sfx->name );
+}
+
+
+/*
+================
+SP_SpeakerSize
+
+The size a map speaker's sound plays at (#159 item 3): with s_ambientSizes,
+the speaker's own (its entity's radius key, or its sound's measured size,
+SPK_SizeOf); 0 for s_ambientRadius, which the render side reads live. Game
+side.
+================
+*/
+static float SP_SpeakerSize( float speakerSize ) {
+	return s_ambientSizes->integer ? speakerSize : 0.0f;
+}
+
+
+/*
+================
+SP_GlobalSpeakerSound
+
+Whether a sound plays local (#155) as one of the map's global
+target_speakers' (spawnflags 4, #159): head-locked as before, and nothing to
+the reflections. The cgame plays them on the listener's entity on CHAN_AUTO,
+as if from the player's head (EV_GLOBAL_SOUND), so they are known by the
+sound alone. Narration (SP_NARRATION, q3dm0's intro_*) is always local, as
+the announcer is; the rest (drones, klaxons, a gong: atmosphere) only with
+atmosphere (s_globalSpeakersLocal). The powerups' global pickup and respawn
+sounds aren't speakers', and play as before. Game side.
+================
+*/
+#define SP_NARRATION	"sound/feedback/"		// a global speaker's sound in here is narration
+
+static qboolean SP_GlobalSpeakerSound( int entityNum, int entchannel, const vec3_t origin, const spSfx_t *sfx, qboolean atmosphere ) {
+	if ( origin || entityNum != sp_gameListener.entnum || entchannel != CHAN_AUTO )
+		return qfalse;
+	if ( !atmosphere && Q_stricmpn( sfx->name, SP_NARRATION, (int)strlen( SP_NARRATION ) ) )
+		return qfalse;
+	SPK_SetMap( SP_LevelName() );
+	return SPK_HasSound( SPK_GLOBAL, sfx->name );
+}
+
+
+/*
+================
 SP_StartSound
 
 local: started by S_StartLocalSound. A local sound (#155) plays head-locked
 and sends nothing to the reflections: the UI's and the announcer's (also
 CHAN_ANNOUNCER through S_StartSound), CHAN_LOCAL_SOUND's (hit beeps, chat),
 and any sound started with no level loaded (the menus). The listener's own
-sounds in the world, on its other channels, keep their reflections.
+sounds in the world, on its other channels, keep their reflections. A global
+speaker's sound can play local too, and a one-shot speaker's wide (#159).
 ================
 */
 static void SP_StartSound( const vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfxHandle, qboolean local ) {
@@ -1233,12 +1340,23 @@ static void SP_StartSound( const vec3_t origin, int entityNum, int entchannel, s
 	cmd.u.start.fixedOrigin = origin != NULL;
 	VectorCopy( origin ? origin : sp_gameEntities[entityNum].origin, cmd.u.start.origin );
 	cmd.u.start.masterVol = SP_MASTER_VOL;
-	cmd.u.start.local = local || entchannel == CHAN_ANNOUNCER || entchannel == CHAN_LOCAL_SOUND || !SP_LevelName()[0];
+	cmd.u.start.local = local || entchannel == CHAN_ANNOUNCER || entchannel == CHAN_LOCAL_SOUND || !SP_LevelName()[0]
+		|| SP_GlobalSpeakerSound( entityNum, entchannel, origin, sfx, s_globalSpeakersLocal->integer != 0 );
 	cmd.u.start.headLocked = cmd.u.start.local || entityNum == sp_gameListener.entnum;
+	{
+		const spkSpeaker_t *speaker = cmd.u.start.headLocked ? NULL : SP_OneShotSpeaker( cmd.u.start.origin, sfx, s_ambientOneShots->integer != 0 );
+		cmd.u.start.ambient = speaker != NULL;
+		cmd.u.start.ambientSize = speaker ? SP_SpeakerSize( speaker->size ) : 0.0f;
+	}
 
 	ch = &sp_gameChannels[chosen];
 	occl = ch->occl;
-	SP_OcclUpdate( &occl, qtrue, cmd.u.start.headLocked, sp_gameListener.origin, cmd.u.start.origin, cls.realtime, 1000 );
+	{
+		const int64_t t = s_spatialProfile->integer ? Sys_Microseconds() : 0;
+		SP_OcclUpdate( &occl, qtrue, cmd.u.start.headLocked, sp_gameListener.origin, cmd.u.start.origin, cls.realtime, 1000 );
+		if ( t )
+			SP_Lap( &sp_gameNow[SPG_VOICES], t );
+	}
 	cmd.u.start.occl = occl.occl;
 	if ( !SP_Push( &cmd ) )
 		return;
@@ -1357,7 +1475,9 @@ again when the loop's sound or origin changes, or the map's list does.
 static qboolean SP_MatchSpeaker( spGameEntity_t *ent ) {
 	const int generation = SPK_SetMap( SP_LevelName() );
 	if ( ent->matchGeneration != generation || ent->matchSfx != ent->sfx || !VectorCompare( ent->matchOrigin, ent->origin ) ) {
-		ent->matched = SPK_Match( ent->origin, ent->sfx->name );
+		const spkSpeaker_t *speaker = SPK_Match( SPK_LOOP, ent->origin, ent->sfx->name );
+		ent->matched = speaker != NULL;
+		ent->matchSize = speaker ? speaker->size : 0.0f;
 		ent->matchGeneration = generation;
 		ent->matchSfx = ent->sfx;
 		VectorCopy( ent->origin, ent->matchOrigin );
@@ -1492,6 +1612,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	spSnapshot_t *b = &sp_snapBuild;
 	spCmd_t cmd;
 	int i, ms, timed = 0, due = 0;
+	int64_t t;
 
 	if ( !sp_started || sp_muted )
 		return;
@@ -1501,7 +1622,9 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 
 	SP_CheckRestart();
 	SP_SyncSettings();
+	t = s_spatialProfile->integer ? Sys_Microseconds() : 0;
 	SP_UpdateMovers();
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_MOVERS], t );
 
 	// each update's targets are reached over the time since the previous
 	// update (cls.realtime steps by the fixed frame time during capture, so
@@ -1520,6 +1643,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	b->respatSeq = ++sp_respatSeq;
 	b->listener = sp_gameListener;
 	b->glideSpan = sp_glideSpanNext;
+	SP_MoverPoses( &b->movers );
 
 	for ( i = 0; i < MAX_CHANNELS; i++ ) {
 		spGameChannel_t *ch = &sp_gameChannels[i];
@@ -1548,6 +1672,8 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		in->sfx = ent->sfx;
 		// a map speaker by the call baseq3's cgame plays them with, or by the map's entities
 		in->mapSpeaker = !ent->kill || SP_MatchSpeaker( ent );
+		// its size, when the map's entities have it (the match is cached)
+		in->size = ( in->mapSpeaker && s_ambientSizes->integer && SP_MatchSpeaker( ent ) ) ? SP_SpeakerSize( ent->matchSize ) : 0.0f;
 		in->voice = ent->voice;
 		VectorCopy( ent->origin, in->origin );
 		// the render side starts a loop afresh unless it plays this sound
@@ -1568,15 +1694,19 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	cmd.u.seq = sp_respatSeq;
 	SP_Push( &cmd );
 	SP_Flush();
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_VOICES], t );
 
 	// the engine's paths from the listener's new place
 	SP_PathSearch();
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_PATHS], t );
 	// and the rooms of the slots that are new or moved, for the engine's tail
 	if ( sp_tailActive ) {
 		SP_TailModel();
 		SP_RoomUpdate( ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "", sp_gameListener.origin );
 	}
 	SP_Flush();
+	if ( t )
+		SP_Lap( &sp_gameNow[SPG_ROOMS], t );
 }
 
 
@@ -1707,6 +1837,7 @@ static const spStats_t *SP_Stats( void ) {
 
 static void S_Spatial_Update( int msec ) {
 	const spStats_t *stats;
+	int64_t t;
 	int i;
 
 	if ( !sp_started || sp_muted )
@@ -1745,6 +1876,7 @@ static void S_Spatial_Update( int msec ) {
 	// loading a level's geometry and placing its probes, and baking the
 	// engine's pathing graph, take a while; the mixer thread keeps playing
 	// meanwhile
+	t = s_spatialProfile->integer ? Sys_Microseconds() : 0;
 	SP_ReflUpdateLevel( NULL );
 	SP_PathingSaveBakes();
 	SP_PathUpdateLevel();
@@ -1752,6 +1884,7 @@ static void S_Spatial_Update( int msec ) {
 	// that a level of the same name (another server's build) is read anew
 	SPK_SetMap( SP_LevelName() );
 	SPH_PathingSetEnabled( s_pathing->integer != 0 );
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_LEVEL], t );
 
 	// the loop set and the settings as of now, for the next blocks
 	SP_SyncSettings();
@@ -1771,8 +1904,13 @@ static void S_Spatial_Update( int msec ) {
 			sp_captureFrame = Snd_AtomicGet( &sp_pubMixtime );
 		}
 		SPH_ReflectionsSetSync( qtrue );
+		if ( t ) t = Sys_Microseconds();
 		SP_UpdateBackgroundTrack();
+		if ( t ) t = SP_Lap( &sp_gameNow[SPG_MUSIC], t );
 		SP_WriteVideoFrame();
+		if ( t )
+			SP_Lap( &sp_gameNow[SPG_PUMP], t );
+		SP_GameProfileFrame();
 		return;
 	}
 	sp_capturing = qfalse;
@@ -1787,13 +1925,18 @@ static void S_Spatial_Update( int msec ) {
 	SP_StartThread();
 	Snd_AtomicSet( &sp_mixAheadFrames, SP_MixAhead() );
 
+	if ( t ) t = Sys_Microseconds();
 	SP_UpdateBackgroundTrack();
+	if ( t ) t = SP_Lap( &sp_gameNow[SPG_MUSIC], t );
 
 	Snd_AtomicSet( &sp_pullTestDelay, s_spatialTestLateCallback->integer > 0 ? MIN( s_spatialTestLateCallback->integer, 100000 ) : 0 );
 	Snd_AtomicSet( &sp_muteNow, ( !gw_active && !gw_minimized && s_muteWhenUnfocused->integer ) || ( gw_minimized && s_muteWhenMinimized->integer ) );
 
 	if ( !sp_threadRunning )
 		SP_Pump();
+	if ( t )
+		SP_Lap( &sp_gameNow[SPG_PUMP], t );
+	SP_GameProfileFrame();
 
 	stats = SP_Stats();
 	if ( stats->underruns != sp_underrunsShown ) {
@@ -1885,6 +2028,48 @@ static void S_Spatial_BeginRegistration( void ) {
 		return;
 	// handle 0 is the fallback sound
 	S_Spatial_RegisterSound( "sound/feedback/hit.wav", qfalse );
+}
+
+
+/*
+================
+SP_PrintProfile
+
+s_spatialProfile's times since the last s_info (#148): the render side's per
+mix block, and the game side's per frame. Then the game side's restart.
+================
+*/
+static void SP_PrintProfile( const spStats_t *st ) {
+	const double blockUs = sp_block * 1e6 / dma.speed;
+	int s;
+
+	if ( st->stageBlocks ) {
+		Com_Printf( "profile, render side: %i blocks of %i frames (%.0f us), mean / longest us per block, mean share of the block's time\n",
+			st->stageBlocks, sp_block, blockUs );
+		Com_Printf( "  %-22s %7.1f / %5i  %5.1f%%\n", "whole block", (double)st->blockUs / st->stageBlocks, st->blockMax,
+			100.0 * st->blockUs / st->stageBlocks / blockUs );
+		for ( s = 0; s < SPS_COUNT; s++ )
+			Com_Printf( "  %-22s %7.1f / %5i  %5.1f%%\n", sp_stageNames[s], (double)st->stageUs[s] / st->stageBlocks, st->stageMax[s],
+				100.0 * st->stageUs[s] / st->stageBlocks / blockUs );
+	} else {
+		Com_Printf( "profile, render side: no blocks since the last s_info\n" );
+	}
+	if ( sp_lane ) {
+		// the lane's own timing (#14), as SP_LaneDescribe reads it
+		spLaneStats_t ls;
+		SP_LaneStats( sp_lane, &ls );
+		Com_Printf( "profile, reflection lane (%s): %i blocks of %i frames (%.0f us), mean / longest us per block, mean share of the block's time\n",
+			ls.threaded ? "its own thread" : "on the render side, in its stage above", ls.blocks, ls.block, ls.blockUs );
+		Com_Printf( "  %-22s %7.1f / %5i  %5.1f%%\n", "lane block", ls.meanUs, ls.maxUs, ls.blockUs > 0.0 ? 100.0 * ls.meanUs / ls.blockUs : 0.0 );
+	}
+	if ( sp_gameProfile.frames ) {
+		const int n = sp_gameProfile.frames;
+		Com_Printf( "profile, game side: %i frames, mean / longest us per frame\n", n );
+		Com_Printf( "  %-30s %7.1f / %5i\n", "all", (double)sp_gameProfile.frameUs / n, sp_gameProfile.frameMax );
+		for ( s = 0; s < SPG_COUNT; s++ )
+			Com_Printf( "  %-30s %7.1f / %5i\n", sp_gameStageNames[s], (double)sp_gameProfile.us[s] / n, sp_gameProfile.max[s] );
+	}
+	Com_Memset( &sp_gameProfile, 0, sizeof( sp_gameProfile ) );
 }
 
 
@@ -1986,8 +2171,12 @@ static void S_Spatial_SoundInfo( void ) {
 			Com_Printf( "mixer: s_spatialDriver auto mixes ahead: reflections heavier than s_profile reflections\n" );
 		else if ( sp_autoPush == SP_AUTO_LATE )
 			Com_Printf( "mixer: s_spatialDriver auto mixes ahead: the device callback ran late, until snd_restart\n" );
+		if ( s_spatialProfile->integer )
+			SP_PrintProfile( st );
 		// the render side restarts these with its next publish
 		Snd_AtomicSet( &sp_statsResets, ++sp_statsResetsSent );
+		if ( sp_lane )
+			SP_LaneRestart( sp_lane );		// after SP_LaneDescribe and the profile have read it
 		if ( dma.driver )
 			Com_Printf( "Using %s subsystem\n", dma.driver );
 		S_PrintOutputLatency();
@@ -2202,7 +2391,8 @@ static void S_Spatial_Test_f( void ) {
 	spListener_t listener;
 	spSfx_t *sfx;
 	fileHandle_t f;
-	void *hrtf, *bus;
+	void *hrtf;
+	srBus_t *bus;
 	float distance, *buf;
 	short *pcm;
 	int gap, segment, total, p, i;
@@ -2343,7 +2533,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	spSpatial_t sp;
 	spOcclState_t os;
 	spSfx_t noise;
-	void *bus;
+	srBus_t *bus;
 	sprBus_t *spread = NULL;
 	sndPinkNoise_t pink;
 	fileHandle_t f;
@@ -2539,7 +2729,7 @@ static void S_Spatial_NearFieldTest_f( void ) {
 	double phase[2] = { 0.0, 0.0 }, updateStep;
 	qboolean play[2], savedNearField = sp_rs.nearField;
 	vec3_t origin[2];
-	void *bus;
+	srBus_t *bus;
 	fileHandle_t f;
 	float *buf;
 	short *pcm;
@@ -2659,7 +2849,8 @@ static void S_Spatial_OcclusionTest_f( void ) {
 	fileHandle_t f;
 	float *buf, occl = 0.0f, loss[SP_OCCL_BANDS] = { 0.0f, 0.0f, 0.0f }, usec, worldLoss[SP_OCCL_BANDS];
 	short *pcm;
-	void *hrtf, *bus;
+	void *hrtf;
+	srBus_t *bus;
 	int segment, total, p, i;
 	const int saved = s_occlusion->integer;
 
@@ -2794,7 +2985,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	fileHandle_t f;
 	float *buf;
 	short *pcm;
-	void *hrtf, *bus;
+	void *hrtf;
+	srBus_t *bus;
 	spReflDecode_t refl;
 	rvbTail_t *tail = NULL;
 	spRoomParams_t room;
@@ -2810,6 +3002,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	float fillEnergy[SND_BANDS][SP_FILL_MAX_BINS];
 	int fillBins = 0;
 	qboolean fill = qfalse;
+	static spPoseSet_t poses;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -2875,11 +3068,24 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		geom = map[0] ? SP_LoadMapGeometry( map ) : NULL;
 		images = geom ? IS_BuildLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE ) : NULL;
 		SP_FreeGeometry( geom );
-		if ( images )
+		// the movers where they are now (#229), for the paths and the fill;
+		// the render side's taps place their faces by the same poses
+		SP_UpdateMovers();
+		SP_MoverPoses( &poses );
+		SP_SetMoverPoses( &poses );
+		if ( images ) {
+			isPlaced_t placed;
+			isCounts_t counts;
+			int numPaths;
+			IS_PlaceMovers( images, &poses, &placed );
 			Com_Printf( "reflectiontest: image sources, %s, %s\n", sp_rs.imageDest == SP_IMAGE_HOA5 ? "order 5 on hoa5's bus" : "order 3 early part",
 				IS_DescribeLevel( images ) );
+			numPaths = SP_ImageTestPaths( images, listener.origin, source, &counts );
+			Com_Printf( "reflectiontest: image sources: %i movers placed with %i faces that reflect and %i triangles; %i paths, %i of them off movers\n",
+				placed.movers, placed.faces, placed.tris, numPaths, counts.moverPaths );
+		}
 		// the early fill (#212): its field at this place, now
-		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, fillEnergy, &fillBins ) ) {
+		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, &poses, fillEnergy, &fillBins ) ) {
 			int b, k;
 			fill = qtrue;
 			for ( b = 0; b < SND_BANDS; b++ ) {
@@ -3300,16 +3506,18 @@ s_localSoundTest <sound>: starts <sound> through the game side as the
 cgame and the UI do (#155), and reports whether it plays as a local sound
 and how many reflection slots its voice feeds in SP_LOCAL_TEST_BLOCKS
 blocks: by S_StartLocalSound, on CHAN_ANNOUNCER, on CHAN_LOCAL_SOUND, and
-on the listener's own CHAN_BODY. Run with no level loaded (the menus), all
-four are local and feed no slot; with a level, only the last one feeds a
-slot. Stops every sound.
+on the listener's own CHAN_BODY, and on its own CHAN_AUTO, where the game
+plays the global speakers' sounds (#159). Run with no level loaded (the
+menus), all five are local and feed no slot; with a level, the last two feed
+a slot, unless the sound is a global speaker's that plays local
+(SP_GlobalSpeakerSound). Stops every sound.
 ================
 */
 #define SP_LOCAL_TEST_BLOCKS	8
 
 static void S_Spatial_LocalSoundTest_f( void ) {
-	static const char *const names[4] = { "S_StartLocalSound", "CHAN_ANNOUNCER", "CHAN_LOCAL_SOUND", "own CHAN_BODY" };
-	static const int chans[4] = { CHAN_LOCAL_SOUND, CHAN_ANNOUNCER, CHAN_LOCAL_SOUND, CHAN_BODY };
+	static const char *const names[] = { "S_StartLocalSound", "CHAN_ANNOUNCER", "CHAN_LOCAL_SOUND", "own CHAN_BODY", "own CHAN_AUTO" };
+	static const int chans[] = { CHAN_LOCAL_SOUND, CHAN_ANNOUNCER, CHAN_LOCAL_SOUND, CHAN_BODY, CHAN_AUTO };
 	float buf[SP_MAX_BLOCK * 2];
 	sfxHandle_t sfx;
 	int k, i, b;
@@ -3324,7 +3532,7 @@ static void S_Spatial_LocalSoundTest_f( void ) {
 	}
 	sfx = S_Spatial_RegisterSound( Cmd_Argv( 1 ), qfalse );
 	SP_TestBegin();
-	for ( k = 0; k < 4; k++ ) {
+	for ( k = 0; k < (int)ARRAY_LEN( names ); k++ ) {
 		spChannel_t *ch = NULL;
 		double phase = 0.0;
 		int fed = 0;
@@ -3367,12 +3575,22 @@ static void S_Spatial_LocalSoundTest_f( void ) {
 S_Spatial_ImageSourceTest_f
 
 s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>
+s_imageSourceTest air <height> <output.wav>
+s_imageSourceTest mover
 
-The image sources (#16) in a shoebox room [0, x] x [0, y] x [0, z] built in
-code, with the source at s and the listener at l: the paths of orders 1
-and 2 against Allen and Berkley's images (IS_BoxTest). Needs no level.
+box: the image sources (#16) in a shoebox room [0, x] x [0, y] x [0, z]
+built in code, with the source at s and the listener at l: the paths of
+orders 1 and 2 against Allen and Berkley's images (IS_BoxTest). Needs no
+level.
+air: one tap's render (SP_ImageAirTest), off a floor height units under the
+listener and the source, so its path is 2 * height units, with air
+absorption off (left) and on (right), SP_IMAGE_AIR_TEST_SECONDS of white
+noise, both scaled by one factor (#218). Needs the image sources.
+mover: a panel as an inline model, placed by poses, against the same panel
+built in place (IS_MoverTest, #229). Needs no level.
 ================
 */
+#define SP_IMAGE_AIR_TEST_SECONDS	2.0f
 static void S_Spatial_ImageSourceTest_f( void ) {
 	vec3_t v[3];
 	int i;
@@ -3383,7 +3601,58 @@ static void S_Spatial_ImageSourceTest_f( void ) {
 		IS_BoxTest( v[0], v[1], v[2], dma.speed );
 		return;
 	}
-	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n" );
+	if ( Cmd_Argc() == 2 && !Q_stricmp( Cmd_Argv( 1 ), "mover" ) ) {
+		IS_MoverTest();
+		return;
+	}
+	if ( Cmd_Argc() == 4 && !Q_stricmp( Cmd_Argv( 1 ), "air" ) ) {
+		const float height = atof( Cmd_Argv( 2 ) );
+		const int frames = (int)( SP_IMAGE_AIR_TEST_SECONDS * dma.speed ) / sp_block * sp_block;
+		float *off, *on, peak = 0.0f, scale;
+		short *pcm;
+		fileHandle_t f;
+
+		if ( !sp_started || !SP_ImageActive() ) {
+			Com_Printf( "s_imageSourceTest air: needs the image sources (s_backend spatial, with s_hrtfRenderer hoa5 or MagLS tables)\n" );
+			return;
+		}
+		off = calloc( frames, sizeof( float ) );
+		on = calloc( frames, sizeof( float ) );
+		pcm = calloc( frames * 2, sizeof( short ) );
+		if ( !off || !on || !pcm ) {
+			free( off ); free( on ); free( pcm );
+			return;
+		}
+		SP_TestBegin();
+		if ( !SP_ImageAirTest( height, frames, off, on ) ) {
+			Com_Printf( "s_imageSourceTest air: no render\n" );
+		} else {
+			for ( i = 0; i < frames; i++ )
+				peak = MAX( peak, MAX( fabsf( off[i] ), fabsf( on[i] ) ) );
+			scale = peak > 0.0f ? 0.5f / peak : 1.0f;
+			for ( i = 0; i < frames; i++ ) {
+				pcm[i * 2] = LittleShort( (short)lrintf( off[i] * scale * 32767.0f ) );
+				pcm[i * 2 + 1] = LittleShort( (short)lrintf( on[i] * scale * 32767.0f ) );
+			}
+			f = FS_FOpenFileWrite( Cmd_Argv( 3 ) );
+			if ( f == FS_INVALID_HANDLE ) {
+				Com_Printf( S_COLOR_YELLOW "s_imageSourceTest air: couldn't open %s for writing\n", Cmd_Argv( 3 ) );
+			} else {
+				SP_WriteWavHeader( f, frames, dma.speed );
+				FS_Write( pcm, frames * 2 * sizeof( short ), f );
+				FS_FCloseFile( f );
+				Com_Printf( "imagesourcetest: air: wrote %s, a tap's path of %.0f units (%.1f m), off left and on right, %i Hz\n",
+					Cmd_Argv( 3 ), 2.0f * height, 2.0f * height / SP_UNITS_PER_METRE, dma.speed );
+			}
+		}
+		free( off );
+		free( on );
+		free( pcm );
+		return;
+	}
+	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n"
+		"       s_imageSourceTest air <height> <output.wav>\n"
+		"       s_imageSourceTest mover\n" );
 }
 
 /*
@@ -3410,7 +3679,8 @@ static void S_Spatial_PathingTest_f( void ) {
 	float spread = 0.0f, pathGain = 0.0f, pathEq[3] = { 0, 0, 0 };
 	qboolean haveArrival = qfalse;
 	short *pcm;
-	void *hrtf, *bus;
+	void *hrtf;
+	srBus_t *bus;
 	spReflDecode_t refl;
 	pthPath_t paths[PTH_MAX_PATHS];
 	pthVoices_t pathVoices;
@@ -3626,24 +3896,143 @@ s_mapSpeakers [check]: the looping speakers of the map's entities (#92),
 then how many of the loops playing now are map speakers: those that
 S_AddRealLoopingSound added and, of them, how many the entities match (all,
 when the cgame is baseq3's), and how many that S_AddLoopingSound added the
-entities match (CPMA's speakers). With check, a loop of S_AddLoopingSound's
-kind is put at each speaker's origin, playing its sound, and then
-SP_SPEAKER_CHECK_OFF units off on x: it must match at the origin and not
-off it.
+entities match (CPMA's speakers); then the one-shot and global speakers
+(#159). With check:
+- a loop of S_AddLoopingSound's kind is put at each looping speaker's
+  origin, playing its sound, and then SP_SPEAKER_CHECK_OFF units off on x:
+  it must match at the origin and not off it;
+- each one-shot speaker's sound, at its origin, must take the width with
+  s_ambientOneShots on and not off, and not SP_SPEAKER_CHECK_OFF units off;
+  a loop's sound at a loop's origin isn't a one-shot;
+- each global speaker's sound on the listener's CHAN_AUTO must play local
+  with s_globalSpeakersLocal on, and off only when it is narration; never on
+  another channel or entity; the one-shot and looping speakers' sounds there
+  aren't global.
+The checks call the decisions SP_StartSound makes (SP_MatchSpeaker,
+SP_OneShotSpeaker, SP_GlobalSpeakerSound).
 ================
 */
 #define SP_SPEAKER_CHECK_OFF	( SPK_MATCH_DIST + 1.0f )	// just past the match's reach
+
+static const char *SP_SizeFromName( spkSizeFrom_t from ) {
+	return from == SPK_SIZE_KEY ? "key" : from == SPK_SIZE_TABLE ? "table" : "none";
+}
+
+// s_mapSpeakers check's sizes (#159 item 3): SPK_SizeOf's order on made-up
+// speakers, a radius key over the table over none, for a sound in the table
+// and one that isn't; the table's own first sound and a wind
+static void S_Spatial_SpeakerSizesCheck( void ) {
+	static const struct {
+		const char	*sound;		// NULL: the table's first sound
+		float		key;
+	} cases[] = { { NULL, 100.0f }, { NULL, 0.0f }, { "sound/world/wind1.wav", 72.0f }, { "sound/world/wind1.wav", 0.0f } };
+	float tableSize;
+	const char *inTable = SPK_TableSize( 0, &tableSize );
+	int i;
+
+	for ( i = 0; i < (int)ARRAY_LEN( cases ); i++ ) {
+		const char *sound = cases[i].sound ? cases[i].sound : inTable;
+		spkSizeFrom_t from;
+		const float size = SPK_SizeOf( sound, cases[i].key, &from );
+		Com_Printf( "mapspeakers: check sizes: %s with radius key %g: %g from %s (the table has %g)\n", sound, cases[i].key, size,
+			SP_SizeFromName( from ), cases[i].sound ? 0.0f : tableSize );
+	}
+}
+
+// s_mapSpeakers check's one-shot and global speakers (#159)
+static void S_Spatial_SpeakerKindsCheck( void ) {
+	const int listener = sp_gameListener.entnum;
+	int i, tried = 0, wide = 0, off = 0, offAway = 0, loops = 0, loopsTried = 0;
+	int gTried = 0, gLocal = 0, gOff = 0, gChannel = 0, gEntity = 0, others = 0, othersTried = 0, narration = 0, narrationOff = 0;
+	spkKind_t kind;
+
+	for ( i = 0; i < SPK_NumSpeakers( SPK_ONESHOT ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_ONESHOT, i );
+		const spSfx_t *sfx = SP_FindSfx( s->sound );
+		vec3_t away;
+		if ( !sfx || sfx->defaultSound )
+			continue;
+		tried++;
+		wide += SP_OneShotSpeaker( s->origin, sfx, qtrue ) ? 1 : 0;
+		off += SP_OneShotSpeaker( s->origin, sfx, qfalse ) ? 1 : 0;
+		VectorCopy( s->origin, away );
+		away[0] += SP_SPEAKER_CHECK_OFF;
+		offAway += SP_OneShotSpeaker( away, sfx, qtrue ) ? 1 : 0;
+	}
+	for ( i = 0; i < SPK_NumSpeakers( SPK_LOOP ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_LOOP, i );
+		const spSfx_t *sfx = SP_FindSfx( s->sound );
+		if ( !sfx || sfx->defaultSound )
+			continue;
+		loopsTried++;
+		loops += SP_OneShotSpeaker( s->origin, sfx, qtrue ) ? 1 : 0;
+	}
+	Com_Printf( "mapspeakers: check one-shots: of %i speakers, %i wide at their origin, %i with s_ambientOneShots 0, %i %g units off; %i of %i loops\n",
+		tried, wide, off, offAway, SP_SPEAKER_CHECK_OFF, loops, loopsTried );
+
+	for ( i = 0; i < SPK_NumSpeakers( SPK_GLOBAL ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_GLOBAL, i );
+		const spSfx_t *sfx = SP_FindSfx( s->sound );
+		if ( !sfx || sfx->defaultSound )
+			continue;
+		gTried++;
+		gLocal += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qtrue ) ? 1 : 0;
+		if ( !Q_stricmpn( s->sound, SP_NARRATION, (int)strlen( SP_NARRATION ) ) ) {
+			narration++;
+			narrationOff += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qfalse ) ? 1 : 0;
+		} else {
+			gOff += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qfalse ) ? 1 : 0;
+		}
+		gChannel += SP_GlobalSpeakerSound( listener, CHAN_VOICE, NULL, sfx, qtrue ) ? 1 : 0;
+		gEntity += SP_GlobalSpeakerSound( ENTITYNUM_WORLD, CHAN_AUTO, NULL, sfx, qtrue ) ? 1 : 0;
+	}
+	for ( kind = SPK_LOOP; kind <= SPK_ONESHOT; kind++ ) {
+		for ( i = 0; i < SPK_NumSpeakers( kind ); i++ ) {
+			const spkSpeaker_t *s = SPK_Speaker( kind, i );
+			const spSfx_t *sfx = SP_FindSfx( s->sound );
+			if ( !sfx || sfx->defaultSound || SPK_HasSound( SPK_GLOBAL, s->sound ) )
+				continue;		// a sound that a global speaker plays too is global wherever it plays
+			othersTried++;
+			others += SP_GlobalSpeakerSound( listener, CHAN_AUTO, NULL, sfx, qtrue ) ? 1 : 0;
+		}
+	}
+	Com_Printf( "mapspeakers: check globals: of %i speakers, %i local on the listener's CHAN_AUTO, %i of the %i atmosphere with s_globalSpeakersLocal 0, "
+		"%i of the %i narration, %i on CHAN_VOICE, %i on the world; %i of %i other speakers' sounds\n",
+		gTried, gLocal, gOff, gTried - narration, narrationOff, narration, gChannel, gEntity, others, othersTried );
+}
 
 static void S_Spatial_MapSpeakers_f( void ) {
 	int i, n, real = 0, realMatched = 0, other = 0, otherMatched = 0;
 
 	SPK_SetMap( SP_LevelName() );
-	n = SPK_NumSpeakers();
+	n = SPK_NumSpeakers( SPK_LOOP );
 	Com_Printf( "mapspeakers: %s: %i looping speakers\n", SPK_MapName()[0] ? SPK_MapName() : "no map", n );
 	for ( i = 0; i < n; i++ ) {
-		const spkSpeaker_t *s = SPK_Speaker( i );
+		const spkSpeaker_t *s = SPK_Speaker( SPK_LOOP, i );
 		Com_Printf( "speaker %i: %.0f %.0f %.0f %s %s\n", i, s->origin[0], s->origin[1], s->origin[2],
 			( s->spawnflags & 1 ) ? "looped-on" : "looped-off", s->sound );
+	}
+	Com_Printf( "mapspeakers: %i one-shot speakers, %i global speakers\n", SPK_NumSpeakers( SPK_ONESHOT ), SPK_NumSpeakers( SPK_GLOBAL ) );
+	for ( i = 0; i < SPK_NumSpeakers( SPK_ONESHOT ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_ONESHOT, i );
+		Com_Printf( "one-shot speaker %i: %.0f %.0f %.0f %s\n", i, s->origin[0], s->origin[1], s->origin[2], s->sound );
+	}
+	for ( i = 0; i < SPK_NumSpeakers( SPK_GLOBAL ); i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_GLOBAL, i );
+		Com_Printf( "global speaker %i: %.0f %.0f %.0f %s\n", i, s->origin[0], s->origin[1], s->origin[2], s->sound );
+	}
+	// the sizes (#159 item 3): the table, and each looping speaker's with where it came from
+	for ( i = 0; ; i++ ) {
+		float size;
+		const char *sound = SPK_TableSize( i, &size );
+		if ( !sound )
+			break;
+		Com_Printf( "speaker size table %i: %s %g\n", i, sound, size );
+	}
+	for ( i = 0; i < n; i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( SPK_LOOP, i );
+		Com_Printf( "speaker size %i: %.0f %.0f %.0f %s %g %s\n", i, s->origin[0], s->origin[1], s->origin[2], s->sound, s->size,
+			SP_SizeFromName( s->sizeFrom ) );
 	}
 	for ( i = 0; i < sp_gameLoopsHigh; i++ ) {
 		spGameEntity_t *ent = &sp_gameEntities[i];
@@ -3661,9 +4050,9 @@ static void S_Spatial_MapSpeakers_f( void ) {
 		real, realMatched, other, otherMatched );
 
 	if ( Cmd_Argc() > 1 && !Q_stricmp( Cmd_Argv( 1 ), "check" ) ) {
-		int tried = 0, at = 0, off = 0;
+		int tried = 0, at = 0, off = 0, sized = 0;
 		for ( i = 0; i < n; i++ ) {
-			const spkSpeaker_t *s = SPK_Speaker( i );
+			const spkSpeaker_t *s = SPK_Speaker( SPK_LOOP, i );
 			spGameEntity_t ent;
 			Com_Memset( &ent, 0, sizeof( ent ) );
 			ent.kill = qtrue;		// as S_AddLoopingSound adds it
@@ -3673,11 +4062,14 @@ static void S_Spatial_MapSpeakers_f( void ) {
 			tried++;
 			VectorCopy( s->origin, ent.origin );
 			at += SP_MatchSpeaker( &ent ) ? 1 : 0;
+			sized += ( ent.matched && ent.matchSize == s->size ) ? 1 : 0;
 			ent.origin[0] += SP_SPEAKER_CHECK_OFF;
 			off += SP_MatchSpeaker( &ent ) ? 1 : 0;
 		}
-		Com_Printf( "mapspeakers: check: of %i speakers, %i matched by a loop at their origin, %i by one %g units off\n",
-			tried, at, off, SP_SPEAKER_CHECK_OFF );
+		Com_Printf( "mapspeakers: check: of %i speakers, %i matched by a loop at their origin, %i by one %g units off; %i with their own size\n",
+			tried, at, off, SP_SPEAKER_CHECK_OFF, sized );
+		S_Spatial_SpeakerSizesCheck();
+		S_Spatial_SpeakerKindsCheck();
 	}
 }
 
@@ -3750,7 +4142,7 @@ static void S_Spatial_CostTest_f( void ) {
 	sprBus_t *spread = NULL;
 	float width = 0.0f;
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
-	void *bus;
+	srBus_t *bus;
 	int numVoices, blocks, timed = 0, b, v;
 	int64_t us = 0;
 
@@ -4010,7 +4402,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_airAbsorption = Cvar_Get( "s_airAbsorption", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_airAbsorption, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_airAbsorption, "Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: "
-		"at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. Takes effect at once." );
+		"at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. The image sources' reflections (s_reflectionEarly imagesource) lose it over their own, longer paths. "
+		"Takes effect at once." );
 	s_dopplerOneShot = Cvar_Get( "s_dopplerOneShot", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_dopplerOneShot, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_dopplerOneShot, "Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls "
@@ -4151,6 +4544,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" nearest  - the nearest measured direction; keeps the time difference between the ears and steps between directions (small steps with dense sets such as SADIE II; tools/audio/hrtf_cook.py smooths their spectra)\n"
 		" bilinear - blend of the four nearest; Steam Audio 4.8.1 then keeps little of the time difference between the ears\n"
 		"Takes effect at once." );
+	s_spatialProfile = Cvar_Get( "s_spatialProfile", "0", 0 );
+	Cvar_CheckRange( s_spatialProfile, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_spatialProfile, "Spatial backend: time each stage of the mix (the voices' reading, sends, filters and renderer, "
+		"the bus, the reflections and the rest) and of the game side's work each frame, and print the times with s_info, "
+		"since the last s_info. Off, each stage costs one test. Takes effect at once." );
 	// 2 by default: as smooth as 1 in #4's motion test and ahead of 0 instead of behind (quake3e-engine-plan.md)
 	s_spatialGlide = Cvar_Get( "s_spatialGlide", "2", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_spatialGlide, "0", "2", CV_INTEGER );
@@ -4162,6 +4560,15 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_ambientRadius = Cvar_Get( "s_ambientRadius", "192", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_ambientRadius, "0", "1024", CV_FLOAT );
 	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. Below 500 Hz, and for the share ((1 + cos w) / 2)^2 of the power above, a wide sound plays as a point at its direction; the rest is decorrelated over the directions its width w covers (snd_spread.c). Needs the HRTF tables (s_hrtfData); without them, and at 0, the sounds play as point sources. Takes effect at once." );
+	s_ambientOneShots = Cvar_Get( "s_ambientOneShots", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_ambientOneShots, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_ambientOneShots, "Spatial backend: 1 gives the one-shot sounds of the map's target_speakers (growls, choirs, bubbles: triggered by the map, or on the speaker's timer) the width of s_ambientRadius, as the looping ones have; their level stays the classic one-shot level. 0 plays them as points, as before (#159). For sounds started after it is set." );
+	s_ambientSizes = Cvar_Get( "s_ambientSizes", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_ambientSizes, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_ambientSizes, "Spatial backend: 1 sizes each of the map's speakers by its own source (#159): the entity's radius key when the map sets one, else the measured size of its sound's source (fires 24 to 40 units, lava 64), else s_ambientRadius (wind, drones and other areas). 0 gives every speaker s_ambientRadius, as before. Takes effect at once for the loops, and for one-shots started after it is set." );
+	s_globalSpeakersLocal = Cvar_Get( "s_globalSpeakersLocal", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_globalSpeakersLocal, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_globalSpeakersLocal, "Spatial backend: 1 plays the atmosphere of the map's global target_speakers (drones, klaxons, a gong), which the game plays as if from the player's head, as local sounds: nothing to the reflections. 0 lets it send reflections from the player's position, as before (#159). Their narration (q3dm0's, sound/feedback/) is always local, like the announcer; the powerups' global pickup and respawn sounds aren't changed. For sounds started after it is set." );
 
 	// the device period for pull rendering: from the four demo's callbacks
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128

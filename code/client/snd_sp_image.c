@@ -48,10 +48,16 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_mixer.h"
 #include "snd_sp_image.h"
 #include "snd_sinc.h"
+#include "snd_air.h"
 
 #define SP_IMAGE_TAPS		( 2 * IS_MAX_PATHS )	// the valid paths and those fading out
 #define SP_IMAGE_SPEED		( SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE )	// units per second
 #define SP_IMAGE_IDLE		0.25f		// s: a bound image voice not sent to for this long is let go
+#define SP_IMAGE_DISPLACED	-1000		// sp->image of a sound whose image voice a louder one took: for a while it takes only a free one
+#define SP_IMAGE_DISPLACED_HOLD	1.0f	// s: that while; sp->imageId then holds when it began
+#define SP_IMAGE_CLAIM( x )	( ( x ) <= -2 && ( x ) > -2 - SP_IMAGE_VOICES )		// sp->image -2 - j: image voice j fades out for it
+#define SP_IMAGE_HOLD		0.05f		// s: an image voice given up is kept this long for the sound it was given up for
+#define SP_IMAGE_STEAL		2.0f		// a sound takes the quietest image voice when all are in use and it is this much louder (6 dB, #212)
 #define SP_IMAGE_SETTLE		0.01f		// s: a tap's split rings this long on silence before the tap is skipped
 #define SP_IMAGE_SEARCH		3			// a source's pairs of faces (order 2) are searched every this many updates
 #define SP_IMAGE_KEEP		2.0f		// a playing tap ranks as this much louder, so the taps at the limit don't swap back and forth
@@ -72,6 +78,10 @@ typedef struct {
 	float		gain[SND_BANDS];	// fade and bus gain included
 	float		sh[AMB_MAX_CHANNELS];
 	pthSplit_t	split;
+	// air absorption (#15) over the tap's path (#218), with s_airAbsorption: snd_air.c's filters
+	float		airPole;			// as the last block ended
+	float		airState[2];
+	qboolean	airEngaged;			// filters running (state valid)
 } spImageTap_t;
 
 typedef struct {
@@ -86,6 +96,10 @@ typedef struct {
 	qboolean		answered;		// the worker has answered for it
 	float			gain;			// the last send's level, at the end of its block
 	qboolean		dirty;			// its line may hold sound (it was stopped before ringing out)
+	float			loud;			// the send's level over the distance: the pool goes to the loudest (#212)
+	qboolean		stealing;		// given up for a louder sound: its taps fade out, then it is free
+	int				heldUntil;		// sp_mixtime: once free, kept this long for the sound it was given up for
+	qboolean		held;			// so kept: the sound waiting for it has sp->image -2 - its index
 	spImageTap_t	taps[SP_IMAGE_TAPS];
 } spImageVoice_t;
 
@@ -94,6 +108,7 @@ typedef struct {
 	vec3_t		listener;
 	int			ids[SP_IMAGE_VOICES];		// 0: none
 	vec3_t		origins[SP_IMAGE_VOICES];
+	spPoseSet_t	poses;						// the movers' (#229); its first SP_POSESET_BYTES are written
 } spImageRequest_t;
 
 // the worker's answer
@@ -110,6 +125,11 @@ typedef struct {
 	int64_t		us;
 	int			usMax;
 	isCounts_t	counts;
+	// the movers (#229): the updates that placed them anew, the time it took
+	int			moved;
+	int64_t		placeUs;
+	int			placeUsMax;
+	isPlaced_t	placed;			// the latest
 } spImageWorkStats_t;
 
 static struct {
@@ -128,6 +148,12 @@ static struct {
 	int				sends;			// voices that asked for an image voice
 	int				refused;		// of those, the ones that found every image voice in use
 	int				fullBlocks;		// blocks with every image voice in use
+	int				stolen;			// image voices given up for a louder sound
+	int				lostId[SP_IMAGE_VOICES];	// the id each had when it was last given up: its sound sees it was displaced
+	// in the blocks where a send found no image voice free: the sends' loudness, and that of those with one
+	double			loudAll, loudHeld;
+	float			blockAll, blockHeld;
+	qboolean		blockFull;
 	int				dest;			// where the taps go: sp_rs.imageDest, kept while they fade out after it is 0
 	float			ranks[SP_IMAGE_VOICES * SP_IMAGE_TAPS];		// scratch for the tap limit
 	// the tests (SP_ImageSync): validity on the render side's thread
@@ -171,6 +197,10 @@ float			sp_imageEarly[SND_SH_CHANNELS( 3 )][SP_MAX_BLOCK];
 qboolean		sp_imageEarlyFed;
 qboolean		sp_imageSend = qtrue;		// voices may take image voices: off while a test renders
 
+// the movers' poses as of the latest snapshot, and each model's (#229); render side
+spPoseSet_t		sp_moverPoses;
+const spPose_t	*sp_moverByModel[SP_MAX_MODELS];
+
 
 static void SP_ImageStopAll( void );
 
@@ -192,6 +222,7 @@ static void SP_ImageValidate( qboolean onlyNew ) {
 	spImageWorkStats_t st;
 	isSettings_t settings;
 	const int64_t start = Sys_Microseconds();
+	int64_t placeUs;
 	int i, us;
 	qboolean search;
 
@@ -199,6 +230,9 @@ static void SP_ImageValidate( qboolean onlyNew ) {
 	settings = sp_img.settings;
 	Snd_Unlock( &sp_img.lock );
 	Com_Memset( &st, 0, sizeof( st ) );
+	// the movers' faces and triangles where the request's poses put them (#229)
+	IS_PlaceMovers( sp_img.level, &sp_img.req.poses, &st.placed );
+	placeUs = Sys_Microseconds() - start;
 
 	IS_BeginQuery( sp_img.level, &sp_img.query, sp_img.req.listener, settings.vis );
 	for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
@@ -240,6 +274,13 @@ static void SP_ImageValidate( qboolean onlyNew ) {
 	sp_img.stats.counts.legs += st.counts.legs;
 	sp_img.stats.counts.valid += st.counts.valid;
 	sp_img.stats.counts.dropped += st.counts.dropped;
+	sp_img.stats.counts.moverPaths += st.counts.moverPaths;
+	if ( st.placed.moved ) {
+		sp_img.stats.moved++;
+		sp_img.stats.placeUs += placeUs;
+		sp_img.stats.placeUsMax = MAX( sp_img.stats.placeUsMax, (int)placeUs );
+	}
+	sp_img.stats.placed = st.placed;
 	Snd_Unlock( &sp_img.lock );
 }
 
@@ -348,6 +389,9 @@ qboolean SP_ImageInit( int rate, float window ) {
 	sp_img.refused = 0;
 	sp_img.sends = 0;
 	sp_img.fullBlocks = 0;
+	sp_img.stolen = 0;
+	sp_img.loudAll = sp_img.loudHeld = 0.0;
+	Com_Memset( sp_img.lostId, 0, sizeof( sp_img.lostId ) );
 	SP_TripleInit( &sp_img.reqLink, &sp_img.reqBufs[0], &sp_img.reqBufs[1], &sp_img.reqBufs[2] );
 	SP_TripleInit( &sp_img.resLink, &sp_img.resBufs[0], &sp_img.resBufs[1], &sp_img.resBufs[2] );
 	Com_Memset( sp_img.resBufs, 0, sizeof( sp_img.resBufs ) );
@@ -469,6 +513,14 @@ void SP_ImageDescribe( const spStats_t *st ) {
 			ws.updates, ws.quick, (double)ws.us / ws.updates, ws.usMax, (double)ws.counts.sources / ws.updates,
 			(double)ws.counts.candidates / ws.updates, (double)ws.counts.pairs / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
 			(double)ws.counts.valid / ws.updates, (double)ws.counts.dropped / ws.updates );
+	if ( ws.updates && ( ws.placed.movers || ws.moved ) )
+		Com_Printf( "image sources: movers: %i placed with %i faces that reflect and %i triangles; placed anew in %i validations, mean %.0f us (longest %i us); "
+			"%.1f paths a validation off their faces\n",
+			ws.placed.movers, ws.placed.faces, ws.placed.tris, ws.moved, ws.moved ? (double)ws.placeUs / ws.moved : 0.0, ws.placeUsMax,
+			(double)ws.counts.moverPaths / ws.updates );
+	if ( st->imageRefused )
+		Com_Printf( "image sources: in the blocks where a sound found none free, the sounds with an image voice carried %.1f%% of the sends' loudness; %i image voices given up for a louder sound (6 dB or more)\n",
+			st->imageLoudShare * 100.0f, st->imageStolen );
 	if ( st->imageBlocks )
 		Com_Printf( "image sources: render %.2f us per block, %.4f%% of a core (%i blocks), %.1f voices and %.1f taps a block; %i of %i voices found no free image voice, every one in use in %i blocks\n",
 			(double)st->imageUs / st->imageBlocks, (double)st->imageUs / st->imageBlocks * sp_img.rate / sp_block * 1e-4, st->imageBlocks,
@@ -480,6 +532,25 @@ void SP_ImageDescribe( const spStats_t *st ) {
 	if ( st->imageFirst )
 		Com_Printf( "image sources: a new sound's first paths came %.1f ms after its first send on average, %.1f ms at most (%i sounds)\n",
 			(double)st->imageFirstFrames / st->imageFirst * 1000.0 / sp_img.rate, st->imageFirstMax * 1000.0 / sp_img.rate, st->imageFirst );
+}
+
+
+int SP_ImageTestPaths( const isLevel_t *level, const vec3_t listener, const vec3_t source, isCounts_t *counts ) {
+	isSettings_t settings;
+	isQuery_t query;
+	isValid_t valid;
+	Com_Memset( counts, 0, sizeof( *counts ) );
+	if ( !sp_img.active || !level )
+		return 0;
+	Snd_Lock( &sp_img.lock );
+	settings = sp_img.settings;
+	Snd_Unlock( &sp_img.lock );
+	Com_Memset( &query, 0, sizeof( query ) );
+	valid.numPaths = 0;
+	IS_BeginQuery( level, &query, listener, settings.vis );
+	IS_Validate( level, &query, &settings, source, qtrue, &valid, counts );
+	IS_FreeQuery( &query );
+	return valid.numPaths;
 }
 
 
@@ -505,8 +576,31 @@ void SP_ImageSync( const isLevel_t *level, const isSettings_t *settings ) {
 // Render side
 // =======================================================================
 
+void SP_SetMoverPoses( const spPoseSet_t *set ) {
+	int i;
+	for ( i = 0; i < sp_moverPoses.num; i++ )
+		sp_moverByModel[sp_moverPoses.pose[i].model] = NULL;
+	Com_Memcpy( &sp_moverPoses, set, SP_POSESET_BYTES( set ) );
+	for ( i = 0; i < sp_moverPoses.num; i++ ) {
+		const spPose_t *p = &sp_moverPoses.pose[i];
+		if ( p->model <= 0 || p->model >= SP_MAX_MODELS ) {
+			// none of ours: out of the set
+			sp_moverPoses.pose[i--] = sp_moverPoses.pose[--sp_moverPoses.num];
+			continue;
+		}
+		if ( !sp_moverByModel[p->model] )
+			sp_moverByModel[p->model] = p;
+	}
+}
+
+
 static float *SP_ImageLine( int voice ) {
 	return sp_img.lines + voice * 2 * sp_img.lineLen;
+}
+
+// a free image voice still kept for the sound it was given up for
+static qboolean SP_ImageHeld( const spImageVoice_t *v ) {
+	return !v->id && v->held && (unsigned)v->heldUntil - (unsigned)sp_mixtime <= (unsigned)( SP_IMAGE_HOLD * sp_img.rate );
 }
 
 
@@ -534,22 +628,71 @@ void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean
 		if ( level == 0.0f && v->gain == 0.0f )
 			return;		// silent: not fed, so an idle voice lets the image voice go
 	} else {
+		const int claim = SP_IMAGE_CLAIM( sp->image ) ? -2 - sp->image : -1;
 		if ( level == 0.0f )
 			return;
+		if ( sp->image > 0 ) {
+			// it lost its image voice: to a louder sound, it takes for a while
+			// only a free one, so one loud sound displaces one quiet one and
+			// not a chain of them; let go when idle (or the pool was reset), it
+			// asks afresh
+			if ( sp_img.lostId[sp->image - 1] == sp->imageId ) {
+				sp->image = SP_IMAGE_DISPLACED;
+				sp->imageId = sp_mixtime;
+			} else {
+				sp->image = 0;
+			}
+		}
 		// counted once a voice: image -1 is a voice already refused
 		if ( sp->image >= 0 )
 			sp_img.sends++;
-		for ( i = 0; i < SP_IMAGE_VOICES && sp_img.v[i].id; i++ )
-			;
+		// the one kept for it first, then any free one not kept for another
+		if ( claim >= 0 && !sp_img.v[claim].id ) {
+			i = claim;
+		} else {
+			for ( i = 0; i < SP_IMAGE_VOICES && ( sp_img.v[i].id || SP_ImageHeld( &sp_img.v[i] ) ); i++ )
+				;
+			if ( claim >= 0 && i < SP_IMAGE_VOICES )
+				sp_img.v[claim].held = qfalse;		// it took another
+		}
 		if ( i == SP_IMAGE_VOICES ) {
+			// every one in use: the pool goes to the loudest (#212)
+			const float loud = level * IS_DistanceGain( Distance( sp->origin, sp_listener.origin ) );
+			spImageVoice_t *quiet = NULL;
+			sp_img.blockAll += loud;
+			sp_img.blockFull = qtrue;
+			if ( claim >= 0 ) {
+				if ( sp_img.v[claim].id && sp_img.v[claim].stealing )
+					return;		// still fading out for it
+				sp->image = -1;		// its claim lapsed: it asks again below
+			}
+			if ( sp->image == SP_IMAGE_DISPLACED ) {
+				if ( (unsigned)sp_mixtime - (unsigned)sp->imageId < (unsigned)( SP_IMAGE_DISPLACED_HOLD * sp_img.rate ) )
+					return;
+				sp->image = -1;
+			}
 			if ( sp->image >= 0 )
 				sp_img.refused++;
+			for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
+				if ( sp_img.v[i].id && !sp_img.v[i].stealing && ( !quiet || sp_img.v[i].loud < quiet->loud ) )
+					quiet = &sp_img.v[i];
+			}
+			if ( quiet && quiet->loud * SP_IMAGE_STEAL < loud ) {
+				// its taps fade out (SP_MixImages); its sound, if it still
+				// plays, finds it gone and is displaced
+				sp_img.lostId[quiet - sp_img.v] = quiet->id;
+				quiet->stealing = qtrue;
+				quiet->bound = qfalse;
+				sp_img.stolen++;
+				sp->image = -2 - (int)( quiet - sp_img.v );
+				return;
+			}
 			sp->image = -1;
 			return;
 		}
 		v = &sp_img.v[i];
 		if ( v->dirty )
-			Com_Memset( SP_ImageLine( i ), 0, 2 * sp_img.lineLen * sizeof( float ) );		// rare: see SP_ImageStopAll
+			Com_Memset( SP_ImageLine( i ), 0, 2 * sp_img.lineLen * sizeof( float ) );		// after SP_ImageStopAll, or a voice given up (#212): about 10 us
 		{
 			// its line keeps its place: the stretch before it was zeroed as it
 			// rang out (longer than any tap's read), so a new sound's taps read
@@ -588,6 +731,9 @@ void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean
 		line[k] = line[k + sp_img.lineLen] = src[i] * ( g0 + dg * ( i + 1 ) );
 	}
 	v->gain = level;
+	v->loud = level * IS_DistanceGain( Distance( sp->origin, sp_listener.origin ) );
+	sp_img.blockAll += v->loud;
+	sp_img.blockHeld += v->loud;
 	v->fed = qtrue;
 	v->quiet = 0;
 }
@@ -600,6 +746,7 @@ static void SP_ImageStopAll( void ) {
 		if ( sp_img.v[i].id )
 			sp_img.v[i].dirty = qtrue;
 		sp_img.v[i].id = 0;
+		sp_img.v[i].held = sp_img.v[i].stealing = qfalse;
 	}
 }
 
@@ -631,7 +778,7 @@ static void SP_ImageApplyResult( const spImageResult_t *res ) {
 	for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
 		spImageVoice_t *v = &sp_img.v[i];
 		const isValid_t *valid = &res->valid[i];
-		if ( !v->id || res->ids[i] != v->id )
+		if ( !v->id || v->stealing || res->ids[i] != v->id )
 			continue;		// not answered yet
 		if ( !v->answered && v->age >= 0 ) {
 			// a new sound's wait for its paths (one taken mid-sound has none to keep)
@@ -835,6 +982,7 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 			Com_Memcpy( tap->gain, gain, sizeof( tap->gain ) );		// whole from its first sample (above)
 		else
 			Com_Memset( tap->gain, 0, sizeof( tap->gain ) );
+		tap->airEngaged = qfalse;
 		tap->primed = qtrue;
 	}
 	// the delay glides: at most a block's worth of change a block (a pitch shift of an octave)
@@ -843,6 +991,16 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 	// the kernel's latency (SND_FD_HALF) is part of the delay, so a tap is
 	// as late after the direct sound as its path is longer, down to that latency
 	SND_DelayRead( sp_img.kernel, SND_FD_PHASES, SND_FD_HALF, in, MAX( tap->delay - SND_FD_HALF, 0.0f ), MAX( delay - SND_FD_HALF, 0.0f ), n, x );
+	// the air over the tap's whole path (#218): the voice's send comes before
+	// its own filter (SP_AirAbsorb), so none of it is taken twice
+	if ( sp_rs.airAbsorption ) {
+		const float pole = AIR_Pole( len / SND_UNITS_PER_METRE, sp_img.rate );
+		AIR_Process( tap->airState, !tap->airEngaged, tap->airEngaged ? tap->airPole : pole, pole, x, n );
+		tap->airPole = pole;
+		tap->airEngaged = qtrue;
+	} else {
+		tap->airEngaged = qfalse;
+	}
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		g[b] = tap->gain[b];
 		dg[b] = ( gain[b] - g[b] ) / n;
@@ -862,6 +1020,66 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 
 /*
 ================
+SP_ImageAirTest
+
+For s_imageSourceTest air (#218): white noise through one tap, rendered by
+SP_ImageRenderTap into an order-0 bus, once with air absorption off and once
+on. The tap is of order 1, off a floor height units under the listener, with
+the source at the listener, so that its path is 2 * height units long; its
+gains are 1 in every band. frames samples of each into off and on. Main
+thread, with the render side stopped (SP_TestBegin), and the image sources
+running (SP_ImageInit).
+================
+*/
+qboolean SP_ImageAirTest( float height, int frames, float *off, float *on ) {
+	const qboolean airWas = sp_rs.airAbsorption;
+	const spListener_t listenerWas = sp_listener;
+	const int hist = (int)ceilf( sp_img.maxDelay ) + 2 * SND_FD_HALF + 4;
+	const int len = hist + frames + sp_block;
+	float *line, *bus[1];
+	spImageTap_t tap;
+	vec3_t origin;
+	int pass, pos, i, b;
+
+	if ( !sp_img.active || !sp_img.kernel || frames <= 0 )
+		return qfalse;
+	line = calloc( len, sizeof( float ) );
+	if ( !line )
+		return qfalse;
+	{
+		unsigned int seed = 0x13579bdu;
+		for ( i = 0; i < len; i++ ) {
+			seed = seed * 1664525u + 1013904223u;
+			line[i] = (float)( (int)( seed >> 8 ) - 0x800000 ) / (float)0x800000;		// white, in [-1, 1)
+		}
+	}
+	VectorSet( origin, 0.0f, 0.0f, height );
+	VectorCopy( origin, sp_listener.origin );
+	for ( pass = 0; pass < 2; pass++ ) {
+		float *out = pass ? on : off;
+		Com_Memset( &tap, 0, sizeof( tap ) );
+		tap.used = tap.live = tap.on = qtrue;
+		tap.fade = 1.0f;
+		tap.path.order = 1;
+		tap.path.plane[0][2] = 1.0f;		// the floor: normal up, at z = 0
+		for ( b = 0; b < SND_BANDS; b++ )
+			tap.path.gain[b] = 1.0f;
+		sp_rs.airAbsorption = pass;
+		Com_Memset( out, 0, frames * sizeof( float ) );
+		for ( pos = 0; pos + sp_block <= frames; pos += sp_block ) {
+			bus[0] = out + pos;
+			SP_ImageRenderTap( &tap, line + hist + pos, origin, -1, 0, NULL, 1.0f, 1.0f, bus );		// a sound already playing: no whole start
+		}
+	}
+	sp_rs.airAbsorption = airWas;
+	sp_listener = listenerWas;
+	free( line );
+	return qtrue;
+}
+
+
+/*
+================
 SP_MixImages
 
 After the voices' sends of a block: the worker's latest paths, every image
@@ -870,17 +1088,26 @@ hoa5, in the listener's frame, or sp_imageEarly at order 3 in the world's),
 then the voices' positions out to the worker. Render side.
 ================
 */
-void SP_MixImages( void *hoaBus ) {
+void SP_MixImages( srBus_t *hoaBus ) {
 	const int64_t start = Sys_Microseconds();
 	const spImageResult_t *res;
 	spImageRequest_t *req;
 	float *bus[AMB_MAX_CHANNELS];
-	float busGain, fadeStep, wantRank, startRank;
-	int order, i, t, voices = 0, taps = 0, muted = 0, silent = 0, numOn, numRank, maxTaps, room;
+	float busGain, fadeStep, wantRank, startRank, ringDecay;
+	int order, i, t, voices = 0, held = 0, taps = 0, muted = 0, silent = 0, numOn, numRank, maxTaps, room;
 	qboolean capped = qfalse;
 
 	if ( !sp_img.active )
 		return;
+	// this block's sends' loudness, into the share when one found no image voice free
+	if ( sp_img.blockFull ) {
+		sp_img.loudAll += sp_img.blockAll;
+		sp_img.loudHeld += sp_img.blockHeld;
+	}
+	sp_img.blockAll = sp_img.blockHeld = 0.0f;
+	sp_img.blockFull = qfalse;
+	for ( i = 0; i < SP_IMAGE_VOICES; i++ )
+		held += SP_ImageHeld( &sp_img.v[i] );		// kept for a sound: in use too, for the full-pool count
 	sp_imageEarlyFed = qfalse;
 	if ( sp_rs.imageDest ) {
 		sp_img.dest = sp_rs.imageDest;
@@ -927,6 +1154,17 @@ void SP_MixImages( void *hoaBus ) {
 		SP_ImageStopAll();		// the bus went (another renderer)
 		return;
 	}
+	// the paths off movers' faces, where this block's poses put them (#229)
+	if ( sp_moverPoses.num ) {
+		for ( i = 0; i < SP_IMAGE_VOICES; i++ ) {
+			if ( !sp_img.v[i].id )
+				continue;
+			for ( t = 0; t < SP_IMAGE_TAPS; t++ ) {
+				if ( sp_img.v[i].taps[t].used && !sp_img.v[i].taps[t].stale )		// not one of another level's, fading out
+					IS_PathPlace( &sp_img.v[i].taps[t].path, sp_moverByModel );
+			}
+		}
+	}
 	if ( sp_img.dest == SP_IMAGE_HOA5 ) {
 		order = 5;
 		for ( i = 0; i < SND_SH_CHANNELS( order ); i++ )
@@ -944,6 +1182,8 @@ void SP_MixImages( void *hoaBus ) {
 		sp_imageEarlyFed = qtrue;
 	}
 	fadeStep = (float)sp_block / ( MAX( sp_rs.imageFade, 1.0f ) * 0.001f * sp_img.rate );
+	// an image voice ringing out is as loud as its echo: 60 dB down over the longest delay
+	ringDecay = powf( 1e-3f, (float)sp_block / MAX( sp_img.maxDelay, 1.0f ) );
 
 	// the voices' lines, and which taps can be heard
 	numOn = numRank = 0;
@@ -952,6 +1192,8 @@ void SP_MixImages( void *hoaBus ) {
 		float *line = SP_ImageLine( i );
 		if ( !v->id )
 			continue;
+		if ( !v->bound )
+			v->loud *= ringDecay;
 		if ( !v->fed ) {
 			int k;
 			for ( k = 0; k < sp_block; k++ ) {
@@ -968,8 +1210,8 @@ void SP_MixImages( void *hoaBus ) {
 			spImageTap_t *tap = &v->taps[t];
 			if ( !tap->used )
 				continue;
-			if ( !v->bound && v->quiet > sp_img.maxDelay + 2 * SND_FD_HALF + sp_block )
-				tap->live = qfalse;		// rung out: let it go
+			if ( ( !v->bound && v->quiet > sp_img.maxDelay + 2 * SND_FD_HALF + sp_block ) || v->stealing )
+				tap->live = qfalse;		// rung out, or given up for a louder sound: let it go
 			tap->silent = v->quiet && SP_ImageTapSilent( tap, v );
 			if ( tap->silent ) {
 				silent++;
@@ -1068,8 +1310,14 @@ void SP_MixImages( void *hoaBus ) {
 		v->pos = ( v->pos + sp_block ) & ( sp_img.lineLen - 1 );
 		if ( v->age >= 0 )
 			v->age = v->age > sp_img.lineLen ? sp_img.lineLen : v->age + sp_block;		// past the longest delay it no longer matters
-		if ( !v->bound && !any && v->quiet > sp_img.maxDelay + 2 * SND_FD_HALF + sp_block )
+		if ( v->stealing && !any ) {
+			v->id = 0;		// faded out for a louder sound: kept for it, its line cleared when taken
+			v->dirty = qtrue;
+			v->held = qtrue;
+			v->heldUntil = sp_mixtime + (int)( SP_IMAGE_HOLD * sp_img.rate );
+		} else if ( !v->bound && !any && v->quiet > sp_img.maxDelay + 2 * SND_FD_HALF + sp_block ) {
 			v->id = 0;		// rung out: its line is silent (written with zeros since its last send)
+		}
 	}
 
 	req = SP_TripleBack( &sp_img.reqLink );
@@ -1078,6 +1326,7 @@ void SP_MixImages( void *hoaBus ) {
 		req->ids[i] = sp_img.v[i].bound ? sp_img.v[i].id : 0;
 		VectorCopy( sp_img.v[i].origin, req->origins[i] );
 	}
+	Com_Memcpy( &req->poses, &sp_moverPoses, SP_POSESET_BYTES( &sp_moverPoses ) );
 	SP_TriplePublish( &sp_img.reqLink );
 
 	sp_stats.imageUs += Sys_Microseconds() - start;
@@ -1090,7 +1339,9 @@ void SP_MixImages( void *hoaBus ) {
 	sp_stats.imageCapped += capped;
 	sp_stats.imageRefused = sp_img.refused;
 	sp_stats.imageAsked = sp_img.sends;
-	if ( voices == SP_IMAGE_VOICES )
+	if ( voices + held == SP_IMAGE_VOICES )
 		sp_img.fullBlocks++;
 	sp_stats.imageFull = sp_img.fullBlocks;
+	sp_stats.imageStolen = sp_img.stolen;
+	sp_stats.imageLoudShare = sp_img.loudAll > 0.0 ? (float)( sp_img.loudHeld / sp_img.loudAll ) : 1.0f;
 }

@@ -29,6 +29,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #ifndef SND_SINC_H
 #define SND_SINC_H
 
+#include "../qcommon/q_shared.h"
+
 // the fractional-delay kernel: taps each side, fractional positions, its
 // cutoff relative to Nyquist (22.6 kHz at 48 kHz), its Kaiser window
 #define SND_FD_HALF		8
@@ -57,5 +59,23 @@ and half, such as SND_FracDelayKernel with SND_FD_PHASES and SND_FD_HALF
 (Laakso et al. 1996).
 */
 void SND_DelayRead( const float *table, int phases, int half, const float *in, float d0, float d1, int n, float *out );
+
+/*
+The row of table (SND_SincTable's of phases and half) for an output at
+position pos of the input, an index with a fraction, and in *centre the
+input sample the row counts from: pos's whole part, or the next sample when
+the fraction rounds up to a whole row. Tap j then weights input sample
+*centre - half + 1 + j.
+*/
+static ID_INLINE const float *SND_KernelRow( const float *table, int phases, int half, double pos, int *centre ) {
+	int c = (int)floor( pos );
+	int ph = (int)( ( pos - c ) * phases + 0.5 );
+	if ( ph >= phases ) {
+		ph -= phases;
+		c++;
+	}
+	*centre = c;
+	return table + ph * 2 * half;
+}
 
 #endif

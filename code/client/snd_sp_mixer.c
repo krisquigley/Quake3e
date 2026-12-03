@@ -56,6 +56,10 @@ int			sp_stageStart;		// first undelivered frame in sp_stage
 int			sp_stageEnd;		// frames valid in sp_stage
 spStats_t	sp_stats;			// the render side's and the drive's, published with SP_PublishStats
 int			sp_statsResetsSeen;
+// s_spatialProfile (#148): this block's microseconds per stage. A test command
+// that mixes on the main thread while it is on (s_spatialTest and the others)
+// adds its laps here too, and the next real block reports them
+static int64_t	sp_stageNow[SPS_COUNT];
 
 
 // =======================================================================
@@ -745,13 +749,19 @@ static void SP_MixReflections( float *out ) {
 	spReflSlot_t *slot;
 	int i;
 
+	int64_t t;
+
 	if ( !sp_rs.slotsActive )
 		return;
 	if ( sp_reflActive && sp_lane ) {
+		t = sp_rs.profile ? Sys_Microseconds() : 0;
 		SP_MixLane( out );
+		if ( t )
+			SP_Lap( &sp_stageNow[SPS_LANE], t );
 		return;
 	}
 
+	t = sp_rs.profile ? Sys_Microseconds() : 0;
 	if ( sp_rs.reflTail ) {
 		for ( i = 0; i < RVB_OUTPUTS; i++ ) {
 			Com_Memset( field[i], 0, sp_block * sizeof( float ) );
@@ -789,6 +799,7 @@ static void SP_MixReflections( float *out ) {
 		slot->fed = qfalse;
 		slot->pathFed = qfalse;
 	}
+	if ( t ) t = SP_Lap( &sp_stageNow[SPS_REFL_SLOTS], t );
 	if ( sp_rs.reflTail ) {
 		// the early fill into the tail's field (#212)
 		if ( sp_rs.fill )
@@ -805,6 +816,8 @@ static void SP_MixReflections( float *out ) {
 				out[i * 2 + 1] += r[i];
 			}
 		}
+		if ( t )
+			SP_Lap( &sp_stageNow[SPS_REFL_OUT], t );
 		return;
 	}
 	if ( !sp_reflActive )
@@ -817,6 +830,8 @@ static void SP_MixReflections( float *out ) {
 	}
 
 	SPH_ReflectionsUpdate( sp_listener.origin, sp_listener.axis, (const vec3_t *)origins, active );
+	if ( t )
+		SP_Lap( &sp_stageNow[SPS_REFL_OUT], t );
 }
 
 
@@ -1130,23 +1145,23 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 
 // voices of sp_renderer; without one there is no HRTF and sounds are panned.
 // bus: the voice's mix's bus (sp_bus, or a test's own from SP_NewBus)
-void *SP_NewVoice( void *bus ) {
+void *SP_NewVoice( srBus_t *bus ) {
 	return sp_renderer ? sp_renderer->CreateVoice( bus ) : NULL;
 }
 
 // a bus for a mix of its own; NULL for a renderer without buses
-void *SP_NewBus( void ) {
+srBus_t *SP_NewBus( void ) {
 	return ( sp_renderer && sp_renderer->CreateBus ) ? sp_renderer->CreateBus() : NULL;
 }
 
-void SP_FreeBus( void **bus ) {
+void SP_FreeBus( srBus_t **bus ) {
 	if ( *bus && sp_renderer )
 		sp_renderer->ReleaseBus( bus );
 	*bus = NULL;
 }
 
 // adds a block of the bus's sound to out (interleaved stereo), after its voices
-void SP_MixBus( void *bus, float *out ) {
+void SP_MixBus( srBus_t *bus, float *out ) {
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	int64_t t0;
 	int i;
@@ -1214,17 +1229,11 @@ static int SP_ReadBetween( const spSfx_t *sfx, double *phase, double rate, float
 		const double pos = *phase + rate * i;
 		const float *k;
 		float l = 0.0f, r = 0.0f;
-		int c, ph, first, j0, j1;
+		int c, first, j0, j1;
 
 		if ( pos >= frames )
 			break;
-		c = (int)floor( pos );
-		ph = (int)( ( pos - c ) * SND_FD_PHASES + 0.5 );
-		if ( ph >= SND_FD_PHASES ) {
-			ph -= SND_FD_PHASES;
-			c++;
-		}
-		k = sp_fdKernel + ph * taps;
+		k = SND_KernelRow( sp_fdKernel, SND_FD_PHASES, SND_FD_HALF, pos, &c );
 		first = c - SND_FD_HALF + 1;		// the sample that tap 0 weights
 		j0 = MAX( 0, -first );
 		j1 = MIN( taps, frames - first );
@@ -1359,6 +1368,7 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 	int i, n;
 
 	const srPose_t start = sp->endPose;
+	int64_t t = sp_rs.profile ? Sys_Microseconds() : 0;
 
 	SP_GlideBlock( sp );
 	if ( sp->doppler )
@@ -1369,10 +1379,13 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		const float g0 = sp->monoCurrent, dg = ( sp->end[2] - sp->monoCurrent ) * step;
 		const qboolean fresh = *phase == 0.0;		// the sound's first block, from its start
 		n = SP_Read( sfx, phase, rate, loop, a, NULL );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_READ], t );
 		SP_ReflSend( sp, a );
 		SP_ImageSendBlock( sp, a, sp->imageTarget, fresh );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_SEND], t );
 		SP_Occlude( sp, a, NULL );
 		SP_AirAbsorb( sp, a, NULL );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_FILTER], t );
 		for ( i = 0; i < sp_block; i++ )
 			a[i] *= g0 + dg * i;
 		{
@@ -1395,20 +1408,26 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		const float l0 = sp->current[0], dl = ( sp->end[0] - sp->current[0] ) * step;
 		const float r0 = sp->current[1], dr = ( sp->end[1] - sp->current[1] ) * step;
 		n = SP_Read( sfx, phase, rate, loop, a, b );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_READ], t );
 		if ( sp_rs.slotsActive && sp->reflKey ) {
 			float m[SP_MAX_BLOCK];
+			m[0] = 0.0f;		// for gcc, which can't see sp_block > 0 and calls m maybe uninitialised
 			for ( i = 0; i < sp_block; i++ )
 				m[i] = 0.5f * ( a[i] + b[i] );
 			SP_ReflSend( sp, m );
 		}
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_SEND], t );
 		SP_Occlude( sp, a, b );
 		SP_AirAbsorb( sp, a, b );
+		if ( t ) t = SP_Lap( &sp_stageNow[SPS_FILTER], t );
 		for ( i = 0; i < sp_block; i++ ) {
 			out[i * 2] += a[i] * ( l0 + dl * i );
 			out[i * 2 + 1] += b[i] * ( r0 + dr * i );
 		}
 	}
 
+	if ( t )
+		SP_Lap( &sp_stageNow[SPS_RENDER], t );
 	SP_SetCurrents( sp, sp->end );
 	sp->glidePos += sp_block;
 	return n;
@@ -1510,6 +1529,18 @@ static void SP_Limit( float *buf, int frames ) {
 const spSnapshot_t	*sp_snapFront;	// the last snapshot taken
 int					sp_snapTime;	// sp_mixtime when it was taken
 
+// a map speaker's radius: its own size (s_ambientSizes, #159 item 3), else s_ambientRadius, live
+static float SP_AmbientRadius( float size ) {
+	return size > 0.0f ? size : sp_rs.ambientRadius;
+}
+
+
+// a one-shot's size: a point, or a map speaker's (#159), as the loops have
+static float SP_ChannelRadius( const spChannel_t *ch ) {
+	return ch->ambient ? SP_AmbientRadius( ch->ambientSize ) : 0.0f;
+}
+
+
 static void SP_ApplyStart( const spStartCmd_t *c ) {
 	spChannel_t *ch = &sp_channels[c->slot];
 
@@ -1517,6 +1548,8 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	ch->sfx = c->sfx;
 	ch->seq = c->seq;
 	ch->masterVol = c->masterVol;
+	ch->ambient = c->ambient;
+	ch->ambientSize = c->ambientSize;
 
 	// this slot's HRTF filter: drop any tail from its previous sound
 	ch->spatial.hrtf = sp_chanHRTF[c->slot];
@@ -1529,7 +1562,7 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	ch->spatial.reflKey = c->local ? 0 : 1 + ( c->fixedOrigin ? MAX_GENTITIES + c->slot : c->entnum );
 
 	// spatialize now so the first block has the right gains
-	SP_Spatialize( &ch->spatial, &sp_listener, c->origin, ch->masterVol, 0.0f, c->headLocked, &c->occl );
+	SP_Spatialize( &ch->spatial, &sp_listener, c->origin, ch->masterVol, SP_ChannelRadius( ch ), c->headLocked, &c->occl );
 }
 
 
@@ -1542,6 +1575,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 	sp_glideSpan = snap->glideSpan;
 	sp_updateSpan = snap->updateSpan;
 	sp_listener = snap->listener;
+	SP_SetMoverPoses( &snap->movers );
 
 	for ( i = 0, ch = sp_channels; i < MAX_CHANNELS; i++, ch++ ) {
 		const spChanInput_t *in = &snap->chans[i];
@@ -1549,7 +1583,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 		if ( !ch->sfx || in->seq != ch->seq )
 			continue;
 		// the listener's own sounds are always full volume and centred
-		SP_Spatialize( &ch->spatial, &sp_listener, in->origin, ch->masterVol, 0.0f, in->headLocked, &in->occl );
+		SP_Spatialize( &ch->spatial, &sp_listener, in->origin, ch->masterVol, SP_ChannelRadius( ch ), in->headLocked, &in->occl );
 	}
 
 	for ( i = 0, ent = sp_entities; i < MAX_GENTITIES; i++, ent++ ) {
@@ -1569,7 +1603,7 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 			}
 			fresh = !ent->spatial.primed;
 			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->mapSpeaker ? SP_SPHERE_VOL : SP_MASTER_VOL,
-				in->mapSpeaker ? sp_rs.ambientRadius : 0.0f, qfalse, &in->occl );
+				in->mapSpeaker ? SP_AmbientRadius( in->size ) : 0.0f, qfalse, &in->occl );
 			if ( ent->fadeIn ) {
 				// back after the stale fade (pull rendering): a loop that faded
 				// all the way out glides up from silence instead of starting at
@@ -1751,6 +1785,10 @@ void SP_PublishStats( void ) {
 		sp_stats.limMin = 1.0f;
 		sp_stats.fillMax = 0;
 		sp_stats.pullUsMax = 0;
+		Com_Memset( sp_stats.stageUs, 0, sizeof( sp_stats.stageUs ) );
+		Com_Memset( sp_stats.stageMax, 0, sizeof( sp_stats.stageMax ) );
+		sp_stats.blockUs = 0;
+		sp_stats.blockMax = sp_stats.stageBlocks = 0;
 	}
 	*(spStats_t *)SP_TripleBack( &sp_statsLink ) = sp_stats;
 	SP_TriplePublish( &sp_statsLink );
@@ -1800,8 +1838,11 @@ static void SP_MixBlock( float *out ) {
 	spChannel_t *ch;
 	spEntity_t *ent;
 	int i, t, rawStart, rawEnd;
+	const int64_t t0 = sp_rs.profile ? Sys_Microseconds() : 0;
+	int64_t lap = t0;
 
 	SP_Drain();
+	if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_DRAIN], lap );
 	master = sp_rs.volume * 255.0f / 256.0f;
 	sp_imageSend = qtrue;		// a test may have turned it off
 
@@ -1839,7 +1880,9 @@ static void SP_MixBlock( float *out ) {
 		for ( i = 0, ch = sp_channels; i < MAX_CHANNELS; i++, ch++ ) {
 			double phase;
 			if ( !ch->sfx ) {
+				if ( lap ) lap = Sys_Microseconds();
 				SP_MixTail( &sp_chanTail[i], tmp );
+				if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_TAIL], lap );
 				continue;
 			}
 			phase = ch->pos;
@@ -1868,10 +1911,14 @@ static void SP_MixBlock( float *out ) {
 			}
 		}
 
+		if ( lap ) lap = Sys_Microseconds();
 		SP_MixPaths( tmp );
+		if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_PATHS], lap );
 		SP_MixImages( sp_renderer == &sr_hoa5 ? sp_bus : NULL );
+		if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_IMAGES], lap );
 		SP_MixBus( sp_bus, tmp );
 		SP_MixSpread( sp_spread, tmp );
+		if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_BUS], lap );
 		SP_MixReflections( tmp );
 
 		for ( i = 0; i < sp_block * 2; i++ )
@@ -1890,6 +1937,23 @@ static void SP_MixBlock( float *out ) {
 	if ( sp_clickLeft > 0 )
 		SP_MixClick( out );
 
+	if ( t0 ) {
+		// this block's stages into the totals; what they leave is the rest
+		const int64_t now = Sys_Microseconds();
+		int64_t staged = 0;
+		int s;
+		for ( s = 0; s < SPS_OTHER; s++ )
+			staged += sp_stageNow[s];
+		sp_stageNow[SPS_OTHER] = MAX( now - t0 - staged, 0 );
+		for ( s = 0; s < SPS_COUNT; s++ ) {
+			sp_stats.stageUs[s] += sp_stageNow[s];
+			sp_stats.stageMax[s] = MAX( sp_stats.stageMax[s], (int)sp_stageNow[s] );
+			sp_stageNow[s] = 0;
+		}
+		sp_stats.blockUs += now - t0;
+		sp_stats.blockMax = MAX( sp_stats.blockMax, (int)( now - t0 ) );
+		sp_stats.stageBlocks++;
+	}
 	sp_mixtime += sp_block;
 	Snd_AtomicSet( &sp_pubMixtime, sp_mixtime );
 	SP_PublishSlots();

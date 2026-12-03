@@ -14,7 +14,8 @@ this repository alone:
 
 Groups (--only, several allowed; default all of them):
   imagesource  s_imageSourceTest box: the shoebox rooms against Allen and
-               Berkley's images, to float rounding (the A/B half needs q3dm1)
+               Berkley's images, to float rounding; s_imageSourceTest mover
+               (#229) (the A/B half needs q3dm1, the door check q3dm2)
   positional   s_spatialTest: left/right, mirroring, height; with --hrtf-data
                the engine's renderers' ITD and ILD against their tables
   distance     air absorption against ISO 9613-1; one-shot Doppler's pitch
