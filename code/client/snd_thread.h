@@ -1,6 +1,6 @@
 /*
 ===========================================================================
-Threads, mutexes and atomic flags for the sound backends
+Threads, mutexes, atomic flags and wake signals for the sound backends
 (snd_spatial.c, snd_steamaudio.c and the tracer's workers, snd_tracer.c):
 Win32 or pthreads.
 
@@ -10,6 +10,13 @@ Snd_AtomicExchange / Snd_AtomicAdd. A plain or volatile int gives no
 ordering between threads in C, so sharing one is a data race. A set releases what the thread wrote before it, and a get
 that sees the value acquires it (the MSVC Interlocked functions are full
 barriers).
+
+A signal (sndSignal_t) lets a worker sleep until another thread has work for
+it, instead of polling (#181). Snd_SignalPost is safe on the device callback:
+it neither allocates nor takes a lock (SetEvent, dispatch_semaphore_signal,
+sem_post). A post with no one waiting wakes the next wait; several posts may
+wake it more than once, so the waiter looks for work after every wake, and
+waits with a timeout so it also sees a quit flag.
 ===========================================================================
 */
 
@@ -124,6 +131,52 @@ static ID_INLINE qboolean Snd_TaskStart( sndThread_t *t, sndTask_t *task ) {
 }
 static ID_INLINE void Snd_ThreadJoin( sndThread_t *t ) { pthread_join( *t, NULL ); }
 
+#endif
+
+// wake signals (#181)
+#ifdef _WIN32
+typedef HANDLE				sndSignal_t;		// an auto-reset event
+
+static ID_INLINE qboolean Snd_SignalInit( sndSignal_t *s ) { *s = CreateEvent( NULL, FALSE, FALSE, NULL ); return *s != NULL; }
+static ID_INLINE void Snd_SignalDestroy( sndSignal_t *s ) { CloseHandle( *s ); }
+static ID_INLINE void Snd_SignalPost( sndSignal_t *s ) { SetEvent( *s ); }
+static ID_INLINE qboolean Snd_SignalWait( sndSignal_t *s, int ms ) { return WaitForSingleObject( *s, (DWORD)ms ) == WAIT_OBJECT_0 ? qtrue : qfalse; }
+
+#elif defined( __APPLE__ )
+// macOS has no unnamed POSIX semaphores (sem_init fails): a dispatch semaphore
+#include <dispatch/dispatch.h>
+typedef dispatch_semaphore_t	sndSignal_t;
+
+static ID_INLINE qboolean Snd_SignalInit( sndSignal_t *s ) { *s = dispatch_semaphore_create( 0 ); return *s != NULL; }
+static ID_INLINE void Snd_SignalDestroy( sndSignal_t *s ) { dispatch_release( *s ); }
+static ID_INLINE void Snd_SignalPost( sndSignal_t *s ) { dispatch_semaphore_signal( *s ); }
+static ID_INLINE qboolean Snd_SignalWait( sndSignal_t *s, int ms ) {
+	return dispatch_semaphore_wait( *s, dispatch_time( DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC ) ) == 0 ? qtrue : qfalse;
+}
+
+#else
+#include <semaphore.h>
+#include <errno.h>
+typedef sem_t				sndSignal_t;
+
+static ID_INLINE qboolean Snd_SignalInit( sndSignal_t *s ) { return sem_init( s, 0, 0 ) == 0 ? qtrue : qfalse; }
+static ID_INLINE void Snd_SignalDestroy( sndSignal_t *s ) { sem_destroy( s ); }
+static ID_INLINE void Snd_SignalPost( sndSignal_t *s ) { sem_post( s ); }
+static ID_INLINE qboolean Snd_SignalWait( sndSignal_t *s, int ms ) {
+	struct timespec ts;
+	clock_gettime( CLOCK_REALTIME, &ts );
+	ts.tv_sec += ms / 1000;
+	ts.tv_nsec += ( ms % 1000 ) * 1000000L;
+	if ( ts.tv_nsec >= 1000000000L ) {
+		ts.tv_sec++;
+		ts.tv_nsec -= 1000000000L;
+	}
+	while ( sem_timedwait( s, &ts ) != 0 ) {
+		if ( errno != EINTR )
+			return qfalse;		// timed out
+	}
+	return qtrue;
+}
 #endif
 
 #endif // SND_THREAD_H

@@ -58,6 +58,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #define SP_LANE_RING		8		// lane blocks in each ring at least: the lane may fall this far behind
 #define SP_LANE_RING_MAX	64		// and at most: the output ring holds every block from the one read to the one filled
+#define SP_LANE_WAIT_MS		10		// the thread's longest sleep between wakes: a missed post costs at most this
 
 typedef struct {
 	spLaneState_t	state;
@@ -101,10 +102,11 @@ struct spLane_s {
 	sndAtomic_t		usSum;					// microseconds processing them, wrapping
 	sndAtomic_t		usMax;					// longest since s_info
 
-	// its thread
+	// its thread, woken by each block the render side completes (#181)
 	qboolean		threaded;
 	sndThread_t		thread;
 	sndAtomic_t		quit;
+	sndSignal_t		wake;
 	int				seenBlocks, seenUs;		// s_info's view at its last report
 };
 
@@ -228,7 +230,7 @@ static void SP_LaneThreadMain( void ) {
 	spLane_t *lane = sp_laneThreaded;
 	while ( !Snd_AtomicGet( &lane->quit ) ) {
 		SP_LaneCatchUp( lane );
-		Snd_SleepMs( 1 );
+		Snd_SignalWait( &lane->wake, SP_LANE_WAIT_MS );
 	}
 }
 
@@ -247,7 +249,9 @@ void SP_LaneThread( spLane_t *lane, qboolean run ) {
 		return;
 	if ( !run ) {
 		Snd_AtomicSet( &lane->quit, 1 );
+		Snd_SignalPost( &lane->wake );		// it needn't wait out its timeout
 		Snd_ThreadJoin( &lane->thread );
+		Snd_SignalDestroy( &lane->wake );
 		lane->threaded = qfalse;
 		sp_laneThreaded = NULL;
 		SP_LaneCatchUp( lane );
@@ -255,10 +259,15 @@ void SP_LaneThread( spLane_t *lane, qboolean run ) {
 	}
 	if ( sp_laneThreaded )
 		return;		// one lane has the thread
+	if ( !Snd_SignalInit( &lane->wake ) ) {
+		Com_Printf( S_COLOR_YELLOW "reflections: couldn't make the lane's wake signal, processing each block on the render side\n" );
+		return;
+	}
 	sp_laneThreaded = lane;
 	Snd_AtomicSet( &lane->quit, 0 );
 	lane->threaded = Snd_ThreadStart( &lane->thread, SP_LaneThreadMain );
 	if ( !lane->threaded ) {
+		Snd_SignalDestroy( &lane->wake );
 		sp_laneThreaded = NULL;
 		Com_Printf( S_COLOR_YELLOW "reflections: couldn't start the lane's thread, processing each block on the render side\n" );
 	}
@@ -346,7 +355,9 @@ void SP_LaneEnd( spLane_t *lane, const spLaneState_t *state ) {
 	lane->sub = 0;
 	lane->dropped = qfalse;
 	Snd_AtomicSet( &lane->published, lane->fill );
-	if ( !lane->threaded )
+	if ( lane->threaded )
+		Snd_SignalPost( &lane->wake );		// callback-safe: no lock, no allocation
+	else
 		SP_LaneCatchUp( lane );
 }
 
