@@ -242,7 +242,8 @@ REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0
 # and T30 (its fit from -5 to -35 dB), both relative. Not the decay-time
 # check's T60, from where the curve crosses -5 and -25 dB: at spawn 3 the
 # curve bends between those, so a run's crossing lands either side of the
-# bend (0.93 s or 1.35 s), and on main 7 of 20 runs failed a 20% limit (#200).
+# bend (0.93 s or 1.35 s), and on main 7 of 20 runs failed (#200): the
+# repeatable checks at 20%, or the lane's at 30%.
 # Measured on linux-x86_64 over 20 runs of the group: each variant's two runs
 # (spatial-refl, -magls, refl3, refl3-magls) and each lane block against no
 # lane, at spawns 0 and 3, the largest difference of any pair:
@@ -251,7 +252,9 @@ REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0
 #        percentiles 1.9-7.8%
 #   T30  20.5% (refl3, spawn 0), else at most 16%; 90th percentiles 5.5-12%
 #   (the crossings' T60: 47.5%, lane 256 spawn 3)
-# The limits are about twice the largest EDT and 1.5 times the largest T30.
+# The limits are 1.8 times the largest EDT and 1.5 times the largest T30. The
+# EDT's fit starts where the reflections segment does, so the lane's delay adds
+# about 1% to the lane's EDT.
 # spatial-refl-engine's two runs are identical (0 in each).
 REFL_REPEAT_DB = 1.5                 # dB
 REFL_REPEAT_EDT = 0.2                # relative
