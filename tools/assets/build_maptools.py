@@ -145,8 +145,9 @@ def build_q3map2(src, out):
     # Debian and Ubuntu build libxml2 with ICU, whose umachine.h includes
     # stdbool.h; then bytebool.h's 'typedef qboolean bool' fails (#184). So
     # bytebool.h comes first, and gcc's stdbool.h is kept out: bool stays
-    # q3map2's qboolean everywhere, as it is where libxml2 has no ICU (ICU's
-    # UBool becomes it too, which q3map2 never passes to ICU)
+    # q3map2's qboolean everywhere, as it is where libxml2 has no ICU. (ICU 74
+    # includes stdbool.h only for true and false, and in C its UBool is int8_t;
+    # no header q3map2 includes uses bool)
     no_stdbool = [] if sys.platform == "darwin" else ["-D_STDBOOL_H", "-include", "bytebool.h"]
     cmd = (["gcc", "-std=gnu99", "-O2", "-fno-strict-aliasing"] + lenient() + no_stdbool + ["-w",
             "-DQ_NO_STLPORT", "-DPOSIX", "-DXWINDOWS",
