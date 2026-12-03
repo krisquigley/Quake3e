@@ -209,6 +209,7 @@ static void SP_ImageValidate( void ) {
 	sp_img.stats.usMax = MAX( sp_img.stats.usMax, us );
 	sp_img.stats.counts.sources += st.counts.sources;
 	sp_img.stats.counts.candidates += st.counts.candidates;
+	sp_img.stats.counts.pairs += st.counts.pairs;
 	sp_img.stats.counts.inside += st.counts.inside;
 	sp_img.stats.counts.legs += st.counts.legs;
 	sp_img.stats.counts.valid += st.counts.valid;
@@ -411,9 +412,9 @@ void SP_ImageDescribe( const spStats_t *st ) {
 		s.window > 0.0f ? "" : " (none: s_reflectionEarlyTime is 0)", s.edge, s.maxPaths, interval );
 	if ( ws.updates )
 		Com_Printf( "image sources: since the last s_info, %i validations, mean %.0f us (longest %i us), per validation %.1f sources, "
-			"%.0f candidate faces, %.0f reflection points inside, %.0f legs, %.1f paths (%.1f past the limit)\n",
+			"%.0f candidate faces, %.0f pairs of faces, %.0f reflection points inside, %.0f legs, %.1f paths (%.1f past the limit)\n",
 			ws.updates, (double)ws.us / ws.updates, ws.usMax, (double)ws.counts.sources / ws.updates,
-			(double)ws.counts.candidates / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
+			(double)ws.counts.candidates / ws.updates, (double)ws.counts.pairs / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
 			(double)ws.counts.valid / ws.updates, (double)ws.counts.dropped / ws.updates );
 	if ( st->imageBlocks )
 		Com_Printf( "image sources: render %.2f us per block, %.4f%% of a core (%i blocks), %.1f voices and %.1f taps a block; %i of %i voices found no free image voice, every one in use in %i blocks\n",

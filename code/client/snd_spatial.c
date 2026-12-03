@@ -156,6 +156,7 @@ static cvar_t		*s_imageSourceMaxPaths;
 static cvar_t		*s_imageSourceEdge;
 static cvar_t		*s_imageSourceFade;
 static cvar_t		*s_imageSourceMaxTaps;
+static cvar_t		*s_imageSourceOrder;
 static cvar_t		*s_imageSourceMinArea;
 static cvar_t		*s_imageSourceInterval;
 static cvar_t		*s_imageSourceHandOver;
@@ -1032,7 +1033,7 @@ static void SP_SyncSettings( void ) {
 		}
 		// the worker's
 		Com_Memset( &is, 0, sizeof( is ) );
-		is.order = 1;
+		is.order = s_imageSourceOrder->integer;
 		is.window = SP_ImageWindow() * SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE;
 		is.fromEmission = qfalse;		// Steam Audio's responses start at the direct sound (measured, #16)
 		is.edge = s_imageSourceEdge->value;
@@ -3635,6 +3636,10 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_CheckRange( s_imageSourceMaxTaps, "0", "2048", CV_INTEGER );
 	Cvar_SetDescription( s_imageSourceMaxTaps, "Spatial backend: with s_reflectionEarly imagesource, the most reflections rendered in a mix block, over all sounds; 0 for no limit. "
 		"A block's cost goes with them, so this bounds it. The loudest play; one over the limit fades out over s_imageSourceFade, and a new one starts only when one has finished. Takes effect at once." );
+	s_imageSourceOrder = Cvar_Get( "s_imageSourceOrder", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_imageSourceOrder, "1", va( "%i", IS_MAX_ORDER ), CV_INTEGER );
+	Cvar_SetDescription( s_imageSourceOrder, "Spatial backend: with s_reflectionEarly imagesource, the most reflections in a path: 1, off one face, or 2, off two in turn (#154). "
+		"The strongest s_imageSourceMaxPaths of either order play. Order 2 costs the checks of the paths (on their own thread) more; the rendering stays within s_imageSourceMaxTaps. Takes effect at the next check." );
 	s_imageSourceMinArea = Cvar_Get( "s_imageSourceMinArea", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceMinArea, "0", "100", CV_FLOAT );
 	Cvar_SetDescription( s_imageSourceMinArea, "Spatial backend: with s_reflectionEarly imagesource, square metres a flat face needs to reflect (1 m is 32 game units). Applies from the next level." );

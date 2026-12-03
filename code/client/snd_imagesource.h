@@ -79,7 +79,7 @@ qboolean	IS_TracePath( const isLevel_t *level, const int *faces, int order, cons
 // -----------------------------------------------------------------------
 
 typedef struct {
-	int			order;				// highest order of the paths (1 for now)
+	int			order;				// highest order of the paths, 1 or 2 (IS_MAX_ORDER)
 	float		window;				// units: a path may be at most this much longer than the direct path...
 	qboolean	fromEmission;		// ...or, with this, at most this long
 	float		edge;				// units: a path turns valid inside its faces shrunk by this, and invalid outside them grown by it
@@ -97,6 +97,7 @@ typedef struct {
 typedef struct {
 	int			sources;
 	int			candidates;			// faces through the pruning
+	int			pairs;				// order 2: pairs of faces through each one's pruning
 	int			inside;				// whose reflection points lie inside them
 	int			legs;				// legs tested
 	int			valid;				// paths kept
@@ -109,6 +110,14 @@ typedef struct {
 	int			cluster;
 	byte		*seen;				// per reflector: in a cluster the listener's may see
 	int			numSeen;
+	// order 2: the faces a path's last reflection may be off (the listener
+	// in front, seen), with the listener mirrored across each; and scratch
+	// for a source's first faces
+	int			*last;
+	vec3_t		*lastImage;
+	int			numLast;
+	int			*first;
+	vec3_t		*firstImage;
 } isQuery_t;
 
 void		IS_BeginQuery( const isLevel_t *level, isQuery_t *query, const vec3_t listener, qboolean vis );
