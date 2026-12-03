@@ -67,6 +67,7 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
   - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
   - **Validity:** each path is checked for a clear line on a thread of its own, every [`s_imageSourceInterval`](#s_imagesourceinterval) ms.
   - **Hand-over:** over Steam Audio's reflections, [`s_imageSourceHandOver`](#s_imagesourcehandover) sets what Steam Audio keeps. With the engine's reverb, they are its early part.
+  - **Cost:** each reflection is a tap, and a mix block costs about as much as the taps it renders. At most [`s_imageSourceMaxTaps`](#s_imagesourcemaxtaps) play in a block, the loudest (#190). A reflection of a sound that has stopped isn't rendered once its echo has passed.
   - **Order:** first order only for now; #154 adds the second.
 
 The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's reflections at order 1 took 22% of a core on the audio callback, and need a 256-frame period, before the lane. On Linux, the lane brought the callback down from 37% to 9% of its period with the `reflections` profile, and from 81% to 9% with `reflections-high`. The engine's reverb with image sources took 11%, at 128 frames ([#148](https://github.com/krisquigley/Quake3e/issues/148)).
@@ -322,6 +323,12 @@ Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks
 Default `8`; archived; 0 to 16, integer.
 
 Spatial backend: with s_reflectionEarly imagesource, the most reflection paths each sound plays; the strongest are kept.
+
+#### `s_imageSourceMaxTaps`
+
+Default `128`; archived; 0 to 2048, integer.
+
+Spatial backend: with s_reflectionEarly imagesource, the most reflections rendered in a mix block, over all sounds; 0 for no limit. A block's cost goes with them, so this bounds it. The loudest play; one over the limit fades out over s_imageSourceFade, and a new one starts only when one has finished. Takes effect at once.
 
 #### `s_imageSourceMinArea`
 
