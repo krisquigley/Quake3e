@@ -573,12 +573,17 @@ qboolean SNDDMA_Init( void )
 
 	SNDDMA_OpenCapture();
 
+	// set before the callback starts: SDL_PauseAudioDevice takes the device's
+	// lock, which the callback runs under, so the callback sees it (#285).
+	// SNDDMA_Shutdown clears it after SDL_CloseAudioDevice has stopped the
+	// callback's thread.
+	snd_inited = qtrue;
+
 	Com_Printf("Starting SDL audio callback...\n");
 	SDL_PauseAudioDevice(sdlPlaybackDevice, 0);  // start callback.
 	// don't unpause the capture device; we'll do that in StartCapture.
 
 	Com_Printf("SDL audio initialized.\n");
-	snd_inited = qtrue;
 	return qtrue;
 }
 
@@ -720,7 +725,12 @@ void SNDDMA_StopCapture(void)
 void SNDDMA_MasterGain( float val )
 {
 #ifdef USE_SDL_AUDIO_CAPTURE
+	// the callback reads it under the device's lock (#285)
+	if ( sdlPlaybackDevice )
+		SDL_LockAudioDevice( sdlPlaybackDevice );
 	sdlMasterGain = val;
+	if ( sdlPlaybackDevice )
+		SDL_UnlockAudioDevice( sdlPlaybackDevice );
 #endif
 	{
 		const sndNativeDriver_t *d;
