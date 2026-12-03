@@ -72,6 +72,23 @@ type. With bots, it also plays a real-time match on q3dm6, q3dm7, q3dm12 and q3d
 the retail AAS and with ours and compares `bot_speedstats`. It is a report: exit status 0
 whenever it ran. The results are on #142.
 
+## The engine's own bspc (#143)
+
+`code/bspc` is a fork of the pinned bspc built against the engine's botlib and
+collision code (`make bspc`; see `code/bspc/README.md`). `--bspc engine` makes
+`cook_map.py`, `run_asset_tests.py` and `compare_retail_aas.py` use it instead of the
+pinned upstream tool, which stays the default. Its goldens are the entry
+`kqcook1+engine-bspc`.
+
+```sh
+make bspc
+python3 tests/assets/run_asset_tests.py --bspc engine
+python3 tests/assets/compare_retail_aas.py --bspc engine --against upstream
+```
+
+`--against upstream` compares the engine bspc's AAS with the pinned upstream bspc's for
+each retail map, instead of with the retail AAS, and plays the bots on both.
+
 q3map2 writes the time into each BSP, in bytes no lump uses; `cook_map.py` replaces it
 with a fixed time before bspc runs (the AAS stores a checksum of the whole BSP).
 
