@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "map": "kqcook1.map",
+  "cook": {"models": {"scale": 64}},
+  "materials": {
+    "painted_wood": {"friction": 0.6, "restitution": 0.2, "density": 600, "sound": "wood"}
+  },
+  "props": [
+    {"id": "panel", "model": "models/kqprop.gltf", "origin": [0, 448, 0], "angles": [0, 0, 0],
+     "body": {"type": "static", "material": "painted_wood"}}
+  ]
+}

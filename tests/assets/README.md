@@ -150,3 +150,52 @@ Not checked yet: the engine reading the MD3's tags (`R_LerpTag`; nothing calls i
 `readback` skins every frame the renderer's way in Python). The test models are small:
 one primitive each, no textures, no `.glb`, no strided or normalised accessors. The
 readers in the script share the cooker's axis convention, which only `load` checks.
+
+## Levels: the manifest and its cooker (#145)
+
+A level is a `.map` and a manifest beside it, `baseq3/maps/<level>.level.json`. The
+`.map` stays the brush source, edited in TrenchBroom or Radiant, and keeps the point
+entities (spawns, items, lights). The manifest adds what a `.map` can't hold: props
+cooked from glTF, their physics materials (friction, restitution, density, and the
+sound class: one of the audio's acoustic materials, `spg_acoustics` in
+`code/client/snd_geometry.c`), and cook settings.
+
+`tools/assets/cook_level.py` writes a generated `.map`: the source, plus one
+`misc_model` per prop, each cooked to MD3 by `cook_model.py`. It then cooks that `.map`
+with `cook_map.py`, so q3map2 bakes the props into the BSP; static props are solid,
+clipped from their triangles. It also writes `<level>.props.json` beside the BSP,
+holding each prop's place, body type and material for the game (nothing reads it
+yet). `cook.json` gains a `level` entry with the SHA-256 of the manifest, the `.map`,
+each glTF file and the cooker's scripts, and `--check` says whether a cook is out of
+date. The format is in its docstring. Moving props need game code and come later; a
+manifest asking for one is refused.
+
+```sh
+python3 tools/assets/cook_level.py --content tests/assets/content --level kqprops1 --out /tmp/level
+python3 tools/assets/cook_level.py --content tests/assets/content --level kqprops1 --out /tmp/level --check
+```
+
+The test manifests are `kqcook1.level.json`, `kqcook1.map` with no props, and
+`kqprops1.level.json`, the same map with the kqprop panel standing in front of a
+spawn point.
+
+## `run_level_tests.py`
+
+```sh
+python3 tests/assets/run_level_tests.py                 # about 10 s
+python3 tests/assets/run_level_tests.py --only refuse   # no map tools, engine or game data needed
+```
+
+- `noprops`: kqcook1's manifest generates `kqcook1.map` byte for byte, and cooks to
+  the BSP and AAS goldens of the `.map` alone.
+- `props`: kqprops1 cooks to the same bytes twice. Read back from the BSP, the prop's
+  surface is where the manifest puts the glTF panel and faces the same way; the prop
+  adds clip brushes; and the props file carries its place and material.
+- `load`: the client loads kqprops1 with each renderer, with the view set in front of
+  the prop. The AAS loads, and the screenshot shows the red panel, square and
+  centred. A control run of kqcook1 from the same view shows no red panel.
+- `stale`: after a cook, `--check` names a changed manifest, `.map`, glTF file or
+  cooked BSP, and says the cook is up to date again once the change is undone.
+- `refuse`: manifests with an unknown key, a repeated key or id, a missing model or one
+  outside the content, an unknown sound class or material, a moving body, the wrong
+  format or a skinned model are refused, with a reason, before any map tool runs.
