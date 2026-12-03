@@ -856,7 +856,10 @@ void SP_FillMix( float *const *field ) {
 	else if ( sp_fill.ring > 0 )
 		sp_fill.ring -= sp_block;
 	// each band at the early part's tone and strength (#275), gliding over
-	// the block from the last block's, as the image sources' taps do
+	// the block, as the image sources' taps do, from the setting the last
+	// block ended with. That is kept in silent blocks too, so a change made
+	// while the bands are silent applies at once when they next play: coming
+	// from silence, they have nothing to click
 	if ( slots || sp_fill.ring > 0 ) {
 		for ( c = 0; c < 4; c++ ) {
 			for ( b = 0; b < SND_BANDS; b++ ) {

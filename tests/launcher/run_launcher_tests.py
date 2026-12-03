@@ -60,19 +60,21 @@ def state(**values):
 
 def scenarios():
     """Settings that between them make every option active: for each option and
-    mode, its own "when" met; and the brief's reproduction with everything on."""
+    mode, its own "when" met (each of a list's); and the brief's reproduction with everything on."""
     _, options = launcher.load_manifest()
     out = [dict(mode="play", sound_profile="reflections", reflection_setup="engine", map="q3dm1", bots="sarge"),
            dict(mode="play", sound_profile="reflections-high", reflection_setup="custom", reflection_early="imagesource",
                 reflection_order="3", hrtf_renderer="hoa5", vm_mode="qvm", mod="cpma", pure=True, fullscreen=True,
                 bots="sarge,doom,major,keel,ranger,visor", near_field=True, ambient_sizes=True)]
     for o in options:
-        for mode in o.get("modes", MODES):
-            s = dict(mode=mode, bots="sarge,doom")
-            for other, allowed in o.get("when", {}).items():
-                s[other] = allowed[0]
-            for value in o.get("values", [None]):
-                out.append(dict(s, **({o["id"]: value} if value is not None else {})))
+        whens = o.get("when", {})
+        for when in whens if isinstance(whens, list) else [whens]:
+            for mode in o.get("modes", MODES):
+                s = dict(mode=mode, bots="sarge,doom")
+                for other, allowed in when.items():
+                    s[other] = allowed[0]
+                for value in o.get("values", [None]):
+                    out.append(dict(s, **({o["id"]: value} if value is not None else {})))
     return out
 
 
@@ -129,6 +131,21 @@ class CommandLine(unittest.TestCase):
         _, options = launcher.load_manifest()
         unseen = [o["id"] for o in options if (o.get("set") or o.get("set_map") or o.get("cmd")) and o["id"] not in seen]
         self.assertEqual(unseen, [], "options no scenario made active: add a scenario")
+
+    def test_when_any(self):
+        """A list "when" holds when any of its entries does: the early part's
+        controls show wherever the image sources play, and nowhere else (#275)."""
+        cases = [(dict(reflection_setup="engine"), True),
+                 (dict(reflection_setup="imagesource"), True),
+                 (dict(reflection_setup="steamaudio"), False),
+                 (dict(reflection_setup="custom", reflection_early="imagesource"), True),
+                 (dict(reflection_setup="custom", reflection_early="steamaudio"), False),
+                 (dict(sound_profile="hrtf", reflection_setup="engine"), False)]
+        for values, shown in cases:
+            st = state(**dict(dict(mode="play", sound_profile="reflections"), **values))
+            for oid in ("reflection_early_tone", "reflection_early_level"):
+                with self.subTest(option=oid, values=values):
+                    self.assertEqual(st.visible(next(o for o in st.options if o["id"] == oid)), shown)
 
     def test_reproduction(self):
         """The command that lost +map (#262): 36 '+' commands before, now a few."""
