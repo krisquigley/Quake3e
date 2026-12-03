@@ -25,12 +25,22 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *
  * Main thread only: the graph and the paths are built with collision traces
  * (CM_BoxTrace), which are not thread-safe.
+ *
+ * Doors and platforms (#277): the graph is baked against the world alone, and
+ * the movers, posed each frame as the occlusion and the image sources take
+ * them (SP_MoverPoses), close the links they cover. Only the links a mover can
+ * cover are traced against it, and only when it moves. A link's openness
+ * glides between 0 and 1 over PTH_LINK_FADE, so a door doesn't switch a path
+ * on and off: a path's gains are scaled by the least open link it takes, and
+ * a link at 0 is out of the search. A path's ends and its taut segments are
+ * traced against the movers as they are now.
  */
 
 #ifndef SND_PATHING_H
 #define SND_PATHING_H
 
 #include "../qcommon/q_shared.h"
+#include "snd_local.h"			// spPoseSet_t: the movers' poses (#229)
 #include "snd_acoustics.h"
 
 // linking two probes, also used by Steam Audio's bake (snd_steamaudio.c), so
@@ -43,6 +53,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #define PTH_MAX_PATHS	4
 #define PTH_MAX_POINTS	32
+#define PTH_LINK_FADE	0.3f		// seconds for a link a mover covers or uncovers to close or open (#277)
 
 // a path's bands, the engine's (snd_acoustics.h)
 #define PTH_BANDS		SND_BANDS
@@ -56,7 +67,8 @@ typedef struct {
 	float	length;					// units along the points
 	vec3_t	arrival;				// unit vector from the listener towards the last corner
 	float	turn;					// radians: the sum of the angles the path turns through at its corners
-	float	gain[PTH_BANDS];		// amplitude per band: 1 / length in metres, and the loss from the turn
+	float	gain[PTH_BANDS];		// amplitude per band: 1 / length in metres, the loss from the turn, and open
+	float	open;					// the least open link it takes, 0 to 1 (#277): 1 unless a mover covers or uncovers one
 } pthPath_t;
 
 // the level's probes (copied), its map's file checksum (CM_Checksum) and an
@@ -76,6 +88,29 @@ const char	*PTH_Describe( void );
 // up to max paths from source to listener, shortest first; others only when
 // they arrive from another direction. Returns how many.
 int			PTH_FindPaths( const vec3_t listener, const vec3_t source, pthPath_t *paths, int max );
+
+// the movers (#277) as SP_MoverPoses poses them, once a frame; NULL when they
+// don't count (s_occlusionMovers 0). seconds: since the last call, for the
+// links' fades. A mover not in poses stays where it was last seen.
+void		PTH_UpdateMovers( const spPoseSet_t *poses, float seconds );
+
+typedef struct {
+	int		movers;			// solid movers seen this level (triggers aren't solid)
+	int		candidates;		// links they can cover, each pair once
+	int		closed;			// links covered now, each pair once
+	int		updates;		// a mover's links traced again, as it moved or first showed
+	int		tests;			// link traces those took
+	int64_t	us;				// in PTH_UpdateMovers, in all
+	int64_t	maxUs;			// the most one call took
+	int64_t	updateUs;		// in the updates alone (the traces, and finding the links), in all
+} pthMoverStats_t;
+
+const pthMoverStats_t	*PTH_MoverStats( void );
+// s_pathingDoorTest (#277): the paths from source to listener without the
+// movers; with them standing as posed; each raised clear by its own height,
+// halfway through its links' fade and then open; and standing again. Prints
+// each case's paths and closed links, and the movers' updates' costs
+void		PTH_MoverTest( const spPoseSet_t *standing, const vec3_t listener, const vec3_t source );
 
 // the three bands of a signal, sample by sample: one-pole low-passes at the
 // two crossovers, below, between (the second of the rest) and above

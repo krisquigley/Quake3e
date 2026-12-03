@@ -133,29 +133,6 @@ static qboolean SP_Solid( const vec3_t p, const spMover_t *mover ) {
 }
 
 
-// does the segment a-b (grown by pad) touch the box?
-static qboolean SP_SegmentTouchesBox( const vec3_t a, const vec3_t b, float pad, const vec3_t mins, const vec3_t maxs ) {
-	float t0 = 0.0f, t1 = 1.0f;
-	int i;
-
-	for ( i = 0; i < 3; i++ ) {
-		const float lo = mins[i] - pad, hi = maxs[i] + pad, d = b[i] - a[i];
-		if ( fabsf( d ) < 1e-6f ) {
-			if ( a[i] < lo || a[i] > hi )
-				return qfalse;
-		} else {
-			float ta = ( lo - a[i] ) / d, tb = ( hi - a[i] ) / d;
-			if ( ta > tb ) { const float t = ta; ta = tb; tb = t; }
-			if ( ta > t0 ) t0 = ta;
-			if ( tb < t1 ) t1 = tb;
-			if ( t0 > t1 )
-				return qfalse;
-		}
-	}
-	return qtrue;
-}
-
-
 /*
 ================
 SP_WallThickness
@@ -233,7 +210,7 @@ static qboolean SP_RayLoss( const vec3_t start, const vec3_t end, const spMover_
 		vec3_t entry;
 		float thick;
 
-		if ( !SP_SegmentTouchesBox( start, end, 0.0f, movers[m]->absmin, movers[m]->absmax ) )
+		if ( !SND_SegmentTouchesBox( start, end, 0.0f, movers[m]->absmin, movers[m]->absmax ) )
 			continue;
 		CM_TransformedBoxTrace( &tr, start, end, vec3_origin, vec3_origin, movers[m]->model, CONTENTS_SOLID,
 			movers[m]->origin, movers[m]->angles, qfalse );
@@ -314,9 +291,9 @@ float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OC
 	if ( s_occlusionMovers->integer ) {
 		for ( i = 0; i < sp_numMovers; i++ ) {
 			const spMover_t *m = &sp_movers[i];
-			if ( !SP_SegmentTouchesBox( listener, source, SP_OCCL_RADIUS, m->absmin, m->absmax ) )
+			if ( !SND_SegmentTouchesBox( listener, source, SP_OCCL_RADIUS, m->absmin, m->absmax ) )
 				continue;
-			if ( SP_SegmentTouchesBox( source, source, 8.0f, m->absmin, m->absmax ) )
+			if ( SND_SegmentTouchesBox( source, source, 8.0f, m->absmin, m->absmax ) )
 				continue;
 			movers[numMovers++] = m;
 		}
