@@ -18,7 +18,8 @@
     "positional/spatial-hoa5": "8b68542ce3d95abdc16147e08b30d3c8",
     "positional/spatial-hrtf": "3d6c756082d6801902f231779366894c",
     "positional/spatial-sofa": "b96e823f42e3765e48748d7688fc5129",
-    "positional/spatial-voice": "ae56f7cb9f7f34627829846f3b19842f"
+    "positional/spatial-voice": "ae56f7cb9f7f34627829846f3b19842f",
+    "reflection-field": "ce241c241c6a1e7951c2c1f8cd43e3d9"
   },
   "linux-x86_64": {
     "demo/base": "0ec3f58a09ec6c5b61d19b8f6d457cbe",
