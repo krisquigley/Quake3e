@@ -1197,7 +1197,10 @@ home folder's game directory: "F <sv.time> <hash>", the hash covering every
 linked entity's entityState_t and entityShared_t and every connected client's
 playerState_t. With sv_snapshotHashDetail 1, each entity and client also gets
 its own line ("E <time> <num> <hash>", "C <time> <num> <hash>"), so a
-comparison can say what diverged first. Used by tests/determinism.
+comparison can say what diverged first. sv_snapshotHashDetail 2 also writes
+one line per snapshot built for a client ("S <time> <client> <hash>"), over
+the entity numbers and area bits it holds: what network relevance chose to
+send, which the frame hash doesn't see. Used by tests/determinism.
 
 ==================================================================
 */
@@ -1292,6 +1295,32 @@ static void SV_HashFrame( void ) {
 
 	FS_Printf( sv_hashFile, "F %i %016llx\n", sv.time, (unsigned long long)frame );
 	FS_Flush( sv_hashFile );
+}
+
+
+/*
+==================
+SV_HashSnapshot
+
+Called by SV_BuildClientSnapshot for each snapshot it builds, after the game
+frame's own hash line.
+==================
+*/
+void SV_HashSnapshot( int clientNum, const clientSnapshot_t *frame ) {
+	uint64_t h;
+	int i;
+
+	if ( sv_snapshotHashDetail->integer < 2 || sv_hashFile == FS_INVALID_HANDLE ) {
+		return;
+	}
+	h = SV_HashBytes( FNV64_OFFSET, &clientNum, sizeof( clientNum ) );
+	h = SV_HashBytes( h, &frame->num_entities, sizeof( frame->num_entities ) );
+	for ( i = 0; i < frame->num_entities; i++ ) {
+		h = SV_HashBytes( h, &frame->ents[i]->number, sizeof( frame->ents[i]->number ) );
+	}
+	h = SV_HashBytes( h, &frame->areabytes, sizeof( frame->areabytes ) );
+	h = SV_HashBytes( h, frame->areabits, sizeof( frame->areabits ) );
+	FS_Printf( sv_hashFile, "S %i %i %016llx\n", sv.time, clientNum, (unsigned long long)h );
 }
 
 
