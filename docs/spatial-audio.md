@@ -116,11 +116,13 @@ python3 tests/audio/run_audio_tests.py --only positional \
     --basepath <q3a> --hrtf-data <D1.hrtf> --steamaudio <libphonon> --hrtf-file <D1.sofa>
 ```
 
-- **Groups:** `positional`, `motion`, `distance`, `occlusion`, `reflection`, `imagesource`, `pathing`, `width`, `speakers`, `cost`, `demo`, `pull`, `latency` and `lead`. The docstring at the top of the script says what each checks.
+- **Groups:** `positional`, `motion`, `distance`, `occlusion`, `reflection`, `field`, `imagesource`, `pathing`, `width`, `speakers`, `cost`, `demo`, `pull`, `latency` and `lead`. The docstring at the top of the script says what each checks.
 - **Inputs:** it needs the retail `pak0.pk3` to `pak8.pk3` (`--basepath` or `Q3_BASEPATH`). Each other input adds variants: Steam Audio (`--steamaudio`), a SOFA file (`--hrtf-file`) and the cooked tables (`--hrtf-data`).
 - **Goldens:** hashes of the renders that are repeatable, kept per build in `tests/audio/golden.json` (`linux-x86_64` and `darwin-aarch64`). `--update-golden` records them. A change that alters them is re-recorded on each build. [`CLAUDE.md`](../CLAUDE.md#tests) says who records which.
 
 `s_spatialTest`, `s_spatialSweepTest`, `s_occlusionTest`, `s_reflectionTest`, `s_imageSourceTest` and the other `s_*Test` commands render the cases the harness checks, and can be run from the console.
+
+`s_reflectionTest` also prints the energy fields of #17's step 1, the first step towards the engine's own reflections: the engine's diffuse tracer (`snd_tracer.c`, on a worker thread) and, when Steam Audio's reflections are on, Steam Audio's response at the same listener and source. For each, the decay times per band (EDT, T20 and T30, by Schroeder's backward integration) and the energy per band in 10 ms bins, from the direct sound's arrival, in dB over a unit source's at 1 m, with what each cost. The `field` group compares the two on five maps.
 
 ## Cvar reference
 

@@ -351,6 +351,10 @@ BASE_CFLAGS =
 # target (collision on client and server, deterministic maths for QVMs)
 BASE_CFLAGS += -ffp-contract=off
 
+# a pointer passed as another type is an error, not a warning: typed opaque
+# handles then catch at compile time what a void * hid (#187, #197)
+BASE_CFLAGS += -Werror=incompatible-pointer-types
+
 ifeq ($(USE_SYSTEM_JPEG),1)
   BASE_CFLAGS += -DUSE_SYSTEM_JPEG
 endif
@@ -1111,6 +1115,8 @@ Q3OBJ = \
   $(B)/client/snd_pathvoice.o \
   $(B)/client/snd_room.o \
   $(B)/client/snd_sp_room.o \
+  $(B)/client/snd_tracer.o \
+  $(B)/client/snd_sp_field.o \
   $(B)/client/snd_reverb.o \
   $(B)/client/snd_spread.o \
   $(B)/client/snd_codec.o \
