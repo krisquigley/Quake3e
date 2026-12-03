@@ -144,6 +144,7 @@ static struct {
 	} s[SP_REFL_SLOTS];
 	pthSplit_t		split[SND_BANDS][4];
 	float			acc[SND_BANDS][4][SP_MAX_BLOCK];
+	float			early[SND_BANDS];	// sp_rs.earlyGain as the last block ended: the next glides from it (#275)
 
 	// the link
 	spFillRequest_t	reqBufs[3];
@@ -422,6 +423,8 @@ qboolean SP_FillInit( int rate, float window ) {
 		sp_fill.s[i].quiet = sp_fill.s[i].quietBefore = sp_fill.lineLen;		// calloc'd: silent
 	for ( i = 0; i < SND_BANDS * 4; i++ )
 		PTH_InitSplit( &sp_fill.split[0][0] + i, (float)rate );
+	for ( i = 0; i < SND_BANDS; i++ )
+		sp_fill.early[i] = 1.0f;		// SP_EarlyGains' at the defaults
 	SP_TripleInit( &sp_fill.reqLink, &sp_fill.reqBufs[0], &sp_fill.reqBufs[1], &sp_fill.reqBufs[2] );
 	SP_TripleInit( &sp_fill.resLink, &sp_fill.resBufs[0], &sp_fill.resBufs[1], &sp_fill.resBufs[2] );
 	sp_fill.settings.rays = 2048;
@@ -852,6 +855,8 @@ void SP_FillMix( float *const *field ) {
 		sp_fill.ring = sp_fill.rate / 10;
 	else if ( sp_fill.ring > 0 )
 		sp_fill.ring -= sp_block;
+	// each band at the early part's tone and strength (#275), gliding over
+	// the block from the last block's, as the image sources' taps do
 	if ( slots || sp_fill.ring > 0 ) {
 		for ( c = 0; c < 4; c++ ) {
 			for ( b = 0; b < SND_BANDS; b++ ) {
@@ -859,13 +864,14 @@ void SP_FillMix( float *const *field ) {
 				const float *x = sp_fill.acc[b][c];
 				float *out = field[c];
 				const float a1 = sp->a1, a2 = sp->a2;
+				const float g0 = sp_fill.early[b], dg = ( sp_rs.earlyGain[b] - g0 ) / sp_block;
 				float lp1 = sp->lp1, lp2 = sp->lp2;
 				for ( i = 0; i < sp_block; i++ ) {
 					float rest;
 					lp1 += a1 * ( x[i] - lp1 );
 					rest = x[i] - lp1;
 					lp2 += a2 * ( rest - lp2 );
-					out[i] += b == 0 ? lp1 : b == 1 ? lp2 : rest - lp2;
+					out[i] += ( g0 + dg * i ) * ( b == 0 ? lp1 : b == 1 ? lp2 : rest - lp2 );
 				}
 				// flush below any sound, as SP_ImageSplit does
 				sp->lp1 = fabsf( lp1 ) < 1e-20f ? 0.0f : lp1;
@@ -873,6 +879,7 @@ void SP_FillMix( float *const *field ) {
 			}
 		}
 	}
+	Com_Memcpy( sp_fill.early, sp_rs.earlyGain, sizeof( sp_fill.early ) );
 
 	// every slot traced at each tick, phase kept so they come every
 	// s_reflectionInterval of sound on average; a slot that opened, at once

@@ -541,14 +541,23 @@ and Y play as wide stereo, at the level of a sound panned ahead.
 #define SP_TAIL_NEAR		64.0f			// game units: past this, the send falls 3 dB each doubling of distance
 
 /*
+A tone over the engine's bands, as each band's energy factor: high for the
+band above 8 kHz, 1 below 800 Hz, and the band between their geometric mean
+(the square root of high), a straight line in dB across the bands
+*/
+float SP_BandTilt( float high, int band ) {
+	return powf( MAX( high, 0.05f ), (float)band / ( SND_BANDS - 1 ) );
+}
+
+/*
 The tail's tone (s_reflectionTailHighDecay, #261): band b's decay time over
 the room's, as air and soft surfaces take more of the highs than the lows.
 The highest band's is the setting, the lowest band's 1, and the bands
-between lie on a geometric line, so the middle band's is the setting's
+between lie on SP_BandTilt's line, so the middle band's is the setting's
 square root.
 */
 static float SP_TailTone( int band ) {
-	return powf( MAX( sp_rs.tailHighDecay, 0.05f ), (float)band / ( SND_BANDS - 1 ) );
+	return SP_BandTilt( sp_rs.tailHighDecay, band );
 }
 
 /*
@@ -575,7 +584,7 @@ void SP_TailRoom( const spRoomParams_t *room, rvbParams_t *tail ) {
 		// as it was (#212): a factor of its own, after the room's level
 		tail->level[b] *= SP_FillTailLevel( tail->decay[b] );
 		// the tone from where the tail starts: it joins the early part as
-		// before. The fill's own tilt, so the two agree, is to come (#261)
+		// before, whose own tone is s_reflectionEarlyTone's (#275)
 		tail->decay[b] *= tone;
 		tail->level[b] *= tone * strength;
 	}
@@ -585,6 +594,20 @@ void SP_TailRoom( const spRoomParams_t *room, rvbParams_t *tail ) {
 // the share of the reverb's energy that reaches it
 float SP_TailHeard( float share ) {
 	return sqrtf( Com_Clamp( 0.0f, 1.0f, share ) );
+}
+
+/*
+The early part's gain per band, image sources and fill alike (#275): the
+tone (SP_BandTilt of tone, as amplitudes) and the strength in dB. Worked
+out on the game side when the settings change, so the render side only
+multiplies. 1 in each band at tone 1 and 0 dB, so the defaults change no
+sample.
+*/
+void SP_EarlyGains( float tone, float levelDb, float gain[SND_BANDS] ) {
+	const float strength = powf( 10.0f, levelDb / 20.0f );
+	int b;
+	for ( b = 0; b < SND_BANDS; b++ )
+		gain[b] = sqrtf( SP_BandTilt( tone, b ) ) * strength;
 }
 
 // the slots' tails to s_reflectionDecayScale, the tone and the strength, after a change

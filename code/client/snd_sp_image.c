@@ -1013,8 +1013,10 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 		whole = qtrue;
 	}
 	law = IS_DistanceGain( len ) * fade * busGain;
+	// the faces' reflection per band, then the early part's tone and
+	// strength (#275), which glide in over the block as any change does
 	for ( b = 0; b < SND_BANDS; b++ )
-		gain[b] = tap->path.gain[b] * law;
+		gain[b] = tap->path.gain[b] * law * sp_rs.earlyGain[b];
 	if ( axis ) {
 		dir[0] = DotProduct( d, axis[0] );
 		dir[1] = DotProduct( d, axis[1] );

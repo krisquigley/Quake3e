@@ -84,6 +84,8 @@ What the level is made of sets how much each surface absorbs and scatters: stone
     - **How it plays:** as sparse noise from all round, about 140 taps for each sound position, with no added latency. At most [`s_reflectionFillMaxTaps`](#s_reflectionfillmaxtaps) play in a block, the loudest positions'.
     - **The reverb:** it then starts at the end of the early part, lowered by its own decay over the delay, so it is as before from there on.
     - **Measured:** with an impulse at six places on q3dm1 and q3dm6, the first 100 ms come within −5.3 to −0.1 dB of Steam Audio's (−8.8 to −0.1 without the fill), and the first 10 ms within −4.5 to −0.2 dB (−11.8 to −5.6). At three places 10–20 ms stays 9–12 dB under Steam Audio's: its reconstructor ramps each 10 ms bin's amplitude in from the bin before, which carries part of a strong bin into the next (8–9 dB of the gap where checked, #229). The fill plays the energy in the bin where it arrived.
+  - **Tone and strength** (#275): [`s_reflectionEarlyTone`](#s_reflectionearlytone) and [`s_reflectionEarlyLevel`](#s_reflectionearlylevel) set the engine's early part by ear, the image sources and the fill alike, apart from the reverb. The tone is the energy above 8 kHz as a share of what the faces and the air leave; 800 Hz to 8 kHz gets its square root, and below 800 Hz is unchanged. The strength is in dB. Both take effect at once, gliding over a block, for a multiply per band on each tap and on each of the fill's bands. At their defaults, 1 and 0, they change no sample.
+  - **The early part's tone** (#275): with a click at #261's nine places, the first 100 ms follow the direct sound's tone within −0.9 to +1.7 dB in every octave from 125 Hz to 16 kHz, and above 8 kHz they are 1.2 dB under 800 Hz to 8 kHz. Most of that energy is the fill's, which follows the tracer's field within about 1 dB per band; the image sources carry about 5%. The faces' Steam Audio presets are nearly flat (stone absorbs 0.05 below 800 Hz and 0.08 above 8 kHz, and scatters 0.05 in every band), so a room of hard faces gives back about the sound it was given.
   - **Cost:** each reflection is a tap, and a mix block costs about as much as the taps it renders. At most [`s_imageSourceMaxTaps`](#s_imagesourcemaxtaps) play in a block, the loudest (#190). A reflection of a sound that has stopped isn't rendered once its echo has passed.
   - **Order:** first by default; [`s_imageSourceOrder`](#s_imagesourceorder) 2 adds reflections off two faces (#154). A pair is traced only when both reflection points lie within their faces' bounds, and a source's pairs are searched every third update (and at once for a new sound); in between, its paths off two faces are checked again. On `four` that costs the worker about 2.3 ms an update against 0.3 ms at first order. Measured with `s_reflectionTest` on six places in q3dm1 and q3dm6, the second order raises the image sources' first 100 ms by up to 2.4 dB (up to 5.6 dB in the 10 to 20 ms before the engine's tail starts) and shortens their early decay, but with the tail the whole 100 ms changes by 0.2 dB at most, so it stays off by default.
 
@@ -517,11 +519,23 @@ Spatial backend: what plays the early reflections, the first s_reflectionEarlyTi
 
 Takes effect at once.
 
+#### `s_reflectionEarlyLevel`
+
+Default `0`; archived; -12 to 12, number.
+
+Spatial backend: the strength in dB of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275), apart from the late reverb. 0 (default) is as the room gives them; s_reflectionGain sets all the reflections. Takes effect at once.
+
 #### `s_reflectionEarlyTime`
 
 Default `0.1`; archived, latched; 0 to 3, number.
 
 Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the reflections' block (the mix block, or s_reflectionBlock's lane); 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart.
+
+#### `s_reflectionEarlyTone`
+
+Default `1`; archived; 0.1 to 1, number.
+
+Spatial backend: the tone of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275): their energy above 8 kHz as a share of what the surfaces and the air leave, 800 Hz to 8 kHz getting its square root and below 800 Hz unchanged, so lower is duller (0.5: -3 dB above 8 kHz and -1.5 dB from 800 Hz to 8 kHz). 1 (default) is the room's. Steam Audio's own early reflections don't change. Takes effect at once.
 
 #### `s_reflectionEmbree`
 
@@ -603,13 +617,13 @@ Takes effect at once: each position's room is made again.
 
 Default `1`; archived; 0.1 to 1, number.
 
-Spatial backend, with s_reflectionEngine engine: the late reverb's tone (#261). Its decay time above 8 kHz as a share of the room's; from 800 Hz to 8 kHz the share's square root, and below 800 Hz as the room gives, as air and soft surfaces take more of the highs. Each band starts as loud and dies sooner, so lower is duller. 1 (the default) is the room's. With either s_reflectionTail; the image sources and the early fill keep their own. Takes effect at once.
+Spatial backend, with s_reflectionEngine engine: the late reverb's tone (#261). Its decay time above 8 kHz as a share of the room's; from 800 Hz to 8 kHz the share's square root, and below 800 Hz as the room gives, as air and soft surfaces take more of the highs. Each band starts as loud and dies sooner, so lower is duller. 1 (the default) is the room's. With either s_reflectionTail; the image sources and the early fill have their own, s_reflectionEarlyTone. Takes effect at once.
 
 #### `s_reflectionTailLevel`
 
 Default `0`; archived; -12 to 12, number.
 
-Spatial backend, with s_reflectionEngine engine: the late reverb's strength (#261), its level in dB, apart from its length. 0 (the default) is as calibrated against Steam Audio's. With either s_reflectionTail; the image sources and the early fill keep their own level (s_reflectionGain sets all of them). Takes effect at once.
+Spatial backend, with s_reflectionEngine engine: the late reverb's strength (#261), its level in dB, apart from its length. 0 (the default) is as calibrated against Steam Audio's. With either s_reflectionTail; the image sources and the early fill have their own, s_reflectionEarlyLevel (s_reflectionGain sets all of them). Takes effect at once.
 
 #### `s_reflectionType`
 
