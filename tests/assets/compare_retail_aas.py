@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-Compares the pinned bspc's AAS with the AAS files in the retail paks (#142).
+Compares bspc's AAS with the AAS files in the retail paks (#142), or the
+engine repo's bspc with the pinned upstream one (#143).
 Local only: it reads pak0.pk3 to pak8.pk3 from --basepath into a temporary
 folder and copies nothing into the repository.
 
@@ -24,7 +25,9 @@ stuck or standing), not small differences.
 --bspc engine runs the engine repo's bspc (make bspc, #143) instead of the
 pinned upstream one. --against upstream compares it with the pinned upstream
 bspc's AAS for the same map and options, instead of with the retail AAS: the
-bot matches are then upstream's AAS against the engine bspc's.
+bot matches are then upstream's AAS against the engine bspc's. Either way only
+maps that have a retail AAS are compared. --json writes {"bspc", "against",
+"maps": {map: results}} (the #142 results used the bare {map: results}).
 
 Prints a table and, with --json, writes the results. Exit status 0 when it
 ran (the comparison is a report, not a pass or fail), 2 on missing setup.
@@ -167,7 +170,11 @@ def main():
     args = ap.parse_args()
     args.basepath = os.path.abspath(os.path.expanduser(args.basepath))
     try:
-        upstream = cook_map.tool_paths(args.tools)["bspc"]
+        if args.bspc == "upstream" and args.against == "upstream":
+            print("--against upstream compares the engine's bspc with upstream's: pass --bspc engine",
+                  file=sys.stderr)
+            return 2
+        upstream = cook_map.tool_paths(args.tools)["bspc"] if "upstream" in (args.bspc, args.against) else None
         bspc = cook_map.engine_bspc()[0] if args.bspc == "engine" else upstream
     except (FileNotFoundError, cook_map.CookError) as e:
         print(e, file=sys.stderr)
@@ -207,7 +214,8 @@ def main():
                 try:
                     built[(m, o, side)] = f.result()
                 except RuntimeError as e:
-                    results.setdefault(m, {})[o] = {"error": f"{side}: {e}"}
+                    entry = results.setdefault(m, {}).setdefault(o, {"error": ""})
+                    entry["error"] = "; ".join(x for x in (entry["error"], f"{side}: {e}") if x)
         ours = {}
         for (m, o, side), aas in built.items():
             ref = (built.get((m, o, "upstream")) if args.against == "upstream"

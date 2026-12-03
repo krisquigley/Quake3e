@@ -14,9 +14,6 @@ Groups:
          byte-identical, and that their SHA-256 match this build's goldens in
          tests/assets/golden.json (key: <os>-<arch>, e.g. linux-x86_64; with
          --bspc engine, the entry kqcook1+engine-bspc).
-
---bspc engine (#143) runs every group on an AAS from the engine repo's bspc
-(make bspc) instead of the pinned upstream one.
   load   (#141) the client loads the cooked map with each renderer, headless
          (SDL_VIDEODRIVER=offscreen, no sound), checks that the renderer
          asked for is the one that started and that sound is off, and takes a
@@ -30,6 +27,9 @@ Groups:
          there), and bot_speedstats shows it moving.
   stale  (#141) the same server with a BSP changed after bspc ran: botlib
          must refuse the AAS as out of date.
+
+--bspc engine (#143) runs every group on an AAS from the engine repo's bspc
+(make bspc) instead of the pinned upstream one.
 
 load, bots and stale need the engine (make release) and the retail data
 (--basepath, default ~/Downloads/q3a) for the game code, bots and items;

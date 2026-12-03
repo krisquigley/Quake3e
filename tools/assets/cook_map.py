@@ -35,6 +35,7 @@ import glob
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -92,12 +93,17 @@ def tool_paths(tools_dir):
 
 
 def engine_bspc():
-    """The engine repo's bspc (make bspc), and a record of what it was built from."""
-    found = sorted(glob.glob(os.path.join(REPO, "build", "release-*", "tools", "bspc")))
-    found = [p for p in found if os.access(p, os.X_OK)]
-    if not found:
-        raise FileNotFoundError(f"no {os.path.join(REPO, 'build', 'release-*', 'tools', 'bspc')}; run make bspc")
-    exe = found[0]
+    """The engine repo's bspc (make bspc), and a record of what it was built from.
+
+    $ENGINE_BSPC names the binary; otherwise build/release-<this platform>/tools/bspc in the
+    repository this script is in (make's PLATFORM-ARCH, e.g. release-linux-x86_64)."""
+    exe = os.environ.get("ENGINE_BSPC")
+    if not exe:
+        machine = platform.machine().lower()
+        machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+        exe = os.path.join(REPO, "build", f"release-{platform.system().lower()}-{machine}", "tools", "bspc")
+    if not os.access(exe, os.X_OK):
+        raise FileNotFoundError(f"no {exe}; run make bspc (or set ENGINE_BSPC)")
     try:
         with open(exe + ".compiler", encoding="utf-8") as f:
             compiler = f.read().strip()
@@ -106,11 +112,12 @@ def engine_bspc():
 
     def git(*a):
         p = subprocess.run(["git", "-C", REPO, *a], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        return p.stdout.strip() if p.returncode == 0 else "unknown"
+        return p.stdout.strip() if p.returncode == 0 else None
+    status = git("status", "--porcelain", "--", "code/bspc", "code/botlib", "code/qcommon", "Makefile")
     build = {"source": "engine", "path": os.path.relpath(exe, REPO), "commit": git("rev-parse", "HEAD"),
-             # the sources bspc compiles, changed since that commit (the binary may also be older than them)
-             "modified": bool(git("status", "--porcelain", "--", "code/bspc", "code/botlib", "code/qcommon",
-                                  "Makefile"))}
+             # the sources bspc compiles, changed since that commit (None: git couldn't tell);
+             # the binary itself may also be older than the sources
+             "modified": None if status is None else bool(status)}
     return exe, compiler, build
 
 

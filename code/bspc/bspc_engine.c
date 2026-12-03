@@ -19,12 +19,12 @@ GNU General Public License for more details.
 Quake3e (#143): the engine functions that the engine's botlib and collision
 code call, for bspc, which links those files without the rest of the engine.
 Upstream bspc carried its own old copies of botlib and qcommon; this fork
-compiles the engine's, and these stand in for qcommon/common.c, q_shared.c,
-q_math.c and the platform layer. Where a function's result reaches the AAS
-(Q_atof, Com_Split), it is the engine's own code.
+compiles the engine's (q_math.c and cm_polylib.c included), and these stand
+in for qcommon/common.c, q_shared.c and the platform layer. Where a
+function's result reaches the AAS (Com_Split), it is the engine's own code.
 
-This is an engine-side translation unit: it includes q_shared.h, not bspc's
-headers.
+This is an engine-side translation unit, compiled like the engine's files
+(engine_names.h): it includes q_shared.h, not bspc's headers.
 */
 
 #include "qcommon/q_shared.h"
@@ -113,28 +113,6 @@ void Q_strcat( char *dest, int size, const char *src ) {
 	Q_strncpyz( dest + l1, src, size - l1 );
 }
 
-// be_aas_bspq3.c: as q_math.c (static there)
-static int Q_isfinite( float f ) {
-	floatint_t fi;
-	fi.f = f;
-
-	if ( fi.u == 0xFF800000 || fi.u == 0x7F800000 )
-		return 0; // -INF or +INF
-
-	fi.u = 0x7F800000 - ( fi.u & 0x7FFFFFFF );
-	if ( (int)( fi.u >> 31 ) )
-		return 0; // -NAN or +NAN
-
-	return 1;
-}
-
-float Q_atof( const char *str ) {
-	float f = atof( str );
-	if ( !Q_isfinite( f ) )
-		return 0.0f;
-	return f;
-}
-
 // be_aas_bspq3.c: as q_shared.c
 int Com_Split( char *in, char **out, int outsz, int delim ) {
 	int c;
@@ -176,7 +154,8 @@ int Com_Split( char *in, char **out, int outsz, int delim ) {
 }
 
 // aas_map.c rotates func_rotating brushes with these; the engine's
-// cm_trace.c keeps its copies static. As upstream bspc's cm_trace.c.
+// cm_trace.c keeps its copies static. As upstream bspc's cm_trace.c (with
+// the engine's AngleVectors).
 void RotatePoint( vec3_t point, /*const*/ vec3_t matrix[3] ) {
 	vec3_t tvec;
 
