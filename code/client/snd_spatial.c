@@ -48,6 +48,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_sp_mixer.h"
 #include "snd_sp_speakers.h"
+#include "snd_sp_surfaces.h"
 #include "snd_noise.h"
 #include "snd_sinc.h"
 #include "snd_sp_image.h"
@@ -2288,6 +2289,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialCostTest" );
 	Cmd_RemoveCommand( "s_spatialWidthTest" );
 	Cmd_RemoveCommand( "s_mapSpeakers" );
+	Cmd_RemoveCommand( "s_surfaceMaterials" );
 	Cmd_RemoveCommand( "s_levelKeyTest" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_nearFieldTest" );
@@ -4044,6 +4046,33 @@ static void S_Spatial_SpeakerKindsCheck( void ) {
 		gTried, gLocal, gOff, gTried - narration, narrationOff, narration, gChannel, gEntity, others, othersTried );
 }
 
+/*
+================
+S_Spatial_SurfaceMaterials_f
+
+s_surfaceMaterials [map]: the material each shader of the level loaded (or
+maps/<map>.bsp) gives its surfaces in the sound geometry, and where from:
+the level's own (#257) or the guess from flags and name.
+================
+*/
+static void S_Spatial_SurfaceMaterials_f( void ) {
+	char map[MAX_QPATH];
+	if ( Cmd_Argc() > 1 ) {
+		const char *arg = Cmd_Argv( 1 );
+		if ( strchr( arg, '/' ) )
+			Q_strncpyz( map, arg, sizeof( map ) );
+		else
+			Com_sprintf( map, sizeof( map ), "maps/%s.bsp", arg );
+	} else {
+		SP_LoadedMap( map, sizeof( map ) );
+	}
+	if ( !map[0] ) {
+		Com_Printf( "usage: s_surfaceMaterials [map], with no map when a level is loaded\n" );
+		return;
+	}
+	SP_PrintSurfaceMaterials( map );
+}
+
 static void S_Spatial_MapSpeakers_f( void ) {
 	int i, n, real = 0, realMatched = 0, other = 0, otherMatched = 0;
 
@@ -4875,6 +4904,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_spatialCostTest", S_Spatial_CostTest_f );
 	Cmd_AddCommand( "s_spatialWidthTest", S_Spatial_WidthTest_f );
 	Cmd_AddCommand( "s_mapSpeakers", S_Spatial_MapSpeakers_f );
+	Cmd_AddCommand( "s_surfaceMaterials", S_Spatial_SurfaceMaterials_f );
 	Cmd_AddCommand( "s_levelKeyTest", S_Spatial_LevelKeyTest_f );
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
 	Cmd_AddCommand( "s_nearFieldTest", S_Spatial_NearFieldTest_f );

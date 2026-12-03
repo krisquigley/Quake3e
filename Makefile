@@ -1093,6 +1093,7 @@ Q3OBJ = \
   $(B)/client/snd_sp_mixer.o \
   $(B)/client/snd_sp_occlusion.o \
   $(B)/client/snd_sp_speakers.o \
+  $(B)/client/snd_sp_surfaces.o \
   $(B)/client/snd_sp_drive.o \
   $(B)/client/snd_sp_lane.o \
   $(B)/client/snd_geometry.o \

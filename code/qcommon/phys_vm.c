@@ -271,30 +271,12 @@ static int PB_GatherHulls( const colProvider_t *col, const pbMapRequest_t *c,
 }
 
 /*
-A shader pattern against a shader name, case ignored: '*' matches any run
-of characters (backtracking to the last '*'), everything else itself.
+A shader pattern against a shader name: the level's rule, which the sound
+shares (Com_ShaderPatternMatch: case ignored, '*' any run of characters, an
+empty pattern any shader).
 */
 static qboolean PB_PatternMatch( const char *pattern, const char *name ) {
-	const char *starP = NULL, *starN = NULL;
-
-	while ( *name ) {
-		if ( *pattern == '*' ) {
-			starP = ++pattern;
-			starN = name;
-		} else if ( *pattern && locase[ (byte)*pattern ] == locase[ (byte)*name ] ) {
-			pattern++;
-			name++;
-		} else if ( starP ) {
-			pattern = starP;
-			name = ++starN;
-		} else {
-			return qfalse;
-		}
-	}
-	while ( *pattern == '*' ) {
-		pattern++;
-	}
-	return *pattern ? qfalse : qtrue;
+	return Com_ShaderPatternMatch( pattern, name );
 }
 
 // the first of the module's materials a surface matches; -1 for none
@@ -305,7 +287,7 @@ static int PB_SurfaceMaterial( const pbModule_t *m, const colSurface_t *s ) {
 		if ( ( s->surfaceFlags & mat->surfaceFlags ) != mat->surfaceFlags ) {
 			continue;
 		}
-		if ( !mat->shader[0] || PB_PatternMatch( mat->shader, s->shader ) ) {
+		if ( PB_PatternMatch( mat->shader, s->shader ) ) {
 			return i;
 		}
 	}
