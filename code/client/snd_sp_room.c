@@ -64,7 +64,14 @@ struct spRoomScene_s {
 	vec3_t		*normal;					// each triangle's, out of its surface
 	float		( *absorption )[SND_BANDS];	// each triangle's material's
 	int			numTris;
+	int			buildMs;					// building it, at level load
 };
+
+// SP_RoomTrace's context: the scene, and what it counts for the thread tracing
+typedef struct {
+	const spRoomScene_t	*scene;
+	int					behind;				// rays that first met a triangle from behind
+} spRoomTraceCtx_t;
 
 // the work of one job, its results filled on the worker
 typedef struct {
@@ -81,6 +88,7 @@ typedef struct {
 		float		coupling;
 	} item[SP_REFL_SLOTS];
 	int						estimates;
+	int						behind;			// its rays that first met a triangle from behind
 	int64_t					us;				// the job's time on its thread
 } spRoomJob_t;
 
@@ -97,7 +105,7 @@ static vec3_t		sp_roomHeardFrom[SP_REFL_SLOTS];	// where the listener was at the
 static char			sp_roomMap[MAX_QPATH];			// the level the estimates are of
 static int			sp_roomEstimates;				// since the start, for s_info
 static int64_t		sp_roomUs;						// their time
-static int			sp_roomBehind;					// rays that first met a triangle from behind
+static int			sp_roomBehind;					// rays that first met a triangle from behind (main thread: added from each job)
 
 
 // =======================================================================
@@ -116,6 +124,7 @@ static void SP_RoomFreeScene( spRoomScene_t **scene ) {
 
 
 static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom ) {
+	const int64_t t0 = Sys_Microseconds();
 	spRoomScene_t *s;
 	int t, b;
 
@@ -144,6 +153,7 @@ static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom ) {
 		for ( b = 0; b < SND_BANDS; b++ )
 			s->absorption[t][b] = m->absorption[b];
 	}
+	s->buildMs = (int)( ( Sys_Microseconds() - t0 ) / 1000 );
 	return s;
 }
 
@@ -151,6 +161,8 @@ static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom ) {
 // the level's scene for the next jobs; NULL for none. Main thread
 void SP_RoomSetLevel( const spGeometry_t *geom ) {
 	spRoomScene_t *s = SP_RoomBuildScene( geom );
+	if ( s )
+		Com_Printf( "rooms: %s, %i triangles, built in %i ms\n", s->map, s->numTris, s->buildMs );
 	if ( sp_roomJobOut ) {
 		// the job in flight holds the scene: this one waits for it
 		SP_RoomFreeScene( &sp_roomPending );
@@ -186,9 +198,10 @@ static void SP_RoomTakePending( void ) {
 // The estimate's model: RM_Estimate on the scene's triangles
 // =======================================================================
 
-// rmTrace_t on the scene; ctx is the scene
+// rmTrace_t on the scene; ctx is an spRoomTraceCtx_t
 static void SP_RoomTrace( void *ctx, const vec3_t start, const vec3_t end, rmHit_t *hit ) {
-	const spRoomScene_t *s = ctx;
+	spRoomTraceCtx_t *c = ctx;
+	const spRoomScene_t *s = c->scene;
 	vec3_t dir;
 	int tri, b;
 
@@ -204,7 +217,7 @@ static void SP_RoomTrace( void *ctx, const vec3_t start, const vec3_t end, rmHit
 	if ( DotProduct( s->normal[tri], dir ) > 0.0f ) {
 		// met from behind: the ray started behind a surface, as in a solid
 		hit->fraction = 0.0f;
-		sp_roomBehind++;
+		c->behind++;
 		return;
 	}
 	VectorCopy( s->normal[tri], hit->normal );
@@ -214,9 +227,11 @@ static void SP_RoomTrace( void *ctx, const vec3_t start, const vec3_t end, rmHit
 
 
 static void SP_RoomEstimateModel( const spRoomScene_t *scene, const vec3_t origin, spRoom_t *out ) {
+	spRoomTraceCtx_t ctx = { scene, 0 };
 	rmRoom_t room;
 	int b;
-	RM_Estimate( origin, SP_RoomTrace, (void *)scene, &room );
+	RM_Estimate( origin, SP_RoomTrace, &ctx, &room );
+	out->behind = ctx.behind;
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		out->params.decay[b] = room.decay[b];
 		out->params.level[b] = room.level[b];
@@ -253,10 +268,12 @@ static void SP_RoomRunJob( spJob_t *job ) {
 	const int64_t t0 = Sys_Microseconds();
 	int i;
 	j->estimates = 0;
+	j->behind = 0;
 	for ( i = 0; i < j->count; i++ ) {
 		if ( j->item[i].newRoom ) {
 			j->model->Estimate( j->scene, j->item[i].at, &j->item[i].room );
 			j->estimates++;
+			j->behind += j->item[i].room.behind;
 		}
 		j->item[i].coupling = j->model->Heard( j->scene, j->listener, &j->item[i].room );
 	}
@@ -313,6 +330,7 @@ static void SP_RoomApply( void ) {
 	int i;
 
 	sp_roomEstimates += j->estimates;
+	sp_roomBehind += j->behind;
 	sp_roomUs += j->us;
 	if ( !j->scene || Q_stricmp( j->scene->map, sp_roomMap ) )
 		return;		// of a level gone since
@@ -435,5 +453,6 @@ void SP_RoomInfo( void ) {
 	Com_Printf( "rooms: %s, %s; %i estimated, %.2f ms each on average; %i rays met a surface from behind\n",
 		sp_roomModel->name, SP_WorkerRunning() ? "on the sound worker" : "on the main thread",
 		sp_roomEstimates, sp_roomEstimates ? sp_roomUs / 1000.0 / sp_roomEstimates : 0.0, sp_roomBehind );
-	Com_Printf( "rooms: scene %s, %i triangles\n", sp_roomScene ? sp_roomScene->map : "none", sp_roomScene ? sp_roomScene->numTris : 0 );
+	Com_Printf( "rooms: scene %s, %i triangles, built in %i ms\n", sp_roomScene ? sp_roomScene->map : "none",
+		sp_roomScene ? sp_roomScene->numTris : 0, sp_roomScene ? sp_roomScene->buildMs : 0 );
 }

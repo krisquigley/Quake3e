@@ -43,7 +43,7 @@ struct spJob_s {
 };
 
 qboolean	SP_WorkerStart( void );			// qfalse: no thread, and jobs run where they are posted
-void		SP_WorkerStop( void );			// waits for the job running; the queued ones stay not done
+void		SP_WorkerStop( void );			// waits for the job running; the queued ones stay not done, so settle yours first
 qboolean	SP_WorkerRunning( void );
 void		SP_WorkerPost( spJob_t *job );	// on the worker, or here without one
 void		SP_WorkerRun( spJob_t *job );	// here, now

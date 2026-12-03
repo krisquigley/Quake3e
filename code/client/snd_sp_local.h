@@ -353,6 +353,7 @@ typedef struct {
 	rvbParams_t	params;				// decay (s) and level per band
 	int			walls;				// points that show the room, for Heard
 	vec3_t		wall[RM_RAYS];
+	int			behind;				// the estimate's rays that started behind a surface, for s_info
 } spRoom_t;
 typedef struct {
 	const char	*name;
