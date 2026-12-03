@@ -18,6 +18,12 @@ geometry clearly before the collision map does, and at least 97% of the rays tha
 hit something in either world must agree. Every run on a map must give the same
 fingerprint of the physics results.
 
+Each run also checks per-surface materials (PB_SET_MAP_MATERIALS): a box slid
+along a flat stretch of the map's floor goes more than twice as far with every
+shader frictionless ("*", and "TEXTURES/*" to check case is ignored) as with no
+table, and exactly as far as with no table when nothing matches ("nonesuch/*",
+or a surface flag no shader has). Every run must give the same distances.
+
 Physics may stop a ray early, and that's fine, at the back of a curved surface
 (traces pass through curves from behind; physics makes them slabs) and at a curve
 in the void outside the map (traces miss it there, because no leaf there lists
@@ -45,6 +51,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
 from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 LINE = re.compile(r"phystest: (.*?) frames (\d+) hash ([0-9a-f]{16}) rollback (\S+) ray (\S+) players (\S+) world (\S+)")
+MATLINE = re.compile(r"physmat: (.*)")
 MAPLINE = re.compile(r"physmap: brushes (\d+) curves (\d+) pieces (\d+) skipped (\d+) rays (\d+) hits (\d+) agree (\d+) missed (\d+) behind (\d+) outside (-?\d+) extra (\d+) fingerprint ([0-9a-f]{8}) budget (\S+)")
 
 
@@ -126,7 +133,13 @@ def main():
 
     # the map's brushes and curves as physics collision, against the engine's traces
     maps = {}
+    materials = set()
     for name, out, expected in results:
+        mats = MATLINE.findall(out)
+        if len(mats) != len(expected) or not all(m.endswith(" ok") for m in mats):
+            print(f"FAIL {name}: materials: {mats}")
+            failed = True
+        materials.update(mats)
         lines = MAPLINE.findall(out)
         if len(lines) != len(expected):
             print(f"FAIL {name}: {len(lines)} of {len(expected)} map tests")
@@ -177,6 +190,14 @@ def main():
         else:
             print(f"pass map with {brushes} brushes, {'; '.join(sorted(m['stats']))}: no ray hits geometry "
                   f"that isn't there, fingerprint {next(iter(fps))} in every run")
+
+    # one materials line per map, the same in every run
+    if len(materials) > len(maps):
+        print(f"FAIL materials: runs disagree: {sorted(materials)}")
+        failed = True
+    else:
+        for m in sorted(materials):
+            print(f"pass materials: {m}")
 
     shutil.rmtree(work, ignore_errors=True)
     print("FAILED" if failed else "all passed")

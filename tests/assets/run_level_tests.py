@@ -216,9 +216,14 @@ def test_props(args, work, results):
          "material": {k: num(v) for k, v in dict(man["materials"][p["body"]["material"]],
                                                    name=p["body"]["material"]).items()}}
         for p in man["props"]]}
+    if man.get("surfaces"):
+        want["surfaces"] = [{"shader": s["shader"], "material": {k: num(v) for k, v in dict(
+            man["materials"][s["material"]], name=s["material"]).items()}} for s in man["surfaces"]]
     results.append({"case": "props/props.json", "pass": cooked == want,
                     "detail": ", ".join(f"{p['id']}: {p['material']['name']} ({p['material']['sound']})"
-                                        for p in want["props"]) if cooked == want else f"{cooked} vs {want}"})
+                                        for p in want["props"]) + "; surfaces " + ", ".join(
+                        f"{s['shader']}: {s['material']['name']}" for s in want.get("surfaces", []))
+                    if cooked == want else f"{cooked} vs {want}"})
 
 
 def stage_home(work, name, cooked, level):
@@ -410,6 +415,14 @@ REFUSALS = [
     ("a repeated id", {"props": [{"id": "p", "model": "models/kqprop.gltf", "origin": [0, 0, 0],
                                   "body": {"type": "static", "material": "m"}}] * 2}, "used twice"),
     ("a wrong format", {"format": 2}, "format 2"),
+    ("a surface with an unknown material", {"surfaces": [{"shader": "textures/*", "material": "steel"}]},
+     "no material 'steel'"),
+    ("a surface pattern with a space", {"surfaces": [{"shader": "textures/a b", "material": "m"}]},
+     "shader must be"),
+    ("a surface pattern too long", {"surfaces": [{"shader": "t" * 64, "material": "m"}]}, "shader must be"),
+    ("surfaces as an object", {"surfaces": {"textures/*": "m"}}, "surfaces must be a list"),
+    ("a surface with an extra key", {"surfaces": [{"shader": "textures/*", "material": "m", "flags": 1}]},
+     "unknown key 'flags'"),
 ]
 MATERIAL = {"m": {"friction": 1, "restitution": 0, "density": 1, "sound": "wood"}}
 
