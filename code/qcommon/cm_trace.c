@@ -598,19 +598,26 @@ static void CM_TraceThroughLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 /*
 ===============================================================================
 
-TEMPORARY CAPSULES
+TEMPORARY CAPSULES, AND CAPSULES AGAINST TEMPORARY BOXES
 
 A temporary capsule (CM_TempBoxModel( mins, maxs, qtrue )) is vertical, on
 the centre of its bounds, its radius the smaller of the x and z half sizes.
 A box or a capsule traced against it meets it where the moving shape's
 centre reaches a box with rounded edges and corners: the capsule's straight
 part stretched by the box's half sizes (or by the moving capsule's straight
-part), rounded by the capsule's radius (or by both radii). That shape is
-convex, and the trace finds where the centre first reaches it exactly, in
-double precision, stopping SURFACE_CLIP_EPSILON short as against a brush. A
-trace that starts inside is startsolid as against a brush: allsolid with
-fraction 0 when it ends inside too, otherwise free to move out. The capsule
-is CONTENTS_BODY, as the temporary box is (#174).
+part), rounded by the capsule's radius (or by both radii). A capsule traced
+against a temporary box meets the same shape, with the roles swapped
+(#239). That shape is convex, and the trace finds where the centre first
+reaches it exactly, in double precision, stopping SURFACE_CLIP_EPSILON short
+as against a brush. A trace that starts inside is startsolid as against a
+brush: allsolid with fraction 0 when it ends inside too, otherwise free to
+move out. The capsule is CONTENTS_BODY, as the temporary box is (#174).
+The plane is the shape's normal where the centre stops, through the moving
+centre in world space, as id's capsule code had it; a box or point traced
+against a temporary box still gets the box's face plane, in its own frame.
+
+A capsule against the world's brushes and inline models is still id's
+sphere-against-brush code, square at the brushes' edges and corners.
 
 ===============================================================================
 */
@@ -728,41 +735,19 @@ static double CM_RoundedBoxEntry( const double p0[3], const double dir[3], const
 
 /*
 ================
-CM_TraceThroughCapsule
+CM_TraceThroughRoundedBox
 
-A box (or a point) or a capsule, moving or not, against a temporary capsule
+The moving centre against the box [centre - half, centre + half] (in the
+model's frame) rounded by radius, a temporary capsule or box: CONTENTS_BODY
 ================
 */
-static void CM_TraceThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
-	vec3_t mins, maxs;
-	double centre[3], half[3], p0[3], p1[3], dir[3], q[3], n[3], radius, straight, hx, hz, d0, t, len;
+static void CM_TraceThroughRoundedBox( traceWork_t *tw, const double centre[3], const double half[3], double radius ) {
+	double p0[3], p1[3], dir[3], q[3], n[3], d0, t, len;
 	int i;
 
-	// the capsule is CONTENTS_BODY
+	// temporary capsules and boxes are CONTENTS_BODY
 	if ( !( tw->contents & CONTENTS_BODY ) ) {
 		return;
-	}
-
-	CM_ModelBounds( model, mins, maxs );
-	for ( i = 0; i < 3; i++ ) {
-		centre[i] = ( (double)mins[i] + maxs[i] ) * 0.5;
-	}
-	hx = ( (double)maxs[0] - mins[0] ) * 0.5;
-	hz = ( (double)maxs[2] - mins[2] ) * 0.5;
-	radius = hx < hz ? hx : hz;
-	straight = hz - radius;	// half the length of its straight part
-
-	if ( tw->sphere.use ) {
-		// two capsules: their straight parts end to end, their radii added.
-		// The moving capsule is vertical too, as the model doesn't rotate.
-		half[0] = half[1] = 0;
-		half[2] = fabs( tw->sphere.offset[2] ) + straight;
-		radius += tw->sphere.radius;
-	} else {
-		for ( i = 0; i < 3; i++ ) {
-			half[i] = tw->size[1][i];
-		}
-		half[2] += straight;
 	}
 
 	for ( i = 0; i < 3; i++ ) {
@@ -836,6 +821,72 @@ static void CM_TraceThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
 	SetPlaneSignbits( &tw->trace.plane );
 	tw->trace.surfaceFlags = 0;
 	tw->trace.contents = CONTENTS_BODY;
+}
+
+
+/*
+================
+CM_TraceThroughCapsule
+
+A box (or a point) or a capsule, moving or not, against a temporary capsule
+================
+*/
+static void CM_TraceThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
+	vec3_t mins, maxs;
+	double centre[3], half[3], radius, straight, hx, hz;
+	int i;
+
+	CM_ModelBounds( model, mins, maxs );
+	for ( i = 0; i < 3; i++ ) {
+		centre[i] = ( (double)mins[i] + maxs[i] ) * 0.5;
+	}
+	hx = ( (double)maxs[0] - mins[0] ) * 0.5;
+	hz = ( (double)maxs[2] - mins[2] ) * 0.5;
+	radius = hx < hz ? hx : hz;
+	straight = hz - radius;	// half the length of its straight part
+
+	if ( tw->sphere.use ) {
+		// two capsules: their straight parts end to end, their radii added.
+		// The moving capsule is vertical too, as the model doesn't rotate.
+		half[0] = half[1] = 0;
+		half[2] = fabs( tw->sphere.offset[2] ) + straight;
+		radius += tw->sphere.radius;
+	} else {
+		for ( i = 0; i < 3; i++ ) {
+			half[i] = tw->size[1][i];
+		}
+		half[2] += straight;
+	}
+
+	CM_TraceThroughRoundedBox( tw, centre, half, radius );
+}
+
+
+/*
+================
+CM_TraceCapsuleThroughBox
+
+A capsule, moving or not, against a temporary box (#239). Neither rotates,
+so the capsule's centre meets the box stretched along z by the capsule's
+straight part, rounded by its radius: the shape a box traced against the
+same capsule meets. id's sphere-against-brush code, which the world's
+brushes still use, grows each face by the radius and leaves the edges and
+corners square, so it stopped up to radius * (sqrt(3) - 1) early.
+================
+*/
+static void CM_TraceCapsuleThroughBox( traceWork_t *tw, clipHandle_t model ) {
+	vec3_t mins, maxs;
+	double centre[3], half[3];
+	int i;
+
+	CM_ModelBounds( model, mins, maxs );
+	for ( i = 0; i < 3; i++ ) {
+		centre[i] = ( (double)mins[i] + maxs[i] ) * 0.5;
+		half[i] = ( (double)maxs[i] - mins[i] ) * 0.5;
+	}
+	half[2] += fabs( tw->sphere.offset[2] );
+
+	CM_TraceThroughRoundedBox( tw, centre, half, tw->sphere.radius );
 }
 
 //=========================================================================================
@@ -1095,6 +1146,9 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 			if ( model == CAPSULE_MODEL_HANDLE ) {
 				CM_TraceThroughCapsule( &tw, model );
 			}
+			else if ( model == BOX_MODEL_HANDLE && tw.sphere.use ) {
+				CM_TraceCapsuleThroughBox( &tw, model );
+			}
 			else {
 				CM_TestInLeaf( &tw, &cmod->leaf );
 			}
@@ -1121,6 +1175,9 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 		if ( model ) {
 			if ( model == CAPSULE_MODEL_HANDLE ) {
 				CM_TraceThroughCapsule( &tw, model );
+			}
+			else if ( model == BOX_MODEL_HANDLE && tw.sphere.use ) {
+				CM_TraceCapsuleThroughBox( &tw, model );
 			}
 			else {
 				CM_TraceThroughLeaf( &tw, &cmod->leaf );
