@@ -105,7 +105,11 @@ driver opens a 320x240 window for each run. Checks:
               order-1 reflections and through the engine's tail with the
               image sources, with s_reflectionFill 1 and 0. The fill must
               bring the first 100 ms near Steam Audio's and raise the first
-              20 ms, and leave the tail after the early part as it was.
+              20 ms, and leave the tail after the early part as it was. With
+              s_reflectionFillDirection 1 (#253), at places beside q3dm1's
+              spawns whose field comes from one side, the fill's interaural
+              level difference must move toward that side and its interaural
+              cross-correlation rise, against the isotropic fill.
               s_imageSourceTest air (#218): one tap off a floor, with
               s_airAbsorption off and on; its loss per band must follow ISO
               9613-1 at the tap's path length (500 and 1,000 units).
@@ -1827,6 +1831,102 @@ def test_imagesource_fill(args, work, results):
         late = db(on[10:].sum(), off[10:].sum())
         results.add(f"{where}: the tail after the early part stays", "PASS" if abs(late) <= IS_FILL_LATE_DB else "FAIL",
                     "100 to 500 ms %+.2f dB with the fill (within %.1f)" % (late, IS_FILL_LATE_DB))
+
+
+IS_FILLDIR_OFFSETS = (-160, -96, -48, 48, 96, 160)   # units to the listener's left (+y) of each spawn: some places near a wall
+IS_FILLDIR_WINDOW = (0.01, 0.1)      # s after the direct sound: the fill's part, past the first image-source paths
+IS_FILLDIR_MIN_LATERAL = 0.15        # the field's mean direction this far to a side (mid band) counts as lateral
+IS_FILLDIR_ILD_DB = 0.0              # the ILD moves toward that side by more than this
+IS_FILLDIR_IACC = 0.0                # and the IACC rises by more than this
+
+
+def iacc(l, r, rate, lag_ms=1.0):
+    """The interaural cross-correlation's largest magnitude within +-lag_ms, normalised."""
+    n = int(lag_ms * rate / 1000)
+    norm = np.sqrt((l * l).sum() * (r * r).sum())
+    if norm <= 0:
+        return float("nan")
+    full = np.correlate(l, r, mode="full")
+    mid = len(r) - 1
+    return float(np.abs(full[mid - n:mid + n + 1]).max() / norm)
+
+
+def test_imagesource_fill_direction(args, work, results):
+    """The early fill's direction (#253 step 2): with s_reflectionFillDirection
+    1 the fill's taps lean toward the field's mean direction. At places where
+    the field comes from one side (a near wall), the fill's interaural level
+    difference over its part must move toward that side and its interaural
+    cross-correlation must rise, against s_reflectionFillDirection 0 at the
+    same place. The test's listener faces +x, so the field's y is its left."""
+    if REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("early fill direction", "SKIP", "needs --hrtf-data")
+        return
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if len(spawns) <= max(REFL_SPAWNS):
+        results.add("early fill direction", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    print("early fill direction")
+    places = [(i, dy) for i in REFL_SPAWNS for dy in IS_FILLDIR_OFFSETS]
+    base = VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"]
+    renders, lateral, rate = {}, {}, 48000
+    for on in (0, 1):
+        home = os.path.join(work, f"filldir-{on}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        write_click(home)
+        cmds = []
+        for i, dy in places:
+            x, y, z = spawns[i]
+            pos = (x, y + dy, z + EYE_HEIGHT, x + IS_AB_AHEAD[0], y + dy, z + EYE_HEIGHT)
+            cmds.append(f"s_reflectionTest {IS_CLICK} filldir-{i}-{dy}.wav " + " ".join("%g" % v for v in pos))
+        out = run_engine(args, home, base + ["+set", "s_reflectionFillDirection", str(on), "+map", OCCLUSION_MAP]
+                         + exec_script(home, "filldir", cmds) + ["+quit"])
+        # each render's own lines come before its "wrote": the field's direction per band, with the option
+        chunks = re.split(r"(?=reflectiontest: wrote )", out)
+        dirs = [re.findall(r"reflectiontest: early fill direction band (\d): ([-\d.]+) ([-\d.]+) ([-\d.]+)", c) for c in chunks]
+        for n, (i, dy) in enumerate(places):
+            path = os.path.join(home, "baseq3", f"filldir-{i}-{dy}.wav")
+            if not os.path.exists(path):
+                continue
+            audio, rate = read_wav(path)
+            seg = len(audio) // 3
+            refl = audio[seg:2 * seg].astype(np.float64) - audio[:seg].astype(np.float64)
+            a, b = int(IS_FILLDIR_WINDOW[0] * rate), int(IS_FILLDIR_WINDOW[1] * rate)
+            renders[(on, i, dy)] = refl[a:b]
+            if on and n < len(dirs):
+                mid = [d for d in dirs[n] if d[0] == "1"]
+                if mid:
+                    lateral[(i, dy)] = float(mid[0][2])
+    if not lateral:
+        results.add("early fill direction", "FAIL", "no field direction printed with s_reflectionFillDirection 1")
+        return
+    energy = lambda r, c: (r[:, c] ** 2).sum()
+    rows, side = [], []
+    for (i, dy), y in sorted(lateral.items()):
+        if (0, i, dy) not in renders or (1, i, dy) not in renders:
+            continue
+        off, on = renders[(0, i, dy)], renders[(1, i, dy)]
+        if min(energy(off, 0), energy(off, 1), energy(on, 0), energy(on, 1)) <= 0:
+            continue
+        ild_off = 10 * np.log10(energy(off, 0) / energy(off, 1))
+        ild_on = 10 * np.log10(energy(on, 0) / energy(on, 1))
+        c_off, c_on = iacc(off[:, 0], off[:, 1], rate), iacc(on[:, 0], on[:, 1], rate)
+        rows.append("spawn %d %+d: field y %+.2f, ILD %+.2f -> %+.2f dB, IACC %.2f -> %.2f" % (i, dy, y, ild_off, ild_on, c_off, c_on))
+        if abs(y) >= IS_FILLDIR_MIN_LATERAL:
+            side.append((i, dy, y, (ild_on - ild_off) * (1 if y > 0 else -1), c_on - c_off))
+    print("  " + "\n  ".join(rows))
+    if not side:
+        results.add("early fill direction: places with a lateral field", "FAIL",
+                    f"none of {len(rows)} places has a field at least {IS_FILLDIR_MIN_LATERAL} to a side:\n  " + "\n  ".join(rows))
+        return
+    detail = "; ".join("spawn %d %+d (y %+.2f): ILD %+.2f dB toward it, IACC %+.2f" % s for s in side)
+    least_ild, least_iacc = min(s[3] for s in side), min(s[4] for s in side)
+    results.add("early fill direction: the fill's ILD moves toward the field's side",
+                "PASS" if least_ild > IS_FILLDIR_ILD_DB else "FAIL",
+                "%d places with |y| >= %.2f, the least %+.2f dB (more than %+.1f): %s" % (len(side), IS_FILLDIR_MIN_LATERAL, least_ild, IS_FILLDIR_ILD_DB, detail))
+    results.add("early fill direction: the fill's IACC rises",
+                "PASS" if least_iacc > IS_FILLDIR_IACC else "FAIL",
+                "the least rise %+.2f (more than %+.2f), at the same places" % (least_iacc, IS_FILLDIR_IACC))
 
 
 def write_click(home):
@@ -3731,6 +3831,7 @@ def main():
         test_imagesource_faces(args, work, results)
         test_imagesource_ab(args, work, results)
         test_imagesource_fill(args, work, results)
+        test_imagesource_fill_direction(args, work, results)
         test_imagesource_door(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
