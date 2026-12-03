@@ -305,8 +305,11 @@ static void SP_ImageThread( void ) {
 			}
 			due = qfalse;
 		}
+		// look for new sounds often only while there's a level (the image
+		// sources are wanted); otherwise sleep to the next update. Windows may
+		// round a 1 ms sleep up to its timer's period
 		left = interval - ( Sys_Milliseconds() - last );
-		Snd_SleepMs( Com_Clamp( 1, SP_IMAGE_POLL_MS, left ) );
+		Snd_SleepMs( sp_img.level ? SP_IMAGE_POLL_MS : MAX( left, 1 ) );
 	}
 }
 
@@ -547,7 +550,14 @@ void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean
 		v = &sp_img.v[i];
 		if ( v->dirty )
 			Com_Memset( SP_ImageLine( i ), 0, 2 * sp_img.lineLen * sizeof( float ) );		// rare: see SP_ImageStopAll
-		Com_Memset( v, 0, sizeof( *v ) );
+		{
+			// its line keeps its place: the stretch before it was zeroed as it
+			// rang out (longer than any tap's read), so a new sound's taps read
+			// silence there, not the last sound's (or the whole line was cleared)
+			const int pos = v->pos;
+			Com_Memset( v, 0, sizeof( *v ) );
+			v->pos = pos;
+		}
 		if ( ++sp_img.nextId <= 0 )
 			sp_img.nextId = 1;
 		v->id = sp_img.nextId;
@@ -623,7 +633,8 @@ static void SP_ImageApplyResult( const spImageResult_t *res ) {
 		const isValid_t *valid = &res->valid[i];
 		if ( !v->id || res->ids[i] != v->id )
 			continue;		// not answered yet
-		if ( !v->answered ) {
+		if ( !v->answered && v->age >= 0 ) {
+			// a new sound's wait for its paths (one taken mid-sound has none to keep)
 			const int wait = sp_mixtime - v->takenAt;
 			v->answered = qtrue;
 			sp_stats.imageFirst++;
@@ -790,6 +801,7 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 	float x[SP_MAX_BLOCK], sh[AMB_MAX_CHANNELS], gain[SND_BANDS], g[SND_BANDS], dg[SND_BANDS];
 	vec3_t image, d, dir;
 	float len, delay, fade, law;
+	qboolean whole = qfalse;
 	int b, c;
 
 	IS_PathImage( &tap->path, origin, image );
@@ -801,8 +813,10 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 	// a tap starting while its read is still in the silence before the sound
 	// began starts whole: the sound itself then brings it in, as it does
 	// the direct sound, so a new sound's attack keeps its reflections (#212)
-	if ( !tap->primed && tap->fade == 0.0f && tap->live && !tap->muted && age >= 0 && delay >= age + 2 * SND_FD_HALF )
+	if ( !tap->primed && tap->fade == 0.0f && tap->live && !tap->muted && age >= 0 && delay >= age + 2 * SND_FD_HALF ) {
 		fade = 1.0f;
+		whole = qtrue;
+	}
 	law = IS_DistanceGain( len ) * fade * busGain;
 	for ( b = 0; b < SND_BANDS; b++ )
 		gain[b] = tap->path.gain[b] * law;
@@ -817,7 +831,7 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 	if ( !tap->primed ) {
 		tap->delay = delay;
 		Com_Memcpy( tap->sh, sh, sizeof( tap->sh ) );
-		if ( fade >= 1.0f && tap->fade == 0.0f )
+		if ( whole )
 			Com_Memcpy( tap->gain, gain, sizeof( tap->gain ) );		// whole from its first sample (above)
 		else
 			Com_Memset( tap->gain, 0, sizeof( tap->gain ) );
