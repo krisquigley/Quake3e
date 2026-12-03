@@ -1002,9 +1002,14 @@ def test_imagesource_ab(args, work, results):
         taps = [float(t) for t in re.findall(r"^reflectiontest: image sources: ([\d.]+) taps a block", out, re.M)]
         results.add(f"image sources A/B: {case}: taps rendered", "PASS" if len(taps) == len(images) and min(taps) > 0 else "FAIL",
                     "taps a block in each render with them: " + ", ".join("%.2f" % t for t in taps))
+        # Steam Audio's response plays the reflection lane's delay late (#14),
+        # and its early part with it: its late part starts that much later
+        lane = re.search(r"in a lane of \d+-frame blocks (\d+) frames late", wrote[0][1])
+        rate = read_wav(os.path.join(home, "baseq3", wrote[0][0]))[1]
+        late_from = IS_AB_LATE_FROM + (int(lane.group(1)) / rate if lane else 0.0)
         for i in REFL_SPAWNS:
             where = f"image sources A/B: {case}: spawn {i}"
-            f = lambda tag, run: early_late(os.path.join(home, "baseq3", f"ab-{tag}-{i}-{run}.wav"), IS_AB_EARLY, IS_AB_LATE_FROM)
+            f = lambda tag, run: early_late(os.path.join(home, "baseq3", f"ab-{tag}-{i}-{run}.wav"), IS_AB_EARLY, late_from)
             sa = f("steamaudio", 1)
             if tail:
                 im = f("imagesource", 1)
@@ -1024,7 +1029,7 @@ def test_imagesource_ab(args, work, results):
                             IS_AB_EARLY * 1000, db(keep[0], sa[0]), IS_AB_KEEP_DB))
             for tag, m in (("keep", keep), ("cut", cut)):
                 results.add(f"{where}: {tag}, the late part stays Steam Audio's", "PASS" if abs(db(m[1], sa[1])) <= IS_AB_LATE_DB else "FAIL",
-                            "after %.0f ms %+.2f dB with the image sources (within %.1f)" % (IS_AB_LATE_FROM * 1000, db(m[1], sa[1]), IS_AB_LATE_DB))
+                            "after %.0f ms %+.2f dB with the image sources (within %.1f)" % (late_from * 1000, db(m[1], sa[1]), IS_AB_LATE_DB))
             # Steam Audio's time origin: its early part's onset against the
             # image sources' alone, whose taps are (L - Ld) / c after the direct sound
             onsets = []
