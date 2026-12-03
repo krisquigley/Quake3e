@@ -258,7 +258,7 @@ from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine'
 import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
 import hrtf_tables  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(HERE, "golden.json")
 BASEGAME = "baseq3"     # the game data's folder under basepath (--basegame)
 
@@ -566,7 +566,7 @@ def run_engine(args, home, extra, audio_device=False, timeout=None):
         if not os.path.lexists(os.path.join(home, BASEGAME)):
             os.symlink("baseq3", os.path.join(home, BASEGAME))
         extra = ["+set", "fs_basegame", BASEGAME] + extra
-    env = dict(os.environ)
+    env = engine_env()
     if not audio_device:
         env["SDL_AUDIODRIVER"] = "dummy"
     if args.video_driver:
@@ -1939,13 +1939,14 @@ def test_imagesource_door(args, work, results):
     home = os.path.join(work, "imagesource-door")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    cmds = [f"s_reflectionTest {POSITIONAL_SOUND} {name}.wav " + " ".join("%g" % v for v in pos)
-            for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
+    # the view commands go in the script too, to stay within the engine's 32 command-line commands
+    cmds = ["wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500"] + [
+        f"s_reflectionTest {POSITIONAL_SOUND} {name}.wav " + " ".join("%g" % v for v in pos)
+        for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
     out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
         "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
         "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
-        "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500"]
-        + exec_script(home, "door", cmds) + ["+quit"])
+        "+devmap", DOOR_MAP] + exec_script(home, "door", cmds) + ["+quit"])
     paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
                        r"(\d+) paths, (\d+) of them off movers", out)
     fills = re.findall(r"reflectiontest: early fill band 1 \(dB per 10 ms\):(.*)", out)
