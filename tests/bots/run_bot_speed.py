@@ -48,6 +48,8 @@ import threading
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO, "tests", "common"))
+from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 STATS = re.compile(r"bot speed: average (\d+) ups, above 400 ups (\d+)% of the time, below 50 ups (\d+)% \((\d+) samples, strafejump (\S+)\)")
 
 
@@ -69,7 +71,7 @@ def run_match(args, ded, basepath, work, mode, mapname, seed, sj):
     home = os.path.join(work, f"{mode}-{mapname}-{seed}-{sj}")
     os.makedirs(home)
     team = mode == "team"
-    cmd = [ded, "+set", "fs_basepath", basepath, "+set", "fs_homepath", home,
+    cmd = engine_command(ded, basepath, home) + [
            "+set", "com_deterministic", "1", "+set", "com_seed", str(seed),
            "+set", "dedicated", "1", "+set", "net_enabled", "0", "+set", "sv_pure", "0",
            "+set", "timelimit", "0", "+set", "fraglimit", "0",
