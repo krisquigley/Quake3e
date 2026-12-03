@@ -40,10 +40,11 @@ typedef struct {
 	int			spawnflags;			// 1 looped on, 2 looped off
 } spkSpeaker_t;
 
-// keeps the list on the map that the client has loaded (cl.mapname, "" for
-// none), read from CM_EntityString when the name changes. Returns the list's
-// generation, which changes with every rebuild and is never 0.
-int					SPK_SetMap( const char *mapname );
+// keeps the list on the level the client has loaded: mapname for display
+// ("" for none), and key, what tells levels apart (the name with the map's
+// checksum). Read from CM_EntityString when the key changes. Returns the
+// list's generation, which changes with every rebuild and is never 0.
+int					SPK_SetMap( const char *mapname, const char *key );
 // qtrue when a loop at origin playing sound is one of the listed speakers
 qboolean			SPK_Match( const vec3_t origin, const char *sound );
 const char			*SPK_MapName( void );

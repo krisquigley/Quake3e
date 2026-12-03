@@ -56,7 +56,7 @@ static qboolean		sp_roomKnown[SP_REFL_SLOTS];
 static int			sp_roomWalls[SP_REFL_SLOTS];
 static vec3_t		sp_roomWall[SP_REFL_SLOTS][RM_RAYS];
 static vec3_t		sp_roomHeardFrom[SP_REFL_SLOTS];	// where the listener was at the last coupling
-static char			sp_roomMap[MAX_QPATH];		// the level the estimates are of
+static char			sp_roomLevel[MAX_QPATH + 16];	// the level the estimates are of (its key)
 static int			sp_roomEstimates;			// since the start, for s_info
 static int64_t		sp_roomUs;
 
@@ -143,7 +143,7 @@ float SP_RoomEstimateHeard( const vec3_t origin, const vec3_t listener, rvbParam
 
 void SP_RoomClear( void ) {
 	Com_Memset( sp_roomKnown, 0, sizeof( sp_roomKnown ) );
-	sp_roomMap[0] = '\0';
+	sp_roomLevel[0] = '\0';
 }
 
 
@@ -152,10 +152,11 @@ void SP_RoomClear( void ) {
 SP_RoomUpdate
 
 Estimates the rooms of the slots that are new or have moved, and sends
-them. map: the level loaded ("" while none is). Main thread.
+them. level: the level loaded, as SP_LevelKey tells levels apart (#159);
+"" while none is. Main thread.
 ================
 */
-void SP_RoomUpdate( const char *map, const vec3_t listener ) {
+void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 	static int next;
 	const spSlotView_t *view;
 	const qboolean capture = CL_VideoRecording();
@@ -164,11 +165,11 @@ void SP_RoomUpdate( const char *map, const vec3_t listener ) {
 	spCmd_t cmd;
 	int i, done = 0, heard = 0;
 
-	if ( Q_stricmp( map, sp_roomMap ) ) {
+	if ( Q_stricmp( level, sp_roomLevel ) ) {
 		SP_RoomClear();
-		Q_strncpyz( sp_roomMap, map, sizeof( sp_roomMap ) );
+		Q_strncpyz( sp_roomLevel, level, sizeof( sp_roomLevel ) );
 	}
-	if ( !map[0] )
+	if ( !level[0] )
 		return;
 
 	view = SP_SlotView();

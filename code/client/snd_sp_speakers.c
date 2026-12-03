@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 static struct {
 	char			map[MAX_QPATH];		// the map the list is for; "" for none
+	char			key[MAX_QPATH + 16];	// the level's key (SPK_SetMap)
 	int				generation;
 	int				num;
 	spkSpeaker_t	speakers[SPK_MAX_SPEAKERS];
@@ -108,12 +109,15 @@ static void SPK_Read( void ) {
 }
 
 
-int SPK_SetMap( const char *mapname ) {
+int SPK_SetMap( const char *mapname, const char *key ) {
 	if ( !mapname )
 		mapname = "";
-	if ( spk.generation && !Q_stricmp( mapname, spk.map ) )
+	if ( !key )
+		key = "";
+	if ( spk.generation && !Q_stricmp( key, spk.key ) )
 		return spk.generation;
 	Q_strncpyz( spk.map, mapname, sizeof( spk.map ) );
+	Q_strncpyz( spk.key, key, sizeof( spk.key ) );
 	spk.num = 0;
 	if ( spk.map[0] )
 		SPK_Read();

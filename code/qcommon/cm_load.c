@@ -819,6 +819,19 @@ void CM_ClearMap( void ) {
 
 /*
 ==================
+CM_Checksum
+
+The loaded map's file checksum (CM_LoadMap's), 0 with none: tells another
+build of a map under the same name apart (the sound's levels, #159).
+==================
+*/
+int CM_Checksum( void ) {
+	return cm.name[0] ? (int)cm.checksum : 0;
+}
+
+
+/*
+==================
 CM_ClipHandleToModel
 ==================
 */

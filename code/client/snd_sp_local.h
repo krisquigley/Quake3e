@@ -344,7 +344,7 @@ void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, cons
 void SP_RoomEstimate( const vec3_t origin, rvbParams_t *p );
 float SP_RoomCoupling( const vec3_t listener, int walls, const vec3_t *wall );
 float SP_RoomEstimateHeard( const vec3_t origin, const vec3_t listener, rvbParams_t *p );
-void SP_RoomUpdate( const char *map, const vec3_t listener );
+void SP_RoomUpdate( const char *level, const vec3_t listener );
 void SP_RoomClear( void );
 void SP_RoomInfo( void );
 

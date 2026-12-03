@@ -112,7 +112,10 @@ driver opens a 320x240 window for each run. Checks:
               adds with S_AddRealLoopingSound must match a speaker, and no
               other loop. With check, a loop of S_AddLoopingSound's kind
               (CPMA's speakers) must match at each speaker's origin, and
-              not just off it.
+              not just off it. Then s_levelKeyTest (#159): the same map name
+              with another checksum must rebuild the speaker list, the
+              reflections and image sources (spatial-refl), and the engine's
+              pathing (spatial-paths).
   cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
@@ -1886,6 +1889,31 @@ def looping_speakers(basepath, mapname):
     return out
 
 
+def test_level_key(args, work, results):
+    """s_levelKeyTest (#159): as if a new gamestate brought another build of the
+    map under the same name (a different checksum), every user that builds for
+    the level must rebuild: the speaker list, Steam Audio's reflections and the
+    image sources (spatial-refl), and the engine's pathing graph (spatial-paths)."""
+    mapname = SPEAKER_MAPS[-1]
+    for variant in [v for v in (REFL_VARIANT, PATHS_VARIANT) if v in VARIANTS] or ["spatial"]:
+        print(f"level key test ({variant})")
+        home = os.path.join(work, f"level-key-{variant}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        out = run_engine(args, home, VARIANTS[variant] + [
+            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+devmap", mapname, "+wait 250", "+s_levelKeyTest", "+quit"])
+        m = re.search(r"levelkeytest: (\S+) -> (\S+): speakers (\S+), reflections (\S+), image sources (\S+), pathing (\S+)", out)
+        if not m:
+            results.add(f"[{variant}] level key", "FAIL", "missing s_levelKeyTest output; engine log:\n" + out[-2000:])
+            continue
+        before, after = m.group(1), m.group(2)
+        for user, state in zip(("speakers", "reflections", "image sources", "pathing"), m.groups()[2:]):
+            if state != "n/a":
+                results.add(f"[{variant}] {mapname}, the same name with another checksum: the {user} rebuild",
+                            "PASS" if state == "rebuilt" and before != after else "FAIL", f"{before} -> {after}: {state}")
+
+
 def test_speakers(args, work, results):
     """#92: the engine's list of a map's looping speakers matches the map's
     entities, and under baseq3, whose cgame adds them with
@@ -2457,6 +2485,7 @@ def main():
         test_width(args, work, results)
     if args.only in (None, "speakers"):
         test_speakers(args, work, results)
+        test_level_key(args, work, results)
     if args.only in (None, "cost"):
         test_cost(args, work, results)
     if args.only in (None, "demo"):
