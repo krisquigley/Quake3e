@@ -34,11 +34,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * the send. Steam Audio's paths (#18), the image sources (#16) and the
  * engine's tail (#17) stay on the render side, with no added delay.
  *
- * The delay is the lane's block plus a device period: the last render
- * block of a lane block is in one callback, and its first output is read
- * by the callback two periods after that one starts, so the lane has about
- * two periods, less the callback's own time, for each block. A block it
- * hasn't finished by then plays silence and counts as a lane underrun.
+ * The delay is the lane's block plus two device periods less a render
+ * block (rounded up to render blocks; the block plus one period when the
+ * render block is the period, the default): a lane block completes in some
+ * render block of a callback, at worst its first, and its first output is
+ * due in a callback at least two periods after that one starts, wherever
+ * the lane's blocks fall against the callbacks. So the lane has about two
+ * periods, less the callback's own time, for each block. A block it hasn't
+ * finished by then plays silence and counts as a lane underrun.
  *
  * With no thread (push rendering, video capture, the test commands) the
  * render side processes each lane block as soon as it is complete, with the
@@ -53,7 +56,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_lane.h"
 #include "snd_thread.h"
 
-#define SP_LANE_RING		8		// lane blocks in each ring: the lane may fall this far behind
+#define SP_LANE_RING		8		// lane blocks in each ring at least: the lane may fall this far behind
+#define SP_LANE_RING_MAX	64		// and at most: the output ring holds every block from the one read to the one filled
 
 typedef struct {
 	spLaneState_t	state;
@@ -68,22 +72,25 @@ typedef struct {
 struct spLane_s {
 	int				block, render, delay;
 	int				subs;					// render blocks in a lane block
+	int				rings;					// entries in each ring
 
 	// render side
 	int				fill;					// the lane block being filled
 	int				sub;					// render blocks of it done
 	int				started;				// fill + 1 once its ring entry is taken
 	qboolean		dropped;				// the lane was too far behind to take it: no input kept
-	int				t;						// render frames sent
+	int64_t			t;						// render frames sent
 	int				lastSent[SP_REFL_SLOTS];	// lane block + 1 of the slot's last input or reset
+	qboolean		pendingReset[SP_REFL_SLOTS];	// a reset in a dropped block, for the next block kept
+	int				pendingGen[SP_REFL_SLOTS];
 	int				missed;					// the lane block last found not ready, + 1
 	sndAtomic_t		underruns;				// lane blocks not ready when their output was due
 	sndAtomic_t		drops;					// lane blocks dropped
 
 	// handed over
-	spLaneIn_t		ring[SP_LANE_RING];
-	float			*out[SP_LANE_RING];		// [2][block]: left, then right
-	sndAtomic_t		outSeq[SP_LANE_RING];	// the block each holds; -1 none
+	spLaneIn_t		ring[SP_LANE_RING_MAX];
+	float			*out[SP_LANE_RING_MAX];		// [2][block]: left, then right
+	sndAtomic_t		outSeq[SP_LANE_RING_MAX];	// the block each holds; -1 none
 	sndAtomic_t		published;				// blocks complete
 	sndAtomic_t		done;					// blocks processed
 	sndAtomic_t		quiet[SP_REFL_SLOTS];	// lane block + 1 the slot was last found rung out in; 0 none
@@ -107,9 +114,14 @@ static spLane_t	*sp_laneThreaded;		// the lane the thread runs (it takes no argu
 
 spLane_t *SP_LaneCreate( int block, int render, int delay ) {
 	spLane_t *lane;
-	int i;
+	int i, rings;
 
 	if ( block <= 0 || block > SP_LANE_MAX_BLOCK || render <= 0 || block % render || delay % render || delay < block + render )
+		return NULL;
+	// the output ring must keep the block being read until the lane is past
+	// the one being filled: (delay + render) / block blocks apart, rounded up
+	rings = MAX( SP_LANE_RING, ( delay + render + block - 1 ) / block + 2 );
+	if ( rings > SP_LANE_RING_MAX )
 		return NULL;
 	lane = calloc( 1, sizeof( *lane ) );
 	if ( !lane )
@@ -118,7 +130,8 @@ spLane_t *SP_LaneCreate( int block, int render, int delay ) {
 	lane->render = render;
 	lane->delay = delay;
 	lane->subs = block / render;
-	for ( i = 0; i < SP_LANE_RING; i++ ) {
+	lane->rings = rings;
+	for ( i = 0; i < rings; i++ ) {
 		lane->ring[i].in = calloc( (size_t)SP_REFL_SLOTS * block, sizeof( float ) );
 		lane->out[i] = calloc( (size_t)2 * block, sizeof( float ) );
 		if ( !lane->ring[i].in || !lane->out[i] ) {
@@ -139,7 +152,7 @@ void SP_LaneFree( spLane_t **lane ) {
 	if ( !l )
 		return;
 	SP_LaneThread( l, qfalse );
-	for ( i = 0; i < SP_LANE_RING; i++ ) {
+	for ( i = 0; i < l->rings; i++ ) {
 		free( l->ring[i].in );
 		free( l->out[i] );
 	}
@@ -165,8 +178,8 @@ none.
 ================
 */
 static void SP_LaneProcess( spLane_t *lane, int j ) {
-	spLaneIn_t *in = &lane->ring[j % SP_LANE_RING];
-	float *l = lane->out[j % SP_LANE_RING], *r = l + lane->block;
+	spLaneIn_t *in = &lane->ring[j % lane->rings];
+	float *l = lane->out[j % lane->rings], *r = l + lane->block;
 	const int64_t start = Sys_Microseconds();
 	int i, us;
 
@@ -192,7 +205,7 @@ static void SP_LaneProcess( spLane_t *lane, int j ) {
 		SP_ReflectionsOutN( &lane->decode, (vec3_t *)s->axis, l, r, qfalse, s->hrtf, s->magls );
 		SPH_ReflectionsUpdate( s->origin, (vec3_t *)s->axis, (const vec3_t *)s->origins, s->active );
 	}
-	Snd_AtomicSet( &lane->outSeq[j % SP_LANE_RING], j );
+	Snd_AtomicSet( &lane->outSeq[j % lane->rings], j );
 	Snd_AtomicSet( &lane->done, j + 1 );
 
 	us = (int)( Sys_Microseconds() - start );
@@ -254,7 +267,8 @@ void SP_LaneThread( spLane_t *lane, qboolean run ) {
 
 // the render side's entry for the block being filled; NULL when dropped
 static spLaneIn_t *SP_LaneFilling( spLane_t *lane ) {
-	spLaneIn_t *in = &lane->ring[lane->fill % SP_LANE_RING];
+	spLaneIn_t *in = &lane->ring[lane->fill % lane->rings];
+	int i;
 	if ( lane->dropped )
 		return NULL;
 	if ( lane->started != lane->fill + 1 ) {
@@ -268,7 +282,12 @@ static spLaneIn_t *SP_LaneFilling( spLane_t *lane ) {
 		Snd_AtomicSet( &in->seq, -1 );
 		Com_Memset( in->run, 0, sizeof( in->run ) );
 		Com_Memset( in->fed, 0, sizeof( in->fed ) );
-		Com_Memset( in->reset, 0, sizeof( in->reset ) );
+		// resets from dropped blocks, so the slot's generation still moves on
+		for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+			in->reset[i] = lane->pendingReset[i];
+			in->gen[i] = lane->pendingGen[i];
+			lane->pendingReset[i] = qfalse;
+		}
 	}
 	return in;
 }
@@ -297,8 +316,12 @@ void SP_LaneReset( spLane_t *lane, int slot, int gen ) {
 	if ( slot < 0 || slot >= SP_REFL_SLOTS )
 		return;
 	lane->lastSent[slot] = lane->fill + 1;
-	if ( !in )
-		return;		// a block the lane won't see: the slot's last state carries on
+	if ( !in ) {
+		// a block the lane won't see: the next one it does resets the slot
+		lane->pendingReset[slot] = qtrue;
+		lane->pendingGen[slot] = gen;
+		return;
+	}
 	in->reset[slot] = qtrue;
 	in->gen[slot] = gen;
 }
@@ -338,7 +361,7 @@ lane block the lane hasn't finished in time.
 ================
 */
 void SP_LaneOut( spLane_t *lane, float *l, float *r ) {
-	const int t = lane->t - lane->render - lane->delay;		// the block's first sample, in send time
+	const int64_t t = lane->t - lane->render - lane->delay;		// the block's first sample, in send time
 	int j, off;
 	const float *src;
 
@@ -347,9 +370,9 @@ void SP_LaneOut( spLane_t *lane, float *l, float *r ) {
 		Com_Memset( r, 0, lane->render * sizeof( float ) );
 		return;
 	}
-	j = t / lane->block;
-	off = t % lane->block;
-	if ( Snd_AtomicGet( &lane->outSeq[j % SP_LANE_RING] ) != j || lane->missed == j + 1 ) {
+	j = (int)( t / lane->block );
+	off = (int)( t % lane->block );
+	if ( Snd_AtomicGet( &lane->outSeq[j % lane->rings] ) != j || lane->missed == j + 1 ) {
 		if ( lane->missed != j + 1 ) {
 			lane->missed = j + 1;		// silent for the whole lane block
 			Snd_AtomicSet( &lane->underruns, Snd_AtomicGet( &lane->underruns ) + 1 );
@@ -358,7 +381,7 @@ void SP_LaneOut( spLane_t *lane, float *l, float *r ) {
 		Com_Memset( r, 0, lane->render * sizeof( float ) );
 		return;
 	}
-	src = lane->out[j % SP_LANE_RING];
+	src = lane->out[j % lane->rings];
 	Com_Memcpy( l, src + off, lane->render * sizeof( float ) );
 	Com_Memcpy( r, src + lane->block + off, lane->render * sizeof( float ) );
 }

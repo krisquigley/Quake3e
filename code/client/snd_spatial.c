@@ -2583,9 +2583,14 @@ static void S_Spatial_ReflectionTest_f( void ) {
 					SP_LaneOut( lane, l, r );
 					if ( sp_imageSend && sp_rs.imageDest == SP_IMAGE_EARLY3 )
 						SP_TailImagesOut( &refl, listener.axis, l, r );
-				} else {
+				} else if ( !SPH_ReflectionsSplit() ) {
 					SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
 					SP_ReflectionsOut( &refl, listener.axis, l, r, sp_imageSend );
+				} else {
+					// split with no lane of the test's (out of memory): the
+					// reflections work in the lane's blocks, too big here
+					Com_Memset( l, 0, sp_block * sizeof( float ) );
+					Com_Memset( r, 0, sp_block * sizeof( float ) );
 				}
 				for ( i = 0; i < sp_block; i++ ) {
 					out[i * 2] += l[i];
@@ -3172,6 +3177,7 @@ static void S_Spatial_PathingCompare_f( void ) {
 		SPH_PathingSetEnabled( qtrue );
 		SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
 		SPH_ReflectionsUpdate( listener, axis, (const vec3_t *)origins, active );
+		SPH_PathsSetListener( axis );		// the lane leaves the paths' listener to the render side (#14)
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();
 		SP_PathingSaveBakes();
@@ -3327,12 +3333,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionOrder, "Spatial backend: Ambisonics order of the early reflections, 1 or 3 (2 counts as 1). At 3, the first s_reflectionEarlyTime seconds of each response are rendered at order 3 (sharper directions) and the rest at order 1, from a second, short simulation at order 3. On the bots demo with the reflections profile it took the reflections' mixing from 16% to 28% of a core and each simulation step from 12 to 20 ms; memory after loading q3dm6 with the reflections profile was 509 MB at order 1 and 612 MB at order 3 (1224 MB with s_reflectionEarlyTime covering the whole response). Needs s_reflectionType convolution. Requires snd_restart." );
 	s_reflectionEarlyTime = Cvar_Get( "s_reflectionEarlyTime", "0.1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionEarlyTime, "0", "3", CV_FLOAT );
-	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the mix block; 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart." );
+	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the reflections' block (the mix block, or s_reflectionBlock's lane); 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart." );
 	s_reflectionBlock = Cvar_Get( "s_reflectionBlock", "512", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionBlock, "Spatial backend, with Steam Audio's reflections: frames in each block of their convolution, which runs in a lane of its own, off the device callback (#14).\n"
 		" 0       - no lane: the reflections are convolved in the mix block, with the rest of the mix\n"
-		" 256/512 - a lane of that block (512, the default, costs least); the reflections then play the block plus a device period later than the direct sound "
-		"(16 ms at 512 with a 256-frame period), and Steam Audio's paths, the image sources and the engine's tail stay in the mix block with no added delay\n"
+		" 256/512 - a lane of that block (512, the default, costs least); the reflections then play the block plus two device periods less a mix block later than the direct sound "
+		"(16 ms at 512 with a 256-frame period and mix block), and Steam Audio's paths, the image sources and the engine's tail stay in the mix block with no added delay\n"
 		"Requires snd_restart." );
 	s_reflectionEarly = Cvar_Get( "s_reflectionEarly", "steamaudio", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_reflectionEarly, "Spatial backend: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).\n"
@@ -3559,9 +3565,10 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 			if ( sp_reflActive )
 				SP_ReflDecodeInit( qfalse );
 			if ( sp_reflActive && SPH_ReflectionsSplit() ) {
-				// the lane (#14): its block plus a device period (snd_sp_lane.c)
+				// the lane (#14): its block plus two device periods less a
+				// render block, in render blocks (snd_sp_lane.c)
 				const int period = dma.period > 0 ? dma.period : sp_pullPeriod;
-				const int delay = SPH_ReflectionsFrame() + ( period + sp_block - 1 ) / sp_block * sp_block;
+				const int delay = SPH_ReflectionsFrame() + ( 2 * MAX( period, sp_block ) - sp_block + sp_block - 1 ) / sp_block * sp_block;
 				sp_lane = SP_LaneCreate( SPH_ReflectionsFrame(), sp_block, delay );
 				if ( sp_lane ) {
 					SPH_ReflectionsSetLaneDelay( delay );
