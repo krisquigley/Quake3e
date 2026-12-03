@@ -328,7 +328,7 @@ static void SV_AddEntitiesVisibleFromPoint( const vec3_t origin, clientSnapshot_
 	}
 
 	// the viewpoint, and the areas visible from it
-	sv_relevance->SetView( &view, origin, frame->areabits, &frame->areabytes );
+	sv_relevance->SetView( &view, frame->ps.clientNum, origin, frame->areabits, &frame->areabytes );
 
 	for ( e = 0 ; e < svs.currFrame->count; e++ ) {
 		es = svs.currFrame->ents[ e ];

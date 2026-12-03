@@ -23,9 +23,12 @@ By default a final run with a different seed checks that the hashes do change
 entity numbers and area bits network relevance chose to send it.
 --against <binary> runs the same seed on a second build, which must give the
 same frames (and snapshots): a refactor that claims no behaviour change is
-checked against a build without it. Builds older than sv_snapshotHashDetail 2
-write no snapshot lines; snapshots are then left out of the comparison, with
-a warning, and only the frames are compared.
+checked against a build without it. --snapshots also compares the relevance
+state each game frame (R lines: area portals and the provider's own state),
+and --relevance chooses the provider (sv_relevance). Builds older than
+sv_snapshotHashDetail 2 write no snapshot lines, and builds older than
+relevance API version 2 no R lines: whichever a run lacks is left out of the
+comparison, with a warning.
 
 Exit status 0 when all runs match (and the different seed diverges), 1 when
 they don't, 2 on a setup error. A JSON report goes to --json if given.
@@ -58,6 +61,9 @@ def find_server():
 
 
 DETAIL_KINDS = {"E": "entity", "C": "client", "S": "snapshot"}
+# written with sv_snapshotHashDetail 2 by builds that have them: left out of a
+# comparison when a run lacks them
+OPTIONAL_KINDS = ("snapshot", "relevance")
 
 
 def read_frames(path):
@@ -76,6 +82,9 @@ def read_frames(path):
                 frames[t] = parts[2]
             elif len(parts) == 4 and parts[0] in DETAIL_KINDS:
                 detail.setdefault(int(parts[1]), {})[f"{DETAIL_KINDS[parts[0]]} {parts[2]}"] = parts[3]
+            elif len(parts) == 3 and parts[0] == "R":
+                # the relevance state: area portals and the provider's own
+                detail.setdefault(int(parts[1]), {})["relevance 0"] = parts[2]
     return order, frames, detail
 
 
@@ -97,6 +106,7 @@ def run_once(args, seed, workdir, label, engine=None):
            "+set", "bot_thinktime", str(args.bot_thinktime),
            "+set", "sv_snapshotHash", HASH_FILE,
            "+set", "sv_snapshotHashDetail", "2" if args.snapshots else "1",
+           "+set", "sv_relevance", args.relevance,
            "+set", "timelimit", "0", "+set", "fraglimit", "0"]
     if args.game != "baseq3":
         cmd += ["+set", "fs_game", args.game]
@@ -164,7 +174,11 @@ def main():
     ap.add_argument("--control", action="store_true",
                     help="run without com_deterministic (in real time) to show that the runs then differ")
     ap.add_argument("--snapshots", action="store_true",
-                    help="also hash each client's snapshot contents (sv_snapshotHashDetail 2)")
+                    help="also hash each client's snapshot contents and the relevance state "
+                         "(sv_snapshotHashDetail 2)")
+    ap.add_argument("--relevance", default="bsp",
+                    help="network relevance provider (sv_relevance): bsp or everyone. A build "
+                         "without sv_relevance always uses bsp")
     ap.add_argument("--against", help="a second server binary that must give the same frames for the same seed")
     ap.add_argument("--keep", action="store_true", help="keep the run folders (logs and hash files)")
     ap.add_argument("--json", help="write a JSON report here")
@@ -207,14 +221,15 @@ def main():
     ok = True
     report = {"engine": args.engine, "game": args.game, "map": args.map, "bots": args.bots,
               "sv_fps": args.sv_fps, "frames": args.frames, "seed": args.seed, "runs": [], "result": None}
-    with_snaps = [r for r in runs if any(k.startswith("snapshot ") for d in r["detail"].values() for k in d)]
-    if args.snapshots and len(with_snaps) != len(runs):
-        print("WARNING: " + ", ".join(r["label"] for r in runs if r not in with_snaps) +
-              " wrote no snapshot hashes (a build without sv_snapshotHashDetail 2?); comparing frames only")
-        for r in runs:
-            for d in r["detail"].values():
-                for k in [k for k in d if k.startswith("snapshot ")]:
-                    del d[k]
+    for kind in OPTIONAL_KINDS if args.snapshots else ():
+        with_kind = [r for r in runs if any(k.startswith(kind + " ") for d in r["detail"].values() for k in d)]
+        if len(with_kind) != len(runs):
+            print("WARNING: " + ", ".join(r["label"] for r in runs if r not in with_kind) +
+                  f" wrote no {kind} hashes (an older build?); leaving them out of the comparison")
+            for r in runs:
+                for d in r["detail"].values():
+                    for k in [k for k in d if k.startswith(kind + " ")]:
+                        del d[k]
     base = runs[0]
     if base["frames"] < args.frames:
         print(f"FAIL: {base['label']} only reached {base['frames']} frames (see {base['home']}/console.log)")

@@ -1200,7 +1200,10 @@ its own line ("E <time> <num> <hash>", "C <time> <num> <hash>"), so a
 comparison can say what diverged first. sv_snapshotHashDetail 2 also writes
 one line per snapshot built for a client ("S <time> <client> <hash>"), over
 the entity numbers and area bits it holds: what network relevance chose to
-send, which the frame hash doesn't see. Used by tests/determinism.
+send, which the frame hash doesn't see; and one line per game frame over
+the relevance state, the area portals and the provider's own
+("R <time> <hash>"), which rollback saves and restores. Used by
+tests/determinism.
 
 ==================================================================
 */
@@ -1294,6 +1297,15 @@ static void SV_HashFrame( void ) {
 	}
 
 	FS_Printf( sv_hashFile, "F %i %016llx\n", sv.time, (unsigned long long)frame );
+
+	if ( sv_snapshotHashDetail->integer >= 2 ) {
+		const int size = SV_RelevanceStateSize();
+		byte *state = Z_Malloc( size ? size : 1 );
+		SV_SaveRelevanceState( state );
+		h = SV_HashBytes( FNV64_OFFSET, state, size );
+		Z_Free( state );
+		FS_Printf( sv_hashFile, "R %i %016llx\n", sv.time, (unsigned long long)h );
+	}
 	FS_Flush( sv_hashFile );
 }
 
@@ -1528,6 +1540,9 @@ void SV_Frame( int msec ) {
 
 		// let everything in the world think and move
 		VM_Call( gvm, 1, GAME_RUN_FRAME, sv.time );
+
+		// relevance state advances per game frame, never per snapshot
+		SV_RelevanceFrame();
 
 		if ( sv_snapshotHash->string[0] || sv_hashFile != FS_INVALID_HANDLE ) {
 			SV_HashFrame();

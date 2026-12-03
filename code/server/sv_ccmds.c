@@ -1561,6 +1561,7 @@ void SV_AddOperatorCommands( void ) {
 #endif
 #endif
 	Cmd_AddCommand ("kickbots", SV_KickBots_f);
+	SV_AddRelevanceCommands();
 	Cmd_AddCommand ("kickall", SV_KickAll_f);
 	Cmd_AddCommand ("kicknum", SV_KickNum_f);
 	Cmd_AddCommand ("clientkick", SV_KickNum_f); // Legacy command

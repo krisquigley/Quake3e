@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""
+Network relevance providers (#170): what rollback and the providers need.
+
+Groups (--only <group>):
+  portals      on maps with doors (q3dm2, q3dm8, q3dm12, q3dm14): save the
+               relevance state, open a closed door as the game does, restore.
+               The areas connect while it is open and not after, and the area
+               bits and saved bytes are as they were (relevance_test).
+  views        q3dm7 with two bots: with sv_relevance everyone, each client's
+               view sends every linked entity; with bsp, fewer.
+  fallback     an unknown sv_relevance warns and uses bsp.
+  determinism  tests/determinism/run_determinism.py --snapshots (frames,
+               snapshots and R lines) with each provider, on q3dm14, where
+               bots open doors. With --against <binary>, bsp must also match
+               that build, e.g. main without this change.
+
+    make release BUILD_CLIENT=0
+    tests/relevance/run_relevance.py [--basepath ~/Downloads/q3a] [--against <main build>/quake3e.ded.x64]
+
+Needs retail baseq3 (pak0.pk3). Exit status 0 pass, 1 fail, 2 setup missing.
+"""
+
+import argparse
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DOOR_MAPS = ["q3dm2", "q3dm8", "q3dm12", "q3dm14"]
+PORTALS = re.compile(r"relevance_test: portals (\S+)(.*)")
+VIEW = re.compile(r"relevance_test: view (\S+) client (\d+) relevant (\d+) of (\d+) linked")
+
+results = []
+
+
+def report(ok, name, detail):
+    results.append(ok)
+    print(f"{'pass' if ok else 'FAIL'} {name}: {detail}")
+
+
+def engine_run(args, work, label, extra, timeout=90):
+    home = os.path.join(work, label)
+    os.makedirs(home, exist_ok=True)
+    cmd = [args.engine, "+set", "fs_basepath", args.basepath, "+set", "fs_homepath", home,
+           "+set", "sv_pure", "0", "+set", "dedicated", "1", "+set", "net_enabled", "0"] + extra + ["+quit"]
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        return r.stdout + r.stderr
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+
+
+def check_portals(args, work):
+    for m in DOOR_MAPS:
+        out = engine_run(args, work, f"portals-{m}", ["+map", m, "+wait", "5", "+relevance_test"])
+        found = PORTALS.search(out)
+        report(bool(found) and found.group(1) == "ok", f"portals/{m}",
+               (found.group(1) + found.group(2)) if found else "no relevance_test line")
+
+
+def check_views(args, work):
+    for provider in ("bsp", "everyone"):
+        out = engine_run(args, work, f"views-{provider}",
+                         ["+set", "sv_relevance", provider, "+map", "q3dm7",
+                          "+addbot", "sarge", "4", "+addbot", "doom", "4", "+wait", "50", "+relevance_test"])
+        views = [(int(c), int(r), int(n)) for p, c, r, n in VIEW.findall(out) if p == provider]
+        if len(views) < 2:
+            report(False, f"views/{provider}", f"{len(views)} client views (wanted 2)")
+            continue
+        text = ", ".join(f"client {c} {r} of {n}" for c, r, n in views)
+        if provider == "everyone":
+            report(all(r == n for c, r, n in views), f"views/{provider}", f"every linked entity sent: {text}")
+        else:
+            report(all(r < n for c, r, n in views), f"views/{provider}", f"the PVS leaves some out: {text}")
+
+
+def check_fallback(args, work):
+    out = engine_run(args, work, "fallback", ["+set", "sv_relevance", "nonesuch", "+map", "q3dm17",
+                                              "+addbot", "sarge", "4", "+wait", "20", "+relevance_test"])
+    warned = 'no provider "nonesuch", using bsp' in out
+    views = VIEW.findall(out)
+    report(warned and views and all(p == "bsp" for p, *_ in views), "fallback",
+           "warns and uses bsp" if warned else "no warning")
+
+
+def check_determinism(args, work):
+    script = os.path.join(REPO, "tests", "determinism", "run_determinism.py")
+    for provider in ("bsp", "everyone"):
+        cmd = [sys.executable, script, "--engine", args.engine, "--basepath", args.basepath,
+               "--map", "q3dm14", "--snapshots", "--relevance", provider]
+        if provider == "bsp" and args.against:
+            cmd += ["--against", args.against]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "FAIL", "WARNING"))]
+        report(r.returncode == 0, f"determinism/{provider}", "; ".join(lines) or r.stdout[-300:])
+
+
+GROUPS = {"portals": check_portals, "views": check_views, "fallback": check_fallback,
+          "determinism": check_determinism}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--engine", help="dedicated server (default: build/release-*/quake3e.ded*)")
+    ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", "~/Downloads/q3a"))
+    ap.add_argument("--against", help="another build's dedicated server, which bsp must match")
+    ap.add_argument("--only", choices=sorted(GROUPS))
+    args = ap.parse_args()
+    args.basepath = os.path.expanduser(args.basepath)
+    if not args.engine:
+        found = sorted(glob.glob(os.path.join(REPO, "build", "release-*", "quake3e.ded*")))
+        args.engine = found[-1] if found else None
+    if not args.engine or not os.path.isfile(args.engine):
+        print("Build the dedicated server first: make release BUILD_CLIENT=0", file=sys.stderr)
+        return 2
+    if not os.path.isfile(os.path.join(args.basepath, "baseq3", "pak0.pk3")):
+        print(f"No baseq3/pak0.pk3 in {args.basepath}; pass --basepath.", file=sys.stderr)
+        return 2
+
+    work = tempfile.mkdtemp(prefix="q3relevance-")
+    if "+" in work:
+        print(f"The temporary folder {work} has a '+', which the engine reads as a command.", file=sys.stderr)
+        return 2
+    try:
+        for name, fn in GROUPS.items():
+            if not args.only or args.only == name:
+                fn(args, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"{'all passed' if all(results) else 'FAILED'} ({len(results)} checks)")
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
