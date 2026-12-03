@@ -299,6 +299,291 @@ static void CMod_LoadBrushes( const lump_t *l ) {
 
 
 /*
+===============================================================================
+
+BRUSH HULLS (#242)
+
+A capsule traced against a brush meets it with rounded edges and corners,
+which needs the brush's corners, edges and faces; id's planes alone give
+square ones. They are built here once, at load, from the planes, in double
+precision (no fused multiply-add: the build disables contraction), so every
+machine gets the same hulls, and the corners kept in single precision, as the
+map's planes are:
+
+  - the corners are the points where three planes meet and that lie inside
+    all of them, welded within HULL_EPSILON;
+  - a face is a side with three or more corners on its plane, in order round
+    its normal, and some area: a bevel plane, which only touches an edge or
+    a corner, has none;
+  - the edges are the faces' sides.
+
+A brush whose hull doesn't come out as a closed convex polyhedron (corners
+- edges + faces = 2), or is larger than the limits here, gets none, and a
+capsule traced against it is id's code.
+
+===============================================================================
+*/
+
+#define HULL_EPSILON		0.01
+#define HULL_MAX_VERTS		256
+#define HULL_MAX_INDICES	1024
+#define HULL_MAX_EDGES		512
+
+static double	hull_verts[HULL_MAX_VERTS][3];
+static int		hull_numVerts;
+static cHullFace_t	hull_faces[HULL_MAX_INDICES / 3];
+static int		hull_numFaces;
+static int		hull_indices[HULL_MAX_INDICES];
+static int		hull_numIndices;
+static int		hull_edges[HULL_MAX_EDGES][2];
+static int		hull_numEdges;
+
+// a brush's hull into the hull_ arrays, its indices numbered from 0: qfalse
+// if it has none
+static qboolean CM_BuildHull( const cbrush_t *b ) {
+	int i, j, k, s, v;
+
+	hull_numVerts = hull_numFaces = hull_numIndices = hull_numEdges = 0;
+	if ( b->numsides < 4 ) {
+		return qfalse;
+	}
+
+	// the corners
+	for ( i = 0; i < b->numsides; i++ ) {
+		const cplane_t *p1 = b->sides[i].plane;
+		for ( j = i + 1; j < b->numsides; j++ ) {
+			const cplane_t *p2 = b->sides[j].plane;
+			for ( k = j + 1; k < b->numsides; k++ ) {
+				const cplane_t *p3 = b->sides[k].plane;
+				double n1[3], n2[3], n3[3], c23[3], c31[3], c12[3], det, x[3];
+				qboolean keep = qtrue;
+
+				for ( v = 0; v < 3; v++ ) {
+					n1[v] = p1->normal[v];
+					n2[v] = p2->normal[v];
+					n3[v] = p3->normal[v];
+				}
+				c23[0] = n2[1] * n3[2] - n2[2] * n3[1];
+				c23[1] = n2[2] * n3[0] - n2[0] * n3[2];
+				c23[2] = n2[0] * n3[1] - n2[1] * n3[0];
+				det = n1[0] * c23[0] + n1[1] * c23[1] + n1[2] * c23[2];
+				if ( det > -1e-6 && det < 1e-6 ) {
+					continue;	// two of the planes are parallel
+				}
+				c31[0] = n3[1] * n1[2] - n3[2] * n1[1];
+				c31[1] = n3[2] * n1[0] - n3[0] * n1[2];
+				c31[2] = n3[0] * n1[1] - n3[1] * n1[0];
+				c12[0] = n1[1] * n2[2] - n1[2] * n2[1];
+				c12[1] = n1[2] * n2[0] - n1[0] * n2[2];
+				c12[2] = n1[0] * n2[1] - n1[1] * n2[0];
+				for ( v = 0; v < 3; v++ ) {
+					x[v] = ( (double)p1->dist * c23[v] + (double)p2->dist * c31[v] + (double)p3->dist * c12[v] ) / det;
+				}
+				for ( s = 0; s < b->numsides && keep; s++ ) {
+					const cplane_t *p = b->sides[s].plane;
+					if ( x[0] * p->normal[0] + x[1] * p->normal[1] + x[2] * p->normal[2] - p->dist > HULL_EPSILON ) {
+						keep = qfalse;
+					}
+				}
+				for ( v = 0; v < hull_numVerts && keep; v++ ) {
+					const double dx = hull_verts[v][0] - x[0], dy = hull_verts[v][1] - x[1], dz = hull_verts[v][2] - x[2];
+					if ( dx * dx + dy * dy + dz * dz < HULL_EPSILON * HULL_EPSILON ) {
+						keep = qfalse;
+					}
+				}
+				if ( !keep ) {
+					continue;
+				}
+				if ( hull_numVerts == HULL_MAX_VERTS ) {
+					return qfalse;
+				}
+				hull_verts[hull_numVerts][0] = x[0];
+				hull_verts[hull_numVerts][1] = x[1];
+				hull_verts[hull_numVerts][2] = x[2];
+				hull_numVerts++;
+			}
+		}
+	}
+	if ( hull_numVerts < 4 ) {
+		return qfalse;
+	}
+
+	// the faces: each side's corners, in order round its normal
+	for ( s = 0; s < b->numsides; s++ ) {
+		const cplane_t *p = b->sides[s].plane;
+		double c[3] = { 0, 0, 0 }, u[3], w[3], n[3], len, area;
+		double pa[HULL_MAX_VERTS], pb[HULL_MAX_VERTS];
+		int *idx = hull_indices + hull_numIndices, count = 0;
+
+		for ( v = 0; v < 3; v++ ) {
+			n[v] = p->normal[v];
+		}
+		for ( v = 0; v < hull_numVerts; v++ ) {
+			const double d = hull_verts[v][0] * n[0] + hull_verts[v][1] * n[1] + hull_verts[v][2] * n[2] - p->dist;
+			if ( d > -HULL_EPSILON && d < HULL_EPSILON ) {
+				if ( hull_numIndices + count == HULL_MAX_INDICES ) {
+					return qfalse;
+				}
+				idx[count++] = v;
+			}
+		}
+		if ( count < 3 ) {
+			continue;	// a bevel, touching an edge or a corner
+		}
+		for ( i = 0; i < count; i++ ) {
+			for ( v = 0; v < 3; v++ ) {
+				c[v] += hull_verts[idx[i]][v] / count;
+			}
+		}
+		// u from the centre to the corner farthest from it, w = n x u
+		len = 0;
+		u[0] = u[1] = u[2] = 0;
+		for ( i = 0; i < count; i++ ) {
+			const double *x = hull_verts[idx[i]];
+			const double l = ( x[0] - c[0] ) * ( x[0] - c[0] ) + ( x[1] - c[1] ) * ( x[1] - c[1] ) + ( x[2] - c[2] ) * ( x[2] - c[2] );
+			if ( l > len ) {
+				len = l;
+				for ( v = 0; v < 3; v++ ) {
+					u[v] = x[v] - c[v];
+				}
+			}
+		}
+		if ( len <= 0 ) {
+			continue;
+		}
+		w[0] = n[1] * u[2] - n[2] * u[1];
+		w[1] = n[2] * u[0] - n[0] * u[2];
+		w[2] = n[0] * u[1] - n[1] * u[0];
+		for ( i = 0; i < count; i++ ) {
+			const double *x = hull_verts[idx[i]];
+			pa[i] = ( x[0] - c[0] ) * u[0] + ( x[1] - c[1] ) * u[1] + ( x[2] - c[2] ) * u[2];
+			pb[i] = ( x[0] - c[0] ) * w[0] + ( x[1] - c[1] ) * w[1] + ( x[2] - c[2] ) * w[2];
+		}
+		// by angle from u towards w (insertion sort: a face has few corners)
+		for ( i = 1; i < count; i++ ) {
+			for ( j = i; j > 0; j-- ) {
+				const int hi = pb[j - 1] < 0 || ( pb[j - 1] == 0 && pa[j - 1] < 0 );
+				const int hj = pb[j] < 0 || ( pb[j] == 0 && pa[j] < 0 );
+				double t;
+				if ( hi < hj || ( hi == hj && pa[j - 1] * pb[j] - pb[j - 1] * pa[j] >= 0 ) ) {
+					break;
+				}
+				t = pa[j]; pa[j] = pa[j - 1]; pa[j - 1] = t;
+				t = pb[j]; pb[j] = pb[j - 1]; pb[j - 1] = t;
+				k = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = k;
+			}
+		}
+		area = 0;
+		for ( i = 0; i < count; i++ ) {
+			j = ( i + 1 ) % count;
+			area += pa[i] * pb[j] - pb[i] * pa[j];
+		}
+		// u and w aren't unit vectors (len is their squared length), so
+		// that is twice the area times len
+		if ( area < 1e-3 * len ) {
+			continue;	// a bevel through an edge, its corners in a line
+		}
+		if ( hull_numFaces == (int)ARRAY_LEN( hull_faces ) ) {
+			return qfalse;
+		}
+		hull_faces[hull_numFaces].side = s;
+		hull_faces[hull_numFaces].firstIndex = hull_numIndices;
+		hull_faces[hull_numFaces].numIndices = count;
+		hull_numFaces++;
+		hull_numIndices += count;
+
+		// the face's sides are the hull's edges, each shared with one other face
+		for ( i = 0; i < count; i++ ) {
+			int a = idx[i], e = idx[( i + 1 ) % count];
+			if ( a > e ) {
+				k = a; a = e; e = k;
+			}
+			for ( k = 0; k < hull_numEdges; k++ ) {
+				if ( hull_edges[k][0] == a && hull_edges[k][1] == e ) {
+					break;
+				}
+			}
+			if ( k == hull_numEdges ) {
+				if ( hull_numEdges == HULL_MAX_EDGES ) {
+					return qfalse;
+				}
+				hull_edges[k][0] = a;
+				hull_edges[k][1] = e;
+				hull_numEdges++;
+			}
+		}
+	}
+
+	// a closed convex polyhedron
+	return hull_numVerts - hull_numEdges + hull_numFaces == 2 ? qtrue : qfalse;
+}
+
+
+/*
+=================
+CM_BuildBrushHulls
+
+Every brush's hull, for capsules (#242): built twice, once to count and once
+to store
+=================
+*/
+static void CM_BuildBrushHulls( void ) {
+	int pass, i, v, nv, ne, nf, ni, none;
+
+	nv = ne = nf = ni = none = 0;
+	for ( pass = 0; pass < 2; pass++ ) {
+		if ( pass ) {
+			cm.hullVerts = Hunk_Alloc( ( nv ? nv : 1 ) * sizeof( *cm.hullVerts ), h_current );
+			cm.hullEdges = Hunk_Alloc( ( ne ? ne : 1 ) * sizeof( *cm.hullEdges ), h_current );
+			cm.hullFaces = Hunk_Alloc( ( nf ? nf : 1 ) * sizeof( *cm.hullFaces ), h_current );
+			cm.hullIndices = Hunk_Alloc( ( ni ? ni : 1 ) * sizeof( *cm.hullIndices ), h_current );
+			cm.numHullVerts = nv;
+			cm.numHullEdges = ne;
+			cm.numHullFaces = nf;
+			cm.numHullIndices = ni;
+			nv = ne = nf = ni = none = 0;
+		}
+		for ( i = 0; i < cm.numBrushes; i++ ) {
+			cbrush_t *b = &cm.brushes[i];
+			if ( !CM_BuildHull( b ) ) {
+				none++;
+				continue;
+			}
+			if ( pass ) {
+				b->firstHullVert = nv;
+				b->numHullVerts = hull_numVerts;
+				b->firstHullEdge = ne;
+				b->numHullEdges = hull_numEdges;
+				b->firstHullFace = nf;
+				b->numHullFaces = hull_numFaces;
+				for ( v = 0; v < hull_numVerts; v++ ) {
+					VectorCopy( hull_verts[v], cm.hullVerts[nv + v] );
+				}
+				for ( v = 0; v < hull_numEdges; v++ ) {
+					cm.hullEdges[ne + v][0] = nv + hull_edges[v][0];
+					cm.hullEdges[ne + v][1] = nv + hull_edges[v][1];
+				}
+				for ( v = 0; v < hull_numFaces; v++ ) {
+					cm.hullFaces[nf + v] = hull_faces[v];
+					cm.hullFaces[nf + v].firstIndex += ni;
+				}
+				for ( v = 0; v < hull_numIndices; v++ ) {
+					cm.hullIndices[ni + v] = nv + hull_indices[v];
+				}
+			}
+			nv += hull_numVerts;
+			ne += hull_numEdges;
+			nf += hull_numFaces;
+			ni += hull_numIndices;
+		}
+	}
+	if ( none ) {
+		Com_DPrintf( "%i of %i brushes have no hull: capsules meet them with square edges\n", none, cm.numBrushes );
+	}
+}
+
+
+/*
 =================
 CMod_LoadLeafs
 =================
@@ -783,6 +1068,7 @@ void *CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	CMod_LoadPlanes (&header.lumps[LUMP_PLANES]);
 	CMod_LoadBrushSides (&header.lumps[LUMP_BRUSHSIDES]);
 	CMod_LoadBrushes (&header.lumps[LUMP_BRUSHES]);
+	CM_BuildBrushHulls();
 	CMod_LoadSubmodels (&header.lumps[LUMP_MODELS]);
 	CMod_LoadLeafs (&header.lumps[LUMP_LEAFS]);
 	CMod_LoadNodes (&header.lumps[LUMP_NODES]);
