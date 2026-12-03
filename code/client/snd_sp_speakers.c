@@ -66,6 +66,10 @@ sound '*', which SP_target_speaker makes an activator one), global (4), else
 at the speaker. -1 for one that isn't listed: no noise, or on the activator.
 ================
 */
+// A global speaker (4) with random of 0.1 or more also plays on the cgame's
+// timer (CG_Speaker), at its own origin: it is broadcast, so always in the
+// snapshot. It is listed as global, so s_ambientOneShots doesn't widen those
+// sounds. No retail map has one.
 static int SPK_KindOf( const char *noise, int spawnflags ) {
 	if ( !noise[0] || noise[0] == '*' )
 		return -1;
