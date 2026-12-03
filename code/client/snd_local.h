@@ -449,15 +449,16 @@ typedef struct {
 } sphOrderTest_t;
 qboolean	SPH_ReflectionsOrderTest( int slot, sphOrderTest_t *t );
 // s_reflectionTest (#17): Steam Audio's response from source to listener,
-// its omnidirectional channel's energy per band (SND_BANDS) per bin, in the
-// energy field's units (over a unit source's at 1 m)
+// the energy field its omnidirectional channel was made from, per band
+// (SND_BANDS) per bin, over a unit source's at 1 m
 #define SPH_ENERGY_BINS		400
 typedef struct {
 	int		bins;
 	float	binSeconds;
 	float	energy[SND_BANDS][SPH_ENERGY_BINS];
 	float	reverbTimes[SND_BANDS];		// as Steam Audio reports them with the response
-	float	bandGain[SND_BANDS];		// a band's response energy per bin for a field of 1 in it (0: not measured)
+	float	fitResidual;				// the share of the response's energy its fit leaves (SA_EnergyFit)
+	float	roundTripRms, roundTripMax;	// dB: the fit's round trip on a known field
 	int64_t	simUs;						// its simulation's time
 	int		sources, threads;			// the simulation's
 	int		rays, bounces, order;

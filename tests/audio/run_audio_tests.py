@@ -68,8 +68,11 @@ driver opens a 320x240 window for each run. Checks:
               spawn points a map, the source 5 m ahead of each. The tracer must run
               on a worker, give every band a decay, and repeat itself exactly
               (and its fields match the golden). With Steam Audio its
-              response at the same places is set beside the tracer's: each
-              place's energy per band, and EDT over all of them, must agree
+              response at the same places is set beside the tracer's, its
+              field recovered by fitting the response to its reconstructor's
+              bands (the fit must leave little, and a round trip on a known
+              field must come back): each place's energy per band, over
+              1 s and over the first 50 ms, and EDT over all of them, must agree
               within loose bounds (its rays are randomised); each place's
               decay times, and the cost, are reported, with a table of them.
   motion      With Steam Audio, s_spatialSweepTest renders a turning listener
@@ -985,7 +988,10 @@ def test_local_sounds(args, work, results):
 FIELD_MAPS = ("q3dm1", "q3dm6", "q3dm7", "q3dm17", "q3tourney2")  # the tracer against Steam Audio (#17)
 FIELD_SPAWNS = (0, 2, 4)             # the listener at these spawn points, eye high
 FIELD_AHEAD = 160                    # units: the source this far ahead of it, the way the spawn point faces
-FIELD_LEVEL_DB = 6.0                 # each band's energy, tracer against Steam Audio, at most this apart
+FIELD_LEVEL_DB = 6.0                 # each band's energy, tracer against Steam Audio, at most this apart (over 1 s, and over the first 50 ms)
+FIELD_EARLY_BINS = 5                 # 10 ms bins: the first 50 ms
+FIELD_FIT_LEFT = 5.0                 # %: Steam Audio's response left over by the fit of its field, at most
+FIELD_ROUND_TRIP_DB = 1.0            # dB RMS: the fit's round trip on a known field, at most
 # EDT, tracer over Steam Audio: the geometric mean over every place and band
 # within this factor. Steam Audio's rays are randomised and 2,048 of them in
 # 10 ms bins leave one place's EDT scattered by up to a factor of 5, so each
@@ -997,6 +1003,8 @@ FIELD_RE = re.compile(
     r"(\d+) hits\); scene (\d+) kB built in ([\d.]+) ms, field ([\d.]+) kB a source$", re.M)
 FIELD_DECAY_RE = r"^reflectiontest: {who} decay \(s\): EDT (\S+) (\S+) (\S+), T20 (\S+) (\S+) (\S+), T30 (\S+) (\S+) (\S+)$"
 FIELD_ENERGY_RE = r"^reflectiontest: {who} energy band (\d) \(dB per 10 ms, total (\S+) dB\):(.*)$"
+FIELD_FIT_RE = re.compile(r"^reflectiontest: steamaudio: fitted to its reconstructor's bands, ([\d.]+)% of the response's energy left; "
+                          r"round trip ([\d.]+) dB RMS, ([\d.]+) dB at most$", re.M)
 FIELD_SA_RE = re.compile(r"^reflectiontest: steamaudio: (\d+) rays, (\d+) bounces, ([\d.]+) s, order (\d+): "
                          r"([\d.]+) ms for (\d+) sources on (\d+) threads", re.M)
 
@@ -1057,8 +1065,9 @@ def test_reflection_field(args, work, results, golden):
         tracer = field_blocks(out, "tracer")
         sa = field_blocks(out, "steamaudio") if with_sa else []
         sa_heads = FIELD_SA_RE.findall(out) if with_sa else []
+        fits = FIELD_FIT_RE.findall(out) if with_sa else []
         if len(heads) != len(lines) or len(tracer) != len(lines) or (
-                with_sa and (len(sa) != len(lines) or len(sa_heads) != len(lines))):
+                with_sa and (len(sa) != len(lines) or len(sa_heads) != len(lines) or len(fits) != len(lines))):
             results.add(f"[field] {mapname}", "FAIL", "missing output; engine log:\n" + out[-2000:])
             continue
         ok(f"{mapname}: tracer on a worker thread", all(h[10] == "a worker thread" for h in heads),
@@ -1076,9 +1085,17 @@ def test_reflection_field(args, work, results, golden):
             if with_sa:
                 s = sa[n]
                 row["sa"], row["sa_cost"] = s, sa_heads[n]
+                fit = [float(x) for x in fits[n]]
+                ok(f"{where}: Steam Audio's field recovered from its response", fit[0] <= FIELD_FIT_LEFT and fit[1] <= FIELD_ROUND_TRIP_DB,
+                   "the fit leaves %.2f%% of the response (at most %g%%); round trip %.2f dB RMS (at most %g), %.2f dB at most" % (
+                       fit[0], FIELD_FIT_LEFT, fit[1], FIELD_ROUND_TRIP_DB, fit[2]))
                 dl = [t["total"][k] - s["total"][k] for k in range(3)]
                 ok(f"{where}: energy per band against Steam Audio", all(abs(x) <= FIELD_LEVEL_DB for x in dl),
                    "tracer minus Steam Audio %s dB (at most %g apart)" % (" ".join("%+.1f" % x for x in dl), FIELD_LEVEL_DB))
+                early = lambda d, k: 10 * math.log10(sum(10 ** (x / 10) for x in d["bins"][k][:FIELD_EARLY_BINS]) + 1e-30)
+                de = [early(t, k) - early(s, k) for k in range(3)]
+                ok(f"{where}: first 50 ms per band against Steam Audio", all(abs(x) <= FIELD_LEVEL_DB for x in de),
+                   "tracer minus Steam Audio %s dB (at most %g apart)" % (" ".join("%+.1f" % x for x in de), FIELD_LEVEL_DB))
                 results.add(f"[field] {where}: decay against Steam Audio", "INFO",
                             "EDT %s s against %s s; T20 %s s against %s s; T30 %s s against %s s" % tuple(
                                 " ".join("%.2f" % x for x in d[k]) for k in ("edt", "t20", "t30") for d in (t, s)))

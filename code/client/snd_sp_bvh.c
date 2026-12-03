@@ -255,7 +255,7 @@ int BVH_Depth( const bvhTree_t *tree ) {
 size_t BVH_Bytes( const bvhTree_t *tree ) {
 	if ( !tree )
 		return 0;
-	return sizeof( *tree ) + 2 * tree->numTris * sizeof( *tree->nodes )
+	return sizeof( *tree ) + tree->numNodes * sizeof( *tree->nodes )
 		+ tree->numTris * ( sizeof( *tree->tris ) + sizeof( *tree->index ) );
 }
 

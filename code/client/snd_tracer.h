@@ -51,9 +51,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define TR_MAX_CHANNELS		( ( TR_MAX_ORDER + 1 ) * ( TR_MAX_ORDER + 1 ) )
 #define TR_SPECULAR_EXP		100.0f		// the specular lobe's exponent, Steam Audio's
 #define TR_SURFACE_OFFSET	0.01f		// m: a hit point is moved this far off its surface
+#define TR_SPHERE_RADIUS	0.1f		// m: a ray ends at a surface this near, or (after the first hit) through this near the listener or a source
+#define TR_MAX_SOURCES		64
 // Steam Audio's default air absorption per band (AirAbsorptionModel, v4.8.1),
 // as trSettings_t.air: its reconstructor applies it to the energy over the
-// path's length, so the tracer does too where the two are compared
+// path's length beyond the direct sound's, so the tracer does too
 #define TR_AIR_LOW			0.0002f
 #define TR_AIR_MID			0.0017f
 #define TR_AIR_HIGH			0.0182f
@@ -64,6 +66,8 @@ typedef struct trScene_s trScene_t;
 // energy over a unit source's at 1 m, weighted by the real orthonormal
 // spherical harmonics (ACN) of the arrival direction in game axes (x
 // forward, y left, z up). Channel 0 over TR_Y00 is the energy from all round.
+// Steam Audio's layout and normalisation, but not its axes (y up, z back):
+// channels above 0 need turning before they go to its functions.
 typedef struct {
 	int		order;
 	int		channels;
@@ -79,8 +83,8 @@ typedef struct {
 	int		bounces;		// hits per ray, the first included
 	float	duration;		// s of the field
 	int		order;			// 0 to TR_MAX_ORDER
-	float	minDistance;	// m: a hit closer to a source counts as this far (Steam Audio's irradianceMinDistance)
-	float	air[SND_BANDS];	// per m of path: the energy left after L m is exp( -air * L ); 0 for none
+	float	minDistance;	// m: a hit this close to a source sends it nothing (Steam Audio's irradianceMinDistance)
+	float	air[SND_BANDS];	// per m: the energy left after a path L m longer than the direct one is exp( -air * L ); 0 for none
 	unsigned seed;			// of the bounces' random choices
 } trSettings_t;
 
@@ -107,9 +111,9 @@ size_t		TR_FieldBytes( const trField_t *field );
 // channel 0's energy in band b over TR_Y00: from all round, per bin
 void		TR_FieldOmni( const trField_t *field, int band, float *energy );
 
-// traces from listener to numSources sources (game units) into fields[i],
-// which must have been allocated at settings' order and duration; clears
-// them first
+// traces from listener to numSources sources (game units, at most
+// TR_MAX_SOURCES) into fields[i], which must have been allocated at
+// settings' order and duration; clears them first
 void		TR_Trace( const trScene_t *scene, const trSettings_t *settings, const vec3_t listener,
 				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
 
@@ -123,10 +127,5 @@ typedef struct {
 	float	total;			// the energy summed
 } trDecay_t;
 void		TR_Decay( const float *energy, int bins, float binSeconds, trDecay_t *decay );
-
-// energy per band (below SND_XOVER_LOW, between, above SND_XOVER_HIGH) in
-// bins of binSamples, of the signal x of n samples at rate: Linkwitz-Riley
-// crossovers of order 4. energy[b] holds bins values.
-void		TR_BandEnergy( const float *x, int n, int rate, int binSamples, int bins, float *energy[SND_BANDS] );
 
 #endif

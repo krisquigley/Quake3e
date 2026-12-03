@@ -27,12 +27,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *
  *   (4 pi / rays) * 1 / ( 4 pi d^2 ) * BRDF * ( 1 - absorption ) * carried * exp( -air L )
  *
- * with d the hit's distance to the source in metres (at least minDistance),
+ * with d the hit's distance to the source in metres (none within minDistance),
  * BRDF = scattering cos / pi + ( 1 - scattering ) ( n + 2 ) / ( 8 pi )
  * ( h . normal )^n, the normalised Blinn-Phong lobe round the mirror
  * direction (h halfway between the shadow ray and the reversed ray), and
- * carried the product of ( 1 - absorption ) over the hits before, and L the
- * path's length from the listener to the source. The ray
+ * carried the product of ( 1 - absorption ) over the hits before, and L how
+ * much longer the path is than the direct one. As Steam Audio's, a ray ends
+ * at a surface within TR_SPHERE_RADIUS of where it left, and after its
+ * first hit on passing that near the listener or a source. The ray
  * then goes on, diffusely (cosine-weighted) with the scattering's
  * probability and specularly otherwise, from a generator seeded per ray.
  */
@@ -58,6 +60,8 @@ trScene_t *TR_BuildScene( const vec3_t *verts, const int (*tris)[3], const int *
 	if ( numTris <= 0 || numMaterials <= 0 || numMaterials > 256 )
 		return NULL;
 	s = calloc( 1, sizeof( *s ) );
+	if ( !s )
+		return NULL;
 	s->bvh = BVH_Build( verts, tris, numTris );
 	s->normals = malloc( numTris * sizeof( *s->normals ) );
 	s->materials = malloc( numTris );
@@ -204,6 +208,30 @@ static void TR_Diffuse( const vec3_t n, unsigned *rng, vec3_t out ) {
 }
 
 
+// whether the segment from start along unit dir for len units passes within
+// TR_SPHERE_RADIUS of the listener or a source (one further off than that from the listener)
+static qboolean TR_PassesNear( const vec3_t start, const vec3_t dir, float len, const vec3_t listener,
+		const vec3_t *sources, int numSources ) {
+	const float r = TR_SPHERE_RADIUS * SND_UNITS_PER_METRE;
+	int k;
+	for ( k = -1; k < numSources; k++ ) {
+		const float *c = k < 0 ? listener : sources[k];
+		vec3_t to;
+		float along, off;
+		if ( k >= 0 && Distance( listener, c ) <= r )
+			continue;
+		VectorSubtract( c, start, to );
+		along = DotProduct( to, dir );
+		if ( along < 0.0f || along > len )
+			continue;
+		off = DotProduct( to, to ) - along * along;
+		if ( off <= r * r )
+			return qtrue;
+	}
+	return qfalse;
+}
+
+
 void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t listener,
 		const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats ) {
 	const float upm = SND_UNITS_PER_METRE;
@@ -211,15 +239,19 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 	const float scalar = 4.0f * M_PI / MAX( set->rays, 1 );
 	const float lobeNorm = ( TR_SPECULAR_EXP + 2.0f ) / ( 8.0f * M_PI );
 	const float minDist = MAX( set->minDistance, 1e-3f );
-	float direct[64];
+	float direct[TR_MAX_SOURCES];
 	int k, r;
 
 	for ( k = 0; k < numSources; k++ )
 		TR_FieldClear( &fields[k] );
 	if ( stats )
 		Com_Memset( stats, 0, sizeof( *stats ) );
-	if ( !scene || numSources <= 0 || numSources > ARRAY_LEN( direct ) || set->rays <= 0 )
+	if ( !scene || numSources <= 0 || set->rays <= 0 )
 		return;
+	if ( numSources > TR_MAX_SOURCES ) {
+		Com_Printf( S_COLOR_YELLOW "TR_Trace: %i sources, at most %i traced\n", numSources, TR_MAX_SOURCES );
+		numSources = TR_MAX_SOURCES;
+	}
 	for ( k = 0; k < numSources; k++ )
 		direct[k] = Distance( listener, sources[k] ) / upm;
 
@@ -257,8 +289,10 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 			if ( tri < 0 )
 				break;		// out of the level
 			dist = frac * reach / upm;
-			if ( bounce == 0 && dist <= 0.1f )
-				break;		// the listener is against a surface
+			if ( dist <= TR_SPHERE_RADIUS )
+				break;		// against a surface
+			if ( bounce > 0 && TR_PassesNear( start, dir, frac * reach, listener, sources, numSources ) )
+				break;		// through the listener or a source
 			VectorCopy( scene->normals[tri], normal );
 			if ( DotProduct( normal, dir ) > 0.0f )
 				VectorNegate( normal, normal );		// either side reflects
@@ -274,7 +308,7 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 			// diffuse rain: what reaches each source from here, back along the ray
 			for ( k = 0; k < numSources; k++ ) {
 				vec3_t toSrc, half;
-				float d, dIrr, cosS, brdf, spec, e, delay;
+				float d, cosS, brdf, spec, e, delay;
 				int bin, c;
 
 				VectorSubtract( sources[k], hit, toSrc );
@@ -291,6 +325,8 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 				VectorScale( toSrc, 1.0f / d, toSrc );
 				cosS /= d;
 				d /= upm;
+				if ( d <= minDist )
+					continue;		// as Steam Audio: too near to count
 				delay = ( path + d - direct[k] ) / SND_SPEED_OF_SOUND;
 				bin = (int)( MAX( delay, 0.0f ) / TR_BIN_SECONDS );
 				if ( bin >= fields[k].bins )
@@ -298,11 +334,10 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 				VectorSubtract( toSrc, dir, half );
 				VectorNormalize( half );
 				spec = DotProduct( half, normal );
-				dIrr = MAX( d, minDist );
 				brdf = scat * cosS / M_PI + ( spec > 0.0f ? ( 1.0f - scat ) * lobeNorm * powf( spec, TR_SPECULAR_EXP ) : 0.0f );
-				e = scalar * brdf / ( 4.0f * M_PI * dIrr * dIrr );
+				e = scalar * brdf / ( 4.0f * M_PI * d * d );
 				for ( b = 0; b < SND_BANDS; b++ ) {
-					const float air = set->air[b] > 0.0f ? expf( -set->air[b] * ( path + d ) ) : 1.0f;
+					const float air = set->air[b] > 0.0f ? expf( -set->air[b] * delay * SND_SPEED_OF_SOUND ) : 1.0f;
 					const float eb = e * refl[b] * carried[b] * air;
 					for ( c = 0; c < fields[k].channels; c++ )
 						TR_FIELD( &fields[k], c, b, bin ) += harm[c] * eb;
@@ -332,6 +367,8 @@ static double TR_Crossing( const double *edc, int bins, float binSeconds, double
 	if ( level >= 0.0 )
 		return 0.0;
 	for ( i = 1; i < bins; i++ ) {
+		if ( edc[i] <= -999.0 )
+			return i * binSeconds;		// nothing after: it falls at the end of the last bin with energy
 		if ( edc[i] <= level ) {
 			const double f = ( edc[i - 1] - level ) / ( edc[i - 1] - edc[i] );
 			return ( i - 1 + f ) * binSeconds;
@@ -355,6 +392,8 @@ void TR_Decay( const float *energy, int bins, float binSeconds, trDecay_t *out )
 	if ( bins <= 1 )
 		return;
 	edc = malloc( bins * sizeof( *edc ) );
+	if ( !edc )
+		return;
 	for ( i = bins - 1; i >= 0; i-- ) {
 		sum += MAX( energy[i], 0.0f );
 		edc[i] = sum;
@@ -395,63 +434,4 @@ void TR_Decay( const float *energy, int bins, float binSeconds, trDecay_t *out )
 		}
 	}
 	free( edc );
-}
-
-
-// a second-order Butterworth section (Bristow-Johnson's cookbook, Q = 1 / sqrt 2)
-typedef struct {
-	double b0, b1, b2, a1, a2;
-	double x1, x2, y1, y2;
-} trBiquad_t;
-
-static void TR_BiquadSet( trBiquad_t *f, double fc, int rate, qboolean high ) {
-	const double w = 2.0 * M_PI * fc / rate, cw = cos( w ), alpha = sin( w ) / ( 2.0 * 0.70710678118654752 );
-	const double a0 = 1.0 + alpha;
-	Com_Memset( f, 0, sizeof( *f ) );
-	if ( high ) {
-		f->b0 = ( 1.0 + cw ) / 2.0 / a0;
-		f->b1 = -( 1.0 + cw ) / a0;
-	} else {
-		f->b0 = ( 1.0 - cw ) / 2.0 / a0;
-		f->b1 = ( 1.0 - cw ) / a0;
-	}
-	f->b2 = f->b0;
-	f->a1 = -2.0 * cw / a0;
-	f->a2 = ( 1.0 - alpha ) / a0;
-}
-
-static ID_INLINE double TR_Biquad( trBiquad_t *f, double x ) {
-	const double y = f->b0 * x + f->b1 * f->x1 + f->b2 * f->x2 - f->a1 * f->y1 - f->a2 * f->y2;
-	f->x2 = f->x1;
-	f->x1 = x;
-	f->y2 = f->y1;
-	f->y1 = y;
-	return y;
-}
-
-
-void TR_BandEnergy( const float *x, int n, int rate, int binSamples, int bins, float *energy[SND_BANDS] ) {
-	// per band, the sections in turn: Linkwitz-Riley is a Butterworth twice
-	trBiquad_t f[SND_BANDS][4];
-	int b, i, k;
-
-	for ( k = 0; k < 2; k++ ) {
-		TR_BiquadSet( &f[0][k], SND_XOVER_LOW, rate, qfalse );
-		TR_BiquadSet( &f[1][k], SND_XOVER_LOW, rate, qtrue );
-		TR_BiquadSet( &f[1][2 + k], SND_XOVER_HIGH, rate, qfalse );
-		TR_BiquadSet( &f[2][k], SND_XOVER_HIGH, rate, qtrue );
-	}
-	for ( b = 0; b < SND_BANDS; b++ )
-		Com_Memset( energy[b], 0, bins * sizeof( float ) );
-	for ( i = 0; i < n; i++ ) {
-		const int bin = i / binSamples;
-		if ( bin >= bins )
-			break;
-		for ( b = 0; b < SND_BANDS; b++ ) {
-			double y = x[i];
-			for ( k = 0; k < ( b == 1 ? 4 : 2 ); k++ )
-				y = TR_Biquad( &f[b][k], y );
-			energy[b][bin] += (float)( y * y );
-		}
-	}
 }
