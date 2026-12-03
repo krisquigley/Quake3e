@@ -596,6 +596,103 @@ static void CheckRollbackAcrossAdd( void )
 	SceneFree( &b );
 }
 
+/*
+A surface-material table (PB_SET_MAP_MATERIALS) is a layout key: its hash
+follows the table in canonical form, and a world given it hashes apart from
+one without, while a world never given a key hashes as before (#260).
+*/
+static void CheckLayoutKey( void )
+{
+	physSurfaceRule_t a[3] = {
+		{ "textures/base_floor/*", 0, 0.0f, 0.0f },
+		{ "textures/gothic_block/*", 0x4000, 1.0f, 0.0f },
+		{ "*", 0, 0.5f, 0.9f }
+	};
+	physSurfaceRule_t b[3];
+	unsigned long long h, plain, keyed;
+	scene_t s, t;
+	void *buf;
+	int size, i;
+
+	h = Phys_HashSurfaceRules( a, 3 );
+	memcpy( b, a, sizeof( a ) );
+	Check( h != 0 && Phys_HashSurfaceRules( b, 3 ) == h, "the same material table gives the same hash" );
+	Check( Phys_HashSurfaceRules( a, 0 ) == 0 && Phys_HashSurfaceRules( NULL, 3 ) == 0, "  ...and an empty table 0" );
+	b[0].pattern = "TEXTURES/Base_Floor/*";
+	Check( Phys_HashSurfaceRules( b, 3 ) == h, "  ...and a pattern in other case the same" );
+	memcpy( b, a, sizeof( a ) );
+	b[1].friction = nextafterf( b[1].friction, 2.0f );
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "a friction one bit apart gives another hash" );
+	memcpy( b, a, sizeof( a ) );
+	b[2].restitution = nextafterf( b[2].restitution, 0.0f );
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and a restitution one bit apart" );
+	memcpy( b, a, sizeof( a ) );
+	b[0].friction = -0.0f;
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and -0 for 0" );
+	b[0] = a[1]; b[1] = a[0]; b[2] = a[2];
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and two entries swapped" );
+	memcpy( b, a, sizeof( a ) );
+	b[0].pattern = "textures/base_wall/*";
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and a changed pattern" );
+	memcpy( b, a, sizeof( a ) );
+	b[1].surfaceFlags = 0;
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and changed surface flags" );
+	Check( Phys_HashSurfaceRules( a, 2 ) != h, "  ...and an entry left off" );
+	memcpy( b, a, sizeof( a ) );
+	b[0].pattern = "textures/base_floor/";
+	b[1].pattern = "*textures/gothic_block/*";
+	Check( Phys_HashSurfaceRules( b, 3 ) != h, "  ...and a character moved from one pattern to the next" );
+
+	/* a key in a world */
+	SceneInit( &s );
+	SceneInit( &t );
+	for ( i = 0; i < 120; i++ ) {
+		SceneFrame( &s );
+		SceneFrame( &t );
+	}
+	plain = Phys_HashState( s.world );
+	Phys_AddLayoutKey( s.world, 0 );
+	Check( Phys_HashState( s.world ) == plain && Phys_HashState( t.world ) == plain,
+		"with no layout key a world hashes as before" );
+
+	size = -Phys_SaveState( s.world, NULL, 0 );
+	buf = malloc( (size_t)size );
+	Phys_SaveState( s.world, buf, size );
+
+	Phys_AddLayoutKey( s.world, h );
+	keyed = Phys_HashState( s.world );
+	Check( keyed != plain, "a layout key changes the state hash" );
+	Check( !Phys_RestoreState( s.world, buf, size ) && Phys_HashState( s.world ) == keyed,
+		"  ...and a state saved before it is refused" );
+
+	b[0] = a[1]; b[1] = a[0]; b[2] = a[2];
+	Phys_AddLayoutKey( t.world, Phys_HashSurfaceRules( b, 3 ) );
+	Check( Phys_HashState( t.world ) != keyed, "peers with different tables hash apart" );
+	SceneFree( &t );
+
+	SceneInit( &t );
+	for ( i = 0; i < 120; i++ )
+		SceneFrame( &t );
+	Phys_AddLayoutKey( t.world, Phys_HashSurfaceRules( a, 3 ) );
+	Check( Phys_HashState( t.world ) == keyed, "peers with the same table hash the same" );
+	free( buf );
+	size = -Phys_SaveState( t.world, NULL, 0 );
+	buf = malloc( (size_t)size );
+	Phys_SaveState( t.world, buf, size );
+	for ( i = 0; i < 30; i++ ) {
+		SceneFrame( &s );
+		SceneFrame( &t );
+	}
+	Check( Phys_RestoreState( s.world, buf, size ) && Phys_HashState( s.world ) == keyed,
+		"  ...and take each other's saved states" );
+	Phys_AddLayoutKey( t.world, h );
+	Check( Phys_HashState( t.world ) != Phys_HashState( s.world ), "every table set counts, the same one again too" );
+
+	free( buf );
+	SceneFree( &s );
+	SceneFree( &t );
+}
+
 int main( int argc, char **argv )
 {
 	Phys_Init( Print );
@@ -620,6 +717,7 @@ int main( int argc, char **argv )
 		CheckRollbackAcrossAdd();
 		CheckCompound();
 		CheckMaterials();
+		CheckLayoutKey();
 		Phys_Shutdown();
 		printf( "%s\n", failures ? "FAILED" : "all passed" );
 		return failures ? 1 : 0;
