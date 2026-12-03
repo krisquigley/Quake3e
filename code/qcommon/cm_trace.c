@@ -638,6 +638,11 @@ static double CM_FirstRoot( double a, double b, double c ) {
 	if ( disc < 0 ) {
 		return -1;
 	}
+	if ( c <= 0 ) {
+		// already on or in it, as rounding may leave a point the caller
+		// found outside: entering if moving in
+		return b < 0 ? 0 : -1;
+	}
 	t = ( -b - sqrt( disc ) ) / ( 2 * a );
 	return t >= 0 ? t : -1;
 }
@@ -1087,18 +1092,6 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 	//
 	if (start[0] == end[0] && start[1] == end[1] && start[2] == end[2]) {
 		if ( model ) {
-#ifdef ALWAYS_BBOX_VS_BBOX // FIXME - compile time flag?
-			if ( model == BOX_MODEL_HANDLE || model == CAPSULE_MODEL_HANDLE) {
-				tw.sphere.use = qfalse;
-				CM_TestInLeaf( &tw, &cmod->leaf );
-			}
-			else
-#elif defined(ALWAYS_CAPSULE_VS_CAPSULE)
-			if ( model == BOX_MODEL_HANDLE || model == CAPSULE_MODEL_HANDLE) {
-				CM_TraceThroughCapsule( &tw, model );
-			}
-			else
-#endif
 			if ( model == CAPSULE_MODEL_HANDLE ) {
 				CM_TraceThroughCapsule( &tw, model );
 			}
@@ -1126,18 +1119,6 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 		// general sweeping through world
 		//
 		if ( model ) {
-#ifdef ALWAYS_BBOX_VS_BBOX
-			if ( model == BOX_MODEL_HANDLE || model == CAPSULE_MODEL_HANDLE) {
-				tw.sphere.use = qfalse;
-				CM_TraceThroughLeaf( &tw, &cmod->leaf );
-			}
-			else
-#elif defined(ALWAYS_CAPSULE_VS_CAPSULE)
-			if ( model == BOX_MODEL_HANDLE || model == CAPSULE_MODEL_HANDLE) {
-				CM_TraceThroughCapsule( &tw, model );
-			}
-			else
-#endif
 			if ( model == CAPSULE_MODEL_HANDLE ) {
 				CM_TraceThroughCapsule( &tw, model );
 			}

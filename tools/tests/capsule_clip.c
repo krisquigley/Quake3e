@@ -13,10 +13,10 @@
  * between the two shapes, computed here in double precision:
  *
  *   - a trace that starts inside the target is startsolid;
- *   - a trace whose path reaches the target stops at most 2 units short of
+ *   - a trace whose path reaches the target stops at most 0.5 units short of
  *     it and not inside it (a graze less than SURFACE_CLIP_EPSILON deep may
  *     go on);
- *   - a trace whose path stays clear of the target by more than 2 units
+ *   - a trace whose path stays clear of the target by more than 0.5 units
  *     doesn't stop;
  *   - the same trace twice gives the same bytes (a box traced against a
  *     capsule builds a temporary box of its own, which once overwrote the
@@ -37,7 +37,7 @@
 #define TARGET_NUM	5
 
 static int failures, checks;
-static int cur_target = -1, cur_mover = -1, pair_failures[4][5];
+static int cur_target = -1, cur_mover = -1, pair_failures[6][6];
 
 static void fail( const char *fmt, ... ) {
 	va_list ap;
@@ -275,9 +275,12 @@ static const shape_t targets[] = {
 	{ qtrue,  { -15, -15, -24 }, { 15, 15, 32 } },	// a player's bounds, as a capsule
 	{ qtrue,  { -10, -10, -10 }, { 10, 10, 10 } },	// a sphere
 	{ qtrue,  { -20, -20, 0 }, { 20, 20, 30 } },	// short: no straight part
+	{ qtrue,  { -4, -6, -2 }, { 6, 2, 12 } },		// off its origin
+	{ qtrue,  { -30, -30, -8 }, { 30, 30, 8 } },	// wide: the radius from z
 	{ qfalse, { -15, -15, -24 }, { 15, 15, 32 } },	// the same bounds as a box
 };
-static const char *target_names[] = { "player capsule", "sphere capsule", "squat capsule", "player box" };
+static const char *target_names[] = { "player capsule", "sphere capsule", "squat capsule", "offset capsule",
+	"wide capsule", "player box" };
 
 static const shape_t movers[] = {
 	{ qfalse, { 0, 0, 0 }, { 0, 0, 0 } },			// a point
@@ -285,8 +288,9 @@ static const shape_t movers[] = {
 	{ qfalse, { -4, -6, -2 }, { 6, 2, 12 } },		// a box off its origin
 	{ qtrue,  { -15, -15, -24 }, { 15, 15, 32 } },	// a player capsule
 	{ qtrue,  { -6, -6, -6 }, { 6, 6, 6 } },		// a small sphere
+	{ qtrue,  { -3, -5, -10 }, { 7, 1, 20 } },		// a capsule off its origin
 };
-static const char *mover_names[] = { "point", "box", "offset box", "player capsule", "sphere" };
+static const char *mover_names[] = { "point", "box", "offset box", "player capsule", "sphere", "offset capsule" };
 
 static uint64_t rng = 174;
 
@@ -320,7 +324,7 @@ static int same_trace( const trace_t *a, const trace_t *b ) {
 		&& a->plane.dist == b->plane.dist && a->contents == b->contents && a->surfaceFlags == b->surfaceFlags;
 }
 
-static int hit_count[4][5], startsolid_count[4][5];
+static int hit_count[6][6], startsolid_count[6][6];
 
 // one trace through every path, checked against the reference
 static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, const vec3_t end, const char *what ) {
@@ -392,7 +396,7 @@ static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, c
 			fail( "%s: reaches %.3f into it at fraction %.4f, but doesn't stop", label, -e.closest, e.fraction );
 			return;
 		}
-	} else if ( e.closest > 2.0 + slack ) {
+	} else if ( e.closest > 0.5 + slack ) {
 		if ( tr.fraction < 1 ) {
 			fail( "%s: stays %.3f clear, but stops at %.4f", label, e.closest, tr.fraction );
 		}
@@ -403,7 +407,7 @@ static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, c
 	// stopped: short of the target and not inside it
 	lerp( at, start, end, tr.fraction );
 	gap = separation( m, at, t, tp );
-	if ( gap < -0.01 || gap > 2.0 + slack ) {
+	if ( gap < -0.01 || gap > 0.5 + slack ) {
 		fail( "%s: stops %.3f from it at fraction %.4f (first touch %.4f)", label, gap, tr.fraction, e.fraction );
 	}
 	if ( tr.fraction > e.fraction + 0.01 / len ) {
