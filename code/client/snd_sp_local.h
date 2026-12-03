@@ -254,6 +254,7 @@ typedef struct {
 	int			seq;				// the START that put it there
 	float		masterVol;			// 0..255 before spatialization
 	qboolean	ambient;			// one of the map's one-shot speakers (#159): s_ambientRadius's width
+	float		ambientSize;		// its own size with s_ambientSizes (#159 item 3); 0: s_ambientRadius
 	double		pos;				// next frame to play; between frames with one-shot Doppler (#15)
 	spSpatial_t	spatial;
 } spChannel_t;
@@ -302,6 +303,7 @@ typedef struct {
 	const spSfx_t	*matchSfx;
 	vec3_t		matchOrigin;
 	int			matchGeneration;
+	float		matchSize;			// the matched speaker's own size (spkSpeaker_t), 0 for none
 	qboolean	doppler;
 	float		dopplerScale;
 	void		*voice;				// its loop's renderer voice, made at its first loop

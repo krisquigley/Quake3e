@@ -2543,7 +2543,7 @@ def speaker_kind(noise, spawnflags):
 def map_speakers(basepath, mapname):
     """The target_speakers of a map as the game registers them: (kind, sound
     with ".wav" added to a noise without it, origin as s_mapSpeakers prints
-    it), for the listed kinds."""
+    it, radius key or 0), for the listed kinds."""
     out = []
     for kv in map_entities(basepath, mapname):
         if kv.get("classname") != "target_speaker":
@@ -2553,13 +2553,14 @@ def map_speakers(basepath, mapname):
         if not kind:
             continue
         origin = (kv.get("origin", "0 0 0").split() + ["0", "0", "0"])[:3]
-        out.append((kind, noise if ".wav" in noise else noise + ".wav", " ".join("%.0f" % float(v) for v in origin)))
+        out.append((kind, noise if ".wav" in noise else noise + ".wav", " ".join("%.0f" % float(v) for v in origin),
+                    float(kv.get("radius", "0") or 0)))
     return out
 
 
 def looping_speakers(basepath, mapname):
     """The looping target_speakers of a map: (sound, origin) pairs."""
-    return [(sound, origin) for kind, sound, origin in map_speakers(basepath, mapname) if kind == "loop"]
+    return [(sound, origin) for kind, sound, origin, _ in map_speakers(basepath, mapname) if kind == "loop"]
 
 
 def test_speakers(args, work, results):
@@ -2594,7 +2595,7 @@ def test_speakers(args, work, results):
                     "PASS" if other_matched == 0 else "FAIL", f"{other_matched} of {other}")
         # loops of S_AddLoopingSound's kind (CPMA's speakers) at each speaker and just off it
         check = re.search(r"mapspeakers: check: of (\d+) speakers, (\d+) matched by a loop at their origin, "
-                          r"(\d+) by one (\S+) units off", out)
+                          r"(\d+) by one (\S+) units off; (\d+) with their own size", out)
         if not check:
             results.add(f"[{mapname}] map speakers: check", "FAIL", "missing s_mapSpeakers check output")
             continue
@@ -2603,6 +2604,38 @@ def test_speakers(args, work, results):
                     "PASS" if tried > 0 and at == tried else "FAIL", f"{at} of {tried}")
         results.add(f"[{mapname}] map speakers: an S_AddLoopingSound loop {check.group(4)} units off matches none",
                     "PASS" if off == 0 else "FAIL", f"{off} of {tried}")
+        check_speaker_sizes(mapname, out, int(check.group(5)), tried, args, results)
+
+
+def check_speaker_sizes(mapname, out, sized, tried, args, results):
+    """s_mapSpeakers's sizes (#159 item 3): each looping speaker's must be its
+    radius key, else the engine's table's for its sound, else none; a loop
+    matched at a speaker carries that speaker's; and SPK_SizeOf's order on
+    made-up speakers is key, then table, then none."""
+    table = {sound.lower(): float(size) for sound, size in re.findall(r"^speaker size table \d+: (\S+) (\S+)$", out, re.M)}
+    got = {(sound.lower(), origin): (float(size), src) for origin, sound, size, src in
+           re.findall(r"^speaker size \d+: (\S+ \S+ \S+) (\S+) (\S+) (key|table|none)$", out, re.M)}
+    wrong, counts = [], {"key": 0, "table": 0, "none": 0}
+    for kind, sound, origin, key in map_speakers(args.basepath, mapname):
+        if kind != "loop":
+            continue
+        want = (key, "key") if key > 0 else (table[sound.lower()], "table") if sound.lower() in table else (0.0, "none")
+        have = got.get((sound.lower(), origin))
+        if have is None or abs(have[0] - want[0]) > 1e-3 or have[1] != want[1]:
+            wrong.append(f"{sound} at {origin}: {have} (want {want})")
+        else:
+            counts[want[1]] += 1
+    results.add(f"[{mapname}] map speakers: each has its radius key, else its sound's size in the table, else none",
+                "PASS" if table and got and not wrong else "FAIL",
+                "; ".join(wrong[:3]) if wrong else ", ".join(f"{n} from {k}" for k, n in counts.items()) + f"; the table has {len(table)} sounds")
+    results.add(f"[{mapname}] map speakers: a loop matched at a speaker carries its size",
+                "PASS" if tried > 0 and sized == tried else "FAIL", f"{sized} of {tried}")
+    cases = re.findall(r"mapspeakers: check sizes: (\S+) with radius key (\S+): (\S+) from (\S+) \(the table has (\S+)\)", out)
+    want = lambda key, in_table, table_size: (key, "key") if key > 0 else (table_size, "table") if in_table else (0.0, "none")
+    bad = [c for c in cases if (float(c[2]), c[3]) != want(float(c[1]), c[0].lower() in table, float(c[4]) if c[0].lower() in table else 0.0)]
+    results.add(f"[{mapname}] map speakers: a size comes from the radius key, else the table, else none",
+                "PASS" if len(cases) == 4 and not bad else "FAIL",
+                "; ".join(f"{c[0]} key {c[1]}: {c[2]} from {c[3]}" for c in (bad or cases)))
 
 
 def test_speaker_kinds(args, work, results):
@@ -2633,14 +2666,14 @@ def test_speaker_kinds(args, work, results):
             continue
         want = map_speakers(args.basepath, mapname)
         for kind, label in (("one-shot", "one-shot"), ("global", "global")):
-            w = sorted((sound.lower(), origin) for k, sound, origin in want if k == kind)
+            w = sorted((sound.lower(), origin) for k, sound, origin, _ in want if k == kind)
             got = sorted((sound.lower(), origin) for origin, sound in
                          re.findall(rf"^{label} speaker \d+: (\S+ \S+ \S+) (\S+)$", out, re.M))
             results.add(f"[{mapname}] {kind} speakers: the list matches the map's entities, sounds and origins",
                         "PASS" if got == w else "FAIL", f"{len(got)} listed, {len(w)} in the map")
         tried, wide, off, away, dist, loops, loops_tried = one.groups()
         tried, wide, off, away, loops, loops_tried = (int(v) for v in (tried, wide, off, away, loops, loops_tried))
-        if any(k == "one-shot" for k, _, _ in want):
+        if any(k == "one-shot" for k, _, _, _ in want):
             results.add(f"[{mapname}] one-shot speakers: at its origin, each takes the width with s_ambientOneShots 1",
                         "PASS" if tried > 0 and wide == tried else "FAIL", f"{wide} of {tried}")
             results.add(f"[{mapname}] one-shot speakers: none takes it with s_ambientOneShots 0, nor {dist} units off",
@@ -2648,7 +2681,7 @@ def test_speaker_kinds(args, work, results):
         results.add(f"[{mapname}] one-shot speakers: a loop's sound at its speaker isn't a one-shot",
                     "PASS" if loops == 0 else "FAIL", f"{loops} of {loops_tried}")
         g_tried, g_local, g_off, g_atmos, n_off, n_narr, g_chan, g_world, others, others_tried = (int(v) for v in glob.groups())
-        if any(k == "global" for k, _, _ in want):
+        if any(k == "global" for k, _, _, _ in want):
             results.add(f"[{mapname}] global speakers: each plays local on the listener's CHAN_AUTO with s_globalSpeakersLocal 1",
                         "PASS" if g_tried > 0 and g_local == g_tried else "FAIL", f"{g_local} of {g_tried}")
             results.add(f"[{mapname}] global speakers: no atmosphere with s_globalSpeakersLocal 0, none on CHAN_VOICE or on the world",

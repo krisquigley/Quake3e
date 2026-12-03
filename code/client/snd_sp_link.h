@@ -51,6 +51,7 @@ typedef struct {
 	qboolean	headLocked;
 	qboolean	local;				// a local sound (#155): head-locked, and nothing to the reflections
 	qboolean	ambient;			// one of the map's one-shot speakers (#159): s_ambientRadius's width
+	float		ambientSize;		// with s_ambientSizes, that speaker's own size (#159 item 3); 0: s_ambientRadius
 	spOccl_t	occl;
 } spStartCmd_t;
 
@@ -95,6 +96,7 @@ typedef struct {
 typedef struct {
 	spSfx_t		*sfx;				// NULL: not in the loop set
 	qboolean	mapSpeaker;			// one of the map's looping speakers (#92): sphere volume and s_ambientRadius
+	float		size;				// with s_ambientSizes, the speaker's own size (#159 item 3); 0: s_ambientRadius
 	vec3_t		origin;
 	void		*voice;
 	spOccl_t	occl;

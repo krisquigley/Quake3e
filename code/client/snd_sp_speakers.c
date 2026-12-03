@@ -27,6 +27,27 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/qcommon.h"
 #include "../qcommon/cm_public.h"
 
+/*
+The sizes of the retail maps' looping sounds that come from a source of their
+own (#159 item 3), as radii in game units. Measured over the 36 retail maps'
+490 looping target_speakers from their draw surfaces: the source is the
+effect or liquid surface within 64 units of a speaker, its size the
+half-diagonal of that shader's surfaces within 48 units of it, and the
+figure each sound's median (https://github.com/krisquigley/Quake3e/issues/159).
+Every other sound (wind, drones, ambiences, machinery: areas, with no source
+surface) has none, and plays at s_ambientRadius.
+*/
+static const struct {
+	const char	*sound;
+	float		size;
+} spk_sizes[] = {
+	{ "sound/world/fire1.wav",				40.0f },	// 203 speakers on 18 maps, 153 by a flame (flameanim_blue, flame1side): 39 (17-42)
+	{ "sound/world/firesoft.wav",			24.0f },	// 66 on 4 maps, 60 by a flame (flame1side): 23 (17-27)
+	{ "sound/world/fireloud.wav",			40.0f },	// 5, none by a flame within 64 units (flame1dark at about 106): fire1's
+	{ "sound/world/lava_amb_01_quiet.wav",	64.0f },	// 18 round q3tourney1's pool: by the lava 64 (56-96), half their spacing 63
+	{ "sound/world/lava1.wav",				64.0f },	// 5 on 1 map, 4 by protolava: 71 (63-82); the pool's patch, as the line above
+};
+
 static struct {
 	char			map[MAX_QPATH];		// the map the list is for; "" for none
 	int				generation;
@@ -71,7 +92,7 @@ listed kind. The sound name follows SP_target_speaker in g_target.c, which
 adds ".wav" to a noise without it.
 ================
 */
-static void SPK_AddEntity( const char *classname, const char *noise, const vec3_t origin, int spawnflags ) {
+static void SPK_AddEntity( const char *classname, const char *noise, const vec3_t origin, int spawnflags, float radius ) {
 	const int kind = SPK_KindOf( noise, spawnflags );
 	spkSpeaker_t *s;
 
@@ -87,6 +108,7 @@ static void SPK_AddEntity( const char *classname, const char *noise, const vec3_
 		Com_sprintf( s->sound, sizeof( s->sound ), "%s.wav", noise );
 	else
 		Q_strncpyz( s->sound, noise, sizeof( s->sound ) );
+	s->size = SPK_SizeOf( s->sound, radius, &s->sizeFrom );
 }
 
 
@@ -109,6 +131,7 @@ static void SPK_Read( void ) {
 		char classname[MAX_QPATH] = "", noise[MAX_QPATH] = "";
 		vec3_t origin = { 0.0f, 0.0f, 0.0f };
 		int spawnflags = 0;
+		float radius = 0.0f;
 
 		tok = COM_Parse( &p );
 		if ( tok[0] != '{' )
@@ -128,8 +151,10 @@ static void SPK_Read( void ) {
 				sscanf( tok, "%f %f %f", &origin[0], &origin[1], &origin[2] );
 			else if ( !Q_stricmp( key, "spawnflags" ) )
 				spawnflags = atoi( tok );
+			else if ( !Q_stricmp( key, "radius" ) )
+				radius = atof( tok );
 		}
-		SPK_AddEntity( classname, noise, origin, spawnflags );
+		SPK_AddEntity( classname, noise, origin, spawnflags, radius );
 		if ( !tok[0] )
 			break;
 	}
@@ -163,15 +188,40 @@ static qboolean SPK_SameSound( const char *a, const char *b ) {
 }
 
 
-qboolean SPK_Match( spkKind_t kind, const vec3_t origin, const char *sound ) {
+const spkSpeaker_t *SPK_Match( spkKind_t kind, const vec3_t origin, const char *sound ) {
 	int i;
 	for ( i = 0; i < spk.num; i++ ) {
 		const spkSpeaker_t *s = &spk.speakers[i];
 		if ( s->kind == kind && fabsf( s->origin[0] - origin[0] ) <= SPK_MATCH_DIST && fabsf( s->origin[1] - origin[1] ) <= SPK_MATCH_DIST
 			&& fabsf( s->origin[2] - origin[2] ) <= SPK_MATCH_DIST && SPK_SameSound( s->sound, sound ) )
-			return qtrue;
+			return s;
 	}
-	return qfalse;
+	return NULL;
+}
+
+
+float SPK_SizeOf( const char *sound, float radiusKey, spkSizeFrom_t *from ) {
+	int i;
+	if ( radiusKey > 0.0f ) {
+		*from = SPK_SIZE_KEY;
+		return radiusKey;
+	}
+	for ( i = 0; i < (int)ARRAY_LEN( spk_sizes ); i++ ) {
+		if ( SPK_SameSound( spk_sizes[i].sound, sound ) ) {
+			*from = SPK_SIZE_TABLE;
+			return spk_sizes[i].size;
+		}
+	}
+	*from = SPK_SIZE_NONE;
+	return 0.0f;
+}
+
+
+const char *SPK_TableSize( int i, float *size ) {
+	if ( i < 0 || i >= (int)ARRAY_LEN( spk_sizes ) )
+		return NULL;
+	*size = spk_sizes[i].size;
+	return spk_sizes[i].sound;
 }
 
 
