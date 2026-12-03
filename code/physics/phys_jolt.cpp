@@ -242,6 +242,7 @@ struct physWorld_s
 	mutable ByteRecorder				recorder;
 	int									numBodies = 0;
 	bool								needOptimize = false;
+	uint64								layoutKey = 0;		// Phys_AddLayoutKey; 0 for none
 };
 
 static inline Vec3 ToMeters( const physWorld_t *w, const float v[3] )
@@ -789,7 +790,7 @@ struct stateHeader_t
 	uint32	version;
 	uint32	payloadSize;
 	uint32	numBodies;
-	uint64	layoutHash;		// body IDs and motion types, in ID order
+	uint64	layoutHash;		// body IDs and motion types, in ID order, and the layout key
 	uint64	payloadHash;
 };
 
@@ -807,6 +808,25 @@ static inline uint64 Fnv1a( uint64 hash, const void *data, size_t size )
 	return hash;
 }
 
+// integers in little-endian byte order, so a hash is the same on any host
+static inline uint64 FnvU32( uint64 hash, uint32 v )
+{
+	const uint8 b[4] = { (uint8)v, (uint8)( v >> 8 ), (uint8)( v >> 16 ), (uint8)( v >> 24 ) };
+	return Fnv1a( hash, b, sizeof( b ) );
+}
+
+static inline uint64 FnvU64( uint64 hash, uint64 v )
+{
+	return FnvU32( FnvU32( hash, (uint32)v ), (uint32)( v >> 32 ) );
+}
+
+static inline uint32 FloatBits( float f )
+{
+	uint32 u;
+	memcpy( &u, &f, sizeof( u ) );
+	return u;
+}
+
 static uint64 LayoutHash( const physWorld_t *world )
 {
 	BodyIDVector ids;
@@ -819,7 +839,7 @@ static uint64 LayoutHash( const physWorld_t *world )
 		const uint32 key[2] = { id.GetIndexAndSequenceNumber(), b ? (uint32)b->GetMotionType() : 0xffu };
 		hash = Fnv1a( hash, key, sizeof( key ) );
 	}
-	return hash;
+	return world->layoutKey ? FnvU64( hash, world->layoutKey ) : hash;
 }
 
 static void SaveToRecorder( const physWorld_t *world )
@@ -893,7 +913,40 @@ unsigned long long Phys_HashState( const physWorld_t *world )
 		return 0;
 
 	SaveToRecorder( world );
-	return Fnv1a( FNV_OFFSET, world->recorder.data.data(), world->recorder.data.size() );
+	const uint64 hash = Fnv1a( FNV_OFFSET, world->recorder.data.data(), world->recorder.data.size() );
+	return world->layoutKey ? FnvU64( hash, world->layoutKey ) : hash;
+}
+
+void Phys_AddLayoutKey( physWorld_t *world, unsigned long long key )
+{
+	if ( !world || !key )
+		return;
+	world->layoutKey = world->layoutKey ? FnvU64( world->layoutKey, key ) : key;
+	if ( !world->layoutKey )
+		world->layoutKey = 1;
+}
+
+unsigned long long Phys_HashSurfaceRules( const physSurfaceRule_t *rules, int numRules )
+{
+	if ( !rules || numRules <= 0 )
+		return 0;
+
+	uint64 hash = FnvU32( FNV_OFFSET, (uint32)numRules );
+	for ( int i = 0; i < numRules; i++ ) {
+		const char *p = rules[i].pattern ? rules[i].pattern : "";
+		const uint32 len = (uint32)strlen( p );
+
+		hash = FnvU32( hash, len );
+		for ( uint32 j = 0; j < len; j++ ) {
+			const uint8 c = (uint8)p[j];
+			const uint8 lower = ( c >= 'A' && c <= 'Z' ) ? (uint8)( c + ( 'a' - 'A' ) ) : c;
+			hash = Fnv1a( hash, &lower, 1 );
+		}
+		hash = FnvU32( hash, rules[i].surfaceFlags );
+		hash = FnvU32( hash, FloatBits( rules[i].friction ) );
+		hash = FnvU32( hash, FloatBits( rules[i].restitution ) );
+	}
+	return hash ? hash : 1;
 }
 
 } // extern "C"
