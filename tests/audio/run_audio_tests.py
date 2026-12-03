@@ -534,6 +534,8 @@ def test_positional(args, work, results, golden, variant):
     def ok(name, cond, detail):
         results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
 
+    audio, rate = read_wav(wav)
+
     # HRTF separates the ears with level, spectrum and delay, so broadband
     # level differences are much smaller than with hard panning.
     ratio = 1.2 if hrtf else 2.0
@@ -543,11 +545,20 @@ def test_positional(args, work, results, golden, variant):
     ok("left/right: 'left' mirrors 'right'",
        abs(rms["left"][0] - rms["right"][1]) <= tol * rms["right"][1]
        and abs(rms["left"][1] - rms["right"][0]) <= tol * rms["right"][1] + 1e-9, "")
-    ok("front is centred", abs(rms["front"][0] - rms["front"][1]) <= tol * rms["front"][0], "L=%.4f R=%.4f" % rms["front"])
+    if variant in FULL_SPHERE_VARIANTS and args.hrtf_data:
+        # a measured set isn't symmetric at the front (SADIE II D1 is 0.45 dB
+        # heavier on the right, #185): centred is as the set's own front, the
+        # test sound through the tables cooked from it
+        renderer = OWN_RENDERERS[variant][0] if variant in OWN_RENDERERS else "voice"
+        got = 20 * np.log10(rms["front"][1] / rms["front"][0])
+        want = table_cues(args, renderer, ["front"], rate)["front"][1]
+        ok("front is centred, as the HRTF set's own front", abs(got - want) <= PLACEMENT_ILD_DB,
+           "ILD %+.2f dB, the set's %+.2f dB (limit %.2f dB)" % (got, want, PLACEMENT_ILD_DB))
+    else:
+        ok("front is centred", abs(rms["front"][0] - rms["front"][1]) <= tol * rms["front"][0], "L=%.4f R=%.4f" % rms["front"])
 
     # Height: with only per-ear gains, sounds above/below/level are identical.
     # Compare the rendered audio itself, not just levels (HRTF changes spectra).
-    audio, rate = read_wav(wav)
     seg = len(audio) // len(rms)
     names = list(rms.keys())
     seg_of = {n: audio[i * seg:(i + 1) * seg] for i, n in enumerate(names)}
@@ -642,22 +653,32 @@ def placement_response(renderer, t, trate, d):
     return np.einsum("c,cet->et", sh.real_sh(5, d[None])[0], t["DEC5"].astype(np.float64))
 
 
-def check_placements(args, results, variant, audio, rate, names):
-    """The renderer's ITD and ILD at each s_spatialTest placement against the
-    tables it read (s_hrtfData): the test sound through placement_response()."""
+def table_cues(args, renderer, names, rate):
+    """The ITD (frames) and ILD (dB) that the tables (s_hrtfData) give the
+    test sound at each placement in names, through placement_response()."""
     import hrtf_dsp
     import hrtf_tables
     trate, t = hrtf_tables.read(args.hrtf_data)
     src, src_rate = parse_wav(game_file(args.basepath, POSITIONAL_SOUND), POSITIONAL_SOUND)
     x = resample_fft(src[:, 0], src_rate, rate)
-    seg = len(audio) // len(names)
-    for i, name in enumerate(names):
+    cues = {}
+    for name in names:
         d = np.array(PLACEMENT_DIRS[name], float)
-        h = placement_response(OWN_RENDERERS[variant][0], t, trate, d / np.linalg.norm(d))
-        want_itd = hrtf_dsp.lowfreq_itd(h[None], trate)[0]
+        h = placement_response(renderer, t, trate, d / np.linalg.norm(d))
         n = len(x) + h.shape[1]
         ref = np.fft.irfft(np.fft.rfft(x, n) * np.fft.rfft(h, n, axis=-1), n, axis=-1)
-        want_ild = 10 * np.log10((ref[1] ** 2).sum() / (ref[0] ** 2).sum())
+        cues[name] = (hrtf_dsp.lowfreq_itd(h[None], trate)[0], 10 * np.log10((ref[1] ** 2).sum() / (ref[0] ** 2).sum()))
+    return cues
+
+
+def check_placements(args, results, variant, audio, rate, names):
+    """The renderer's ITD and ILD at each s_spatialTest placement against the
+    tables it read (s_hrtfData): the test sound through placement_response()."""
+    import hrtf_dsp
+    cues = table_cues(args, OWN_RENDERERS[variant][0], names, rate)
+    seg = len(audio) // len(names)
+    for i, name in enumerate(names):
+        want_itd, want_ild = cues[name]
         out = audio[i * seg:(i + 1) * seg]
         got_itd = hrtf_dsp.lowfreq_itd(out.T[None, :, :PLACEMENT_WINDOW], rate)[0]
         got_ild = 10 * np.log10((out[:, 1] ** 2).sum() / (out[:, 0] ** 2).sum())

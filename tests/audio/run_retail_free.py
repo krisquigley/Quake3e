@@ -37,7 +37,6 @@ Exit status 0 pass, 1 fail, 2 setup missing.
 import argparse
 import json
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -103,16 +102,6 @@ def patch_harness(rows):
     add = rat.Results.add
 
     def add_row(self, name, status, detail=""):
-        # SADIE II D1's front direction is about 0.45 dB louder in the right
-        # ear, so with it (the engine's renderers, and Steam Audio with the
-        # cooked SOFA) "front is centred" (5%) measures the set, not the
-        # renderer, and passes or fails with the sound's spectrum (the retail
-        # footstep gives 5.0%). The engine's renderers' "front: ITD and ILD
-        # as in the tables" holds them to the set's own front within 0.1 dB,
-        # so here this one is reported, not checked. spatial-sofa has no such
-        # check: there only the mirroring and left/right checks remain.
-        if status == "FAIL" and re.fullmatch(r"\[spatial-(voice|hoa5|sofa)\] front is centred", name):
-            status, detail = "XFAIL", detail + " (the HRTF set's own asymmetry; see 'front: ITD and ILD as in the tables')"
         rows.append(dict(name=name, status=status, detail=detail))
         add(self, name, status, detail)
 
