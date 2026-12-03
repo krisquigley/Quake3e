@@ -122,11 +122,13 @@ def save_settings(values):
 # ---------------------------------------------------------------- the engine's command line
 
 # The engine splits its command line into console lines at each '+' outside
-# double quotes and at each line break. It keeps the first MAX_CONSOLE_LINES
-# and drops the rest without a word (Com_ParseCommandLine, code/qcommon/common.c).
-# A Windows engine also reads only the first MAX_WINDOWS_CMDLINE characters of
-# its command line (sys_cmdline in WinMain, code/win32/win_main.c). The launcher
-# can't tell a build with these raised, so it keeps within them for every build.
+# double quotes and at each line break. A build from before #265 keeps the
+# first 32 and drops the rest without a word, and on Windows reads only the
+# first 1023 characters of its command line (a fixed buffer in WinMain). Since
+# #265 the engine keeps 256 (MAX_CONSOLE_LINES in code/qcommon/common.c) and
+# warns past them, and reads the whole line on Windows (code/win32/win_main.c).
+# The launcher can't tell which a build is, so it keeps within the older
+# limits, below, for every build.
 MAX_CONSOLE_LINES = 32
 MAX_WINDOWS_CMDLINE = 1023
 
