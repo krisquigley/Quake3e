@@ -33,10 +33,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   channels at once, snd_fft.c), and kept in a ring of the last
  *   ceil( taps / P ) spectra. Each ear's spectrum is the sum over channels
  *   and partitions of a spectrum from the ring times a filter's, and its
- *   inverse transform's second half is the ear's next P frames (Oppenheim
- *   and Schafer, "Discrete-Time Signal Processing", section 8.7.3, with the
- *   filter partitioned as in Stockham, "High-speed convolution and
- *   correlation", 1966).
+ *   inverse transform's second half is the ear's next P frames: overlap-save
+ *   (Oppenheim and Schafer, "Discrete-Time Signal Processing", chapter 8),
+ *   with the filter in uniform partitions and a delay line of input spectra
+ *   (Kulp, "Digital equalization using Fourier transform techniques", AES
+ *   85th Convention, 1988).
  *
  * P divides the block, so each block's output is complete in that block:
  * neither way adds delay beyond the decoder's own DLAT.

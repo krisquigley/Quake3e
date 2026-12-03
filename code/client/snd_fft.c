@@ -23,15 +23,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * A real transform of n samples is a complex one of n / 2 points: sample
  * 2m is point m's real part and sample 2m + 1 its imaginary part, and the
  * spectrum is split into the even and odd samples' afterwards (Brigham,
- * "The Fast Fourier Transform and its Applications", 1988, section 9.3; the
- * inverse undoes it first). The complex transform is Stockham's autosort
- * form (Van Loan, "Computational Frameworks for the Fast Fourier
- * Transform", 1992, section 1.7), decimation in frequency, in radix-4 passes
- * with a last radix-2 pass when log2 of the points is odd. It reads and
- * writes each pass in natural order, so no bit reversal is needed and every
- * access is a run of whole vectors. The inverse is the forward transform
- * with the real and imaginary parts swapped on the way in and out, which in
- * split form costs nothing.
+ * "The Fast Fourier Transform and its Applications", 1988; the inverse
+ * undoes it first). The complex transform is Stockham's autosort form (Van
+ * Loan, "Computational Frameworks for the Fast Fourier Transform", 1992),
+ * decimation in frequency, in radix-4 passes with a last radix-2 pass when
+ * log2 of the points is odd. It reads and writes each pass in natural
+ * order, so no bit reversal is needed and every access is a run of whole
+ * vectors. The inverse is the forward transform with the real and
+ * imaginary parts swapped on the way in and out, which in split form costs
+ * nothing.
  *
  * The four signals sit in the four lanes of each vector: SSE2 on x86 and
  * x86-64, NEON on arm64, and plain C elsewhere (or with FFT_SCALAR defined).
