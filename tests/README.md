@@ -32,7 +32,7 @@ own options:
 
 The image-source A/B half skips itself when the data has no q3dm1. It runs these groups:
 
-- **imagesource:** the shoebox rooms against Allen and Berkley's images, and a panel placed as a mover against the same panel built in place (#229). The A/B half needs q3dm1, the door check q3dm2.
+- **imagesource:** the shoebox rooms against Allen and Berkley's images, and a panel placed as a mover against the same panel built in place (#229), and the faces across a T-junction, on a curved wall and on a patch (#273). The A/B half needs q3dm1, the door check q3dm2.
 - **positional:** with the engine's renderers, ITD and ILD against the tables.
 - **distance:** air absorption against ISO 9613-1, and the Doppler pitch.
 - **motion:** repeatable renders.

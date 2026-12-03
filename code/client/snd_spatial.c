@@ -3620,6 +3620,7 @@ S_Spatial_ImageSourceTest_f
 s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>
 s_imageSourceTest air <height> <output.wav>
 s_imageSourceTest mover
+s_imageSourceTest faces
 
 box: the image sources (#16) in a shoebox room [0, x] x [0, y] x [0, z]
 built in code, with the source at s and the listener at l: the paths of
@@ -3631,6 +3632,9 @@ absorption off (left) and on (right), SP_IMAGE_AIR_TEST_SECONDS of white
 noise, both scaled by one factor (#218). Needs the image sources.
 mover: a panel as an inline model, placed by poses, against the same panel
 built in place (IS_MoverTest, #229). Needs no level.
+faces: the faces the image sources reflect off, merged across a T-junction
+and kept on their planes on a curved wall (IS_FacesTest, #273). Needs no
+level.
 ================
 */
 #define SP_IMAGE_AIR_TEST_SECONDS	2.0f
@@ -3646,6 +3650,10 @@ static void S_Spatial_ImageSourceTest_f( void ) {
 	}
 	if ( Cmd_Argc() == 2 && !Q_stricmp( Cmd_Argv( 1 ), "mover" ) ) {
 		IS_MoverTest();
+		return;
+	}
+	if ( Cmd_Argc() == 2 && !Q_stricmp( Cmd_Argv( 1 ), "faces" ) ) {
+		IS_FacesTest();
 		return;
 	}
 	if ( Cmd_Argc() == 4 && !Q_stricmp( Cmd_Argv( 1 ), "air" ) ) {
@@ -3695,7 +3703,8 @@ static void S_Spatial_ImageSourceTest_f( void ) {
 	}
 	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n"
 		"       s_imageSourceTest air <height> <output.wav>\n"
-		"       s_imageSourceTest mover\n" );
+		"       s_imageSourceTest mover\n"
+		"       s_imageSourceTest faces\n" );
 }
 
 /*

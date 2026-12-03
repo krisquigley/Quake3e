@@ -36,8 +36,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_local.h"
 
 #define SPG_PATCH_STEPS		4		// subdivisions per bezier span
-// faces: triangles sharing an edge merge when their normals are within 1
-// degree and their plane distances within half a unit
+// faces: a triangle joins a face it meets when its normal is within 1 degree
+// of the face's first triangle's and its corners within half a unit of that
+// triangle's plane
 #define SPG_FACE_COS		0.99984770f	// cos( 1 degree )
 #define SPG_FACE_DIST		0.5f
 #define SPG_WELD			8.0f		// vertices are matched on a grid of 1/8 unit
@@ -207,49 +208,89 @@ static void SPG_AddPatch( spgBuild_t *b, const drawVert_t *dv, int width, int he
 // Faces (#16)
 // =======================================================================
 
+/*
+An edge on its line of the weld grid. The line is its direction d (whole
+numbers with no common factor, the first that isn't 0 above 0) and its
+moment m = q x d, which every point q of the line shares; along it, the
+edge runs from t0 to t1 (q . d). Edges match when they overlap on one line,
+so a long edge meets the two short ones a T-junction split its other side
+into.
+*/
 typedef struct {
-	int		q[3];
-	int		vert;
-} spgWeld_t;
-
-typedef struct {
-	int		a, b;			// welded vertices, a < b
+	int64_t	d[3], m[3];
+	int64_t	t0, t1;			// t0 < t1
 	int		key;			// a triangle, or a face
-	int		v0, v1;			// the edge's vertices as the triangle has them
+	int		dir;			// 1: its triangle has it from t0 to t1; -1: the other way
+	int		v0, v1;			// its vertices at t0 and t1
 } spgEdge_t;
+
+// a triangle a face may grow from
+typedef struct {
+	float	area;
+	int		tri;
+} spgSeed_t;
+
+// a change in an outline's coverage along its line, at t
+typedef struct {
+	int64_t	t;
+	int		delta;
+	int		vert;
+} spgEvent_t;
+
+static int SPG_LineCompare( const spgEdge_t *a, const spgEdge_t *b ) {
+	int i;
+	for ( i = 0; i < 3; i++ )
+		if ( a->d[i] != b->d[i] )
+			return a->d[i] < b->d[i] ? -1 : 1;
+	for ( i = 0; i < 3; i++ )
+		if ( a->m[i] != b->m[i] )
+			return a->m[i] < b->m[i] ? -1 : 1;
+	return 0;
+}
+
+// by line, then along it
+static int SPG_EdgeCompareLine( const void *x, const void *y ) {
+	const spgEdge_t *a = x, *b = y;
+	const int c = SPG_LineCompare( a, b );
+	if ( c )
+		return c;
+	if ( a->t0 != b->t0 )
+		return a->t0 < b->t0 ? -1 : 1;
+	if ( a->t1 != b->t1 )
+		return a->t1 < b->t1 ? -1 : 1;
+	if ( a->key != b->key )
+		return a->key < b->key ? -1 : 1;
+	return a->v0 < b->v0 ? -1 : a->v0 > b->v0;
+}
+
+// by key, then line, then along it
+static int SPG_EdgeCompareKey( const void *x, const void *y ) {
+	const spgEdge_t *a = x, *b = y;
+	if ( a->key != b->key )
+		return a->key < b->key ? -1 : 1;
+	return SPG_EdgeCompareLine( x, y );
+}
+
+static int SPG_EventCompare( const void *x, const void *y ) {
+	const spgEvent_t *a = x, *b = y;
+	if ( a->t != b->t )
+		return a->t < b->t ? -1 : 1;
+	if ( a->vert != b->vert )
+		return a->vert < b->vert ? -1 : 1;
+	return a->delta - b->delta;
+}
+
+// largest first; equal areas by index
+static int SPG_SeedCompare( const void *x, const void *y ) {
+	const spgSeed_t *a = x, *b = y;
+	if ( a->area != b->area )
+		return a->area > b->area ? -1 : 1;
+	return a->tri - b->tri;
+}
 
 typedef struct {
 	int		a, b;
 } spgPair_t;
-
-static int SPG_WeldCompare( const void *x, const void *y ) {
-	const spgWeld_t *a = x, *b = y;
-	int i;
-	for ( i = 0; i < 3; i++ )
-		if ( a->q[i] != b->q[i] )
-			return a->q[i] < b->q[i] ? -1 : 1;
-	return a->vert - b->vert;
-}
-
-// by key, then vertices
-static int SPG_EdgeCompare( const void *x, const void *y ) {
-	const spgEdge_t *a = x, *b = y;
-	if ( a->key != b->key )
-		return a->key < b->key ? -1 : 1;
-	if ( a->a != b->a )
-		return a->a < b->a ? -1 : 1;
-	return a->b < b->b ? -1 : a->b > b->b;
-}
-
-// by vertices, then key
-static int SPG_EdgeCompareAB( const void *x, const void *y ) {
-	const spgEdge_t *a = x, *b = y;
-	if ( a->a != b->a )
-		return a->a < b->a ? -1 : 1;
-	if ( a->b != b->b )
-		return a->b < b->b ? -1 : 1;
-	return a->key < b->key ? -1 : a->key > b->key;
-}
 
 static int SPG_PairCompare( const void *x, const void *y ) {
 	const spgPair_t *a = x, *b = y;
@@ -258,12 +299,44 @@ static int SPG_PairCompare( const void *x, const void *y ) {
 	return a->b < b->b ? -1 : a->b > b->b;
 }
 
-static int SPG_Find( int *parent, int i ) {
-	while ( parent[i] != i ) {
-		parent[i] = parent[parent[i]];
-		i = parent[i];
+static int SPG_IntCompare( const void *x, const void *y ) {
+	const int *a = x, *b = y;
+	if ( a[0] != b[0] )
+		return a[0] < b[0] ? -1 : 1;
+	return a[1] < b[1] ? -1 : a[1] > b[1];
+}
+
+static int64_t SPG_Gcd( int64_t a, int64_t b ) {
+	if ( a < 0 ) a = -a;
+	if ( b < 0 ) b = -b;
+	while ( b ) {
+		const int64_t r = a % b;
+		a = b;
+		b = r;
 	}
-	return i;
+	return a;
+}
+
+// the edge from welded q0 to q1 on its line; qfalse if they are one point
+static qboolean SPG_MakeEdge( spgEdge_t *e, const int *q0, const int *q1 ) {
+	int64_t g;
+	int i, sign = 0;
+	for ( i = 0; i < 3; i++ )
+		e->d[i] = (int64_t)q1[i] - q0[i];
+	g = SPG_Gcd( SPG_Gcd( e->d[0], e->d[1] ), e->d[2] );
+	if ( !g )
+		return qfalse;
+	for ( i = 0; i < 3 && !sign; i++ )
+		sign = e->d[i] > 0 ? 1 : e->d[i] < 0 ? -1 : 0;
+	for ( i = 0; i < 3; i++ )
+		e->d[i] = e->d[i] / g * sign;
+	e->m[0] = q0[1] * e->d[2] - q0[2] * e->d[1];
+	e->m[1] = q0[2] * e->d[0] - q0[0] * e->d[2];
+	e->m[2] = q0[0] * e->d[1] - q0[1] * e->d[0];
+	e->t0 = q0[0] * e->d[0] + q0[1] * e->d[1] + q0[2] * e->d[2];
+	e->t1 = q1[0] * e->d[0] + q1[1] * e->d[1] + q1[2] * e->d[2];
+	e->dir = sign;
+	return qtrue;
 }
 
 static void SPG_FreeFaces( spGeometry_t *geom ) {
@@ -279,50 +352,95 @@ static void SPG_FreeFaces( spGeometry_t *geom ) {
 }
 
 
+// whether triangle t lies on the plane (n, dist): its normal within
+// SPG_FACE_COS of n, its corners within SPG_FACE_DIST of the plane
+static qboolean SPG_OnPlane( const spGeometry_t *geom, int t, const vec3_t triNormal, const vec3_t n, float dist ) {
+	int k;
+	if ( DotProduct( triNormal, n ) < SPG_FACE_COS )
+		return qfalse;
+	for ( k = 0; k < 3; k++ )
+		if ( fabsf( DotProduct( geom->verts[geom->tris[t][k]], n ) - dist ) > SPG_FACE_DIST )
+			return qfalse;
+	return qtrue;
+}
+
+
+/*
+Appends the outline of one face along one line: edges[0 .. n - 1], all of
+the face and on the line. Each edge covers its span once, in its
+triangle's direction; where the covers don't cancel is outline. An edge
+two triangles share cancels, and so does a long edge against the short
+ones that meet it across a T-junction.
+*/
+static void SPG_LineOutline( spGeometry_t *geom, const spgEdge_t *edges, int n, spgEvent_t *ev ) {
+	spFace_t *f = &geom->faces[edges[0].key];
+	int i, j, cover = 0, open = 0, start = -1;
+	for ( i = 0; i < n; i++ ) {
+		ev[i * 2].t = edges[i].t0;
+		ev[i * 2].delta = edges[i].dir;
+		ev[i * 2].vert = edges[i].v0;
+		ev[i * 2 + 1].t = edges[i].t1;
+		ev[i * 2 + 1].delta = -edges[i].dir;
+		ev[i * 2 + 1].vert = edges[i].v1;
+	}
+	qsort( ev, n * 2, sizeof( *ev ), SPG_EventCompare );
+	for ( i = 0; i < n * 2; i = j ) {
+		// every change at this point; the first vertex there stands for it
+		for ( j = i; j < n * 2 && ev[j].t == ev[i].t; j++ )
+			cover += ev[j].delta;
+		if ( open && cover != open ) {
+			// a run of one coverage ends: an outline edge, wound as its triangles have it
+			vec3_t *e = geom->faceEdges[geom->numFaceEdges++];
+			VectorCopy( geom->verts[open > 0 ? start : ev[i].vert], e[0] );
+			VectorCopy( geom->verts[open > 0 ? ev[i].vert : start], e[1] );
+			f->numEdges++;
+		}
+		if ( cover != open ) {
+			open = cover;
+			start = ev[i].vert;
+		}
+	}
+}
+
+
 /*
 ================
 SP_BuildFaces
 
-Merges the triangles that are not from patches into faces: triangles that
-share an edge (matched by position, so across draw surfaces), are of one
-material, and whose planes agree (SPG_FACE_COS, SPG_FACE_DIST). A face's
-plane is the area-weighted mean of its triangles'; its outline is the
-edges that only one of its triangles has.
+Merges the triangles that are not from patches into faces of one material
+on one plane. Triangles meet where their edges overlap on one line, matched
+by position (so across draw surfaces, and across T-junctions). A face grows
+from its largest triangle, whose plane it keeps while it grows: a triangle
+joins it when it meets one of its triangles and lies on that plane
+(SPG_OnPlane), so a curved soup can't drift off it a degree at a time. A
+face's plane is then the area-weighted mean of its triangles'; its outline
+is where its triangles' edges don't cancel (SPG_LineOutline).
 ================
 */
 void SP_BuildFaces( spGeometry_t *geom ) {
-	spgWeld_t *weld;
 	spgEdge_t *edges;
-	int *weldId, *parent, *faceOf;
+	spgEvent_t *events;
+	int (*q)[3];
+	int (*pairs)[2];
+	spgSeed_t *order;
+	int *faceOf, *queue, *adjStart, *adj;
 	vec3_t *triNormal;
-	float *triDist, *triArea;
-	int numEdges = 0, numFaces = 0, i, j, k, id;
+	float *triArea;
+	int numEdges = 0, numPairs = 0, maxPairs, numFaces = 0, maxLine = 0, i, j, k;
 
 	SPG_FreeFaces( geom );
 	if ( geom->numTris <= 0 )
 		return;
 
-	// weld the vertices on a grid, so edges match across draw surfaces
-	weld = malloc( geom->numVerts * sizeof( *weld ) );
-	weldId = malloc( geom->numVerts * sizeof( *weldId ) );
-	for ( i = 0; i < geom->numVerts; i++ ) {
+	// the vertices on a grid, so edges match across draw surfaces
+	q = malloc( geom->numVerts * sizeof( *q ) );
+	for ( i = 0; i < geom->numVerts; i++ )
 		for ( k = 0; k < 3; k++ )
-			weld[i].q[k] = (int)floorf( geom->verts[i][k] * SPG_WELD + 0.5f );
-		weld[i].vert = i;
-	}
-	qsort( weld, geom->numVerts, sizeof( *weld ), SPG_WeldCompare );
-	for ( i = 0, id = -1; i < geom->numVerts; i++ ) {
-		if ( i == 0 || weld[i - 1].q[0] != weld[i].q[0] || weld[i - 1].q[1] != weld[i].q[1] || weld[i - 1].q[2] != weld[i].q[2] )
-			id++;
-		weldId[weld[i].vert] = id;
-	}
-	free( weld );
+			q[i][k] = (int)floorf( geom->verts[i][k] * SPG_WELD + 0.5f );
 
-	// each triangle's plane
+	// each triangle's plane and edges
 	triNormal = malloc( geom->numTris * sizeof( *triNormal ) );
-	triDist = malloc( geom->numTris * sizeof( *triDist ) );
 	triArea = malloc( geom->numTris * sizeof( *triArea ) );
-	parent = malloc( geom->numTris * sizeof( *parent ) );
 	edges = malloc( geom->numTris * 3 * sizeof( *edges ) );
 	for ( i = 0; i < geom->numTris; i++ ) {
 		const int *t = geom->tris[i];
@@ -331,54 +449,103 @@ void SP_BuildFaces( spGeometry_t *geom ) {
 		VectorSubtract( geom->verts[t[2]], geom->verts[t[0]], e2 );
 		CrossProduct( e1, e2, triNormal[i] );
 		triArea[i] = 0.5f * VectorNormalize( triNormal[i] );
-		triDist[i] = DotProduct( triNormal[i], geom->verts[t[0]] );
-		parent[i] = i;
 		if ( geom->triPatch && geom->triPatch[i] )
 			continue;
 		for ( k = 0; k < 3; k++ ) {
 			const int v0 = t[k], v1 = t[( k + 1 ) % 3];
-			spgEdge_t *e = &edges[numEdges++];
-			e->a = MIN( weldId[v0], weldId[v1] );
-			e->b = MAX( weldId[v0], weldId[v1] );
+			spgEdge_t *e = &edges[numEdges];
+			if ( !SPG_MakeEdge( e, q[v0], q[v1] ) )
+				continue;		// welded to a point
 			e->key = i;
-			e->v0 = v0;
-			e->v1 = v1;
+			if ( e->dir < 0 ) {
+				const int64_t s = e->t0;
+				e->t0 = e->t1;
+				e->t1 = s;
+				e->v0 = v1;
+				e->v1 = v0;
+			} else {
+				e->v0 = v0;
+				e->v1 = v1;
+			}
+			numEdges++;
 		}
 	}
+	free( q );
 
-	// join the triangles on each shared edge whose planes and materials agree
-	qsort( edges, numEdges, sizeof( *edges ), SPG_EdgeCompareAB );
+	// triangles meet where their edges overlap on a line
+	qsort( edges, numEdges, sizeof( *edges ), SPG_EdgeCompareLine );
+	maxPairs = numEdges + 16;
+	pairs = malloc( maxPairs * sizeof( *pairs ) );
 	for ( i = 0; i < numEdges; i = j ) {
-		for ( j = i + 1; j < numEdges && edges[j].a == edges[i].a && edges[j].b == edges[i].b; j++ )
+		for ( j = i + 1; j < numEdges && !SPG_LineCompare( &edges[i], &edges[j] ); j++ )
 			;
+		maxLine = MAX( maxLine, j - i );
 		for ( k = i; k < j; k++ ) {
 			int m;
-			for ( m = k + 1; m < j; m++ ) {
-				const int t0 = edges[k].key, t1 = edges[m].key;
-				if ( geom->materials[t0] != geom->materials[t1] )
+			for ( m = k + 1; m < j && edges[m].t0 < edges[k].t1; m++ ) {
+				if ( edges[m].key == edges[k].key )
 					continue;
-				if ( DotProduct( triNormal[t0], triNormal[t1] ) < SPG_FACE_COS )
-					continue;
-				if ( fabsf( triDist[t0] - triDist[t1] ) > SPG_FACE_DIST )
-					continue;
-				parent[SPG_Find( parent, t0 )] = SPG_Find( parent, t1 );
+				if ( numPairs + 2 > maxPairs ) {
+					maxPairs *= 2;
+					pairs = realloc( pairs, maxPairs * sizeof( *pairs ) );
+				}
+				pairs[numPairs][0] = edges[k].key;
+				pairs[numPairs++][1] = edges[m].key;
+				pairs[numPairs][0] = edges[m].key;
+				pairs[numPairs++][1] = edges[k].key;
 			}
 		}
 	}
-
-	// number the faces
-	faceOf = malloc( geom->numTris * sizeof( *faceOf ) );
-	for ( i = 0; i < geom->numTris; i++ )
-		faceOf[i] = -1;
-	for ( i = 0; i < geom->numTris; i++ ) {
-		int root;
-		if ( geom->triPatch && geom->triPatch[i] )
-			continue;
-		root = SPG_Find( parent, i );
-		if ( faceOf[root] < 0 )
-			faceOf[root] = numFaces++;
-		faceOf[i] = faceOf[root];
+	qsort( pairs, numPairs, sizeof( *pairs ), SPG_IntCompare );
+	adjStart = malloc( ( geom->numTris + 1 ) * sizeof( *adjStart ) );
+	adj = malloc( MAX( numPairs, 1 ) * sizeof( *adj ) );
+	for ( i = 0, k = 0, j = 0; i < geom->numTris; i++ ) {
+		adjStart[i] = j;
+		for ( ; k < numPairs && pairs[k][0] == i; k++ )
+			if ( j == adjStart[i] || adj[j - 1] != pairs[k][1] )
+				adj[j++] = pairs[k][1];
 	}
+	adjStart[geom->numTris] = j;
+	free( pairs );
+
+	// the faces, each grown from its largest triangle on that triangle's plane
+	order = malloc( geom->numTris * sizeof( *order ) );
+	queue = malloc( geom->numTris * sizeof( *queue ) );
+	faceOf = malloc( geom->numTris * sizeof( *faceOf ) );
+	for ( i = 0; i < geom->numTris; i++ ) {
+		order[i].area = triArea[i];
+		order[i].tri = i;
+		faceOf[i] = -1;
+	}
+	qsort( order, geom->numTris, sizeof( *order ), SPG_SeedCompare );
+	for ( i = 0; i < geom->numTris; i++ ) {
+		const int seed = order[i].tri;
+		float dist;
+		int head = 0, tail = 0;
+		if ( faceOf[seed] >= 0 || ( geom->triPatch && geom->triPatch[seed] ) )
+			continue;
+		dist = DotProduct( triNormal[seed], geom->verts[geom->tris[seed][0]] );
+		faceOf[seed] = numFaces;
+		queue[tail++] = seed;
+		while ( head < tail ) {
+			const int t = queue[head++];
+			for ( k = adjStart[t]; k < adjStart[t + 1]; k++ ) {
+				const int o = adj[k];
+				if ( faceOf[o] >= 0 || geom->materials[o] != geom->materials[seed] )
+					continue;
+				if ( !SPG_OnPlane( geom, o, triNormal[o], triNormal[seed], dist ) )
+					continue;
+				faceOf[o] = numFaces;
+				queue[tail++] = o;
+			}
+		}
+		numFaces++;
+	}
+	free( order );
+	free( queue );
+	free( adj );
+	free( adjStart );
+
 	geom->faces = calloc( MAX( numFaces, 1 ), sizeof( *geom->faces ) );
 	geom->faceTris = malloc( geom->numTris * sizeof( *geom->faceTris ) );
 	geom->numFaces = numFaces;
@@ -422,33 +589,29 @@ void SP_BuildFaces( spGeometry_t *geom ) {
 		f->dist = f->area > 0.0f ? (float)( dist / f->area ) : 0.0f;
 	}
 
-	// outlines: the edges of a face that only one of its triangles has
+	// outlines, line by line within each face; a line's runs are at most
+	// twice its edges
 	for ( i = 0; i < numEdges; i++ )
 		edges[i].key = faceOf[edges[i].key];
-	qsort( edges, numEdges, sizeof( *edges ), SPG_EdgeCompare );
-	geom->faceEdges = malloc( MAX( numEdges, 1 ) * sizeof( *geom->faceEdges ) );
+	qsort( edges, numEdges, sizeof( *edges ), SPG_EdgeCompareKey );
+	geom->faceEdges = malloc( MAX( numEdges * 2, 1 ) * sizeof( *geom->faceEdges ) );
+	events = malloc( MAX( maxLine * 2, 1 ) * sizeof( *events ) );
 	for ( i = 0; i < numEdges; i = j ) {
 		spFace_t *f = &geom->faces[edges[i].key];
-		for ( j = i + 1; j < numEdges && !SPG_EdgeCompare( &edges[i], &edges[j] ); j++ )
+		for ( j = i + 1; j < numEdges && edges[j].key == edges[i].key && !SPG_LineCompare( &edges[i], &edges[j] ); j++ )
 			;
 		if ( !f->numEdges )
 			f->firstEdge = geom->numFaceEdges;
-		if ( j == i + 1 ) {
-			VectorCopy( geom->verts[edges[i].v0], geom->faceEdges[geom->numFaceEdges][0] );
-			VectorCopy( geom->verts[edges[i].v1], geom->faceEdges[geom->numFaceEdges][1] );
-			geom->numFaceEdges++;
-			f->numEdges++;
-		}
+		SPG_LineOutline( geom, edges + i, j - i, events );
 	}
 
+	free( events );
 	free( edges );
 	free( faceOf );
-	free( parent );
 	free( triArea );
-	free( triDist );
 	free( triNormal );
-	free( weldId );
 }
+
 
 
 /*
