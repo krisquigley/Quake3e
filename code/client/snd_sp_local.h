@@ -179,6 +179,7 @@ typedef struct {
 	int			glide;				// s_spatialGlide
 	int			imageDest;			// s_reflectionEarly imagesource: where the taps go (SP_IMAGE_*), 0 = off
 	float		imageFade;			// s_imageSourceFade, ms
+	int			imageMaxTaps;		// s_imageSourceMaxTaps: the most taps rendered in a block, 0 = no limit
 	int			imageHandOver;		// s_imageSourceHandOver: SPH_IMAGES_CUT or SPH_IMAGES_KEEP
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
@@ -268,7 +269,7 @@ typedef struct {
 // starts, then at most SP_OCCL_RATE times a second
 typedef struct {
 	spOccl_t	occl;
-	int			time;				// render clock (sp_mixtime) of the last trace
+	int			time;				// when it was last traced: cls.realtime for a live voice, sp_mixtime in the tests
 } spOcclState_t;
 
 // a channel slot as the game side sees it
@@ -337,7 +338,11 @@ extern spMover_t	sp_movers[SP_MAX_MOVERS];
 extern int			sp_numMovers;
 void SP_UpdateMovers( void );
 float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OCCL_BANDS] );
-void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, const vec3_t listener, const vec3_t source );
+qboolean SP_OcclOff( spOcclState_t *os, qboolean headLocked );
+int SP_OcclDue( const spOcclState_t *os, int now, int perSecond );
+void SP_OcclTrace( spOcclState_t *os, const vec3_t listener, const vec3_t source, int now );
+void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, const vec3_t listener, const vec3_t source,
+	int now, int perSecond );
 
 // =======================================================================
 // snd_sp_room.c (game side)
