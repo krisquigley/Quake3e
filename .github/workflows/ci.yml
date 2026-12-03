@@ -83,6 +83,12 @@ jobs:
       - name: tools/tests
         run: tools/tests/run_all.sh "$RUNNER_TEMP/unit"
 
+      # the cvar reference matches the Cvar_SetDescription calls (once #149 adds the script)
+      - name: Cvar reference
+        run: |
+          if [ -f tools/docs/cvar_reference.py ]; then python3 tools/docs/cvar_reference.py --check
+          else echo "tools/docs/cvar_reference.py not here yet (#149)"; fi
+
       # HRTF data for the audio tests: SADIE II D1 (Apache-2.0) from Zenodo,
       # cooked with tools/audio/hrtf_cook.py. Cached by the cooker's sources,
       # so a change to the cooker cooks (and so tests it) again.
