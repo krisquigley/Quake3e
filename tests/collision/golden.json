@@ -1,0 +1,70 @@
+{
+ "linux-x86_64 seed 1 count 50000": {
+  "kqcook1": {
+   "all": "c4a11153d6193265",
+   "box": "80c8790464601e85",
+   "capsule": "8fda1a4a938981a3",
+   "contents": "663626ba1e6550e5",
+   "geometry": "1009336568e52447",
+   "model": "831ddc3800714f7f",
+   "point": "26fa18cb9f1cfccb",
+   "rotated": "49b11cd13d27fc8d",
+   "tempbox": "8962075ab04f4974"
+  },
+  "q3ctf2": {
+   "all": "ddab3f4464d8e4b6",
+   "box": "f68103ac6000a074",
+   "capsule": "6cdd269e87a8784b",
+   "contents": "fc1b72a8989361dc",
+   "geometry": "2d4043c33b5f3058",
+   "model": "42e0e75f6f4f77d4",
+   "point": "0704b4d8146ba95f",
+   "rotated": "c2ae8060447576b1",
+   "tempbox": "9c8203fff290ffd4"
+  },
+  "q3dm11": {
+   "all": "8186b6ec2d337149",
+   "box": "3598f4bd2a56de7e",
+   "capsule": "e8f9ddb6b02160c5",
+   "contents": "5b40031f8f478df5",
+   "geometry": "e66b316deb17ee6e",
+   "model": "6a514a83660addbb",
+   "point": "10bce69c477d6cec",
+   "rotated": "62c0b2438ed6f844",
+   "tempbox": "c283b31a13941e52"
+  },
+  "q3dm17": {
+   "all": "e655298ce544148e",
+   "box": "2b788754b3e0050c",
+   "capsule": "6f7f64af61ac70c2",
+   "contents": "b5fc61de70a3d3cd",
+   "geometry": "6480ae0685365ec6",
+   "model": "b5789341149b39a9",
+   "point": "34340d771bf4434a",
+   "rotated": "7882415a0997b768",
+   "tempbox": "01f04e3bb0975531"
+  },
+  "q3dm7": {
+   "all": "d7c3192ef7e0bde6",
+   "box": "c5650a5e0376a569",
+   "capsule": "1df4db990ebd80e1",
+   "contents": "3cf2d1fa8606b76d",
+   "geometry": "cf3a67f966aa6d6e",
+   "model": "b6d90107ad21fe51",
+   "point": "203c9f159677528e",
+   "rotated": "f82d2733943a3514",
+   "tempbox": "f62792c3fde49b0f"
+  },
+  "q3tourney2": {
+   "all": "7601ca02bc2413be",
+   "box": "b853b5bc6cd9d213",
+   "capsule": "c7c38a88e6c8c7d6",
+   "contents": "616c38384fa55785",
+   "geometry": "263dc72ef1c1953d",
+   "model": "d815a0e1b0542e67",
+   "point": "e6c9e1b2d9295380",
+   "rotated": "cb96b8170e1d40c7",
+   "tempbox": "6b1be97cd88945be"
+  }
+ }
+}

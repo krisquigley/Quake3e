@@ -1058,6 +1058,7 @@ Q3OBJ = \
   $(B)/client/cm_test.o \
   $(B)/client/cm_trace.o \
   $(B)/client/col_bsp.o \
+  $(B)/client/col_hash.o \
   \
   $(B)/client/cmd.o \
   $(B)/client/common.o \
@@ -1369,6 +1370,7 @@ Q3DOBJ = \
   $(B)/ded/cm_test.o \
   $(B)/ded/cm_trace.o \
   $(B)/ded/col_bsp.o \
+  $(B)/ded/col_hash.o \
   $(B)/ded/cmd.o \
   $(B)/ded/common.o \
   $(B)/ded/phys_vm.o \
