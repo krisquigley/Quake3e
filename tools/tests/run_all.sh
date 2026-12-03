@@ -35,14 +35,19 @@ check extension_validation sh -c "gcc -O2 -fno-strict-aliasing -fsanitize=addres
 	-ffunction-sections -fdata-sections tools/tests/extension_validation.c code/qcommon/files.c \
 	code/qcommon/q_shared.c -Wl,--gc-sections -o '$OUT/extension-test' \
 	&& ASAN_OPTIONS=detect_invalid_pointer_pairs=2 '$OUT/extension-test'"
+check bvh_simd sh -c "gcc -O2 -ffp-contract=off -Wall -DBVH_SCALAR_COPY -c tools/tests/bvh_simd.c -o '$OUT/bvh-scalar.o' \
+	&& gcc -O2 -ffp-contract=off -Wall tools/tests/bvh_simd.c '$OUT/bvh-scalar.o' -lm -o '$OUT/bvh-test' && '$OUT/bvh-test'"
 check png_header_layout gcc -fsyntax-only tools/tests/png_header_layout.c
 check zlib_allocators sh -c "gcc -O2 -ffunction-sections -fdata-sections tools/tests/zlib_allocators.c \
 	-Wl,--gc-sections -o '$OUT/zlib-test' && '$OUT/zlib-test'"
-# these two link the dedicated server with the test's own main (Jolt left out:
+# these three link the dedicated server with the test's own main (Jolt left out:
 # the LDFLAGS would reach its CMake build)
 check bot_move_result sh -c "make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/bot-move-result' \
 	LDFLAGS='$ROOT/tools/tests/bot_move_result.c -Wl,--wrap=main -lm -ldl' \
 	&& '$OUT'/bot-move-result/release-linux-*/quake3e.ded.*"
+check capsule_clip sh -c "rm -f '$OUT'/capsule-clip/release-linux-*/quake3e.ded.* && make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/capsule-clip' \
+	LDFLAGS='$ROOT/tools/tests/capsule_clip.c -Wl,--wrap=main -lm -ldl' \
+	&& '$OUT'/capsule-clip/release-linux-*/quake3e.ded.* '$OUT/capsule-clip-run'"
 check native_dispatch sh -c "make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/native-dispatch' \
 	CC=clang LDFLAGS='$ROOT/tools/tests/native_dispatch.c -Wl,--wrap=main -lm -ldl' \
 	&& '$OUT'/native-dispatch/release-linux-*/quake3e.ded.*"

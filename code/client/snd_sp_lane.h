@@ -65,7 +65,22 @@ void		SP_LaneOut( spLane_t *lane, float *l, float *r );
 qboolean	SP_LaneQuiet( spLane_t *lane, int slot );
 
 int			SP_LaneDelay( const spLane_t *lane );
-void		SP_LaneDescribe( spLane_t *lane );		// s_info; restarts "longest"
+
+// the lane's own timing since the last SP_LaneRestart, read only: for
+// s_info's lines (SP_LaneDescribe) and s_spatialProfile's (#148)
+typedef struct {
+	int			block;				// frames in a lane block
+	double		blockUs;			// its duration
+	qboolean	threaded;			// on a thread of its own; else processed on the render side
+	qboolean	raised;				// that thread at a raised priority (Snd_ThreadRaise)
+	int			blocks;				// processed since the restart
+	double		meanUs;				// their mean processing time
+	int			maxUs;				// the longest
+	int			underruns, drops;	// since the lane started
+} spLaneStats_t;
+void		SP_LaneStats( spLane_t *lane, spLaneStats_t *out );
+void		SP_LaneDescribe( spLane_t *lane );		// s_info
+void		SP_LaneRestart( spLane_t *lane );		// s_info, after every reader: a new "since the last s_info"
 
 extern spLane_t	*sp_lane;		// the main mix's, with Steam Audio's reflections and s_reflectionBlock
 

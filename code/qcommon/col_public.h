@@ -43,7 +43,8 @@ typedef struct colProvider_s {
 	int				apiVersion;		// COL_PROVIDER_API_VERSION
 
 	// models: 0 is the world, 1 and up the inline models; a temporary box
-	// or capsule model is valid until the next TempBoxModel call
+	// is valid until the next temporary box, a temporary capsule until the
+	// next temporary capsule (a box traced against a capsule makes a box)
 	clipHandle_t	(*InlineModel)( int index );
 	int				(*NumInlineModels)( void );
 	clipHandle_t	(*TempBoxModel)( const vec3_t mins, const vec3_t maxs, int capsule );

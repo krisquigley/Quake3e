@@ -110,10 +110,10 @@ void SP_PathsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );
 float SP_Width( float radius, float dist );
 void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, float radius,
 	qboolean headLocked, const spOccl_t *occl );
-void *SP_NewVoice( void *bus );
-void *SP_NewBus( void );
-void SP_FreeBus( void **bus );
-void SP_MixBus( void *bus, float *out );
+void *SP_NewVoice( srBus_t *bus );
+srBus_t *SP_NewBus( void );
+void SP_FreeBus( srBus_t **bus );
+void SP_MixBus( srBus_t *bus, float *out );
 void SP_MixSpread( sprBus_t *spread, float *out );
 void SP_FreeVoice( void **voice );
 void SP_ClearVoice( void *voice );

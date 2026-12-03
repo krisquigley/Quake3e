@@ -13,7 +13,8 @@ this repository alone:
 
 Groups (--only, several allowed; default all of them):
   imagesource  s_imageSourceTest box: the shoebox rooms against Allen and
-               Berkley's images, to float rounding (the A/B half needs q3dm1)
+               Berkley's images, to float rounding; s_imageSourceTest mover
+               (#229) (the A/B half needs q3dm1, the door check q3dm2)
   positional   s_spatialTest: left/right, mirroring, height; with --hrtf-data
                the engine's renderers' ITD and ILD against their tables
   distance     air absorption against ISO 9613-1; one-shot Doppler's pitch
@@ -36,7 +37,6 @@ Exit status 0 pass, 1 fail, 2 setup missing (or the harness stopped without resu
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -87,23 +87,6 @@ def make_base(work, qvm_pk3):
     return base
 
 
-# SADIE II D1's front direction is about 0.45 dB louder in the right ear, so
-# with it (the engine's renderers, and Steam Audio with the cooked SOFA)
-# "front is centred" (5%) measures the set, not the renderer, and passes or
-# fails with the sound's spectrum (the retail footstep gives 5.0%). The
-# engine's renderers' "front: ITD and ILD as in the tables" holds them to the
-# set's own front within 0.1 dB, so here this one is reported, not checked.
-# spatial-sofa has no such check: there only the mirroring and left/right
-# checks remain.
-XFAIL = re.compile(r"\[spatial-(voice|hoa5|sofa)\] front is centred")
-
-
-def expect(row):
-    if row["status"] == "FAIL" and XFAIL.fullmatch(row["name"]):
-        row = dict(row, status="XFAIL", detail=row["detail"] + " (the HRTF set's own asymmetry; see 'front: ITD and ILD as in the tables')")
-    return row
-
-
 def main():
     _, engine = rat.host_build()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -149,15 +132,14 @@ def main():
                     json.dump(rows, f, indent=1)
             sys.exit(2)
         with open(out) as f:
-            rows += [expect(r) for r in json.load(f)]
+            rows += json.load(f)
     if args.json:
         with open(args.json, "w") as f:
             json.dump(rows, f, indent=1)
     failed = [r for r in rows if r["status"] == "FAIL"]
     print(f"\nretail-free audio: {len(rows) - len(failed)} ok, {len(failed)} failed")
-    for r in rows:
-        if r["status"] in ("FAIL", "XFAIL"):
-            print(f"  {r['status']} {r['name']}: {r['detail'][:300]}")
+    for r in failed:
+        print(f"  FAIL {r['name']}: {r['detail'][:300]}")
     if not args.workdir:
         shutil.rmtree(work, ignore_errors=True)
     sys.exit(1 if failed else 0)

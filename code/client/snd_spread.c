@@ -416,7 +416,7 @@ void SPR_Mix( sprBus_t *bus, float *outL, float *outR ) {
 typedef struct {
 	const sndRenderer_t	*r;
 	int					n;			// frames per block
-	void				*bus;
+	srBus_t				*bus;
 	sprBus_t			*spread;	// NULL: the renderer alone
 	int					count;
 	void				*voice[SPR_WIDTH_DIRS];

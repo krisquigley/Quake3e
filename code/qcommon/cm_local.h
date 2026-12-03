@@ -107,6 +107,14 @@ typedef struct {
 	int			shaderNum;
 } cbrushside_t;
 
+// a face of a brush's hull: its side, and its corners in order round the
+// side's normal (#242)
+typedef struct {
+	int			side;			// in the brush's sides
+	int			firstIndex;		// in cm.hullIndices, which number cm.hullVerts
+	int			numIndices;
+} cHullFace_t;
+
 typedef struct {
 	int			shaderNum;		// the shader that determined the contents
 	int			contents;
@@ -114,6 +122,12 @@ typedef struct {
 	int			numsides;
 	cbrushside_t	*sides;
 	int			checkcount;		// to avoid repeated testings
+
+	// its corners, edges and faces, for capsules (cm_load.c, #242); no
+	// faces: none, and capsules meet it with id's square planes
+	int			firstHullVert, numHullVerts;	// in cm.hullVerts
+	int			firstHullEdge, numHullEdges;	// in cm.hullEdges: pairs of cm.hullVerts
+	int			firstHullFace, numHullFaces;	// in cm.hullFaces
 } cbrush_t;
 
 
@@ -161,6 +175,15 @@ typedef struct {
 	int			numBrushes;
 	cbrush_t	*brushes;
 
+	int			numHullVerts;
+	vec3_t		*hullVerts;
+	int			numHullEdges;
+	int			(*hullEdges)[2];
+	int			numHullFaces;
+	cHullFace_t	*hullFaces;
+	int			numHullIndices;
+	int			*hullIndices;
+
 	int			numClusters;
 	int			clusterBytes;
 	byte		*visibility;
@@ -204,6 +227,16 @@ typedef struct
 	float		halfheight;
 	vec3_t		offset;
 } sphere_t;
+
+// A capsule made from a box's half sizes (a moving capsule, a temporary
+// capsule model, an SVF_CAPSULE entity) is vertical, its radius the smallest
+// of the three, so it stays inside its bounds and the server, which finds
+// entities by their bounds, never misses it (#241). id took the radius from
+// x and z alone, which is the same for bounds square in x and y.
+static ID_INLINE double CM_CapsuleRadius( double hx, double hy, double hz ) {
+	double r = hx < hy ? hx : hy;
+	return r < hz ? r : hz;
+}
 
 typedef struct {
 	vec3_t		start;

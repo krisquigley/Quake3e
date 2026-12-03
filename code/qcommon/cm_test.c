@@ -237,6 +237,22 @@ int CM_PointContents( const vec3_t p, clipHandle_t model ) {
 		return 0;
 	}
 
+	if ( model == CAPSULE_MODEL_HANDLE ) {
+		// a temporary capsule, made as CM_Trace makes it (#174)
+		vec3_t mins, maxs;
+		float radius, z, top, bottom;
+		CM_ModelBounds( model, mins, maxs );
+		radius = (float)CM_CapsuleRadius( ( (double)maxs[0] - mins[0] ) * 0.5, ( (double)maxs[1] - mins[1] ) * 0.5,
+			( (double)maxs[2] - mins[2] ) * 0.5 );
+		top = maxs[2] - radius;
+		bottom = mins[2] + radius;
+		z = p[2] > top ? p[2] - top : p[2] < bottom ? p[2] - bottom : 0;
+		d = p[0] - ( mins[0] + maxs[0] ) * 0.5f;
+		z = z * z + d * d;
+		d = p[1] - ( mins[1] + maxs[1] ) * 0.5f;
+		return z + d * d <= radius * radius ? CONTENTS_BODY : 0;
+	}
+
 	if ( model ) {
 		clipm = CM_ClipHandleToModel( model );
 		leaf = &clipm->leaf;
@@ -289,7 +305,7 @@ int	CM_TransformedPointContents( const vec3_t p, clipHandle_t model, const vec3_
 	VectorSubtract (p, origin, p_l);
 
 	// rotate start and end into the models frame of reference
-	if ( model != BOX_MODEL_HANDLE && 
+	if ( model != BOX_MODEL_HANDLE && model != CAPSULE_MODEL_HANDLE &&
 	(angles[0] || angles[1] || angles[2]) )
 	{
 		AngleVectors (angles, forward, right, up);

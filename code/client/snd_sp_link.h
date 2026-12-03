@@ -50,6 +50,8 @@ typedef struct {
 	float		masterVol;
 	qboolean	headLocked;
 	qboolean	local;				// a local sound (#155): head-locked, and nothing to the reflections
+	qboolean	ambient;			// one of the map's one-shot speakers (#159): s_ambientRadius's width
+	float		ambientSize;		// with s_ambientSizes, that speaker's own size (#159 item 3); 0: s_ambientRadius
 	spOccl_t	occl;
 } spStartCmd_t;
 
@@ -94,6 +96,7 @@ typedef struct {
 typedef struct {
 	spSfx_t		*sfx;				// NULL: not in the loop set
 	qboolean	mapSpeaker;			// one of the map's looping speakers (#92): sphere volume and s_ambientRadius
+	float		size;				// with s_ambientSizes, the speaker's own size (#159 item 3); 0: s_ambientRadius
 	vec3_t		origin;
 	void		*voice;
 	spOccl_t	occl;
@@ -112,6 +115,7 @@ typedef struct {
 	int				glideSpan;
 	int				updateSpan;		// frames of game time since the previous S_Respatialize; 0: none, or over a second (#15)
 	spChanInput_t	chans[MAX_CHANNELS];
+	spPoseSet_t		movers;			// the doors' and platforms' poses (#229)
 	int				numLoops;		// loops and live below: entities past it have no loop
 	spLoopInput_t	loops[MAX_GENTITIES];
 	spLoopLive_t	live[MAX_GENTITIES];
@@ -128,6 +132,25 @@ typedef struct {
 	int		stepMin, stepMax;	// how far the device position moved between pumps, when it moved
 	int		prevSoundtime;
 } spLeadStats_t;
+
+// the stages of a mix block that s_spatialProfile times (#148)
+typedef enum {
+	SPS_DRAIN,			// commands and snapshots (SP_Drain)
+	SPS_READ,			// reading the voices' samples (SP_Read, with one-shot Doppler)
+	SPS_SEND,			// their reflection and path sends (SP_ReflSend)
+	SPS_FILTER,			// occlusion and air absorption (SP_Occlude, SP_AirAbsorb)
+	SPS_RENDER,			// the gains and the HRTF renderer's Process, or the pan
+	SPS_TAIL,			// renderers' tails after a sound ended (SP_MixTail)
+	SPS_PATHS,			// the pathed voices (SP_MixPaths)
+	SPS_IMAGES,			// the image sources' early reflections (SP_MixImages, #16)
+	SPS_BUS,			// the renderer's bus and the spread bus (SP_MixBus, SP_MixSpread)
+	SPS_REFL_SLOTS,		// each reflection slot: Steam Audio's effects, or the engine's tail
+	SPS_REFL_OUT,		// their decode, and the slots' places to the simulation
+	SPS_LANE,			// with the lane (#14), instead of those two: the slots' sends to it and its output (SP_MixLane);
+						// a lane processed on the render side is in here too, else its thread has a row of its own
+	SPS_OTHER,			// the rest: music, volume, limiter, click, the loops' upkeep
+	SPS_COUNT
+} spStage_t;
 
 // what the render side and the drive report, for s_info
 typedef struct {
@@ -147,6 +170,13 @@ typedef struct {
 	int				pullUsMax;		// longest, since the last s_info
 	int				pullLate;		// that took longer than the audio they rendered (an underrun only if the next starts late)
 	int				pullGaps;		// that started a period or more late: underruns
+	// s_spatialProfile (#148), since the last s_info: microseconds per stage
+	// over the blocks profiled, and the most one block spent in it
+	int64_t			stageUs[SPS_COUNT];
+	int				stageMax[SPS_COUNT];
+	int64_t			blockUs;		// whole blocks
+	int				blockMax;
+	int				stageBlocks;
 	// image sources (#16): SP_MixImages
 	int64_t			imageUs;
 	int				imageBlocks;
@@ -155,10 +185,27 @@ typedef struct {
 	int				imageAsked;		// voices that asked for an image voice, since the start
 	int				imageRefused;	// of those, the ones that found none free
 	int				imageFull;		// blocks with every image voice in use
+	int				imageStolen;	// image voices given up for a louder sound (#212)
+	int				imageLapsed;	// claims on one found it taken by another sound (#226)
+	float			imageLoudShare;	// of the sends' loudness, the share of the sounds with an image voice (#212)
 	int				imageTapsMax;	// most taps in a block
 	int				imageCapped;	// blocks in which s_imageSourceMaxTaps held taps back
 	int64_t			imageMuted;		// taps fading out for the limit, summed over the blocks
 	int64_t			imageSilent;	// taps not rendered as their read was silent, summed over the blocks
+	int				imageFirst;		// image voices whose first paths have come (#212)
+	int64_t			imageFirstFrames;	// summed: frames from a voice's first send to its first paths
+	int				imageFirstMax;	// the longest of those
+	int				imageAnswers;	// the worker's answers for a sound it had answered before (#229 item 9)
+	int64_t			imageHeld;		// summed over them: the paths valid both before and after
+	int64_t			imageAppeared;	// paths new in them
+	int64_t			imageWent;		// paths no longer valid in them
+	// the early fill (#212): SP_FillMix
+	int64_t			fillUs;
+	int				fillUsMax;		// longest block
+	int				fillBlocks;
+	int64_t			fillSlots;		// slots filled, summed over the blocks
+	int64_t			fillTaps;
+	int				fillTapsMax;	// most taps in a block
 } spStats_t;
 
 // the reflection slots as the render side last left them, for the game
@@ -207,6 +254,7 @@ extern sndAtomic_t	sp_chanDone[MAX_CHANNELS];
 extern sndAtomic_t	sp_loopPlaying[MAX_GENTITIES];
 extern sndAtomic_t	sp_resets;
 extern sndAtomic_t	sp_statsResets;
+extern const char *const	sp_stageNames[SPS_COUNT];	// for s_info
 extern sndAtomic_t	sp_mixAheadFrames;
 extern sndAtomic_t	sp_muteNow;
 extern sndAtomic_t	sp_pullTestDelay;

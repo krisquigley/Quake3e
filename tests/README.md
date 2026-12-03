@@ -10,7 +10,7 @@ Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
 |---|---|
 | Linux gcc, engine tests | `make release` with gcc, with warnings annotated on the PR; `make qvm-pk3` (q3lcc); `tools/tests/run_all.sh`; `tests/audio/run_retail_free.py` |
 | Linux native tests | `tests/physics`, `tests/skeleton`, `tests/detmath`, `tests/rollback` (30 s of play per row) |
-| Asset cook | `tests/assets --only cook` with q3map2 and bspc at their pinned commits, in an Arch container (Ubuntu's ICU-built libxml2 breaks q3map2's build) |
+| Asset cook | `tests/assets --only cook` with q3map2 and bspc at their pinned commits, on Ubuntu (#184) |
 | Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln` (client with OpenGL), the dedicated server, then the Vulkan renderer and client |
 | Windows MinGW x64 | `make release USE_SDL=0` under MSYS2 |
 | macOS arm64 clang | `make release` and `make qvm-pk3`; on pushes to main and by hand (`workflow_dispatch`) only, and not blocking: macOS runners are scarce |
@@ -32,7 +32,7 @@ own options:
 
 The image-source A/B half skips itself when the data has no q3dm1. It runs these groups:
 
-- **imagesource:** the shoebox rooms against Allen and Berkley's images. The A/B half needs q3dm1.
+- **imagesource:** the shoebox rooms against Allen and Berkley's images, and a panel placed as a mover against the same panel built in place (#229). The A/B half needs q3dm1, the door check q3dm2.
 - **positional:** with the engine's renderers, ITD and ILD against the tables.
 - **distance:** air absorption against ISO 9613-1, and the Doppler pitch.
 - **motion:** repeatable renders.
@@ -95,3 +95,7 @@ tests/assets/run_asset_tests.py --only cook
 ```
 
 The Python tests need numpy, scipy and h5py (`tests/requirements.txt` has the versions CI uses).
+
+## Starting the engine
+
+Every harness starts the engine through `engine_command(binary, basepath, homepath)` in `tests/common/engine_launch.py`, so that a run reads only the game data the harness chose. A macOS build also reads the game folder beside its binary (`fs_apppath`). `make qvm-pk3` above puts this repo's QVMs there, over the retail ones (#207), so the helper points `fs_apppath` at an empty folder. A harness that wants this repo's QVMs copies `zz-quake3e-game.pk3` into its home, as `run_qvm_physics.py` and `run_compat.py`'s `-ours` cases do. `tests/assets` is standalone (MIT) and starts the engine itself.
