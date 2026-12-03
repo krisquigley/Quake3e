@@ -1924,6 +1924,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialWidthTest" );
 	Cmd_RemoveCommand( "s_mapSpeakers" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
+	Cmd_RemoveCommand( "s_nearFieldTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
 	Cmd_RemoveCommand( "s_reflectionOrderTest" );
@@ -2353,6 +2354,156 @@ static void S_Spatial_SweepTest_f( void ) {
 	free( pcm );
 	free( buf );
 	free( noise.data );
+}
+
+
+// a mono sine as a sound, at dma.speed, for the near field's test
+static void SP_TestTone( spSfx_t *s, const char *name, float hz, int frames ) {
+	int i;
+	Com_Memset( s, 0, sizeof( *s ) );
+	Q_strncpyz( s->name, name, sizeof( s->name ) );
+	s->channels = 1;
+	s->frames = frames;
+	s->data = malloc( frames * sizeof( short ) );
+	for ( i = 0; i < frames; i++ )
+		s->data[i] = (short)lrintf( 0.5f * 32767.0f * sinf( (float)( 2.0 * M_PI * hz * i / dma.speed ) ) );
+}
+
+
+#define SP_NF_TEST_SECONDS	2.0f		// each render
+#define SP_NF_TEST_SWITCH	0.5f		// s, between toggle's switches
+#define SP_NF_TEST_UPDATES	125.0f		// updates a second, as at com_maxfps 125
+
+/*
+================
+S_Spatial_NearFieldTest_f
+
+s_nearFieldTest <output.wav> <toggle|on|off|mix|near|far>
+
+The near field's cases that a pass alone can't show (#163), with the timing
+of live play: the voices updated 125 times a second, each update mixed on
+the game thread up to SP_MixAhead() past the device position. Sines, so a
+step shows as energy far above them. The listener is at the origin facing
++X; each render is 2 s, and the same arguments write the same file.
+  toggle  250 Hz 16 units (0.5 m) to the left, s_nearField switched on, off,
+          on and off every 0.5 s as a change of the cvar reaches the render
+          side; on and off hold it, as each half second should end up
+  mix     in one bus: 250 Hz moving from 8 to 96 units to the left and back,
+          so it crosses the set's distance twice, and 700 Hz 90 units ahead
+          to the right, past it; near and far play each alone, and mix should
+          be their sum, as one renderer's buses must sum
+Needs the near field: s_hrtfRenderer voice or hoa5, with tables cooked since #13.
+================
+*/
+static void S_Spatial_NearFieldTest_f( void ) {
+	static const char *modes[] = { "toggle", "on", "off", "mix", "near", "far" };
+	spListener_t listener;
+	spSpatial_t sp[2];
+	spOcclState_t os[2];
+	spSfx_t tone[2];
+	double phase[2] = { 0.0, 0.0 }, updateStep;
+	qboolean play[2], savedNearField = sp_rs.nearField;
+	vec3_t origin[2];
+	void *bus;
+	fileHandle_t f;
+	float *buf;
+	short *pcm;
+	int mode, total, lead, cursor, soundtime, update, savedGlideSpan, savedUpdateSpan, v, i;
+
+	if ( Cmd_Argc() < 3 ) {
+		Com_Printf( "usage: s_nearFieldTest <output.wav> <toggle|on|off|mix|near|far>\n" );
+		return;
+	}
+	if ( !sp_started ) {
+		Com_Printf( "s_nearFieldTest: sound system not started\n" );
+		return;
+	}
+	for ( mode = 0; mode < ARRAY_LEN( modes ) && Q_stricmp( Cmd_Argv( 2 ), modes[mode] ); mode++ )
+		;
+	if ( mode == ARRAY_LEN( modes ) ) {
+		Com_Printf( "s_nearFieldTest: mode must be toggle, on, off, mix, near or far\n" );
+		return;
+	}
+
+	total = ( (int)( SP_NF_TEST_SECONDS * dma.speed ) + sp_block - 1 ) / sp_block * sp_block;
+	lead = SP_TestBegin();
+	updateStep = dma.speed / (double)SP_NF_TEST_UPDATES;
+	// toggle, on, off: the near voice alone; mix: both; near and far: each alone
+	play[0] = mode != 5;
+	play[1] = mode == 3 || mode == 5;
+	SP_TestTone( &tone[0], "*tone250", 250.0f, total + sp_block );
+	SP_TestTone( &tone[1], "*tone700", 700.0f, total + sp_block );
+	buf = calloc( total * 2, sizeof( float ) );
+	pcm = malloc( total * 2 * sizeof( short ) );
+
+	Com_Memset( &listener, 0, sizeof( listener ) );
+	listener.entnum = ENTITYNUM_NONE;
+	VectorSet( listener.axis[0], 1.0f, 0.0f, 0.0f );
+	VectorSet( listener.axis[1], 0.0f, 1.0f, 0.0f );
+	VectorSet( listener.axis[2], 0.0f, 0.0f, 1.0f );
+	Com_Memset( sp, 0, sizeof( sp ) );
+	Com_Memset( os, 0, sizeof( os ) );
+	bus = SP_NewBus();
+	for ( v = 0; v < 2; v++ )
+		sp[v].hrtf = play[v] ? SP_NewVoice( bus ) : NULL;
+	VectorSet( origin[1], 64.0f, -64.0f, 0.0f );
+
+	savedGlideSpan = sp_glideSpan;
+	savedUpdateSpan = sp_updateSpan;
+	sp_glideSpan = ( sp_rs.glide && updateStep <= SP_GLIDE_SNAP_MS * dma.speed / 1000 ) ? (int)updateStep : 0;
+	sp_updateSpan = (int)updateStep;
+	cursor = 0;
+	update = 0;
+	while ( cursor < total ) {
+		// the game thread mixes right after each update, up to the lead past the device position
+		const double t = update * updateStep / dma.speed;
+		if ( mode == 0 )
+			sp_rs.nearField = ( (int)( t / SP_NF_TEST_SWITCH ) & 1 ) == 0;
+		else
+			sp_rs.nearField = mode != 2;
+		if ( mode >= 3 ) {
+			const double u = 2.0 * t / SP_NF_TEST_SECONDS;
+			VectorSet( origin[0], 0.0f, (float)( 8.0 + 88.0 * ( 1.0 - fabs( u - 1.0 ) ) ), 0.0f );
+		} else {
+			VectorSet( origin[0], 0.0f, 16.0f, 0.0f );
+		}
+		for ( v = 0; v < 2; v++ )
+			if ( play[v] )
+				SP_TestSpatialize( &sp[v], &os[v], &listener, origin[v], SP_MASTER_VOL, 0.0f );
+		soundtime = (int)( update * updateStep / SP_DEVICE_FRAMES ) * SP_DEVICE_FRAMES;
+		update++;
+		while ( cursor < total && cursor < soundtime + lead ) {
+			for ( v = 0; v < 2; v++ )
+				if ( play[v] )
+					SP_MixVoice( &tone[v], &phase[v], 1.0, qfalse, &sp[v], NULL, buf + cursor * 2 );
+			SP_MixBus( bus, buf + cursor * 2 );
+			cursor += sp_block;
+		}
+	}
+
+	sp_rs.nearField = savedNearField;
+	sp_glideSpan = savedGlideSpan;
+	sp_updateSpan = savedUpdateSpan;
+	for ( v = 0; v < 2; v++ ) {
+		SP_FreeVoice( &sp[v].hrtf );
+		free( tone[v].data );
+	}
+	SP_FreeBus( &bus );
+
+	for ( i = 0; i < total * 2; i++ )
+		pcm[i] = LittleShort( (short)lrintf( Com_Clamp( -1.0f, 1.0f, buf[i] ) * 32767.0f ) );
+	f = FS_FOpenFileWrite( Cmd_Argv( 1 ) );
+	if ( f == FS_INVALID_HANDLE ) {
+		Com_Printf( S_COLOR_YELLOW "s_nearFieldTest: couldn't open %s for writing\n", Cmd_Argv( 1 ) );
+	} else {
+		SP_WriteWavHeader( f, total, dma.speed );
+		FS_Write( pcm, total * 2 * sizeof( short ), f );
+		FS_FCloseFile( f );
+		Com_Printf( "nearfieldtest: wrote %s (%s, %i frames at %i Hz, block %i, lead %i, %s)\n",
+			Cmd_Argv( 1 ), modes[mode], total, dma.speed, sp_block, lead, SP_HRTFMode() );
+	}
+	free( pcm );
+	free( buf );
 }
 
 /*
@@ -3860,6 +4011,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_spatialWidthTest", S_Spatial_WidthTest_f );
 	Cmd_AddCommand( "s_mapSpeakers", S_Spatial_MapSpeakers_f );
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
+	Cmd_AddCommand( "s_nearFieldTest", S_Spatial_NearFieldTest_f );
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
 	Cmd_AddCommand( "s_reflectionOrderTest", S_Spatial_ReflectionOrderTest_f );
