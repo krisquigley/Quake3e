@@ -181,6 +181,8 @@ typedef struct {
 	float		imageFade;			// s_imageSourceFade, ms
 	int			imageMaxTaps;		// s_imageSourceMaxTaps: the most taps rendered in a block, 0 = no limit
 	int			imageHandOver;		// s_imageSourceHandOver: SPH_IMAGES_CUT or SPH_IMAGES_KEEP
+	qboolean	fill;				// s_reflectionFill: the early fill over the engine's tail (#212), and the tail starts after it
+	int			fillMaxTaps;		// s_reflectionFillMaxTaps: the most fill taps in a block, 0 = no limit
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
 	qboolean	airAbsorption;		// s_airAbsorption (#15)
