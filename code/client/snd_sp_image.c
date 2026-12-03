@@ -53,6 +53,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_IMAGE_SPEED		( SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE )	// units per second
 #define SP_IMAGE_IDLE		0.25f		// s: a bound image voice not sent to for this long is let go
 #define SP_IMAGE_SETTLE		0.01f		// s: a tap's split rings this long on silence before the tap is skipped
+#define SP_IMAGE_SEARCH		3			// a source's pairs of faces (order 2) are searched every this many updates
 #define SP_IMAGE_KEEP		2.0f		// a playing tap ranks as this much louder, so the taps at the limit don't swap back and forth
 
 typedef struct {
@@ -144,6 +145,7 @@ static struct {
 	spImageRequest_t	req;		// the latest taken
 	qboolean		haveReq;
 	int				validIds[SP_IMAGE_VOICES];
+	int				searchPhase;	// which sources' pairs of faces are searched this update
 	isValid_t		valid[SP_IMAGE_VOICES];
 	isQuery_t		query;
 
@@ -178,6 +180,7 @@ static void SP_ImageValidate( void ) {
 	isSettings_t settings;
 	const int64_t start = Sys_Microseconds();
 	int i, us;
+	qboolean search;
 
 	Snd_Lock( &sp_img.lock );
 	settings = sp_img.settings;
@@ -192,16 +195,19 @@ static void SP_ImageValidate( void ) {
 			out->valid[i].numPaths = 0;
 			continue;
 		}
+		search = ( i + sp_img.searchPhase ) % SP_IMAGE_SEARCH == 0;
 		if ( sp_img.validIds[i] != sp_img.req.ids[i] ) {
 			// a new sound: no paths to keep valid
 			sp_img.validIds[i] = sp_img.req.ids[i];
 			sp_img.valid[i].numPaths = 0;
+			search = qtrue;
 		}
-		IS_Validate( sp_img.level, &sp_img.query, &settings, sp_img.req.origins[i], &sp_img.valid[i], &st.counts );
+		IS_Validate( sp_img.level, &sp_img.query, &settings, sp_img.req.origins[i], search, &sp_img.valid[i], &st.counts );
 		out->valid[i] = sp_img.valid[i];
 	}
 	out->levelGen = sp_img.levelGenNext;
 	SP_TriplePublish( &sp_img.resLink );
+	sp_img.searchPhase = ( sp_img.searchPhase + 1 ) % SP_IMAGE_SEARCH;
 
 	us = (int)( Sys_Microseconds() - start );
 	Snd_Lock( &sp_img.lock );
@@ -210,6 +216,7 @@ static void SP_ImageValidate( void ) {
 	sp_img.stats.usMax = MAX( sp_img.stats.usMax, us );
 	sp_img.stats.counts.sources += st.counts.sources;
 	sp_img.stats.counts.candidates += st.counts.candidates;
+	sp_img.stats.counts.pairs += st.counts.pairs;
 	sp_img.stats.counts.inside += st.counts.inside;
 	sp_img.stats.counts.legs += st.counts.legs;
 	sp_img.stats.counts.valid += st.counts.valid;
@@ -412,9 +419,9 @@ void SP_ImageDescribe( const spStats_t *st ) {
 		s.window > 0.0f ? "" : " (none: s_reflectionEarlyTime is 0)", s.edge, s.maxPaths, interval );
 	if ( ws.updates )
 		Com_Printf( "image sources: since the last s_info, %i validations, mean %.0f us (longest %i us), per validation %.1f sources, "
-			"%.0f candidate faces, %.0f reflection points inside, %.0f legs, %.1f paths (%.1f past the limit)\n",
+			"%.0f candidate faces, %.0f pairs of faces, %.0f reflection points inside, %.0f legs, %.1f paths (%.1f past the limit)\n",
 			ws.updates, (double)ws.us / ws.updates, ws.usMax, (double)ws.counts.sources / ws.updates,
-			(double)ws.counts.candidates / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
+			(double)ws.counts.candidates / ws.updates, (double)ws.counts.pairs / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
 			(double)ws.counts.valid / ws.updates, (double)ws.counts.dropped / ws.updates );
 	if ( st->imageBlocks )
 		Com_Printf( "image sources: render %.2f us per block, %.4f%% of a core (%i blocks), %.1f voices and %.1f taps a block; %i of %i voices found no free image voice, every one in use in %i blocks\n",
@@ -825,7 +832,7 @@ void SP_MixImages( void *hoaBus ) {
 				r->ids[i] = v->id;
 				r->valid[i].numPaths = 0;
 			}
-			IS_Validate( sp_img.syncLevel, &sp_img.syncQuery, &sp_img.syncSettings, v->origin, &r->valid[i], NULL );
+			IS_Validate( sp_img.syncLevel, &sp_img.syncQuery, &sp_img.syncSettings, v->origin, qtrue, &r->valid[i], NULL );
 		}
 		SP_ImageApplyResult( r );
 	} else {
