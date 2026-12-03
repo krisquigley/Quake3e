@@ -16,6 +16,10 @@ Release (-O2) and Debug (-O0, Jolt asserts on), under `~/.cache/quake3e-tests/ph
    - save, simulate 30 frames, restore, re-simulate gives the same hashes and contacts, three times over
    - a restored world equals a fresh run to the same frame
    - truncated, corrupt or mismatched states are refused and leave the world unchanged
+   - a surface-material table hashes the same for the same table, and apart for a friction
+     or restitution one bit off, two entries swapped, or a changed pattern or flags; a world
+     given a table as its layout key hashes apart from one without, and refuses states saved
+     before it, while a world never given one hashes as before (#260)
 2. Compares `phys_test hashes 1200` across builds. Every build must give the same hash on every frame.
 
 Different compilers and optimisation levels are the local stand-in for "two machines".
