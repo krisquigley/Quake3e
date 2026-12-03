@@ -463,8 +463,9 @@ quake3 set test blah + map test
 ============================================================================
 */
 
-#define	MAX_CONSOLE_LINES	32
+#define	MAX_CONSOLE_LINES	256
 static int	com_numConsoleLines;
+static int	com_droppedConsoleLines;	// commands past MAX_CONSOLE_LINES, warned about in Com_Init
 static char	*com_consoleLines[MAX_CONSOLE_LINES];
 
 // master rcon password
@@ -495,11 +496,14 @@ static void Com_ParseCommandLine( char *commandLine ) {
 		// look for a + separating character
 		// if commandLine came from a file, we might have real line separators
 		if ( (*commandLine == '+' && !inq) || *commandLine == '\n'  || *commandLine == '\r' ) {
+			// past the limit, still end the previous command here so the
+			// dropped ones don't run on into its arguments
 			if ( com_numConsoleLines == MAX_CONSOLE_LINES ) {
-				break;
+				com_droppedConsoleLines++;
+			} else {
+				com_consoleLines[com_numConsoleLines] = commandLine + 1;
+				com_numConsoleLines++;
 			}
-			com_consoleLines[com_numConsoleLines] = commandLine + 1;
-			com_numConsoleLines++;
 			*commandLine = '\0';
 		}
 		commandLine++;
@@ -4036,6 +4040,10 @@ void Com_Init( char *commandLine ) {
 	// prepare enough of the subsystems to handle
 	// cvar and command buffer management
 	Com_ParseCommandLine( commandLine );
+	if ( com_droppedConsoleLines ) {
+		Com_Printf( S_COLOR_YELLOW "WARNING: only the first %i command-line commands are used; %i more were dropped\n",
+			MAX_CONSOLE_LINES, com_droppedConsoleLines );
+	}
 
 //	Swap_Init ();
 	Cbuf_Init();

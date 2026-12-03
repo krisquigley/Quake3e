@@ -49,7 +49,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 STATS = re.compile(r"bot speed: average (\d+) ups, above 400 ups (\d+)% of the time, below 50 ups (\d+)% \((\d+) samples, strafejump (\S+)\)")
 
 
@@ -85,7 +85,7 @@ def run_match(args, ded, basepath, work, mode, mapname, seed, sj):
     for bot in [b.strip() for b in args.bots.split(",") if b.strip()]:
         cmd += ["+addbot", bot, "5"] + (["red"] if team else [])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            text=True, errors="replace")
+                            text=True, errors="replace", env=engine_env())
     stats = []
     timer = threading.Timer(args.timeout, proc.kill)  # also when the server goes silent
     timer.start()
