@@ -63,19 +63,20 @@ typedef struct {
 	int		count;		// a leaf's triangles; 0 for an inner node
 } bvhNode_t;
 
-// a node of the wide tree: its children's boxes, a lane each
+#define BVH_EMPTY		1e30f		// an unused lane's box: a point no segment reaches
+#define BVH_ALIGN		64			// the nodes and packets start on cache lines
+
+// a node of the wide tree, two cache lines: its children's boxes, a lane each
 typedef struct {
 	float	mins[3][BVH_WIDTH], maxs[3][BVH_WIDTH];
 	int		child[BVH_WIDTH];	// an inner child's node, a leaf's first packet
-	int		count[BVH_WIDTH];	// a leaf's triangles; 0 for an inner child
-	int		lanes;				// the bits of the lanes in use
+	int		count[BVH_WIDTH];	// a leaf's triangles; 0 for an inner child or an unused lane
 } bvhWide_t;
 
 // up to four of a leaf's triangles, a lane each: v0, e1 = v1 - v0 and
 // e2 = v2 - v0. An empty lane's edges are zero, so nothing crosses it.
 typedef struct {
 	float	v0[3][BVH_WIDTH], e1[3][BVH_WIDTH], e2[3][BVH_WIDTH];
-	int		index[BVH_WIDTH];	// each one's number in the triangles given to BVH_Build
 } bvhPacket_t;
 
 struct bvhTree_s {
@@ -84,7 +85,9 @@ struct bvhTree_s {
 	bvhWide_t	*wide;
 	int			numWide;
 	bvhPacket_t	*packets;
+	int			(*index)[BVH_WIDTH];	// per packet, each lane's number in the triangles given to BVH_Build
 	int			numPackets;
+	void		*wideMem, *packetMem;	// as allocated, before alignment
 	int			numTris;
 	int			depth;			// the binary tree's while building, then the wide tree's
 };
@@ -228,16 +231,17 @@ static int BVH_Pack( bvhBuild_t *b, int first, int count ) {
 	int i, j, k;
 
 	for ( i = 0; i < count; i += BVH_WIDTH ) {
+		int *index = tree->index[tree->numPackets];
 		bvhPacket_t *p = &tree->packets[tree->numPackets++];
 		Com_Memset( p, 0, sizeof( *p ) );
 		for ( j = 0; j < BVH_WIDTH; j++ ) {
 			int t;
 			if ( i + j >= count ) {
-				p->index[j] = -1;
+				index[j] = -1;
 				continue;
 			}
 			t = b->order[first + i + j];
-			p->index[j] = t;
+			index[j] = t;
 			for ( k = 0; k < 3; k++ ) {
 				const float v0 = b->verts[b->tris[t][0]][k];
 				p->v0[k][j] = v0;
@@ -257,11 +261,15 @@ static void BVH_SetLane( bvhBuild_t *b, int wideNum, int lane, int binNode, int 
 static int BVH_Collapse( bvhBuild_t *b, int binNode, int depth ) {
 	bvhTree_t *tree = b->tree;
 	const int w = tree->numWide++;
-	int kids[BVH_WIDTH], n = 0, i;
+	int kids[BVH_WIDTH], n = 0, i, j;
 
 	if ( depth > tree->depth )
 		tree->depth = depth;
 	Com_Memset( &tree->wide[w], 0, sizeof( tree->wide[w] ) );
+	for ( i = 0; i < 3; i++ ) {
+		for ( j = 0; j < BVH_WIDTH; j++ )
+			tree->wide[w].mins[i][j] = tree->wide[w].maxs[i][j] = BVH_EMPTY;
+	}
 	if ( tree->nodes[binNode].count ) {
 		kids[n++] = binNode;		// a leaf at the root
 	} else {
@@ -308,7 +316,15 @@ static void BVH_SetLane( bvhBuild_t *b, int wideNum, int lane, int binNode, int 
 	}
 	w->child[lane] = child;
 	w->count[lane] = c->count;
-	w->lanes |= 1 << lane;
+}
+
+
+// count elements of size bytes, starting on a cache line; *mem is what to free
+static void *BVH_Aligned( int count, size_t size, void **mem ) {
+	*mem = malloc( count * size + BVH_ALIGN - 1 );
+	if ( !*mem )
+		return NULL;
+	return (void *)( ( (uintptr_t)*mem + BVH_ALIGN - 1 ) & ~(uintptr_t)( BVH_ALIGN - 1 ) );
 }
 
 
@@ -327,14 +343,16 @@ bvhTree_t *BVH_Build( const vec3_t *verts, const int (*tris)[3], int numTris ) {
 	b.tris = tris;
 	b.tree = tree;
 	tree->nodes = malloc( 2 * numTris * sizeof( *tree->nodes ) );
-	// at most a wide node for each inner binary node, and a packet for each triangle
+	// at most a wide node for each inner binary node, and a packet for each
+	// triangle; copied to their own size once built
 	tree->wide = malloc( numTris * sizeof( *tree->wide ) );
 	tree->packets = malloc( numTris * sizeof( *tree->packets ) );
+	tree->index = malloc( numTris * sizeof( *tree->index ) );
 	b.order = malloc( numTris * sizeof( *b.order ) );
 	b.centroid = malloc( numTris * sizeof( *b.centroid ) );
 	b.bmin = malloc( numTris * sizeof( *b.bmin ) );
 	b.bmax = malloc( numTris * sizeof( *b.bmax ) );
-	if ( !tree->nodes || !tree->wide || !tree->packets || !b.order || !b.centroid || !b.bmin || !b.bmax ) {
+	if ( !tree->nodes || !tree->wide || !tree->packets || !tree->index || !b.order || !b.centroid || !b.bmin || !b.bmax ) {
 		free( b.order );
 		free( b.centroid );
 		free( b.bmin );
@@ -362,17 +380,28 @@ bvhTree_t *BVH_Build( const vec3_t *verts, const int (*tris)[3], int numTris ) {
 	tree->nodes = NULL;
 	tree->numNodes = 0;
 	{
-		bvhWide_t *wide = realloc( tree->wide, tree->numWide * sizeof( *tree->wide ) );
-		bvhPacket_t *packets = realloc( tree->packets, tree->numPackets * sizeof( *tree->packets ) );
+		bvhWide_t *wide = BVH_Aligned( tree->numWide, sizeof( *wide ), &tree->wideMem );
+		bvhPacket_t *packets = BVH_Aligned( tree->numPackets, sizeof( *packets ), &tree->packetMem );
+		int (*index)[BVH_WIDTH] = realloc( tree->index, tree->numPackets * sizeof( *tree->index ) );
+		if ( index )
+			tree->index = index;
 		if ( wide )
-			tree->wide = wide;
+			Com_Memcpy( wide, tree->wide, tree->numWide * sizeof( *wide ) );
 		if ( packets )
-			tree->packets = packets;
+			Com_Memcpy( packets, tree->packets, tree->numPackets * sizeof( *packets ) );
+		free( tree->wide );
+		free( tree->packets );
+		tree->wide = wide;
+		tree->packets = packets;
 	}
 	free( b.order );
 	free( b.centroid );
 	free( b.bmin );
 	free( b.bmax );
+	if ( !tree->wide || !tree->packets ) {
+		BVH_Free( &tree );
+		return NULL;
+	}
 	return tree;
 }
 
@@ -381,8 +410,14 @@ void BVH_Free( bvhTree_t **tree ) {
 	if ( !*tree )
 		return;
 	free( ( *tree )->nodes );
-	free( ( *tree )->wide );
-	free( ( *tree )->packets );
+	if ( ( *tree )->wideMem ) {
+		free( ( *tree )->wideMem );		// aligned copies
+		free( ( *tree )->packetMem );
+	} else {
+		free( ( *tree )->wide );		// still building
+		free( ( *tree )->packets );
+	}
+	free( ( *tree )->index );
 	free( *tree );
 	*tree = NULL;
 }
@@ -401,7 +436,8 @@ int BVH_Depth( const bvhTree_t *tree ) {
 size_t BVH_Bytes( const bvhTree_t *tree ) {
 	if ( !tree )
 		return 0;
-	return sizeof( *tree ) + tree->numWide * sizeof( *tree->wide ) + tree->numPackets * sizeof( *tree->packets );
+	return sizeof( *tree ) + tree->numWide * sizeof( *tree->wide )
+		+ tree->numPackets * ( sizeof( *tree->packets ) + sizeof( *tree->index ) );
 }
 
 
@@ -500,7 +536,7 @@ static ID_INLINE int BVH_Boxes( const bvhWide_t *n, const bvhRay_t *r, float t0,
 		hi = BVH_Min( hi, BVH_Max( a, b ) );
 	}
 	BVH_Store( enter, lo );
-	return BVH_Bits( BVH_Le( lo, hi ) ) & n->lanes;
+	return BVH_Bits( BVH_Le( lo, hi ) );
 }
 
 
@@ -547,7 +583,7 @@ typedef struct {
 // the nearest crossing in (t0, t1), or any one when anyHit; t1 when none.
 // hit: the crossed triangle's number in BVH_Build's, untouched when none
 static float BVH_Cast( const bvhTree_t *tree, const vec3_t start, const vec3_t end, float t0, float t1, qboolean anyHit, int *hit ) {
-	bvhEntry_t stack[BVH_WIDE_STACK];
+	bvhEntry_t stack[BVH_WIDE_STACK], cur;
 	bvhRay_t ray;
 	vec3_t d;
 	int sp = 0, k;
@@ -559,54 +595,59 @@ static float BVH_Cast( const bvhTree_t *tree, const vec3_t start, const vec3_t e
 		ray.d[k] = BVH_Set( d[k] );
 		ray.inv[k] = BVH_Set( inv );
 	}
-	stack[sp].child = 0;
-	stack[sp].count = 0;
-	stack[sp++].enter = t0;
-	while ( sp > 0 ) {
-		const bvhEntry_t e = stack[--sp];
+	cur.child = 0;
+	cur.count = 0;
+	cur.enter = t0;
+	for ( ;; ) {
 		float at[BVH_WIDTH];
 		int bits, i;
 
-		if ( e.enter > t1 )
-			continue;		// beyond the nearest crossing so far
-		if ( e.count ) {
+		if ( cur.enter <= t1 && cur.count ) {
 			// a leaf: its packets in order and each one's lanes in order,
 			// so that of equal crossings the first triangle is kept
-			const bvhPacket_t *p = &tree->packets[e.child];
-			const bvhPacket_t *last = p + ( e.count + BVH_WIDTH - 1 ) / BVH_WIDTH;
+			const bvhPacket_t *p = &tree->packets[cur.child];
+			const bvhPacket_t *last = p + ( cur.count + BVH_WIDTH - 1 ) / BVH_WIDTH;
 			for ( ; p < last; p++ ) {
 				bits = BVH_Triangles( p, &ray, t0, t1, at );
 				for ( i = 0; bits; i++, bits >>= 1 ) {
 					if ( ( bits & 1 ) && at[i] < t1 ) {
 						t1 = at[i];
 						if ( hit )
-							*hit = p->index[i];
+							*hit = tree->index[p - tree->packets][i];
 						if ( anyHit )
 							return t1;
 					}
 				}
 			}
-			continue;
-		}
-
-		// an inner node: the boxes entered, the furthest pushed first so that the nearest comes off next
-		{
-			const bvhWide_t *n = &tree->wide[e.child];
-			int order[BVH_WIDTH], num = 0, j;
+		} else if ( cur.enter <= t1 ) {
+			// an inner node: on into the nearest box entered, the others
+			// pushed furthest first, so that the nearer come off first
+			const bvhWide_t *n = &tree->wide[cur.child];
 			bits = BVH_Boxes( n, &ray, t0, t1, at );
-			for ( i = 0; bits; i++, bits >>= 1 ) {
-				if ( !( bits & 1 ) )
-					continue;
-				for ( j = num++; j > 0 && at[order[j - 1]] < at[i]; j-- )
-					order[j] = order[j - 1];
-				order[j] = i;
-			}
-			for ( j = 0; j < num; j++ ) {
-				stack[sp].child = n->child[order[j]];
-				stack[sp].count = n->count[order[j]];
-				stack[sp++].enter = at[order[j]];
+			if ( bits ) {
+				int order[BVH_WIDTH], num = 0, j;
+				for ( i = 0; bits; i++, bits >>= 1 ) {
+					if ( !( bits & 1 ) )
+						continue;
+					// any crossing will do for anyHit: no order
+					for ( j = num++; !anyHit && j > 0 && at[order[j - 1]] < at[i]; j-- )
+						order[j] = order[j - 1];
+					order[j] = i;
+				}
+				for ( j = 0; j < num - 1; j++ ) {
+					stack[sp].child = n->child[order[j]];
+					stack[sp].count = n->count[order[j]];
+					stack[sp++].enter = at[order[j]];
+				}
+				cur.child = n->child[order[j]];
+				cur.count = n->count[order[j]];
+				cur.enter = at[order[j]];
+				continue;
 			}
 		}
+		if ( !sp )
+			break;
+		cur = stack[--sp];
 	}
 	return t1;
 }
