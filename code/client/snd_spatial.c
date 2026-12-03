@@ -1370,17 +1370,24 @@ static void S_Spatial_UpdateEntityPosition( int entityNum, const vec3_t origin )
 The voices' timed retraces (#196)
 
 Each live voice is traced again 1/SP_OCCL_RATE s after its last trace, by
-the game's clock. Voices that started together fall due together, so one
-frame could trace them all and the next none: a frame traces at most twice
-its share of the voices' rate (SP_OCCL_BUDGET), the most overdue first, and
-the rest wait a frame or two. That spreads them over the frames for good,
-since each is next due a period after its own trace. With 20 ms frames or
-longer (video capture at 50 fps) a frame's budget covers every voice, so
-nothing waits there.
+the game's clock, so the traces don't follow the device period. A frame's
+retraces are bounded, the most overdue first, and the rest wait a frame or
+two:
+- by twice the frame's share of the voices' rate (SP_OCCL_BUDGET): voices
+  that started together fall due together, so one frame could trace them
+  all and the next none. Each is next due a period after its own trace, so
+  once spread they stay spread;
+- by SP_OCCL_MAX_RATE traces a second over all voices: in a busy fight
+  each voice is traced less often instead of each frame tracing more.
+At 125 fps that is at most 16 a frame. With 20 ms frames (video capture at
+50 fps) the share covers every voice, and the rate 40 a frame, more than
+the four demo ever has due at once (1,200 a second changed its goldens),
+so nothing waits there.
 ================
 */
 #define SP_OCCL_BUDGET		2			// a frame's retraces: at most this many times its share of the voices' rate
-#define SP_OCCL_BUDGET_MIN	2			// and at least this many
+#define SP_OCCL_MAX_RATE	2000		// and at most this many a second in all
+#define SP_OCCL_BUDGET_MIN	2			// but at least this many a frame
 
 typedef struct {
 	spOcclState_t	*os;
@@ -1418,8 +1425,11 @@ static int QDECL SP_OcclDueCompare( const void *a, const void *b ) {
 // due: voices listed; voices: on the schedule; ms: since the last frame
 static void SP_OcclRetrace( int due, int voices, int ms ) {
 	int budget = SP_OCCL_BUDGET_MIN, i;
-	if ( ms > 0 )
-		budget = MAX( budget, ( SP_OCCL_BUDGET * voices * MIN( ms, 1000 ) * SP_OCCL_RATE + 999 ) / 1000 );
+	if ( ms > 0 ) {
+		const int share = ( SP_OCCL_BUDGET * voices * MIN( ms, 1000 ) * SP_OCCL_RATE + 999 ) / 1000;
+		const int most = ( SP_OCCL_MAX_RATE * MIN( ms, 1000 ) + 999 ) / 1000;
+		budget = MAX( budget, MIN( share, most ) );
+	}
 	if ( due > budget ) {
 		qsort( sp_occlDue, due, sizeof( sp_occlDue[0] ), SP_OcclDueCompare );
 		due = budget;
