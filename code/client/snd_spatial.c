@@ -460,6 +460,7 @@ static void SP_PlaceProbes( spGeometry_t *geom ) {
 	CM_ModelBounds( 0, mins, maxs );
 	geom->probes = malloc( SP_MAX_PROBES * sizeof( vec3_t ) );
 	geom->probeSpacing = spacing;
+	geom->levelChecksum = CM_Checksum();
 
 	for ( x = mins[0] + 0.5f * spacing; x < maxs[0]; x += spacing ) {
 		for ( y = mins[1] + 0.5f * spacing; y < maxs[1]; y += spacing ) {
@@ -600,7 +601,7 @@ static void SP_PathSetLevel( const char *map ) {
 	Com_Memset( &probes, 0, sizeof( probes ) );
 	SP_PlaceProbes( &probes );
 	size = FS_ReadFile( SP_PathGraphName( map ), &cache );
-	PTH_SetLevel( (const vec3_t *)probes.probes, probes.numProbes, cache, size > 0 ? size : 0 );
+	PTH_SetLevel( (const vec3_t *)probes.probes, probes.numProbes, probes.levelChecksum, cache, size > 0 ? size : 0 );
 	if ( cache )
 		FS_FreeFile( cache );
 	free( probes.probes );

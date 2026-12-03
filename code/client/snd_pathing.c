@@ -53,7 +53,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/qcommon.h"
 
 #define PTH_MAGIC		0x47485450	// "PTHG"
-#define PTH_VERSION		1
+#define PTH_VERSION		2			// 2: the map's checksum (#237)
 #define PTH_CELL		( PTH_VISRANGE / 4.0f )
 #define PTH_CELL_REACH	4			// cells each side that PTH_VISRANGE spans
 #define PTH_MAX_ENDS	8			// probes a sound or the listener joins
@@ -72,6 +72,7 @@ typedef struct {
 	int			magic, version, numProbes;
 	unsigned	checksum;			// the probe positions
 	int			numLinks;			// directed: two per pair
+	int			levelChecksum;		// the map's file checksum (CM_Checksum): a rebuilt map is baked again (#237)
 } pthHeader_t;
 
 typedef struct {
@@ -88,6 +89,7 @@ static struct {
 	vec3_t		*probes;
 	int			numProbes;
 	unsigned	checksum;
+	int			levelChecksum;
 
 	// grid of PTH_CELL cells: the probes in cell c are cellProbes[cellStart[c] .. cellStart[c + 1])
 	vec3_t		mins;
@@ -242,7 +244,9 @@ static qboolean PTH_Load( const byte *cache, int size ) {
 	h.numProbes = LittleLong( h.numProbes );
 	h.checksum = (unsigned)LittleLong( (int)h.checksum );
 	h.numLinks = LittleLong( h.numLinks );
+	h.levelChecksum = LittleLong( h.levelChecksum );
 	if ( h.magic != PTH_MAGIC || h.version != PTH_VERSION || h.numProbes != pth.numProbes || h.checksum != pth.checksum
+		|| h.levelChecksum != pth.levelChecksum
 		|| h.numLinks < 0 || size != (int)sizeof( h ) + (int)sizeof( int ) * ( pth.numProbes + 1 + h.numLinks ) )
 		return qfalse;
 	links = h.numLinks;
@@ -280,7 +284,7 @@ static qboolean PTH_Load( const byte *cache, int size ) {
 }
 
 
-void PTH_SetLevel( const vec3_t *probes, int numProbes, const byte *cache, int cacheSize ) {
+void PTH_SetLevel( const vec3_t *probes, int numProbes, int levelChecksum, const byte *cache, int cacheSize ) {
 	PTH_Clear();
 	if ( !probes || numProbes <= 0 )
 		return;
@@ -288,6 +292,7 @@ void PTH_SetLevel( const vec3_t *probes, int numProbes, const byte *cache, int c
 	pth.probes = malloc( numProbes * sizeof( vec3_t ) );
 	Com_Memcpy( pth.probes, probes, numProbes * sizeof( vec3_t ) );
 	pth.checksum = PTH_Checksum( pth.probes, numProbes );
+	pth.levelChecksum = levelChecksum;
 	PTH_BuildGrid();
 	pth.g = malloc( numProbes * sizeof( float ) );
 	pth.parent = malloc( numProbes * sizeof( int ) );
@@ -430,6 +435,7 @@ byte *PTH_TakeBake( int *size ) {
 	h.numProbes = LittleLong( pth.numProbes );
 	h.checksum = (unsigned)LittleLong( (int)pth.checksum );
 	h.numLinks = LittleLong( pth.numLinks );
+	h.levelChecksum = LittleLong( pth.levelChecksum );
 	Com_Memcpy( out, &h, sizeof( h ) );
 	ints = (int *)( out + sizeof( h ) );
 	for ( i = 0; i <= pth.numProbes; i++ )
