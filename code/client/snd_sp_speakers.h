@@ -65,10 +65,11 @@ typedef struct {
 	spkSizeFrom_t	sizeFrom;
 } spkSpeaker_t;
 
-// keeps the list on the map that the client has loaded (cl.mapname, "" for
-// none), read from CM_EntityString when the name changes. Returns the list's
-// generation, which changes with every rebuild and is never 0.
-int					SPK_SetMap( const char *mapname );
+// keeps the list on the level the client has loaded: mapname for display
+// ("" for none), and key, what tells levels apart (the name with the map's
+// checksum). Read from CM_EntityString when the key changes. Returns the
+// list's generation, which changes with every rebuild and is never 0.
+int					SPK_SetMap( const char *mapname, const char *key );
 // the listed speaker of kind that a sound at origin playing sound is; NULL for none
 const spkSpeaker_t	*SPK_Match( spkKind_t kind, const vec3_t origin, const char *sound );
 // qtrue when sound is one of the listed speakers of kind, wherever it plays
