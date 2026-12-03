@@ -56,6 +56,8 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
 
 [`s_reflections`](#s_reflections) turns on the reflections and the reverb of the level. [`s_reflectionEngine`](#s_reflectionengine) picks what makes them. [`s_reflectionGain`](#s_reflectiongain) sets their level.
 
+What the level is made of sets how much each surface absorbs and scatters: stone, metal, wood, glass, tile, soft or fabric. A level cooked from a manifest (`tools/assets/cook_level.py`) can name the material of its surfaces by shader pattern, in its `surfaces` (#257). These are the same entries the physics takes, so a surface is one material for both, the first entry that matches it. Other surfaces, and every surface of a level without them (the retail maps), get a material guessed from the shader's flags and name. `s_surfaceMaterials` lists what each shader of the level gets, and from where.
+
 - **Steam Audio's** (the default) trace rays over the level's triangles ([`s_reflectionRays`](#s_reflectionrays), [`s_reflectionBounces`](#s_reflectionbounces)).
   - They do this every [`s_reflectionInterval`](#s_reflectioninterval) ms, for up to [`s_reflectionSources`](#s_reflectionsources) sound positions. Each response is [`s_reflectionDuration`](#s_reflectionduration) s long.
   - They are convolved in a lane of their own, off the device callback (#14), in blocks of [`s_reflectionBlock`](#s_reflectionblock) frames. That costs them the block plus a period of delay: 16 ms at 512 frames with a 256-frame period. Steam Audio's paths, the image sources and the engine's reverb stay in the mix block with no added delay. `s_reflectionBlock 0` convolves them in the mix block, as before.
@@ -66,6 +68,7 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
   - [`s_reflectionTail`](#s_reflectiontail) says where the room comes from: the engine's ray tracer's energy field there (`field`, #216; the default, chosen by ear, #267), or estimated from rays round the position (`estimate`).
   - The field's decays play as traced. It costs about 7 ms a room on the sound worker, against the estimate's 0.3 ms: 9 to 14% of a core on the `four` and `cpma65` demos, none of it on the audio callback.
   - [`s_reflectionDecayScale`](#s_reflectiondecayscale) sets the estimate's reverb length.
+  - [`s_reflectionTailHighDecay`](#s_reflectiontailhighdecay) and [`s_reflectionTailLevel`](#s_reflectiontaillevel) set its tone and strength, with either room (#261): how much faster its highs die away than its lows, and its level in dB apart from its length.
 - **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16) give the early reflections.
   - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
   - **Validity:** each path is checked for a clear line on a thread of its own, every [`s_imageSourceInterval`](#s_imagesourceinterval) ms.
@@ -595,6 +598,18 @@ Spatial backend, with s_reflectionEngine engine: where the late reverb's room co
 - `field`: the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)
 
 Takes effect at once: each position's room is made again.
+
+#### `s_reflectionTailHighDecay`
+
+Default `1`; archived; 0.1 to 1, number.
+
+Spatial backend, with s_reflectionEngine engine: the late reverb's tone (#261). Its decay time above 8 kHz as a share of the room's; from 800 Hz to 8 kHz the share's square root, and below 800 Hz as the room gives, as air and soft surfaces take more of the highs. Each band starts as loud and dies sooner, so lower is duller. 1 (the default) is the room's. With either s_reflectionTail; the image sources and the early fill keep their own. Takes effect at once.
+
+#### `s_reflectionTailLevel`
+
+Default `0`; archived; -12 to 12, number.
+
+Spatial backend, with s_reflectionEngine engine: the late reverb's strength (#261), its level in dB, apart from its length. 0 (the default) is as calibrated against Steam Audio's. With either s_reflectionTail; the image sources and the early fill keep their own level (s_reflectionGain sets all of them). Takes effect at once.
 
 #### `s_reflectionType`
 

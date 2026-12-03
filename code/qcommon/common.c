@@ -890,6 +890,45 @@ int Com_FilterPath( const char *filter, const char *name )
 
 
 /*
+============
+Com_ShaderPatternMatch
+
+A shader pattern against a shader name, case ignored: '*' matches any run
+of characters (backtracking to the last '*'), and everything else itself;
+an empty pattern matches any name. The rule of a level's per-surface
+materials (the manifest's "surfaces", tools/assets/cook_level.py), for the
+physics (PB_SET_MAP_MATERIALS) and the sound (snd_sp_surfaces.c) alike.
+============
+*/
+qboolean Com_ShaderPatternMatch( const char *pattern, const char *name )
+{
+	const char *starP = NULL, *starN = NULL;
+
+	if ( !*pattern ) {
+		return qtrue;
+	}
+	while ( *name ) {
+		if ( *pattern == '*' ) {
+			starP = ++pattern;
+			starN = name;
+		} else if ( *pattern && locase[ (byte)*pattern ] == locase[ (byte)*name ] ) {
+			pattern++;
+			name++;
+		} else if ( starP ) {
+			pattern = starP;
+			name = ++starN;
+		} else {
+			return qfalse;
+		}
+	}
+	while ( *pattern == '*' ) {
+		pattern++;
+	}
+	return *pattern ? qfalse : qtrue;
+}
+
+
+/*
 ================
 Com_RealTime
 ================

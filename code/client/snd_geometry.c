@@ -24,7 +24,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * acoustic material each. Uses the draw surfaces rather than the collision
  * brushes: the compiler has already removed hidden faces, and curves are
  * included. Only the world model is used (no doors or platforms); sky,
- * nodraw and non-solid surfaces (water, fog, decals) are skipped.
+ * nodraw and non-solid surfaces (water, fog, decals) are skipped. Each
+ * shader's material is the level's own for it, if the level has one
+ * (snd_sp_surfaces.c, #257), else guessed from its flags and name.
  *
  * For the image sources (#16) it also merges the triangles into planar faces
  * and reads the BSP's tree, leaves and visibility, so a face can be tested
@@ -34,6 +36,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_local.h"
+#include "snd_sp_surfaces.h"
 
 #define SPG_PATCH_STEPS		4		// subdivisions per bezier span
 // faces: a triangle joins a face it meets when its normal is within 1 degree
@@ -101,16 +104,16 @@ static void SPG_AddTri( spgBuild_t *b, int i0, int i1, int i2, const vec3_t norm
 }
 
 
-// absorption, scattering and transmission of each material (spMaterial_t);
-// Steam Audio's presets
+// the name, absorption, scattering and transmission of each material
+// (spMaterial_t); Steam Audio's presets
 const spAcoustics_t spg_acoustics[SP_NUM_MATERIALS] = {
-	{ { 0.05f, 0.07f, 0.08f }, 0.05f, { 0.015f, 0.002f, 0.001f } },	// stone (concrete)
-	{ { 0.20f, 0.07f, 0.06f }, 0.05f, { 0.200f, 0.025f, 0.010f } },	// metal
-	{ { 0.11f, 0.07f, 0.06f }, 0.05f, { 0.070f, 0.014f, 0.005f } },	// wood
-	{ { 0.06f, 0.03f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// glass
-	{ { 0.01f, 0.02f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// tile (ceramic)
-	{ { 0.60f, 0.70f, 0.80f }, 0.05f, { 0.031f, 0.012f, 0.008f } },	// soft (gravel)
-	{ { 0.24f, 0.69f, 0.73f }, 0.05f, { 0.020f, 0.005f, 0.003f } },	// fabric (carpet)
+	{ "stone",	{ 0.05f, 0.07f, 0.08f }, 0.05f, { 0.015f, 0.002f, 0.001f } },	// concrete
+	{ "metal",	{ 0.20f, 0.07f, 0.06f }, 0.05f, { 0.200f, 0.025f, 0.010f } },
+	{ "wood",	{ 0.11f, 0.07f, 0.06f }, 0.05f, { 0.070f, 0.014f, 0.005f } },
+	{ "glass",	{ 0.06f, 0.03f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },
+	{ "tile",	{ 0.01f, 0.02f, 0.02f }, 0.05f, { 0.060f, 0.044f, 0.011f } },	// ceramic
+	{ "soft",	{ 0.60f, 0.70f, 0.80f }, 0.05f, { 0.031f, 0.012f, 0.008f } },	// gravel
+	{ "fabric",	{ 0.24f, 0.69f, 0.73f }, 0.05f, { 0.020f, 0.005f, 0.003f } },	// carpet
 };
 
 
@@ -786,7 +789,36 @@ typedef struct {
 	const drawVert_t	*dverts;
 	const int			*dindexes;
 	int					numShaders, numSurfs, numDVerts, numDIndexes;
+	const int			*shaderMaterials;	// each shader's (SPG_ShaderMaterials)
 } spgLumps_t;
+
+
+/*
+The material of each of a BSP's shaders: the level's own (table) or guessed
+from its flags and name; -1 for a shader whose surfaces the sound geometry
+skips: sky, nodraw and non-solid ones (water, fog, decals). entries (NULL
+for none) gets the entry of table each came from, -1 for none.
+*/
+static void SPG_ShaderMaterials( const dshader_t *shaders, int numShaders, const spSurfaceTable_t *table,
+	int *materials, int *entries ) {
+	int i;
+
+	for ( i = 0; i < numShaders; i++ ) {
+		const int surfaceFlags = LittleLong( shaders[i].surfaceFlags );
+		const int contents = LittleLong( shaders[i].contentFlags );
+		char name[MAX_QPATH];
+		int entry = -1;
+
+		if ( ( surfaceFlags & ( SURF_SKY | SURF_NODRAW ) ) || !( contents & CONTENTS_SOLID ) ) {
+			materials[i] = -1;
+		} else {
+			Q_strncpyz( name, shaders[i].shader, sizeof( name ) );
+			materials[i] = SP_SurfaceMaterial( table, name, surfaceFlags, &entry );
+		}
+		if ( entries )
+			entries[i] = entry;
+	}
+}
 
 
 // the solid surfaces first .. first + count - 1 into b
@@ -801,19 +833,15 @@ static void SPG_ReadSurfaces( spgBuild_t *b, const spgLumps_t *l, int first, int
 		const int shaderNum = LittleLong( s->shaderNum );
 		const int firstVert = LittleLong( s->firstVert ), numVerts = LittleLong( s->numVerts );
 		const int firstIndex = LittleLong( s->firstIndex ), numIndexes = LittleLong( s->numIndexes );
-		int surfaceFlags, contents, material;
+		int material;
 
 		if ( shaderNum < 0 || shaderNum >= l->numShaders )
 			continue;
 		if ( firstVert < 0 || numVerts < 0 || firstVert + numVerts > l->numDVerts )
 			continue;
-		surfaceFlags = LittleLong( l->shaders[shaderNum].surfaceFlags );
-		contents = LittleLong( l->shaders[shaderNum].contentFlags );
-		if ( surfaceFlags & ( SURF_SKY | SURF_NODRAW ) )
-			continue;
-		if ( !( contents & CONTENTS_SOLID ) )
-			continue;
-		material = SPG_Material( l->shaders[shaderNum].shader, surfaceFlags );
+		material = l->shaderMaterials[shaderNum];
+		if ( material < 0 )
+			continue;		// sky, nodraw or not solid
 		b->surface = i;
 		b->inPatch = ( type == MST_PATCH );
 
@@ -880,6 +908,40 @@ static spGeometry_t *SPG_FromBuild( spgBuild_t *b, const char *name ) {
 }
 
 
+// bspName's file, if it is a Quake III BSP with its lumps inside it, in
+// *buf (for FS_FreeFile); NULL, with nothing to free, if it isn't
+static const dheader_t *SPG_ReadBSP( const char *bspName, void **buf ) {
+	const dheader_t *header;
+	int length, i;
+
+	length = FS_ReadFile( bspName, buf );
+	if ( !*buf )
+		return NULL;
+	header = (const dheader_t *)*buf;
+	if ( length < (int)sizeof( *header ) || LittleLong( header->ident ) != BSP_IDENT || LittleLong( header->version ) != BSP_VERSION ) {
+		Com_Printf( S_COLOR_YELLOW "sound geometry: %s is not a Quake III BSP\n", bspName );
+		FS_FreeFile( *buf );
+		*buf = NULL;
+		return NULL;
+	}
+	for ( i = 0; i < HEADER_LUMPS; i++ ) {
+		const int ofs = LittleLong( header->lumps[i].fileofs ), len = LittleLong( header->lumps[i].filelen );
+		if ( ofs < 0 || len < 0 || ofs + len > length ) {
+			Com_Printf( S_COLOR_YELLOW "sound geometry: %s is damaged\n", bspName );
+			FS_FreeFile( *buf );
+			*buf = NULL;
+			return NULL;
+		}
+	}
+	return header;
+}
+
+// a lump of the BSP header (SPG_ReadBSP) as an array of type, its length in count
+#define SPG_LUMP( header, type, lump, count ) \
+	( count = LittleLong( (header)->lumps[lump].filelen ) / (int)sizeof( type ), \
+	  (const type *)( (const byte *)(header) + LittleLong( (header)->lumps[lump].fileofs ) ) )
+
+
 /*
 ================
 SP_LoadMapGeometry
@@ -891,7 +953,7 @@ the model's frame.
 ================
 */
 spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
-	union { void *v; byte *b; } buf;
+	void *buf;
 	const dheader_t *header;
 	const dmodel_t *models;
 	const dplane_t *planes;
@@ -899,51 +961,39 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	const dleaf_t *leafs;
 	const int *leafSurfaces;
 	const byte *visData;
-	int length, i, numModels;
+	int i, numModels;
 	int numPlanes, numNodes, numLeafs, numLeafSurfaces, visLen;
 	int first, count;
+	int *shaderMaterials;
+	spSurfaceTable_t table;
 	spgLumps_t l;
 	spgBuild_t b;
 	spGeometry_t *geom;
 
-	length = FS_ReadFile( bspName, &buf.v );
-	if ( !buf.v )
+	header = SPG_ReadBSP( bspName, &buf );
+	if ( !header )
 		return NULL;
-
-	header = (const dheader_t *)buf.b;
-	if ( length < (int)sizeof( *header ) || LittleLong( header->ident ) != BSP_IDENT || LittleLong( header->version ) != BSP_VERSION ) {
-		Com_Printf( S_COLOR_YELLOW "sound geometry: %s is not a Quake III BSP\n", bspName );
-		FS_FreeFile( buf.v );
-		return NULL;
-	}
-	for ( i = 0; i < HEADER_LUMPS; i++ ) {
-		const int ofs = LittleLong( header->lumps[i].fileofs ), len = LittleLong( header->lumps[i].filelen );
-		if ( ofs < 0 || len < 0 || ofs + len > length ) {
-			Com_Printf( S_COLOR_YELLOW "sound geometry: %s is damaged\n", bspName );
-			FS_FreeFile( buf.v );
-			return NULL;
-		}
-	}
-
-#define LUMP( type, lump, count ) \
-	( count = LittleLong( header->lumps[lump].filelen ) / (int)sizeof( type ), \
-	  (const type *)( buf.b + LittleLong( header->lumps[lump].fileofs ) ) )
-
-	l.shaders = LUMP( dshader_t, LUMP_SHADERS, l.numShaders );
-	l.surfs = LUMP( dsurface_t, LUMP_SURFACES, l.numSurfs );
-	l.dverts = LUMP( drawVert_t, LUMP_DRAWVERTS, l.numDVerts );
-	l.dindexes = LUMP( int, LUMP_DRAWINDEXES, l.numDIndexes );
-	models = LUMP( dmodel_t, LUMP_MODELS, numModels );
-	planes = LUMP( dplane_t, LUMP_PLANES, numPlanes );
-	nodes = LUMP( dnode_t, LUMP_NODES, numNodes );
-	leafs = LUMP( dleaf_t, LUMP_LEAFS, numLeafs );
-	leafSurfaces = LUMP( int, LUMP_LEAFSURFACES, numLeafSurfaces );
-	visData = LUMP( byte, LUMP_VISIBILITY, visLen );
-#undef LUMP
+	l.shaders = SPG_LUMP( header, dshader_t, LUMP_SHADERS, l.numShaders );
+	l.surfs = SPG_LUMP( header, dsurface_t, LUMP_SURFACES, l.numSurfs );
+	l.dverts = SPG_LUMP( header, drawVert_t, LUMP_DRAWVERTS, l.numDVerts );
+	l.dindexes = SPG_LUMP( header, int, LUMP_DRAWINDEXES, l.numDIndexes );
+	models = SPG_LUMP( header, dmodel_t, LUMP_MODELS, numModels );
+	planes = SPG_LUMP( header, dplane_t, LUMP_PLANES, numPlanes );
+	nodes = SPG_LUMP( header, dnode_t, LUMP_NODES, numNodes );
+	leafs = SPG_LUMP( header, dleaf_t, LUMP_LEAFS, numLeafs );
+	leafSurfaces = SPG_LUMP( header, int, LUMP_LEAFSURFACES, numLeafSurfaces );
+	visData = SPG_LUMP( header, byte, LUMP_VISIBILITY, visLen );
 	if ( numModels < 1 ) {
-		FS_FreeFile( buf.v );
+		FS_FreeFile( buf );
 		return NULL;
 	}
+
+	// each shader's material, the level's own (#257) or guessed
+	SP_LoadSurfaceTable( &table, bspName );
+	shaderMaterials = malloc( MAX( l.numShaders, 1 ) * sizeof( *shaderMaterials ) );
+	SPG_ShaderMaterials( l.shaders, l.numShaders, &table, shaderMaterials, NULL );
+	SP_FreeSurfaceTable( &table );
+	l.shaderMaterials = shaderMaterials;
 
 	// the world model
 	first = LittleLong( models[0].firstSurface );
@@ -954,7 +1004,8 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 	SPG_ReadSurfaces( &b, &l, first, count );
 	geom = SPG_FromBuild( &b, bspName );
 	if ( !geom ) {
-		FS_FreeFile( buf.v );
+		free( shaderMaterials );
+		FS_FreeFile( buf );
 		return NULL;
 	}
 	SPG_LoadVis( &geom->vis, planes, numPlanes, nodes, numNodes, leafs, numLeafs, visData, visLen );
@@ -971,8 +1022,45 @@ spGeometry_t *SP_LoadMapGeometry( const char *bspName ) {
 			geom->models[i] = SPG_FromBuild( &b, va( "%s *%i", bspName, i ) );
 		}
 	}
-	FS_FreeFile( buf.v );
+	free( shaderMaterials );
+	FS_FreeFile( buf );
 	return geom;
+}
+
+
+int SP_MapShaderMaterials( const char *bspName, const spSurfaceTable_t *table, spShaderMaterial_t *out, int max ) {
+	void *buf;
+	const dheader_t *header = SPG_ReadBSP( bspName, &buf );
+	const dshader_t *shaders;
+	const dsurface_t *surfs;
+	int numShaders, numSurfs, *materials, *entries, *uses, i, n = 0;
+
+	if ( !header )
+		return -1;
+	shaders = SPG_LUMP( header, dshader_t, LUMP_SHADERS, numShaders );
+	surfs = SPG_LUMP( header, dsurface_t, LUMP_SURFACES, numSurfs );
+	materials = malloc( MAX( numShaders, 1 ) * 3 * sizeof( *materials ) );
+	entries = materials + MAX( numShaders, 1 );
+	uses = entries + MAX( numShaders, 1 );
+	SPG_ShaderMaterials( shaders, numShaders, table, materials, entries );
+	Com_Memset( uses, 0, MAX( numShaders, 1 ) * sizeof( *uses ) );
+	for ( i = 0; i < numSurfs; i++ ) {
+		const int shaderNum = LittleLong( surfs[i].shaderNum );
+		if ( shaderNum >= 0 && shaderNum < numShaders )
+			uses[shaderNum]++;
+	}
+	for ( i = 0; i < numShaders && n < max; i++ ) {
+		if ( materials[i] < 0 || !uses[i] )
+			continue;
+		Q_strncpyz( out[n].shader, shaders[i].shader, sizeof( out[n].shader ) );
+		out[n].material = materials[i];
+		out[n].entry = entries[i];
+		out[n].numSurfaces = uses[i];
+		n++;
+	}
+	free( materials );
+	FS_FreeFile( buf );
+	return n;
 }
 
 

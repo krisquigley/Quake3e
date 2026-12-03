@@ -31,6 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * snd_sp_field.c    s_reflectionTest's energy fields: the engine's tracer against Steam Audio (game side)
  * snd_sp_drive.c    render output to the device; the mixer thread
  * snd_sp_speakers.c  the map's looping speakers, from its entities (game side)
+ * snd_sp_surfaces.c  a cooked level's own sound class for its surfaces (game side)
  */
 #ifndef SND_SP_LOCAL_H
 #define SND_SP_LOCAL_H
@@ -185,6 +186,8 @@ typedef struct {
 	int			fillMaxTaps;		// s_reflectionFillMaxTaps: the most fill taps in a block, 0 = no limit
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
+	float		tailHighDecay;		// s_reflectionTailHighDecay: its tone, the highest band's decay over the room's (#261)
+	float		tailLevel;			// s_reflectionTailLevel: its strength, dB (#261)
 	qboolean	profile;			// s_spatialProfile: time each stage (#148)
 	qboolean	airAbsorption;		// s_airAbsorption (#15)
 	qboolean	dopplerOneShot;		// s_dopplerOneShot (#15), for one-shot sounds that start after it is set
