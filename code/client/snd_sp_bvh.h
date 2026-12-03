@@ -20,7 +20,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 /*
  * snd_sp_bvh.h -- a bounding volume hierarchy over the triangles of the
  * sound geometry (snd_geometry.c), for the legs of the image sources' paths
- * (#16)
+ * (#16) and the rays of the diffuse tracer (#17, snd_tracer.c)
  *
  * The legs are tested against the same faces that reflect, which the
  * collision brushes (clip and detail brushes) are not. A built tree is
@@ -43,6 +43,10 @@ void		BVH_Free( bvhTree_t **tree );
 qboolean	BVH_Blocked( const bvhTree_t *tree, const vec3_t start, const vec3_t end, float margin );
 // the fraction of the way from start to end of the nearest crossing, 1 for none
 float		BVH_Trace( const bvhTree_t *tree, const vec3_t start, const vec3_t end );
+// the same, and which triangle (its number in BVH_Build's) is crossed; -1 for none
+float		BVH_TraceTri( const bvhTree_t *tree, const vec3_t start, const vec3_t end, int *tri );
+// the memory the tree holds
+size_t		BVH_Bytes( const bvhTree_t *tree );
 int			BVH_NumNodes( const bvhTree_t *tree );
 int			BVH_Depth( const bvhTree_t *tree );
 

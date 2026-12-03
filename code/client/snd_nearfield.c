@@ -32,7 +32,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/qcommon.h"
 
 #define NF_MAX_CORNER	0.45f		// of the rate
-#define NF_SPACING_TOLERANCE	1e-3f	// of the table's spacing: in log distance, and (times 180) in degrees
+#define NF_SPACING_TOLERANCE	1e-3f	// absolute: in natural log distance (0.1%), and times 180 in degrees (0.18 degrees)
 
 static float	nf_maxBoost;		// dB: s_nearFieldMaxBoost, from the render side's settings
 
@@ -72,6 +72,12 @@ const char *NF_Load( nfTable_t *t, const char *path, int rate ) {
 		if ( !( t->distance[i] > t->distance[i - 1] ) || t->distance[0] <= 0.0f ) {
 			NF_Free( t );
 			return "near-field distances not ascending";
+		}
+	}
+	for ( i = 1; i < t->angles; i++ ) {
+		if ( !( t->angle[i] > t->angle[i - 1] ) ) {
+			NF_Free( t );
+			return "near-field angles not ascending";
 		}
 	}
 	// NF_Locate takes the distances as even in log distance and the angles
