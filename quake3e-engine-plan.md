@@ -371,9 +371,9 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
     - **For #17 step 4:** the engine's own early part (image sources, fill, tail) now comes within a few dB of Steam Audio's over the first 100 ms with no Steam Audio at all. Still to do: by ear, 1 against 2 (q3e-coord #7).
   - **The image-voice pool by loudness (#212 item 8).**
     - **Rule:** with all 64 in use, a sound 6 dB louder (send level over distance) than the quietest takes that one. The quiet one fades out over `s_imageSourceFade`, and the voice is held 50 ms for the loud one.
-    - **No chains:** a sound that lost its image voice takes only free ones. Without this, an 8-voice test pool gave about 90,000 steals for 1,850 sounds; with it, 876.
+    - **No chains:** a sound whose image voice a louder one took takes only free ones for a second. Without this, an 8-voice test pool gave about 90,000 steals for 1,850 sounds; with it, 889.
     - **In play:** the full pool of #16's measurement (12% of blocks) no longer happens after #202 and the idle release: no refusals on `four` or `cpma65`.
-    - **8-voice stress test on `four`:** the sounds with image voices carried 56% of the sends' loudness, against 31% without the rule.
+    - **8-voice stress test on `four`:** in the blocks where a sound found none free, the sounds with image voices carried 54% of the sends' loudness, against 28% without the rule.
 - Next: doors and platforms in reflections (they're only in occlusion so far).
 
 ## Core principles
