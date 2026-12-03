@@ -40,6 +40,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_tracer.h"
+#include "snd_thread.h"
 
 struct trScene_s {
 	bvhTree_t	*bvh;
@@ -193,6 +194,15 @@ static unsigned TR_Seed( unsigned seed, int ray ) {
 }
 
 
+// x^TR_SPECULAR_EXP (100) by squaring: x^64 x^32 x^4
+static ID_INLINE float TR_Pow100( float x ) {
+	const float x2 = x * x, x4 = x2 * x2, x8 = x4 * x4, x16 = x8 * x8, x32 = x16 * x16;
+	return x32 * x32 * x32 * x4;
+}
+
+
+
+
 // a cosine-weighted direction about unit normal n
 static void TR_Diffuse( const vec3_t n, unsigned *rng, vec3_t out ) {
 	const float u1 = TR_Random( rng ), u2 = TR_Random( rng );
@@ -232,15 +242,227 @@ static qboolean TR_PassesNear( const vec3_t start, const vec3_t dir, float len, 
 }
 
 
-void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t listener,
-		const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats ) {
+/*
+ * The rays are traced in chunks of TR_CHUNK_RAYS, each into a field of its
+ * own, and the chunks' fields are added to the result in the chunks' order.
+ * Workers take chunks as they come free, but the sums are the same for any
+ * number of them, so the field is too.
+ */
+
+// what one trace shares between its workers
+typedef struct {
+	const trScene_t		*scene;
+	const trSettings_t	*set;
+	const float			*listener;
+	const vec3_t		*sources;
+	int					numSources;
+	trField_t			*fields;
+	float				direct[TR_MAX_SOURCES];		// m from the listener to each source
+	int					channels, bins;
+	int					size;			// floats of one source's field
+	int					numChunks;
+	sndAtomic_t			next;			// the next chunk to take
+	sndMutex_t			lock;			// over the rest
+	int					committed;		// the chunks added to fields so far
+	float				**done;			// per chunk: its field, until it's added
+	int					**doneSlot;		// and the slot that holds it, freed once added
+} trWork_t;
+
+// a worker, with two chunks' fields: one can wait to be added while the other is filled
+typedef struct {
+	trWork_t	*work;
+	float		*buf[2];
+	int			slot[2];		// the chunk in each, -1 for none
+	trStats_t	stats;
+	sndTask_t	task;
+	sndThread_t	thread;
+	qboolean	started;
+} trWorker_t;
+
+
+// one ray from the listener, its hits sending energy into field (sources' fields one after another)
+static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
+	const trScene_t *scene = w->scene;
+	const trSettings_t *set = w->set;
+	const vec3_t *sources = w->sources;
+	const int numSources = w->numSources;
 	const float upm = SND_UNITS_PER_METRE;
 	const float budget = set->duration * SND_SPEED_OF_SOUND;		// m of path
 	const float scalar = 4.0f * M_PI / MAX( set->rays, 1 );
 	const float lobeNorm = ( TR_SPECULAR_EXP + 2.0f ) / ( 8.0f * M_PI );
 	const float minDist = MAX( set->minDistance, 1e-3f );
-	float direct[TR_MAX_SOURCES];
-	int k, r;
+	// the r-th direction of a Fibonacci sphere
+	const float z = 1.0f - ( 2.0f * r + 1.0f ) / set->rays;
+	const float rad = sqrtf( MAX( 0.0f, 1.0f - z * z ) );
+	const float phi = r * 2.39996323f;		// the golden angle
+	float carried[SND_BANDS], harm[TR_MAX_CHANNELS], path = 0.0f;
+	unsigned rng = TR_Seed( set->seed, r );
+	vec3_t dir, start;
+	int bounce, b, k;
+
+	dir[0] = rad * cosf( phi );
+	dir[1] = rad * sinf( phi );
+	dir[2] = z;
+	TR_Harmonics( dir, set->order, harm );
+	VectorCopy( w->listener, start );
+	for ( b = 0; b < SND_BANDS; b++ )
+		carried[b] = 1.0f;
+
+	for ( bounce = 0; bounce < set->bounces; bounce++ ) {
+		const float reach = MIN( budget - path, 2048.0f ) * upm;	// units
+		vec3_t end, hit, normal;
+		const float *refl;
+		float frac, dist, scat;
+		int tri, mat;
+
+		if ( reach <= 0.0f )
+			break;
+		VectorMA( start, reach, dir, end );
+		frac = BVH_TraceTri( scene->bvh, start, end, &tri );
+		stats->casts++;
+		if ( tri < 0 )
+			break;		// out of the level
+		dist = frac * reach / upm;
+		if ( dist <= TR_SPHERE_RADIUS )
+			break;		// against a surface
+		if ( bounce > 0 && TR_PassesNear( start, dir, frac * reach, w->listener, sources, numSources ) )
+			break;		// through the listener or a source
+		VectorCopy( scene->normals[tri], normal );
+		if ( DotProduct( normal, dir ) > 0.0f )
+			VectorNegate( normal, normal );		// either side reflects
+		VectorMA( start, frac * reach, dir, hit );
+		VectorMA( hit, TR_SURFACE_OFFSET * upm, normal, hit );
+		mat = scene->materials[tri];
+		refl = scene->reflect[mat];
+		scat = scene->scattering[mat];
+		path += dist;
+		stats->hits++;
+
+		// diffuse rain: what reaches each source from here, back along the ray
+		for ( k = 0; k < numSources; k++ ) {
+			float *f = field + k * w->size;
+			vec3_t toSrc, half;
+			float d, cosS, brdf, spec, e, delay;
+			int bin, c;
+
+			VectorSubtract( sources[k], hit, toSrc );
+			cosS = DotProduct( toSrc, normal );
+			if ( cosS <= 0.0f )
+				continue;		// behind the surface
+			d = VectorLength( toSrc );
+			if ( d < 1e-3f )
+				continue;
+			stats->casts++;
+			if ( BVH_Blocked( scene->bvh, hit, sources[k], 0.1f ) )
+				continue;
+			VectorScale( toSrc, 1.0f / d, toSrc );
+			cosS /= d;
+			d /= upm;
+			if ( d <= minDist )
+				continue;		// as Steam Audio: too near to count
+			delay = ( path + d - w->direct[k] ) / SND_SPEED_OF_SOUND;
+			if ( delay < 0.0f )
+				continue;		// ahead of the direct sound (by the surface offset): as Steam Audio, not counted
+			bin = (int)( delay / TR_BIN_SECONDS );
+			if ( bin >= w->bins )
+				continue;
+			VectorSubtract( toSrc, dir, half );
+			VectorNormalize( half );
+			spec = DotProduct( half, normal );
+			brdf = scat * cosS / M_PI + ( spec > 0.0f && bounce >= set->specularFrom ? ( 1.0f - scat ) * lobeNorm * TR_Pow100( spec ) : 0.0f );
+			e = scalar * brdf / ( 4.0f * M_PI * d * d );
+			for ( b = 0; b < SND_BANDS; b++ ) {
+				const float air = set->air[b] > 0.0f ? expf( -set->air[b] * delay * SND_SPEED_OF_SOUND ) : 1.0f;
+				const float eb = e * refl[b] * carried[b] * air;
+				for ( c = 0; c < w->channels; c++ )
+					f[( c * SND_BANDS + b ) * w->bins + bin] += harm[c] * eb;
+			}
+		}
+
+		// on, diffusely or specularly
+		for ( b = 0; b < SND_BANDS; b++ )
+			carried[b] *= refl[b];
+		VectorCopy( hit, start );
+		if ( TR_Random( &rng ) < scat ) {
+			TR_Diffuse( normal, &rng, dir );
+		} else {
+			const float dn = 2.0f * DotProduct( dir, normal );
+			VectorMA( dir, -dn, normal, dir );
+			VectorNormalize( dir );
+		}
+	}
+}
+
+
+// adds the chunks that are done to the fields, in order; under the lock
+static void TR_Commit( trWork_t *w ) {
+	while ( w->committed < w->numChunks && w->done[w->committed] ) {
+		const float *src = w->done[w->committed];
+		int k, i;
+		for ( k = 0; k < w->numSources; k++ ) {
+			float *dst = w->fields[k].data;
+			for ( i = 0; i < w->size; i++ )
+				dst[i] += src[i];
+			src += w->size;
+		}
+		*w->doneSlot[w->committed] = -1;		// its buffer is free
+		w->done[w->committed] = NULL;
+		w->committed++;
+	}
+}
+
+
+static void TR_Work( void *arg ) {
+	trWorker_t *me = (trWorker_t *)arg;
+	trWork_t *w = me->work;
+	const int rays = w->set->rays;
+	trStats_t stats;		// its own, off the shared cache lines
+
+	Com_Memset( &stats, 0, sizeof( stats ) );
+	for ( ;; ) {
+		const int chunk = Snd_AtomicAdd( &w->next, 1 );
+		int s = -1, r, last;
+
+		if ( chunk >= w->numChunks )
+			break;
+		// a free buffer: both may wait for an earlier chunk another worker has
+		while ( s < 0 ) {
+			Snd_Lock( &w->lock );
+			if ( me->slot[0] < 0 )
+				s = 0;
+			else if ( me->slot[1] < 0 )
+				s = 1;
+			if ( s >= 0 )
+				me->slot[s] = chunk;
+			Snd_Unlock( &w->lock );
+			if ( s < 0 )
+				Snd_SleepMs( 0 );
+		}
+		Com_Memset( me->buf[s], 0, (size_t)w->numSources * w->size * sizeof( float ) );
+		last = MIN( rays, ( chunk + 1 ) * TR_CHUNK_RAYS );
+		for ( r = chunk * TR_CHUNK_RAYS; r < last; r++ )
+			TR_Ray( w, r, me->buf[s], &stats );
+
+		Snd_Lock( &w->lock );
+		w->done[chunk] = me->buf[s];
+		w->doneSlot[chunk] = &me->slot[s];
+		TR_Commit( w );
+		Snd_Unlock( &w->lock );
+	}
+	me->stats = stats;
+}
+
+
+int TR_DefaultThreads( void ) {
+	return (int)Com_Clamp( 1, TR_MAX_THREADS, Snd_NumCPUs() / 2 );
+}
+
+
+void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t listener,
+		const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats ) {
+	trWork_t w;
+	trWorker_t *workers;
+	int k, i, numWorkers;
 
 	for ( k = 0; k < numSources; k++ )
 		TR_FieldClear( &fields[k] );
@@ -252,113 +474,89 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 		Com_Printf( S_COLOR_YELLOW "TR_Trace: %i sources, at most %i traced\n", numSources, TR_MAX_SOURCES );
 		numSources = TR_MAX_SOURCES;
 	}
-	for ( k = 0; k < numSources; k++ )
-		direct[k] = Distance( listener, sources[k] ) / upm;
-
-	for ( r = 0; r < set->rays; r++ ) {
-		// the r-th direction of a Fibonacci sphere
-		const float z = 1.0f - ( 2.0f * r + 1.0f ) / set->rays;
-		const float rad = sqrtf( MAX( 0.0f, 1.0f - z * z ) );
-		const float phi = r * 2.39996323f;		// the golden angle
-		float carried[SND_BANDS], harm[TR_MAX_CHANNELS], path = 0.0f;
-		unsigned rng = TR_Seed( set->seed, r );
-		vec3_t dir, start;
-		int bounce, b;
-
-		dir[0] = rad * cosf( phi );
-		dir[1] = rad * sinf( phi );
-		dir[2] = z;
-		TR_Harmonics( dir, set->order, harm );
-		VectorCopy( listener, start );
-		for ( b = 0; b < SND_BANDS; b++ )
-			carried[b] = 1.0f;
-
-		for ( bounce = 0; bounce < set->bounces; bounce++ ) {
-			const float reach = MIN( budget - path, 2048.0f ) * upm;	// units
-			vec3_t end, hit, normal;
-			const float *refl;
-			float frac, dist, scat;
-			int tri, mat;
-
-			if ( reach <= 0.0f )
-				break;
-			VectorMA( start, reach, dir, end );
-			frac = BVH_TraceTri( scene->bvh, start, end, &tri );
-			if ( stats )
-				stats->casts++;
-			if ( tri < 0 )
-				break;		// out of the level
-			dist = frac * reach / upm;
-			if ( dist <= TR_SPHERE_RADIUS )
-				break;		// against a surface
-			if ( bounce > 0 && TR_PassesNear( start, dir, frac * reach, listener, sources, numSources ) )
-				break;		// through the listener or a source
-			VectorCopy( scene->normals[tri], normal );
-			if ( DotProduct( normal, dir ) > 0.0f )
-				VectorNegate( normal, normal );		// either side reflects
-			VectorMA( start, frac * reach, dir, hit );
-			VectorMA( hit, TR_SURFACE_OFFSET * upm, normal, hit );
-			mat = scene->materials[tri];
-			refl = scene->reflect[mat];
-			scat = scene->scattering[mat];
-			path += dist;
-			if ( stats )
-				stats->hits++;
-
-			// diffuse rain: what reaches each source from here, back along the ray
-			for ( k = 0; k < numSources; k++ ) {
-				vec3_t toSrc, half;
-				float d, cosS, brdf, spec, e, delay;
-				int bin, c;
-
-				VectorSubtract( sources[k], hit, toSrc );
-				cosS = DotProduct( toSrc, normal );
-				if ( cosS <= 0.0f )
-					continue;		// behind the surface
-				d = VectorLength( toSrc );
-				if ( d < 1e-3f )
-					continue;
-				if ( stats )
-					stats->casts++;
-				if ( BVH_Blocked( scene->bvh, hit, sources[k], 0.1f ) )
-					continue;
-				VectorScale( toSrc, 1.0f / d, toSrc );
-				cosS /= d;
-				d /= upm;
-				if ( d <= minDist )
-					continue;		// as Steam Audio: too near to count
-				delay = ( path + d - direct[k] ) / SND_SPEED_OF_SOUND;
-				if ( delay < 0.0f )
-					continue;		// ahead of the direct sound (by the surface offset): as Steam Audio, not counted
-				bin = (int)( delay / TR_BIN_SECONDS );
-				if ( bin >= fields[k].bins )
-					continue;
-				VectorSubtract( toSrc, dir, half );
-				VectorNormalize( half );
-				spec = DotProduct( half, normal );
-				brdf = scat * cosS / M_PI + ( spec > 0.0f ? ( 1.0f - scat ) * lobeNorm * powf( spec, TR_SPECULAR_EXP ) : 0.0f );
-				e = scalar * brdf / ( 4.0f * M_PI * d * d );
-				for ( b = 0; b < SND_BANDS; b++ ) {
-					const float air = set->air[b] > 0.0f ? expf( -set->air[b] * delay * SND_SPEED_OF_SOUND ) : 1.0f;
-					const float eb = e * refl[b] * carried[b] * air;
-					for ( c = 0; c < fields[k].channels; c++ )
-						TR_FIELD( &fields[k], c, b, bin ) += harm[c] * eb;
-				}
-			}
-
-			// on, diffusely or specularly
-			for ( b = 0; b < SND_BANDS; b++ )
-				carried[b] *= refl[b];
-			VectorCopy( hit, start );
-			if ( TR_Random( &rng ) < scat ) {
-				TR_Diffuse( normal, &rng, dir );
-			} else {
-				const float dn = 2.0f * DotProduct( dir, normal );
-				VectorMA( dir, -dn, normal, dir );
-				VectorNormalize( dir );
-			}
+	for ( k = 1; k < numSources; k++ ) {
+		if ( fields[k].channels != fields[0].channels || fields[k].bins != fields[0].bins ) {
+			Com_Printf( S_COLOR_YELLOW "TR_Trace: the fields differ in size\n" );
+			return;
 		}
 	}
+
+	Com_Memset( &w, 0, sizeof( w ) );
+	w.scene = scene;
+	w.set = set;
+	w.listener = listener;
+	w.sources = sources;
+	w.numSources = numSources;
+	w.fields = fields;
+	for ( k = 0; k < numSources; k++ )
+		w.direct[k] = Distance( listener, sources[k] ) / SND_UNITS_PER_METRE;
+	w.channels = fields[0].channels;
+	w.bins = fields[0].bins;
+	w.size = w.channels * SND_BANDS * w.bins;
+	w.numChunks = ( set->rays + TR_CHUNK_RAYS - 1 ) / TR_CHUNK_RAYS;
+	numWorkers = (int)Com_Clamp( 1, MIN( TR_MAX_THREADS, w.numChunks ), set->threads );
+
+	w.done = calloc( w.numChunks, sizeof( *w.done ) );
+	w.doneSlot = calloc( w.numChunks, sizeof( *w.doneSlot ) );
+	workers = calloc( numWorkers, sizeof( *workers ) );
+	if ( !w.done || !w.doneSlot || !workers ) {
+		Com_Printf( S_COLOR_YELLOW "TR_Trace: out of memory\n" );
+		free( w.done );
+		free( w.doneSlot );
+		free( workers );
+		return;
+	}
+	for ( i = 0; i < numWorkers; i++ ) {
+		workers[i].work = &w;
+		workers[i].slot[0] = workers[i].slot[1] = -1;
+		workers[i].buf[0] = malloc( (size_t)numSources * w.size * sizeof( float ) );
+		workers[i].buf[1] = malloc( (size_t)numSources * w.size * sizeof( float ) );
+		if ( !workers[i].buf[0] || !workers[i].buf[1] ) {
+			free( workers[i].buf[0] );
+			free( workers[i].buf[1] );
+			numWorkers = i;		// fewer workers
+			break;
+		}
+	}
+	if ( numWorkers < 1 ) {
+		Com_Printf( S_COLOR_YELLOW "TR_Trace: out of memory\n" );
+		free( w.done );
+		free( w.doneSlot );
+		free( workers );
+		return;
+	}
+
+	// this thread is the first worker; any that don't start leave their chunks to the others
+	Snd_MutexInit( &w.lock );
+	for ( i = 1; i < numWorkers; i++ ) {
+		workers[i].task.func = TR_Work;
+		workers[i].task.arg = &workers[i];
+		workers[i].started = Snd_TaskStart( &workers[i].thread, &workers[i].task );
+	}
+	TR_Work( &workers[0] );
+	for ( i = 1; i < numWorkers; i++ ) {
+		if ( workers[i].started )
+			Snd_ThreadJoin( &workers[i].thread );
+	}
+	Snd_MutexDestroy( &w.lock );
+
+	for ( i = 0; i < numWorkers; i++ ) {
+		if ( stats ) {
+			stats->casts += workers[i].stats.casts;
+			stats->hits += workers[i].stats.hits;
+		}
+		free( workers[i].buf[0] );
+		free( workers[i].buf[1] );
+	}
+	if ( stats )
+		stats->threads = 1;
+	for ( i = 1; i < numWorkers; i++ ) {
+		if ( stats && workers[i].started )
+			stats->threads++;
+	}
+	free( w.done );
+	free( w.doneSlot );
+	free( workers );
 }
 
 

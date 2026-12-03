@@ -628,6 +628,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_sp_fill.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_sp_image.c"
 				>
 			</File>
@@ -1010,6 +1014,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_pathing.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_fill.h"
 				>
 			</File>
 			<File

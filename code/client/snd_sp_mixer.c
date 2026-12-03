@@ -26,6 +26,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_sp_mixer.h"
+#include "snd_sp_fill.h"
 #include "snd_sp_image.h"
 #include "snd_sp_lane.h"
 #include "snd_noise.h"
@@ -554,6 +555,10 @@ void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail ) {
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		tail->decay[b] = room->decay[b] * scale;
 		tail->level[b] = room->level[b] * SP_TAIL_LEVEL / scale;
+		// with the early fill the tail starts later, by what it would have
+		// decayed meanwhile, so that from the end of the early part on it is
+		// as it was (#212): a factor of its own, after the room's level
+		tail->level[b] *= SP_FillTailLevel( tail->decay[b] );
 	}
 }
 
@@ -649,7 +654,8 @@ static void SP_TailMix( spReflSlot_t *slot, float *const *field ) {
 		Com_Memset( own[c], 0, sp_block * sizeof( float ) );
 		ownp[c] = own[c];
 	}
-	RVB_Process( slot->tail, slot->fed ? slot->in : NULL, sp_block, ownp );
+	// with the early fill, the send reaches the tail at the early part's end (#212)
+	RVB_Process( slot->tail, SP_FillTailIn( slot - sp_refl, slot->fed ? slot->in : NULL ), sp_block, ownp );
 	for ( c = 0; c < RVB_OUTPUTS; c++ ) {
 		for ( i = 0; i < sp_block; i++ )
 			field[c][i] += own[c][i] * ( g0 + dg * i );
@@ -767,7 +773,7 @@ static void SP_MixReflections( float *out ) {
 	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
 		// rung out (the engine's tail rings out first, if longer)
 		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold
-			&& !( sp_rs.reflTail && slot->tail && RVB_Ringing( slot->tail ) ) )
+			&& !( sp_rs.reflTail && slot->tail && ( RVB_Ringing( slot->tail ) || SP_FillTailPending( i ) ) ) )
 			slot->used = qfalse;
 		if ( slot->sumWeight > 0.0f ) {
 			VectorScale( slot->sumPos, 1.0f / slot->sumWeight, slot->origin );
@@ -776,18 +782,25 @@ static void SP_MixReflections( float *out ) {
 		}
 		active[i] = slot->used;
 		VectorCopy( slot->origin, origins[i] );
+		if ( sp_rs.reflTail && sp_rs.fill )
+			SP_FillSend( i, slot->used, slot->fed ? slot->in : NULL );		// the early fill's line (#212)
 		if ( slot->used && sp_reflActive
 			&& !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL, slot->pathFed && !sp_rs.enginePathing ? slot->pathIn : NULL ) )
 			slot->used = qfalse;		// rung out
 		if ( slot->used && sp_rs.reflTail && slot->tail ) {
 			tails = qtrue;
-			if ( slot->fed || RVB_Ringing( slot->tail ) )
+			if ( slot->fed || RVB_Ringing( slot->tail ) || SP_FillTailPending( i ) )
 				SP_TailMix( slot, fieldp );
 		}
 		slot->fed = qfalse;
 		slot->pathFed = qfalse;
 	}
 	if ( sp_rs.reflTail ) {
+		// the early fill into the tail's field (#212)
+		if ( sp_rs.fill )
+			SP_FillMix( fieldp );
+		else
+			SP_FillIdle();
 		// decoded while any slot runs, so the decoder's own filters ring out
 		// too; the image sources' early part on top
 		if ( tails || sp_imageEarlyFed ) {
@@ -1360,9 +1373,10 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 	if ( SP_UseHRTF( sp ) ) {
 		float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 		const float g0 = sp->monoCurrent, dg = ( sp->end[2] - sp->monoCurrent ) * step;
+		const qboolean fresh = *phase == 0.0;		// the sound's first block, from its start
 		n = SP_Read( sfx, phase, rate, loop, a, NULL );
 		SP_ReflSend( sp, a );
-		SP_ImageSendBlock( sp, a, sp->imageTarget );
+		SP_ImageSendBlock( sp, a, sp->imageTarget, fresh );
 		SP_Occlude( sp, a, NULL );
 		SP_AirAbsorb( sp, a, NULL );
 		for ( i = 0; i < sp_block; i++ )
@@ -1691,10 +1705,11 @@ void SP_Drain( void ) {
 			break;
 		case SPC_SETTINGS: {
 			const float decay = sp_rs.tailDecay;
+			const qboolean fill = sp_rs.fill;
 			sp_rs = c->u.settings;
 			NF_SetMaxBoost( sp_rs.nearFieldMaxBoost );
-			if ( sp_rs.tailDecay != decay )
-				SP_TailsRetune();
+			if ( sp_rs.tailDecay != decay || sp_rs.fill != fill )
+				SP_TailsRetune();		// the fill moves the tail's start, and its level with it (#212)
 			break;
 		}
 		case SPC_CAPTURE_START:

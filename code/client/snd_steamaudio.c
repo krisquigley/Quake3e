@@ -2129,15 +2129,13 @@ static IPLAudioEffectState SA_PathAmbisonic( int slot, const float *mono ) {
 ================
 SA_Choose
 
-What a slot plays this block: with refl, whose reflections (use: itself
-once its own position has been simulated, else the nearest slot's that has
-been, -1 for none); with paths, whether it has paths (pathed, info, its own
-only). When the simulation holds the lock, the slot's last choice.
+What a slot plays this block: with refl, whether it has reflections (use:
+itself once its own position has been simulated, else -1: no borrowing,
+#105); with paths, whether it has paths (pathed, info). When the simulation
+holds the lock, the slot's last choice.
 ================
 */
 static void SA_Choose( int slot, qboolean refl, qboolean paths, int *use, qboolean *pathed, saPathInfo_t *info ) {
-	int i;
-
 	*use = -1;
 	*pathed = qfalse;
 	Com_Memset( info, 0, sizeof( *info ) );
@@ -2152,24 +2150,8 @@ static void SA_Choose( int slot, qboolean refl, qboolean paths, int *use, qboole
 		*pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
 		*info = sar.pathInfo[slot];
 	}
-	if ( refl && sar.slotDoneGen[slot] == sar.slotGenRender[slot] ) {
+	if ( refl && sar.slotDoneGen[slot] == sar.slotGenRender[slot] )
 		*use = slot;
-	} else if ( refl ) {
-		float best = 1e30f;
-		for ( i = 0; i < sar.numSlots; i++ ) {
-			float dx, dy, dz, d;
-			if ( i == slot || !sar.slotActive[i] || sar.slotDoneGen[i] != sar.slotGenRender[i] )
-				continue;
-			dx = sar.origins[i].x - sar.origins[slot].x;
-			dy = sar.origins[i].y - sar.origins[slot].y;
-			dz = sar.origins[i].z - sar.origins[slot].z;
-			d = dx * dx + dy * dy + dz * dz;
-			if ( d < best ) {
-				best = d;
-				*use = i;
-			}
-		}
-	}
 	Snd_Unlock( &sar.dataLock );
 	if ( refl )
 		sar.lastUse[slot] = *use;
@@ -2224,11 +2206,15 @@ SPH_ReflectionsProcess
 Runs one block of a slot's mono input (NULL = silence, to let the reverb
 ring out) through its reflections into the shared Ambisonics mix, and
 pathMono (the part of its sound blocked on the direct path) along the paths
-around obstacles. Until the slot's own position has been simulated it
-borrows the reflections of the nearest slot that has been (but not its
-paths). Returns qfalse once a silent slot has rung out. With the lane
-(#14), the reflection side: blocks of the lane's, and no paths (pathMono
-NULL), which the render side runs with SPH_PathsProcess.
+around obstacles. Until the slot's position has been simulated it plays no
+reflections: SPH_ReflectionsReset leaves its effect with no response, and it
+doesn't borrow another slot's, as Steam Audio hands each new response to the
+first effect that runs with it, so a borrower that ran first would take it
+from its owner (#105). Returns qfalse once a silent slot has rung out; a slot
+waiting for its first simulation is kept, so that the next sounds there join
+it (SP_REFL_HOLD without input frees it). With the lane (#14), the
+reflection side: blocks of the lane's, and no paths (pathMono NULL), which
+the render side runs with SPH_PathsProcess.
 ================
 */
 qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono ) {
@@ -2249,7 +2235,7 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 
 	SA_Choose( slot, qtrue, !sar.split, &use, &pathed, &info );
 	if ( use < 0 )
-		return !silent;		// not simulated yet: keep the slot
+		return qtrue;		// not simulated yet: kept for the next sounds there, until SP_REFL_HOLD without input frees it
 	start = SA_TimeSec();
 	sar.mixSlots++;
 
@@ -2551,10 +2537,12 @@ Each effect takes the response of a source of its own:
 */
 #define SA_TEST_BIN_MS		10
 #define SA_TEST_SOURCES		4
+#define SA_TEST_MAX_SOURCES	32		// for timing the simulation (SPH_ReflectionsEnergyTest)
 
 typedef struct {
 	IPLSimulator	sim;
-	IPLSource		src[SA_TEST_SOURCES];
+	IPLSource		src[SA_TEST_MAX_SOURCES];
+	int				numSources;
 	int				order;
 	float			duration;
 	int64_t			runUs;		// SimulatorRunReflections' time
@@ -2571,16 +2559,17 @@ static float SA_TestDiff( float **a, float **b, int c0, int c1, int n ) {
 
 static void SA_TestSimFree( saTestSim_t *t ) {
 	int i;
-	for ( i = 0; i < SA_TEST_SOURCES; i++ )
+	for ( i = 0; i < t->numSources; i++ )
 		if ( t->src[i] )
 			sa.SourceRelease( &t->src[i] );
 	if ( t->sim )
 		sa.SimulatorRelease( &t->sim );
 }
 
-// a simulator at order and duration with SA_TEST_SOURCES sources at origin,
-// simulated once
-static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector3 origin, IPLCoordinateSpace3 listener ) {
+// a simulator at order and duration with numSources sources at origin
+// (at most SA_TEST_MAX_SOURCES) on threads threads, simulated once
+static qboolean SA_TestSimOn( saTestSim_t *t, int order, float duration, IPLVector3 origin, IPLCoordinateSpace3 listener,
+		int numSources, int threads ) {
 	IPLSimulationSettings sim;
 	IPLSourceSettings src;
 	IPLSimulationInputs inputs;
@@ -2590,6 +2579,7 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	Com_Memset( t, 0, sizeof( *t ) );
 	t->order = order;
 	t->duration = duration;
+	t->numSources = numSources = (int)Com_Clamp( 1, SA_TEST_MAX_SOURCES, numSources );
 	Com_Memset( &sim, 0, sizeof( sim ) );
 	sim.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
 	sim.sceneType = sar.embree ? IPL_SCENETYPE_EMBREE : IPL_SCENETYPE_DEFAULT;
@@ -2598,8 +2588,8 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	sim.numDiffuseSamples = SA_DIFFUSE_SAMPLES;
 	sim.maxDuration = duration;
 	sim.maxOrder = order;
-	sim.maxNumSources = SA_TEST_SOURCES;
-	sim.numThreads = SA_SIM_THREADS;
+	sim.maxNumSources = numSources;
+	sim.numThreads = threads;
 	sim.rayBatchSize = 1;
 	sim.samplingRate = sa.audio.samplingRate;
 	sim.frameSize = sar.frame;
@@ -2610,7 +2600,7 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	sa.SimulatorSetScene( t->sim, sar.scene );
 	Com_Memset( &src, 0, sizeof( src ) );
 	src.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
-	for ( i = 0; i < SA_TEST_SOURCES; i++ ) {
+	for ( i = 0; i < numSources; i++ ) {
 		if ( sa.SourceCreate( t->sim, &src, &t->src[i] ) != IPL_STATUS_SUCCESS ) {
 			t->src[i] = NULL;
 			SA_TestSimFree( t );
@@ -2631,7 +2621,7 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	inputs.reverbScale[0] = inputs.reverbScale[1] = inputs.reverbScale[2] = 1.0f;
 	inputs.hybridReverbTransitionTime = SA_HYBRID_TRANSITION;
 	inputs.hybridReverbOverlapPercent = 0.25f;
-	for ( i = 0; i < SA_TEST_SOURCES; i++ )
+	for ( i = 0; i < numSources; i++ )
 		sa.SourceSetInputs( t->src[i], IPL_SIMULATIONFLAGS_REFLECTIONS, &inputs );
 	Com_Memset( &shared, 0, sizeof( shared ) );
 	shared.listener = listener;
@@ -2645,6 +2635,11 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	sa.SimulatorRunReflections( t->sim );
 	t->runUs = Sys_Microseconds() - t->runUs;
 	return qtrue;
+}
+
+// SA_TEST_SOURCES sources on the live simulator's threads
+static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector3 origin, IPLCoordinateSpace3 listener ) {
+	return SA_TestSimOn( t, order, duration, origin, listener, SA_TEST_SOURCES, SA_SIM_THREADS );
 }
 
 static void SA_TestResponse( const saTestSim_t *t, int i, IPLReflectionEffectParams *params ) {
@@ -3227,6 +3222,17 @@ qboolean SPH_ReflectionsEnergyTest( const vec3_t listenerOrigin, vec3_t axis[3],
 	listener.ahead = SA_Direction( axis[0] );
 
 	Snd_Lock( &sar.simLock );		// the scene stays
+	// the simulation's time alone, for 1, 4 and 32 sources, on the live
+	// simulator's threads and on as many as the engine's tracer
+	for ( i = 0; i < 2; i++ ) {
+		static const int counts[SPH_TIMED_COUNTS] = { 1, 4, 32 };
+		t->timedThreads[i] = i == 0 ? SA_SIM_THREADS : TR_DefaultThreads();
+		for ( c = 0; c < SPH_TIMED_COUNTS; c++ ) {
+			if ( SA_TestSimOn( &sim, sar.simOrder, sar.duration, SA_Position( source ), listener, counts[c], t->timedThreads[i] ) )
+				t->timedUs[i][c] = sim.runUs;
+			SA_TestSimFree( &sim );
+		}
+	}
 	ok = SA_TestSim( &sim, sar.simOrder, sar.duration, SA_Position( source ), listener );
 	Snd_Unlock( &sar.simLock );
 	if ( !ok )
