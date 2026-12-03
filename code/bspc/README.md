@@ -30,7 +30,21 @@ Build it with `make bspc` (`build/release-*/tools/bspc`). Cook with it with
 `tests/assets/run_asset_tests.py --bspc engine`, and compare it with upstream
 with `tests/assets/compare_retail_aas.py --bspc engine --against upstream`.
 
-Its AAS differs from upstream's where the engine fixed botlib: upstream
-`AAS_ClientMovementPrediction` applies water friction on the ground and
-ground friction in water, which the engine corrected. With that one line put
-back, the fork's AAS for the test map is byte-identical to upstream's.
+## How its AAS compares with upstream's
+
+`compare_retail_aas.py --bspc engine --against upstream` on the 35 retail maps
+and `run_asset_tests.py --bspc engine` on the test map:
+
+- The test map's AAS is byte-identical to upstream bspc's.
+- Of the 35 retail maps with an AAS, 3 come out byte-identical (q3dm19, which
+  has no curved surfaces, and q3tourney4 and pro-q3tourney4). The rest differ
+  in a few percent of areas and reachabilities, because the engine's `cm_patch.c` builds
+  curve collision differently (in double precision, "CM: fixed precision for
+  curve mesh collisions"): with upstream's `cm_patch.c` swapped in, all 35 are
+  byte-identical. So the fork's AAS follows the curves the way the engine's
+  server collides with them, which is the point of building it here.
+- One botlib fix is deliberately not taken: ioq3 swapped ground and water
+  friction in `AAS_ClientMovementPrediction` back, but bspc's jump
+  reachabilities were tuned to id's reversed friction, and with the fix bspc
+  creates none at all. `be_aas_move.c` keeps id's friction under `BSPC` only;
+  the engine's bots are unchanged.

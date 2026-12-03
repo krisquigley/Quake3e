@@ -10,7 +10,7 @@ navigation file with the pinned q3map2 and bspc (#140, step 1 of #41).
 --bspc engine runs the engine repo's own bspc instead of the pinned upstream
 one (#143): code/bspc, built by `make bspc` into build/release-*/tools/bspc,
 compiles the engine's botlib and collision code. Its AAS differs from
-upstream's where the engine fixed botlib (see tests/assets/README.md).
+upstream's only on maps with curves (code/bspc/README.md).
 
 --content is a game-data root: <content>/baseq3/maps/<map>.map, with the
 shader scripts in <content>/baseq3/scripts (listed in shaderlist.txt). It is
