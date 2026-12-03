@@ -158,6 +158,7 @@ static struct {
 		// with a direction (#253): its taps' order-1 terms, world axes, as
 		// SP_FillAim gave them and as they glide there
 		qboolean	directed;
+		qboolean	shMoving;		// sh glides to shTarget in the next block it plays
 		float		shTarget[SP_FILL_MAX_TAPS][3];
 		float		sh[SP_FILL_MAX_TAPS][3];
 	} s[SP_REFL_SLOTS];
@@ -356,6 +357,7 @@ static void SP_FillTargets( int slot, const float energy[SND_BANDS][SP_FILL_MAX_
 	}
 	Com_Memcpy( sp_fill.s[slot].shTarget, sh, sp_fill.numTaps * sizeof( sh[0] ) );
 	sp_fill.s[slot].directed = qtrue;
+	sp_fill.s[slot].shMoving = qtrue;
 }
 
 
@@ -911,12 +913,14 @@ const float *SP_FillTailIn( int slot, const float *in ) {
 }
 
 
-// one tap of a slot into its band's sums, its gain gliding from g0 to g1
-static void SP_FillTap( const spFillTap_t *tap, const float *in, float g0, float g1, int n ) {
+// one tap of a slot into its band's sums, its gain gliding from g0 to g1;
+// yzx: its order-1 terms (Y, Z, X), the tap's own (sh + 1) or, with a
+// direction, the slot's while they hold
+static void SP_FillTap( const spFillTap_t *tap, const float *yzx, const float *in, float g0, float g1, int n ) {
 	float x[SP_MAX_BLOCK];
 	const float dg = ( g1 - g0 ) / n;
 	float *a0 = sp_fill.acc[tap->band][0], *a1 = sp_fill.acc[tap->band][1], *a2 = sp_fill.acc[tap->band][2], *a3 = sp_fill.acc[tap->band][3];
-	const float w = tap->sh[0], y = tap->sh[1], z = tap->sh[2], xx = tap->sh[3];
+	const float w = tap->sh[0], y = yzx[0], z = yzx[1], xx = yzx[2];
 	int i;
 	for ( i = 0; i < n; i++ )
 		x[i] = in[i] * ( g0 + dg * (float)( i + 1 ) );
@@ -929,8 +933,9 @@ static void SP_FillTap( const spFillTap_t *tap, const float *in, float g0, float
 }
 
 
-// the same for a tap with a direction (#253): its order-1 terms (Y, Z, X,
-// world axes) glide from sh0 to sh1 over the block with its gain
+// the same for a tap with a direction (#253) in the block after a new
+// trace: its order-1 terms (Y, Z, X, world axes) glide from sh0 to sh1 over
+// the block with its gain
 static void SP_FillTapDir( const spFillTap_t *tap, const float *in, float g0, float g1, const float *sh0, const float *sh1, int n ) {
 	float x[SP_MAX_BLOCK];
 	const float dg = ( g1 - g0 ) / n;
@@ -1054,15 +1059,17 @@ void SP_FillMix( float *const *field ) {
 		}
 		for ( j = 0; j < sp_fill.numTaps; j++ ) {
 			const float to = wanted[i] ? tg[j] : 0.0f;
-			if ( sp_fill.s[slot].directed ) {
+			if ( sp_fill.s[slot].directed && sp_fill.s[slot].shMoving ) {
 				SP_FillTapDir( &sp_fill.taps[j], SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to,
 					sp_fill.s[slot].sh[j], sp_fill.s[slot].shTarget[j], sp_block );
 				VectorCopy( sp_fill.s[slot].shTarget[j], sp_fill.s[slot].sh[j] );
 			} else {
-				SP_FillTap( &sp_fill.taps[j], SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to, sp_block );
+				SP_FillTap( &sp_fill.taps[j], sp_fill.s[slot].directed ? sp_fill.s[slot].sh[j] : sp_fill.taps[j].sh + 1,
+					SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to, sp_block );
 			}
 			g[j] = to;
 		}
+		sp_fill.s[slot].shMoving = qfalse;		// there now
 		sp_fill.s[slot].on = wanted[i];
 		taps += sp_fill.numTaps;
 		slots++;
