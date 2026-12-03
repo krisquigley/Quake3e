@@ -330,7 +330,19 @@ IS_AB_CASES = {
 IS_AB_EARLY = 0.1                    # s_reflectionEarlyTime's default: the early part's end
 IS_AB_LATE_FROM = 0.2                # s: the late part's energy is compared from here
 IS_AB_KEEP_DB = 1.5                  # s_imageSourceHandOver keep: the early part's level against Steam Audio's alone (rays randomised)
-IS_AB_LATE_DB = 1.5                  # Steam Audio's late part with and without the image sources (its rays are randomised)
+# Steam Audio's late part with and without the image sources: two separate
+# simulations, whose rays are randomised (#233). Each row's dB, over 20 runs
+# of --only imagesource on linux-x86_64 (160 rows): at most 1.37 (cut, spawn
+# 0, both cases); keep at most 0.81; the rows' sd 0.3-0.4, cut's at spawn 0
+# centred near -0.5. darwin-aarch64, 10 runs (Matt, #233; 80 rows): at most
+# 1.10 (cut, order 3 bus, spawn 0). One linux run in #231 gave -1.95. So a
+# row is allowed 2.5 dB, and a level change is caught by the mean of a
+# case's two spawns, which reaches 0.86 dB (linux 0.86, darwin 0.84): 1.3.
+# Shifting every recorded row by 2 dB, that mean fails 239 of 240 (case,
+# run, tag) groups over both builds' 30 runs, and 1.5 dB 222; unshifted, none
+# fail. A row alone at 2.5 would catch 2 dB in 39 of 168.
+IS_AB_LATE_DB = 2.5                  # each row
+IS_AB_LATE_MEAN_DB = 1.3             # the mean of a case's two spawns, for keep and for cut
 IS_AB_ADDED_DB = -30.0               # over the engine's tail, what the image sources add to the early part, against the tail's there, at least
 IS_AB_AHEAD = (128, 64)              # units from the listener to the source: the A/B's, and a second for Steam Audio's time origin
 IS_AB_UNITS_PER_S = 340.0 * 32       # the speed of sound in units
@@ -1497,6 +1509,7 @@ def test_imagesource_ab(args, work, results):
         lane = re.search(r"in a lane of \d+-frame blocks (\d+) frames late", wrote[0][1])
         rate = read_wav(os.path.join(home, "baseq3", wrote[0][0]))[1]
         late_from = IS_AB_LATE_FROM + (int(lane.group(1)) / rate if lane else 0.0)
+        late = {"keep": [], "cut": []}      # each spawn's late part, dB against Steam Audio's alone
         for i in REFL_SPAWNS:
             where = f"image sources A/B: {case}: spawn {i}"
             f = lambda tag, run: early_late(os.path.join(home, "baseq3", f"ab-{tag}-{i}-{run}.wav"), IS_AB_EARLY, late_from)
@@ -1528,8 +1541,9 @@ def test_imagesource_ab(args, work, results):
                         "first %.0f ms %+.2f dB with the image sources on Steam Audio's whole response (within %.1f)" % (
                             IS_AB_EARLY * 1000, db(keep[0], sa[0]), IS_AB_KEEP_DB))
             for tag, m in (("keep", keep), ("cut", cut)):
-                results.add(f"{where}: {tag}, the late part stays Steam Audio's", "PASS" if abs(db(m[1], sa[1])) <= IS_AB_LATE_DB else "FAIL",
-                            "after %.0f ms %+.2f dB with the image sources (within %.1f)" % (late_from * 1000, db(m[1], sa[1]), IS_AB_LATE_DB))
+                late[tag].append(db(m[1], sa[1]))
+                results.add(f"{where}: {tag}, the late part stays Steam Audio's", "PASS" if abs(late[tag][-1]) <= IS_AB_LATE_DB else "FAIL",
+                            "after %.0f ms %+.2f dB with the image sources (within %.1f)" % (late_from * 1000, late[tag][-1], IS_AB_LATE_DB))
             # Steam Audio's time origin: its early part's onset against the
             # image sources' alone, whose taps are (L - Ld) / c after the direct sound
             onsets = []
@@ -1542,6 +1556,12 @@ def test_imagesource_ab(args, work, results):
                         "first %.0f ms %+.1f dB with first-order image sources alone, against Steam Audio's (at least %+.0f; silent taps leave almost nothing)" % (
                             IS_AB_EARLY * 1000, db(cut[0], sa[0]), IS_AB_ADDED_DB))
             results.add(f"{where}: cut, onsets", "INFO", "at -%.0f dB, " % IS_AB_ONSET_DB + "; ".join(onsets))
+        # a level change: the spawns' mean, steadier than a row (#233)
+        for tag, v in late.items():
+            if v:
+                mean = sum(v) / len(v)
+                results.add(f"image sources A/B: {case}: {tag}, the late part's level over the spawns", "PASS" if abs(mean) <= IS_AB_LATE_MEAN_DB else "FAIL",
+                            "mean %+.2f dB over %d spawns (within %.1f)" % (mean, len(v), IS_AB_LATE_MEAN_DB))
 
 
 IS_FILL_SA_DB = 4.0                  # with the fill, the first 100 ms against Steam Audio's, within (measured -5.3 to -0.1 dB at six places, -1.1 and -0.1 here)
