@@ -188,6 +188,7 @@ static cvar_t		*s_reflectionGain;
 static cvar_t		*s_reflectionDecoder;
 static cvar_t		*s_reflectionEngine;
 static cvar_t		*s_reflectionDecayScale;
+static cvar_t		*s_reflectionTail;
 static cvar_t		*s_pathingEngine;
 static cvar_t		*s_reflectionType;
 static cvar_t		*s_reflectionRays;
@@ -1626,6 +1627,20 @@ static void SP_OcclRetrace( int due, int voices, int ms ) {
 }
 
 
+// the engine tail's room model (s_reflectionTail) and the live reflections'
+// settings it may trace with (#216)
+static void SP_TailModel( void ) {
+	spRoomSettings_t rs;
+	rs.rays = s_reflectionRays->integer;
+	rs.bounces = s_reflectionBounces->integer;
+	rs.duration = s_reflectionDuration->value;
+	rs.threads = 0;			// the rooms' choice
+	if ( !SP_RoomSetModel( s_reflectionTail->string, &rs ) && s_reflectionTail->modified )
+		Com_Printf( S_COLOR_YELLOW "s_reflectionTail: no model \"%s\": the room estimate plays\n", s_reflectionTail->string );
+	s_reflectionTail->modified = qfalse;
+}
+
+
 /*
 ================
 S_Spatial_Respatialize
@@ -1726,8 +1741,10 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	SP_PathSearch();
 	if ( t ) t = SP_Lap( &sp_gameNow[SPG_PATHS], t );
 	// and the rooms of the slots that are new or moved, for the engine's tail
-	if ( sp_tailActive )
+	if ( sp_tailActive ) {
+		SP_TailModel();
 		SP_RoomUpdate( SP_LevelKey(), sp_gameListener.origin );
+	}
 	SP_Flush();
 	if ( t )
 		SP_Lap( &sp_gameNow[SPG_ROOMS], t );
@@ -3015,7 +3032,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	srBus_t *bus;
 	spReflDecode_t refl;
 	rvbTail_t *tail = NULL;
-	rvbParams_t room, tuned;
+	spRoomParams_t room;
+	rvbParams_t tuned;
 	float coupling = 1.0f;
 	isLevel_t *images = NULL;
 	spLane_t *lane = NULL;
@@ -3070,11 +3088,12 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		char map[MAX_QPATH];
 		tail = sp_refl[slot].tail;
 		SP_LoadedMap( map, sizeof( map ) );
+		SP_TailModel();
 		coupling = SP_TailHeard( SP_RoomEstimateHeard( map, SP_LevelKeyOf( map ), source, listener.origin, &room ) );
 		SP_TailRoom( &room, &tuned );
 		Com_Printf( "reflectiontest: room at the source: decay %.2f %.2f %.2f s, level %.3f %.3f %.3f; heard %.2f; "
 			"the tail's decay %.2f %.2f %.2f s, level %.3f %.3f %.3f\n",
-			room.decay[0], room.decay[1], room.decay[2], room.level[0], room.level[1], room.level[2], coupling,
+			room.room.decay[0], room.room.decay[1], room.room.decay[2], room.room.level[0], room.room.level[1], room.room.level[2], coupling,
 			tuned.decay[0], tuned.decay[1], tuned.decay[2], tuned.level[0], tuned.level[1], tuned.level[2] );
 	} else {
 		// simulate just this position, in step with the test
@@ -4504,12 +4523,17 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionEngine = Cvar_Get( "s_reflectionEngine", "steamaudio", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionEngine, "Spatial backend, with s_reflections: what makes the reflections and reverb.\n"
 		" steamaudio - Steam Audio's ray tracing and convolution (needs s_steamAudioLib) (default)\n"
-		" engine     - the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, estimated from the level's collision model; needs no Steam Audio; its early reflections come from the image sources (s_reflectionEarly imagesource)\n"
+		" engine     - the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, from the level's triangles (s_reflectionTail); needs no Steam Audio; its early reflections come from the image sources (s_reflectionEarly imagesource)\n"
 		"Requires snd_restart." );
 	// 0.2: about Steam Audio's reverb in q3dm1's halls (#17)
 	s_reflectionDecayScale = Cvar_Get( "s_reflectionDecayScale", "0.2", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionDecayScale, "0.05", "2", CV_FLOAT );
-	Cvar_SetDescription( s_reflectionDecayScale, "Spatial backend, with s_reflectionEngine engine: the reverb's decay times over those the room's surfaces would give; 1 is the room's own. The reverb keeps its energy, so a shorter one starts louder. 0.2 (the default) is about as long as Steam Audio's. Takes effect at once." );
+	Cvar_SetDescription( s_reflectionDecayScale, "Spatial backend, with s_reflectionEngine engine and s_reflectionTail estimate: the reverb's decay times over those the room estimate gives; 1 is the estimate's own. The reverb keeps its energy, so a shorter one starts louder. 0.2 (the default) is about as long as Steam Audio's. Takes effect at once." );
+	s_reflectionTail = Cvar_Get( "s_reflectionTail", "estimate", CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_reflectionTail, "Spatial backend, with s_reflectionEngine engine: where the late reverb's room comes from, at each sound position (#216).\n"
+		" estimate - estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), scaled by s_reflectionDecayScale (default)\n"
+		" field    - the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, and the level of its late part. Costs more on the sound worker\n"
+		"Takes effect at once: each position's room is made again." );
 	s_reflectionType = Cvar_Get( "s_reflectionType", "convolution", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionType, "Spatial backend: \"convolution\" convolves each whole reflection response; \"hybrid\" convolves the first 0.2 s and models the rest (usually slower with few positions). Requires snd_restart." );
 	s_reflectionRays = Cvar_Get( "s_reflectionRays", "2048", CVAR_ARCHIVE_ND | CVAR_LATCH );

@@ -366,8 +366,8 @@ void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, cons
 // The engine tail's input (#17): each slot's room, as a decay time and a
 // level per band, and the share of it the listener hears; the tail takes them
 // as SPC_ROOM. A room model makes them from the level's scene, on the sound
-// worker (#189). The room estimate is the model now; the tracer's fields can
-// be another (#17 steps 2-3).
+// worker (#189): the room estimate (snd_sp_room.c), or the tracer's fields
+// (snd_sp_roomfield.c, #216), as s_reflectionTail says.
 typedef struct spRoomScene_s spRoomScene_t;		// the level's triangles (snd_sp_room.c)
 typedef struct {
 	rvbParams_t	params;				// decay (s) and level per band
@@ -375,17 +375,45 @@ typedef struct {
 	vec3_t		wall[RM_RAYS];
 	int			behind;				// the estimate's rays that started behind a surface, for s_info
 } spRoom_t;
+// what a model may trace with beyond the scene: the live reflections'
+// settings, copied into each job (#216)
 typedef struct {
+	int			rays, bounces;		// s_reflectionRays, s_reflectionBounces
+	float		duration;			// s: s_reflectionDuration
+	int			threads;			// the tracer's, the calling thread included
+} spRoomSettings_t;
+typedef struct {
+	const char	*key;				// s_reflectionTail's value
 	const char	*name;
-	void		( *Estimate )( const spRoomScene_t *scene, const vec3_t origin, spRoom_t *room );
+	// its calibration, which goes with each of its rooms to the tail (spRoomParams_t)
+	qboolean	decayScaled;
+	float		levelScale;
+	void		( *Estimate )( const spRoomScene_t *scene, const spRoomSettings_t *settings, const vec3_t origin, spRoom_t *room );
 	float		( *Heard )( const spRoomScene_t *scene, const vec3_t listener, const spRoom_t *room );	// 0 to 1
 } spRoomModel_t;
 
+extern const spRoomModel_t	sp_roomEstimate;	// snd_sp_room.c
+extern const spRoomModel_t	sp_roomField;		// snd_sp_roomfield.c
+
+struct trScene_s;		// snd_tracer.h
+// the scene's tracer's scene, for a model that traces it
+const struct trScene_s *SP_RoomSceneTracer( const spRoomScene_t *scene );
+
+// a room as the tail takes it (SPC_ROOM; SP_TailRoom makes the tail's
+// parameters): the model's decay and level, with the model's own
+// calibration of them (#216)
+typedef struct {
+	rvbParams_t	room;				// decay (s) and level per band, as the model made them
+	qboolean	decayScaled;		// s_reflectionDecayScale applies to the decay, the level by its inverse
+	float		levelScale;			// then the level by this
+} spRoomParams_t;
+
 void SP_RoomInit( void );
 void SP_RoomShutdown( void );
+qboolean SP_RoomSetModel( const char *key, const spRoomSettings_t *settings );
 void SP_RoomSetLevel( const spGeometry_t *geom, const char *key );	// key: SP_LevelKey's, by which the rooms tell levels apart
 const char *SP_RoomLevel( void );		// the key of the scene's level
-float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, rvbParams_t *p );
+float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p );
 void SP_RoomUpdate( const char *level, const vec3_t listener );
 void SP_RoomClear( void );
 void SP_RoomInfo( void );
@@ -394,6 +422,8 @@ void SP_RoomInfo( void );
 // snd_sp_field.c (game side)
 // =======================================================================
 
+// the tracer's scene of a level's geometry, with the materials' acoustics
+struct trScene_s *SP_TracerScene( const spGeometry_t *geom );
 void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const vec3_t source,
 	int rays, int bounces, float duration, int order );
 

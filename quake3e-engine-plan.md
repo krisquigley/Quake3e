@@ -269,7 +269,7 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - `SP_TAIL_LEVEL` 3.08 (4.9 dB) brings the median to 0.0 dB (IQR −2.0 to +1.5 dB, 28 of 40 within 3 dB; the old rooms had 30 of 40).
       - The decay scale stays 0.2: with it the tail matches Steam Audio's EDT on q3dm6 (0.58 against 0.61 s) and q3dm7 (0.78 against 0.79 s), and is short on q3dm1 (0.60 against 0.94 s).
       - The new rooms find a tail at 5 places where the collision model put the source in a solid and Steam Audio has one.
-    - Still to do: the default by ear; early reflections (#16, now in: `s_reflectionEarly imagesource`); the tracer's fields as the tail's input once it is fast enough (#17, #198).
+    - Still to do: the default by ear; early reflections (#16, now in: `s_reflectionEarly imagesource`); the tracer's fields as the tail's input (#17, #198; now `s_reflectionTail field`, #216).
   - **The engine's own tracer and energy fields (#17 step 1, #186, PR #188).**
     - **The tracer** (`snd_tracer.c`) traces from the listener over `snd_geometry.c`'s triangles (Steam Audio's scene, with its materials) through the BVH of #16, which now reports the triangle hit. At each hit a shadow ray goes to each source: diffuse rain on Steam Audio's surface model (`reflection_simulator.cpp`, matched rule for rule), with its default air absorption.
       - It fills energy fields in Steam Audio's layout: channels × 3 bands × 10 ms bins, order 0–2, in game axes.
@@ -308,6 +308,20 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - Steam Audio's time grows by about 0.6 ms a source on every map, q3dm17's small scene included, so most of its 32-source time is work per source beyond the rays, most likely its responses (the tracer stops at the field).
       - At 8,192 rays and 32 bounces (4 sources): the tracer 71–114 ms on one thread (175–287 before), 6.7–10.0 ms on 16; Steam Audio 22–27 ms on 2 threads, 5.6–6.2 ms on 16. Per thread Steam Audio's rays are about twice as fast there.
     - **For step 4:** on cost, the tracer can replace Steam Audio's simulation. On the machine's workers, on the four large maps, it is 3–4× faster per update than Steam Audio as the engine runs it (2 threads) for 1 and 4 sources, and 6–8× for 32. On 2 threads each it is 1.3–1.6× slower for 1 source, within 0.9–1.2× for 4 and 1.4–1.9× faster for 32. Still to count: the tail from the fields (steps 2–3), since Steam Audio builds each source's response in the same call and its time most likely includes that; the CPU the workers take from the game; arm64 and Windows (built in CI, not timed).
+  - **The tail fed from the tracer's fields (#17 steps 2–3, #216): `s_reflectionTail estimate|field`, default `estimate` until a listen.**
+    - **The field model** (`snd_sp_roomfield.c`, behind `spRoomModel_t`, on the sound worker):
+      - It traces with the listener and the source both at the slot's place, at order 0, with the live reflections' rays, bounces and duration.
+      - Decay per band: T30 by Schroeder's backward integration, else T20 or EDT. Level: the tail's energy after 80 ms is the field's.
+      - The estimate still gives the room's points for the coupling, and no tail where it finds no room.
+    - **Each model's calibration goes with its rooms** (`spRoomParams_t` in `SPC_ROOM`): whether `s_reflectionDecayScale` applies (the estimate's) and a level factor. `SP_TAIL_LEVEL` moved to the estimate model; its tail is bit-identical.
+    - **One hierarchy:** the rooms trace the tracer's scene (`SP_TracerScene`) instead of building their own BVH of the same triangles.
+    - **Against Steam Audio**, by #189's method at its 40 in-room places on q3dm1, q3dm6 and q3dm7:
+      - **Without a factor** the field's late energy was 23.0 dB under Steam Audio's on each map (within 0.1 dB). The tracer's fields match Steam Audio's energy fields there within 0.25 dB, so this is between the tail's render and Steam Audio's convolution, not the rooms.
+      - **With `SP_FIELD_LEVEL` 198**, the median is 0.0 dB on each map (IQR −2.3 to +2.2 dB, 23 of 40 within 3 dB; the estimate 26 of 40 in the same run).
+      - **Proposed:** the 23 dB as one render-chain constant on the tail side, so models give physical levels (with Kris, beside #221's factor).
+      - **Rendered T30, field against Steam Audio:** q3dm1 0.91 against 1.03 s (the estimate 0.57 s), q3dm6 0.57 against 0.54 s, q3dm7 0.78 against 0.76 s. The field fixes the estimate's short q3dm1 tail.
+    - **Cost** (live, engine-only, M4 Max): on the worker's one thread, 7.3–8.5 ms a room with its couplings: 14% of a core on `four`, 8.6% on `cpma65`. On `TR_DefaultThreads` each room was 3.2× faster, but the process took 4–12 s more CPU per 65 s demo, so the tracer stays on one thread (`SP_ROOM_THREADS`).
+    - Still to do: the default by ear; whether to move the 23 dB to the tail side.
   - **Near field in the renderers (#13 part 2): `s_nearField` (off by default) and `s_nearFieldMaxBoost` (9 dB).**
     - **The pose:** `srPose_t` gains the distance in metres, where 0 means far. The mixer sets it with `s_nearField`. The glide doesn't blend across 0, since 0 means far, not nearest.
     - **The renderers:** voice shelves each ear's output (`NF_Begin`, `NF_Process`). hoa5 sends a near voice's shelved copy for each ear to a bus of that ear's own, decoded for that ear only; the ear buses cost nothing while no near voice feeds them. A voice that starts near starts with its shelves; one that comes near while playing glides in from flat.
