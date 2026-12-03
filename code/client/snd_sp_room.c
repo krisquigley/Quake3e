@@ -364,7 +364,8 @@ static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int coupli
 	VectorCopy( listener, j->listener );
 	j->count = 0;
 	SP_MoverPoses( &j->poses );
-	if ( j->poses.num != sp_roomPoses.num || memcmp( &j->poses, &sp_roomPoses, SP_POSESET_BYTES( &j->poses ) ) ) {
+	if ( j->scene && j->scene->movers.models
+		&& ( j->poses.num != sp_roomPoses.num || memcmp( &j->poses, &sp_roomPoses, SP_POSESET_BYTES( &j->poses ) ) ) ) {
 		// the movers moved: every slot's coupling is measured again
 		for ( i = 0; i < SP_REFL_SLOTS; i++ )
 			VectorSet( sp_roomHeardFrom[i], 1e9f, 1e9f, 1e9f );
