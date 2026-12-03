@@ -248,18 +248,28 @@ void SV_InitRelevance( void ) {
 	name = sv_relevanceName->string;
 
 	sv_relevance = &sv_relevanceBSP;
-	for ( i = 0; i < ARRAY_LEN( sv_relevanceProviders ); i++ ) {
+	for ( i = 0; i < (int)ARRAY_LEN( sv_relevanceProviders ); i++ ) {
 		if ( !Q_stricmp( name, sv_relevanceProviders[i]->name ) ) {
 			sv_relevance = sv_relevanceProviders[i];
 			break;
 		}
 	}
-	if ( i == ARRAY_LEN( sv_relevanceProviders ) ) {
+	if ( i == (int)ARRAY_LEN( sv_relevanceProviders ) ) {
 		Com_Printf( S_COLOR_YELLOW "sv_relevance: no provider \"%s\", using bsp\n", name );
 	}
 	if ( sv_relevance != &sv_relevanceBSP ) {
 		Com_Printf( "Network relevance: %s\n", sv_relevance->name );
 	}
+	SV_ClearRelevance();
+}
+
+
+/*
+===============
+SV_ClearRelevance
+===============
+*/
+void SV_ClearRelevance( void ) {
 	if ( sv_relevance->Clear ) {
 		sv_relevance->Clear();
 	}
@@ -320,8 +330,8 @@ providers need, and prints one line per check for tests/relevance:
             entity straddles), restore: the areas must connect while it is
             open and not after, and a view's area bits and the saved bytes
             must be as they were.
-  view      for each client: how many linked entities the provider sends
-            ("everyone": all of them).
+  view      for each client: how many of the last snapshot's candidates
+            (linked, not SVF_NOCLIENT) the provider sends ("everyone": all).
 ===============
 */
 static void SV_RelevanceTest_f( void ) {
@@ -397,12 +407,9 @@ static void SV_RelevanceTest_f( void ) {
 		origin[2] += ps->viewheight;
 		Com_Memset( bits, 0, sizeof( bits ) );
 		sv_relevance->SetView( &view, i, origin, bits, &bytes );
-		for ( e = 0; e < sv.num_entities; e++ ) {
-			if ( !SV_GentityNum( e )->r.linked ) {
-				continue;
-			}
+		for ( e = 0; svs.currFrame && e < svs.currFrame->count; e++ ) {
 			linked++;
-			relevant += sv_relevance->EntityRelevant( &view, &sv.svEntities[e] ) ? 1 : 0;
+			relevant += sv_relevance->EntityRelevant( &view, &sv.svEntities[ svs.currFrame->ents[e]->number ] ) ? 1 : 0;
 		}
 		Com_Printf( "relevance_test: view %s client %i relevant %i of %i linked\n", sv_relevance->name, i, relevant, linked );
 	}

@@ -221,12 +221,15 @@ def main():
     ok = True
     report = {"engine": args.engine, "game": args.game, "map": args.map, "bots": args.bots,
               "sv_fps": args.sv_fps, "frames": args.frames, "seed": args.seed, "runs": [], "result": None}
+    # the seed run counts too: if it alone kept a kind, it would diverge on
+    # that from the first frame, whatever the game state did
+    compared = runs + ([other] if other else [])
     for kind in OPTIONAL_KINDS if args.snapshots else ():
-        with_kind = [r for r in runs if any(k.startswith(kind + " ") for d in r["detail"].values() for k in d)]
-        if len(with_kind) != len(runs):
-            print("WARNING: " + ", ".join(r["label"] for r in runs if r not in with_kind) +
+        with_kind = [r for r in compared if any(k.startswith(kind + " ") for d in r["detail"].values() for k in d)]
+        if len(with_kind) != len(compared):
+            print("WARNING: " + ", ".join(r["label"] for r in compared if r not in with_kind) +
                   f" wrote no {kind} hashes (an older build?); leaving them out of the comparison")
-            for r in runs:
+            for r in compared:
                 for d in r["detail"].values():
                     for k in [k for k in d if k.startswith(kind + " ")]:
                         del d[k]

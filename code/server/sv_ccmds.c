@@ -309,6 +309,7 @@ static void SV_MapRestart_f( void ) {
 	// make sure that level time is not zero
 	//sv.time = sv.time ? sv.time : 8;
 
+	SV_ClearRelevance();
 	SV_RestartGameProgs();
 
 	// run a few frames to allow everything to settle
@@ -317,6 +318,7 @@ static void SV_MapRestart_f( void ) {
 		Cbuf_Wait();
 		sv.time += 100;
 		VM_Call( gvm, 1, GAME_RUN_FRAME, sv.time );
+		SV_RelevanceFrame();
 	}
 
 	sv.state = SS_GAME;
@@ -362,6 +364,7 @@ static void SV_MapRestart_f( void ) {
 	Cbuf_Wait();
 	sv.time += 100;
 	VM_Call( gvm, 1, GAME_RUN_FRAME, sv.time );
+	SV_RelevanceFrame();
 	svs.time += 100;
 
 	for ( i = 0; i < sv.maxclients; i++ ) {

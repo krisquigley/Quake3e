@@ -67,6 +67,7 @@ typedef struct snapshotFrame_s {
 
 typedef struct {
 	serverState_t	state;
+	qboolean		relevanceOverflowWarned;	// a full snapshot reported, once per map
 	qboolean		restarting;			// if true, send configstring changes during SS_LOADING
 	int				pure;				// fixed at level spawn
 	int				maxclients;			// fixed at level spawn
@@ -497,8 +498,9 @@ typedef struct svRelevance_s {
 	// Any provider must call the BSP test (SV_LinkEntityBSP) and return its
 	// answer, so the choice of provider never changes clipping.
 	qboolean	(*LinkEntity)( svEntity_t *svEnt, const sharedEntity_t *gEnt );
-	// a viewpoint: once per snapshot of clientNum, and again for each portal
-	// camera seen from it. ORs the areas it sees into areabits and sets
+	// a viewpoint: once per snapshot built for client slot clientNum (the
+	// receiving client, not the player a spectator follows), and again for
+	// each portal camera seen from it. ORs the areas it sees into areabits and sets
 	// areabytes.
 	void		(*SetView)( svRelView_t *view, int clientNum, const vec3_t origin, byte *areabits, int *areabytes );
 	// whether an entity is sent to that viewpoint (SVF_ flags and portals
@@ -509,7 +511,8 @@ typedef struct svRelevance_s {
 
 	// a map was loaded: forget any state
 	void		(*Clear)( void );
-	// once per game frame, after GAME_RUN_FRAME: advance any state
+	// once per game frame, after every GAME_RUN_FRAME (map load and
+	// map_restart's settling frames included): advance any state
 	void		(*Frame)( int time );
 	// the provider's state as bytes, for rollback and the R hash lines
 	int			(*StateSize)( void );
@@ -523,6 +526,7 @@ extern cvar_t				*sv_relevanceName;
 
 qboolean	SV_LinkEntityBSP( svEntity_t *svEnt, const sharedEntity_t *gEnt );
 void		SV_InitRelevance( void );			// at map load, after the collision map
+void		SV_ClearRelevance( void );			// map_restart: the provider forgets its state
 void		SV_RelevanceFrame( void );			// after each GAME_RUN_FRAME
 // area portals and the provider's state, for rollback (#49)
 int			SV_RelevanceStateSize( void );

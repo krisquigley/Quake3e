@@ -1299,11 +1299,20 @@ static void SV_HashFrame( void ) {
 	FS_Printf( sv_hashFile, "F %i %016llx\n", sv.time, (unsigned long long)frame );
 
 	if ( sv_snapshotHashDetail->integer >= 2 ) {
+		static byte *state;
+		static int stateAlloc;
 		const int size = SV_RelevanceStateSize();
-		byte *state = Z_Malloc( size ? size : 1 );
-		SV_SaveRelevanceState( state );
+		if ( size > stateAlloc ) {
+			if ( state ) {
+				Z_Free( state );
+			}
+			state = Z_Malloc( size );
+			stateAlloc = size;
+		}
+		if ( size > 0 ) {
+			SV_SaveRelevanceState( state );
+		}
 		h = SV_HashBytes( FNV64_OFFSET, state, size );
-		Z_Free( state );
 		FS_Printf( sv_hashFile, "R %i %016llx\n", sv.time, (unsigned long long)h );
 	}
 	FS_Flush( sv_hashFile );

@@ -8,7 +8,8 @@ Groups (--only <group>):
                The areas connect while it is open and not after, and the area
                bits and saved bytes are as they were (relevance_test).
   views        q3dm7 with two bots: with sv_relevance everyone, each client's
-               view sends every linked entity; with bsp, fewer.
+               view sends every candidate of the last snapshot; with bsp,
+               fewer.
   fallback     an unknown sv_relevance warns and uses bsp.
   determinism  tests/determinism/run_determinism.py --snapshots (frames,
                snapshots and R lines) with each provider, on q3dm14, where
@@ -74,7 +75,7 @@ def check_views(args, work):
             continue
         text = ", ".join(f"client {c} {r} of {n}" for c, r, n in views)
         if provider == "everyone":
-            report(all(r == n for c, r, n in views), f"views/{provider}", f"every linked entity sent: {text}")
+            report(all(r == n for c, r, n in views), f"views/{provider}", f"every candidate sent: {text}")
         else:
             report(all(r < n for c, r, n in views), f"views/{provider}", f"the PVS leaves some out: {text}")
 
@@ -84,7 +85,7 @@ def check_fallback(args, work):
                                               "+addbot", "sarge", "4", "+wait", "20", "+relevance_test"])
     warned = 'no provider "nonesuch", using bsp' in out
     views = VIEW.findall(out)
-    report(warned and views and all(p == "bsp" for p, *_ in views), "fallback",
+    report(bool(warned and views and all(p == "bsp" for p, *_ in views)), "fallback",
            "warns and uses bsp" if warned else "no warning")
 
 

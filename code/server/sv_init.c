@@ -578,6 +578,7 @@ void SV_SpawnServer( const char *mapname, qboolean killBots ) {
 		Cbuf_Wait();
 		sv.time += 100;
 		VM_Call( gvm, 1, GAME_RUN_FRAME, sv.time );
+		SV_RelevanceFrame();
 		SV_BotFrame( sv.time );
 	}
 
@@ -624,6 +625,7 @@ void SV_SpawnServer( const char *mapname, qboolean killBots ) {
 	Cbuf_Wait();
 	sv.time += 100;
 	VM_Call( gvm, 1, GAME_RUN_FRAME, sv.time );
+	SV_RelevanceFrame();
 	SV_BotFrame( sv.time );
 	svs.time += 100;
 

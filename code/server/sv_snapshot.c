@@ -299,6 +299,12 @@ static void SV_AddIndexToSnapshot( svEntity_t *svEnt, int index, snapshotEntityN
 
 	// if we are full, silently discard entities
 	if ( eNums->numSnapshotEntities >= MAX_SNAPSHOT_ENTITIES ) {
+		// a provider that sends everything must not lose entities unseen
+		if ( !sv.relevanceOverflowWarned && Q_stricmp( sv_relevance->name, "bsp" ) ) {
+			Com_Printf( S_COLOR_YELLOW "Snapshot full (%i entities): relevance %s drops the rest\n",
+				MAX_SNAPSHOT_ENTITIES, sv_relevance->name );
+			sv.relevanceOverflowWarned = qtrue;
+		}
 		return;
 	}
 
@@ -312,7 +318,7 @@ static void SV_AddIndexToSnapshot( svEntity_t *svEnt, int index, snapshotEntityN
 SV_AddEntitiesVisibleFromPoint
 ===============
 */
-static void SV_AddEntitiesVisibleFromPoint( const vec3_t origin, clientSnapshot_t *frame,
+static void SV_AddEntitiesVisibleFromPoint( int clientNum, const vec3_t origin, clientSnapshot_t *frame,
 									snapshotEntityNumbers_t *eNums, qboolean portal ) {
 	int		e;
 	sharedEntity_t *ent;
@@ -328,7 +334,7 @@ static void SV_AddEntitiesVisibleFromPoint( const vec3_t origin, clientSnapshot_
 	}
 
 	// the viewpoint, and the areas visible from it
-	sv_relevance->SetView( &view, frame->ps.clientNum, origin, frame->areabits, &frame->areabytes );
+	sv_relevance->SetView( &view, clientNum, origin, frame->areabits, &frame->areabytes );
 
 	for ( e = 0 ; e < svs.currFrame->count; e++ ) {
 		es = svs.currFrame->ents[ e ];
@@ -384,14 +390,14 @@ static void SV_AddEntitiesVisibleFromPoint( const vec3_t origin, clientSnapshot_
 				}
 			}
 			eNums->unordered = qtrue;
-			SV_AddEntitiesVisibleFromPoint( ent->s.origin2, frame, eNums, portal );
+			SV_AddEntitiesVisibleFromPoint( clientNum, ent->s.origin2, frame, eNums, portal );
 		}
 	}
 
 	ent = SV_GentityNum( frame->ps.clientNum );
 	// extension: merge second PVS at ent->r.s.origin2
 	if ( ent->r.svFlags & SVF_SELF_PORTAL2 && !portal ) {
-		SV_AddEntitiesVisibleFromPoint( ent->r.s.origin2, frame, eNums, qtrue );
+		SV_AddEntitiesVisibleFromPoint( clientNum, ent->r.s.origin2, frame, eNums, qtrue );
 		eNums->unordered = qtrue;
 	}
 }
@@ -607,7 +613,7 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	// add all the entities directly visible to the eye, which
 	// may include portal entities that merge other viewpoints
 	entityNumbers.unordered = qfalse;
-	SV_AddEntitiesVisibleFromPoint( org, frame, &entityNumbers, qfalse );
+	SV_AddEntitiesVisibleFromPoint( client - svs.clients, org, frame, &entityNumbers, qfalse );
 
 	// if there were portals visible, there may be out of order entities
 	// in the list which will need to be resorted for the delta compression
