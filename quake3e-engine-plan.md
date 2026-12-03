@@ -318,6 +318,10 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - Device underruns under pull with reflections-high: four 960 → 0; bots 832 → 0.
       - The lane at 512 uses 10–28% of its block on average. At 256 it costs about twice as much.
     - **Follow-ups:** waking the lane instead of polling it, an exact `cut`, and the extra delay by ear.
+  - **Image sources' per-block spikes (#190, PR #202): `s_imageSourceMaxTaps` (default 128).**
+    - **What a spike was:** compute. A block costs about as much as the taps it renders, and on `four` the busiest blocks had all 64 image voices and 260 to 306 taps: 1.7 to 2.5 ms of CPU, 105% of a 128-frame period at worst. Validity updates and new taps played no part; about 10% of taps read the silence of sounds that had stopped.
+    - **The fix:** the loudest taps render, at most `s_imageSourceMaxTaps` a block; a tap over the cap fades out over a block. A tap whose sound has stopped stops once its echo has passed. The band split and the order-5 encode vectorise, with the same arithmetic (a tap's split 3,231 cycles → 978).
+    - **Cost, Linux x86-64, engine only, pull:** the image stage's worst block on `four` is 673 µs of CPU at 128 frames (was 2,477) and 370 µs at 64 (was 1,447), against periods of 2,667 and 1,333 µs; p99.9 479 and 256 µs. Callback mean at 64 frames: `four` 12.3%, `cpma65` 16.1%, `bots` 8.5% of the period, no underruns. The cap held taps back in 3.3% of `four`'s blocks and never on `cpma65` or `bots`.
 - Next: doors and platforms in reflections (they're only in occlusion so far).
 
 ## Core principles
