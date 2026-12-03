@@ -318,6 +318,14 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - Device underruns under pull with reflections-high: four 960 → 0; bots 832 → 0.
       - The lane at 512 uses 10–28% of its block on average. At 256 it costs about twice as much.
     - **Follow-ups:** waking the lane instead of polling it, an exact `cut`, and the extra delay by ear.
+  - **The voices' occlusion against the device period (#196, #148 row 5).**
+    - **Cause:** the 30 Hz retrace schedule read the render clock, which moves in whole blocks. A voice came due on the first frame after the clock had moved 1,600 frames: about 27 Hz at 256-frame blocks and 29 Hz at 128. With SDL's dummy driver the clock also ran about 20% fast at 128 (Linux). The cost of each trace didn't change with the period. Neither did the snapshot, and no lock was involved.
+    - **Fix:** live voices go by the game's clock (`cls.realtime`, 33 ms). The test commands keep the render clock.
+    - **Spikes:** voices that start together also fall due together. A frame now retraces at most twice its share of the voices' rate, and at most 2,000 a second over all voices (16 a frame at 125 fps), the most overdue first. A voice's first trace is outside the budget.
+    - **Goldens:** unchanged. Capture's 20 ms frames trace every second frame under both clocks, and the budget covers every due voice there. A cap of 1,200 a second did change the demo goldens.
+    - **Linux, 125 fps, per voice:** 0.243–0.255 traces per voice per frame at 128 against 0.175–0.205 at 256 before; 0.202–0.205 at both after. The most retraces in one frame fell from 13–57 to 16–27.
+    - **Wall-clock maxima:** the longest frames, 1–6 ms of wall time, are mostly the thread being descheduled. One 744 µs trace used 21 µs of CPU. The longest frame's trace CPU stays at 0.5–0.95 ms, since one trace through many walls can take 190 µs.
+    - **Not checked:** macOS. Its 72 µs at 256 against 101–138 µs at 128 in #148 compared Steam Audio's run with the HRTF and engine-only runs. On Linux, Steam Audio doesn't change the game side's cost (85 µs against 86 µs on `four`).
   - **Image sources' per-block spikes (#190, PR #202): `s_imageSourceMaxTaps` (default 128).**
     - **What a spike was:** compute. A block costs about as much as the taps it renders, and on `four` the busiest blocks had all 64 image voices and 260 to 306 taps: 1.7 to 2.5 ms of CPU, 105% of a 128-frame period at worst. Validity updates and new taps played no part; about 10% of taps read the silence of sounds that had stopped.
     - **The fix:** the loudest taps render, at most `s_imageSourceMaxTaps` a block; a tap over the cap fades out over a block. A tap whose sound has stopped stops once its echo has passed. The band split and the order-5 encode vectorise, with the same arithmetic (a tap's split 3,231 cycles → 978).
