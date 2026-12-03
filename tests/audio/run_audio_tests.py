@@ -42,6 +42,11 @@ driver opens a 320x240 window for each run. Checks:
               after 0.05, 0.1 and 0.2 s, and how far the early simulation's
               orders 0-1 are from the main one's, are reported. It simulates
               on simulators of its own, so it leaves the live ones alone.
+              Then s_reflectionBorrowTest (#105, with s_reflectionBlock 0):
+              a slot must receive every new response from the simulation
+              while the slot beside it starts new sounds whose positions
+              aren't simulated yet, and a slot whose short first sound is
+              followed by silence must be kept until its simulation.
               Then s_localSoundTest (#155), with no level loaded and in
               q3dm1: a sound started by S_StartLocalSound, on CHAN_ANNOUNCER
               or on CHAN_LOCAL_SOUND must feed no reflection slot, and with
@@ -224,6 +229,7 @@ ENGINE_PATH_VARIANTS = (PATH_ENGINE_VARIANT, PATHS_VARIANT)
 NOT_GOLDEN = REFL_VARIANTS + (REFL3_VARIANT, REFL3_SA_VARIANT, PATH_ENGINE_VARIANT)  # ray tracing is randomised
 REFLECTION_TEST_ONLY = (REFL3_SA_VARIANT,)   # not captured by the demo test
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
+REFL_BORROW_ROUNDS = 4               # s_reflectionBorrowTest's simulations (#105)
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
 REFL_T60 = (0.2, 3.0)                # seconds
 REFL_MAX_HF_CORR = 0.75              # ear correlation of the tail above 1 kHz (diffuse field)
@@ -911,6 +917,33 @@ def test_reflections(args, work, results, variant):
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
 
 
+def test_reflection_borrow(args, work, results):
+    """s_reflectionBorrowTest (#105) at the first reflection test place: a
+    new response from the simulation reaches only the first effect that
+    runs with it, so a slot must get every one of its own while the slot
+    beside it starts new sounds, whose positions aren't simulated yet."""
+    print("reflection borrow test")
+    x, y, z = spawn_points(args.basepath, OCCLUSION_MAP)[REFL_SPAWNS[0]]
+    home = os.path.join(work, "reflection-borrow")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    place = " ".join("%g" % v for v in (x, y, z + EYE_HEIGHT, x + 128, y, z + EYE_HEIGHT))
+    # it runs the effects directly, in the mixer's blocks: no reflection lane (#14)
+    out = run_engine(args, home, VARIANTS[REFL_VARIANT] + ["+set", "s_reflectionBlock", "0", "+map", OCCLUSION_MAP,
+                     f"+s_reflectionBorrowTest {place} {REFL_BORROW_ROUNDS}", "+quit"])
+    m = re.search(r"borrowtest: slot A received (\d+) of (\d+) responses", out)
+    if not m:
+        results.add(f"[{REFL_VARIANT}] borrowing", "FAIL", "missing s_reflectionBorrowTest output; engine log:\n" + out[-2000:])
+        return
+    got, rounds = int(m.group(1)), int(m.group(2))
+    results.add(f"[{REFL_VARIANT}] borrowing: a slot gets every response of its own while new sounds start beside it",
+                "PASS" if got == rounds else "FAIL", f"{got} of {rounds}")
+    kept = re.search(r"B, a short sound at a new place, kept through (\d+) silent blocks until its simulation: (yes|no)", out)
+    results.add(f"[{REFL_VARIANT}] borrowing: a slot waiting for its first simulation is kept through silence",
+                "PASS" if kept and kept.group(2) == "yes" else "FAIL",
+                f"{kept.group(1)} silent blocks: {kept.group(2)}" if kept else "missing output")
+
+
 def test_steam_decoder_order3(work, results):
     """Steam Audio's own decoder at s_reflectionOrder 3 (#124), against itself
     at order 1, from test_reflections' renders of both variants: the same
@@ -1383,6 +1416,19 @@ def test_imagesource_box(args, work, results):
         results.add(f"{where}: delays and gains", "PASS" if delay_rel <= IS_BOX_DELAY_REL and gain <= IS_BOX_GAIN_REL else "FAIL",
                     "largest delay difference %.3g samples (%.3g of the delay along the path, at most %g), "
                     "largest gain difference %.3g (at most %g)" % (delay, delay_rel, IS_BOX_DELAY_REL, gain, IS_BOX_GAIN_REL))
+    # the live search at order 2 (#154): its pruned pairs and legs must keep the strongest of the paths
+    valid = re.findall(r"imagesourcetest box: validation at order 2: (\d+) paths kept of (\d+), (\d+) of them the search's, "
+                       r"(\d+) stronger left out; without the search (\d+) kept, (\d+) of them the same; (\d+) valid before the limit", out)
+    for (size, _, _), v in zip(IS_BOXES, valid + [None] * (len(IS_BOXES) - len(valid))):
+        where = "image sources: shoebox %gx%gx%g: validation at order 2" % size
+        if v is None:
+            results.add(where, "FAIL", "missing output")
+            continue
+        kept, total, theirs, missed, again, same, found = (int(x) for x in v)
+        results.add(where, "PASS" if kept == min(total, 16) and theirs == kept and missed == 0 and again == same == kept and found == total
+                    else "FAIL",
+                    f"{kept} paths kept of {total} (the strongest 16), {theirs} of them the search's, {missed} stronger left out; "
+                    f"an update without the search kept {again}, {same} of them the same; {found} valid before the limit")
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
@@ -2772,6 +2818,7 @@ def main():
             test_steam_decoder_order3(work, results)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
+            test_reflection_borrow(args, work, results)
             test_reflection_lane(args, work, results)
         if REFL_ENGINE_VARIANT in VARIANTS or REFL_VARIANT in VARIANTS:
             test_local_sounds(args, work, results)
