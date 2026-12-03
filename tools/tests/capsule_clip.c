@@ -1649,7 +1649,7 @@ static facetExpect_t facet_reference( int fi, int mi, const vec3_t start, const 
 	return e;
 }
 
-static int patch_checks, patch_hits, patch_startsolids, patch_skipped;
+static int patch_checks, patch_hits, patch_startsolids, patch_skipped, patch_within;
 
 static void check_patch_trace( int mi, const vec3_t start, const vec3_t end, const char *what ) {
 	const brushMover_t *m = &brush_movers[mi];
@@ -1657,7 +1657,8 @@ static void check_patch_trace( int mi, const vec3_t start, const vec3_t end, con
 	trace_t tr, viaCol, viaSv;
 	double at[3], gap, first = 1e30, closest = 1e30, touch = 2, len;
 	char label[256];
-	qboolean front[MAX_REF_FACETS];	// the facets it doesn't meet from behind
+	qboolean front[MAX_REF_FACETS];	// the facets it doesn't meet from behind or start within
+	qboolean startsWithin = qfalse;
 	int fi;
 
 	Com_sprintf( label, sizeof( label ), "%s against the patches, %s (%.2f %.2f %.2f)->(%.2f %.2f %.2f)",
@@ -1698,9 +1699,15 @@ static void check_patch_trace( int mi, const vec3_t start, const vec3_t end, con
 		return;
 	}
 	// a facet stops it from its front only (where the touch's normal faces
-	// out of its front), and not if it starts within it
+	// out of its front), and not if it starts within it: those are left
+	// out, and the others must still stop it
 	for ( fi = 0; fi < num_ref_facets; fi++ ) {
 		const facetExpect_t e = facet_reference( fi, mi, start, end );
+		if ( e.first < -0.01 ) {
+			front[fi] = qfalse;
+			startsWithin = qtrue;
+			continue;
+		}
 		first = e.first < first ? e.first : first;
 		front[fi] = e.touch > 1 || e.facing > 0;
 		if ( e.touch > 1 ) {
@@ -1720,6 +1727,9 @@ static void check_patch_trace( int mi, const vec3_t start, const vec3_t end, con
 	}
 	if ( first <= EPSILON + 0.01 ) {
 		return;	// within the epsilon: stops if it moves in, unless it runs along a face
+	}
+	if ( startsWithin ) {
+		patch_within++;
 	}
 	if ( touch <= 1 ) {
 		patch_hits++;
@@ -1927,6 +1937,15 @@ static void check_patches( void ) {
 				}
 				check_patch_trace( mi, start, start, "random position" );
 			}
+			// sweeps from in among the patches, often from within a facet
+			for ( i = 0; i < 300; i++ ) {
+				for ( j = 0; j < 3; j++ ) {
+					start[j] = lo[j] - 20 + unit() * ( hi[j] - lo[j] + 40 );
+				}
+				random_dir( d );
+				VectorMA( start, 20 + unit() * 180, d, end );
+				check_patch_trace( mi, start, end, "from among them" );
+			}
 		}
 	}
 }
@@ -2131,8 +2150,8 @@ int __wrap_main( int argc, char **argv ) {
 		printf( "\n" );
 	}
 	printf( "against brushes: %i traces, %i hits, %i startsolid\n", brush_checks, brush_hits, brush_startsolids );
-	printf( "against patches: %i traces, %i hits, %i startsolid, %i side on; %i slides over seams, %i stopping\n",
-		patch_checks, patch_hits, patch_startsolids, patch_skipped, slides, slide_stops );
+	printf( "against patches: %i traces, %i hits, %i startsolid, %i side on, %i starting within a facet; %i slides over seams, %i stopping\n",
+		patch_checks, patch_hits, patch_startsolids, patch_skipped, patch_within, slides, slide_stops );
 	if ( failures ) {
 		printf( "FAIL: %i of %i checks (first 40 above)\n", failures, checks );
 		return 1;

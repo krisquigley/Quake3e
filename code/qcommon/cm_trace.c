@@ -887,7 +887,11 @@ static int CM_CapsuleHullTrace( const traceWork_t *tw, const cmHull_t *b, const 
 		VectorCopy( onBrush, hit->onBrush );
 	}
 	if ( facet ) {
-		// only from the front
+		// only from the front: not on its back face, nor on an edge or a
+		// corner from behind its plane. id's square planes stop a trace
+		// that reaches an edge's bevel from behind (walking under a patch
+		// ramp's raised edge); here a facet is one-sided all over, as its
+		// back face already is in id's code
 		if ( side == facet->backSide ) {
 			return HULL_MISS;
 		}
