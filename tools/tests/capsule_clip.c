@@ -383,9 +383,10 @@ static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, c
 	// the server: the linked entity, and nothing else in the world. It finds
 	// the entity from the two shapes' bounds, each grown by 1; a capsule
 	// wider in x than in y reaches outside its bounds in y, and when the two
-	// overhangs add up to more than that the server can miss it (#241).
+	// overhangs add up to more than that, less the epsilon a graze stops
+	// within, the server can miss it (#241).
 	SV_Trace( &viaSv, start, m->mins, m->maxs, end, ENTITYNUM_NONE, CONTENTS_BODY, m->capsule );
-	if ( y_overhang( m ) + y_overhang( t ) > 2 ) {
+	if ( y_overhang( m ) + y_overhang( t ) > 2 - EPSILON ) {
 		// left out
 	} else if ( viaSv.fraction != tr.fraction || viaSv.startsolid != tr.startsolid || viaSv.allsolid != tr.allsolid ) {
 		fail( "%s: SV_Trace (fraction %g startsolid %i) differs from CM_* (fraction %g startsolid %i)",

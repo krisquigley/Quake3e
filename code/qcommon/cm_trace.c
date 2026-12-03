@@ -612,6 +612,9 @@ reaches it exactly, in double precision, stopping SURFACE_CLIP_EPSILON short
 as against a brush. A trace that starts inside is startsolid as against a
 brush: allsolid with fraction 0 when it ends inside too, otherwise free to
 move out. The capsule is CONTENTS_BODY, as the temporary box is (#174).
+The plane is the shape's normal where the centre stops, through the moving
+centre in world space, as id's capsule code had it; a box or point traced
+against a temporary box still gets the box's face plane, in its own frame.
 
 A capsule against the world's brushes and inline models is still id's
 sphere-against-brush code, square at the brushes' edges and corners.
