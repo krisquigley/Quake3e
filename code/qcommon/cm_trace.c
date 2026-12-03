@@ -849,8 +849,9 @@ static int CM_CapsuleHullTrace( const traceWork_t *tw, const cmHull_t *b, const 
 			}
 		}
 	}
-	if ( numSeams ) {
-		const double t2 = CM_SeamEntry( b, p0, dir, o, r + SURFACE_CLIP_EPSILON, seams, numSeams, t );
+	if ( numSeams && t < tw->trace.fraction ) {
+		// (a seam only moves the touch later, so not past one already found)
+		const double t2 =CM_SeamEntry( b, p0, dir, o, r + SURFACE_CLIP_EPSILON, seams, numSeams, t );
 		if ( t2 < 0 ) {
 			return HULL_MISS;
 		}
