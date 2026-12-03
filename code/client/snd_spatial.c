@@ -1384,7 +1384,7 @@ again when the loop's sound or origin changes, or the map's list does.
 ================
 */
 static qboolean SP_MatchSpeaker( spGameEntity_t *ent ) {
-	const int generation = SPK_SetMap( cl.mapname );
+	const int generation = SPK_SetMap( SP_LevelName() );
 	if ( ent->matchGeneration != generation || ent->matchSfx != ent->sfx || !VectorCompare( ent->matchOrigin, ent->origin ) ) {
 		ent->matched = SPK_Match( ent->origin, ent->sfx->name );
 		ent->matchGeneration = generation;
@@ -1681,6 +1681,9 @@ static void S_Spatial_Update( int msec ) {
 	SP_ReflUpdateLevel( NULL );
 	SP_PathingSaveBakes();
 	SP_PathUpdateLevel();
+	// the map's speakers follow the level, and are dropped between levels, so
+	// that a level of the same name (another server's build) is read anew
+	SPK_SetMap( SP_LevelName() );
 	SPH_PathingSetEnabled( s_pathing->integer != 0 );
 	if ( t ) t = SP_Lap( &sp_gameNow[SPG_LEVEL], t );
 
@@ -2039,6 +2042,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialWidthTest" );
 	Cmd_RemoveCommand( "s_mapSpeakers" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
+	Cmd_RemoveCommand( "s_nearFieldTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
 	Cmd_RemoveCommand( "s_reflectionOrderTest" );
@@ -2470,6 +2474,156 @@ static void S_Spatial_SweepTest_f( void ) {
 	free( noise.data );
 }
 
+
+// a mono sine as a sound, at dma.speed, for the near field's test
+static void SP_TestTone( spSfx_t *s, const char *name, float hz, int frames ) {
+	int i;
+	Com_Memset( s, 0, sizeof( *s ) );
+	Q_strncpyz( s->name, name, sizeof( s->name ) );
+	s->channels = 1;
+	s->frames = frames;
+	s->data = malloc( frames * sizeof( short ) );
+	for ( i = 0; i < frames; i++ )
+		s->data[i] = (short)lrintf( 0.5f * 32767.0f * sinf( (float)( 2.0 * M_PI * hz * i / dma.speed ) ) );
+}
+
+
+#define SP_NF_TEST_SECONDS	2.0f		// each render
+#define SP_NF_TEST_SWITCH	0.5f		// s, between toggle's switches
+#define SP_NF_TEST_UPDATES	125.0f		// updates a second, as at com_maxfps 125
+
+/*
+================
+S_Spatial_NearFieldTest_f
+
+s_nearFieldTest <output.wav> <toggle|on|off|mix|near|far>
+
+The near field's cases that a pass alone can't show (#163), with the timing
+of live play: the voices updated 125 times a second, each update mixed on
+the game thread up to SP_MixAhead() past the device position. Sines, so a
+step shows as energy far above them. The listener is at the origin facing
++X; each render is 2 s, and the same arguments write the same file.
+  toggle  250 Hz 16 units (0.5 m) to the left, s_nearField switched on, off,
+          on and off every 0.5 s as a change of the cvar reaches the render
+          side; on and off hold it, as each half second should end up
+  mix     in one bus: 250 Hz moving from 8 to 96 units to the left and back,
+          so it crosses the set's distance twice, and 700 Hz 90 units ahead
+          to the right, past it; near and far play each alone, and mix should
+          be their sum, as one renderer's buses must sum
+Needs the near field: s_hrtfRenderer voice or hoa5, with tables cooked since #13.
+================
+*/
+static void S_Spatial_NearFieldTest_f( void ) {
+	static const char *modes[] = { "toggle", "on", "off", "mix", "near", "far" };
+	spListener_t listener;
+	spSpatial_t sp[2];
+	spOcclState_t os[2];
+	spSfx_t tone[2];
+	double phase[2] = { 0.0, 0.0 }, updateStep;
+	qboolean play[2], savedNearField = sp_rs.nearField;
+	vec3_t origin[2];
+	void *bus;
+	fileHandle_t f;
+	float *buf;
+	short *pcm;
+	int mode, total, lead, cursor, soundtime, update, savedGlideSpan, savedUpdateSpan, v, i;
+
+	if ( Cmd_Argc() < 3 ) {
+		Com_Printf( "usage: s_nearFieldTest <output.wav> <toggle|on|off|mix|near|far>\n" );
+		return;
+	}
+	if ( !sp_started ) {
+		Com_Printf( "s_nearFieldTest: sound system not started\n" );
+		return;
+	}
+	for ( mode = 0; mode < ARRAY_LEN( modes ) && Q_stricmp( Cmd_Argv( 2 ), modes[mode] ); mode++ )
+		;
+	if ( mode == ARRAY_LEN( modes ) ) {
+		Com_Printf( "s_nearFieldTest: mode must be toggle, on, off, mix, near or far\n" );
+		return;
+	}
+
+	total = ( (int)( SP_NF_TEST_SECONDS * dma.speed ) + sp_block - 1 ) / sp_block * sp_block;
+	lead = SP_TestBegin();
+	updateStep = dma.speed / (double)SP_NF_TEST_UPDATES;
+	// toggle, on, off: the near voice alone; mix: both; near and far: each alone
+	play[0] = mode != 5;
+	play[1] = mode == 3 || mode == 5;
+	SP_TestTone( &tone[0], "*tone250", 250.0f, total + sp_block );
+	SP_TestTone( &tone[1], "*tone700", 700.0f, total + sp_block );
+	buf = calloc( total * 2, sizeof( float ) );
+	pcm = malloc( total * 2 * sizeof( short ) );
+
+	Com_Memset( &listener, 0, sizeof( listener ) );
+	listener.entnum = ENTITYNUM_NONE;
+	VectorSet( listener.axis[0], 1.0f, 0.0f, 0.0f );
+	VectorSet( listener.axis[1], 0.0f, 1.0f, 0.0f );
+	VectorSet( listener.axis[2], 0.0f, 0.0f, 1.0f );
+	Com_Memset( sp, 0, sizeof( sp ) );
+	Com_Memset( os, 0, sizeof( os ) );
+	bus = SP_NewBus();
+	for ( v = 0; v < 2; v++ )
+		sp[v].hrtf = play[v] ? SP_NewVoice( bus ) : NULL;
+	VectorSet( origin[1], 64.0f, -64.0f, 0.0f );
+
+	savedGlideSpan = sp_glideSpan;
+	savedUpdateSpan = sp_updateSpan;
+	sp_glideSpan = ( sp_rs.glide && updateStep <= SP_GLIDE_SNAP_MS * dma.speed / 1000 ) ? (int)updateStep : 0;
+	sp_updateSpan = (int)updateStep;
+	cursor = 0;
+	update = 0;
+	while ( cursor < total ) {
+		// the game thread mixes right after each update, up to the lead past the device position
+		const double t = update * updateStep / dma.speed;
+		if ( mode == 0 )
+			sp_rs.nearField = ( (int)( t / SP_NF_TEST_SWITCH ) & 1 ) == 0;
+		else
+			sp_rs.nearField = mode != 2;
+		if ( mode >= 3 ) {
+			const double u = 2.0 * t / SP_NF_TEST_SECONDS;
+			VectorSet( origin[0], 0.0f, (float)( 8.0 + 88.0 * ( 1.0 - fabs( u - 1.0 ) ) ), 0.0f );
+		} else {
+			VectorSet( origin[0], 0.0f, 16.0f, 0.0f );
+		}
+		for ( v = 0; v < 2; v++ )
+			if ( play[v] )
+				SP_TestSpatialize( &sp[v], &os[v], &listener, origin[v], SP_MASTER_VOL, 0.0f );
+		soundtime = (int)( update * updateStep / SP_DEVICE_FRAMES ) * SP_DEVICE_FRAMES;
+		update++;
+		while ( cursor < total && cursor < soundtime + lead ) {
+			for ( v = 0; v < 2; v++ )
+				if ( play[v] )
+					SP_MixVoice( &tone[v], &phase[v], 1.0, qfalse, &sp[v], NULL, buf + cursor * 2 );
+			SP_MixBus( bus, buf + cursor * 2 );
+			cursor += sp_block;
+		}
+	}
+
+	sp_rs.nearField = savedNearField;
+	sp_glideSpan = savedGlideSpan;
+	sp_updateSpan = savedUpdateSpan;
+	for ( v = 0; v < 2; v++ ) {
+		SP_FreeVoice( &sp[v].hrtf );
+		free( tone[v].data );
+	}
+	SP_FreeBus( &bus );
+
+	for ( i = 0; i < total * 2; i++ )
+		pcm[i] = LittleShort( (short)lrintf( Com_Clamp( -1.0f, 1.0f, buf[i] ) * 32767.0f ) );
+	f = FS_FOpenFileWrite( Cmd_Argv( 1 ) );
+	if ( f == FS_INVALID_HANDLE ) {
+		Com_Printf( S_COLOR_YELLOW "s_nearFieldTest: couldn't open %s for writing\n", Cmd_Argv( 1 ) );
+	} else {
+		SP_WriteWavHeader( f, total, dma.speed );
+		FS_Write( pcm, total * 2 * sizeof( short ), f );
+		FS_FCloseFile( f );
+		Com_Printf( "nearfieldtest: wrote %s (%s, %i frames at %i Hz, block %i, lead %i, %s)\n",
+			Cmd_Argv( 1 ), modes[mode], total, dma.speed, sp_block, lead, SP_HRTFMode() );
+	}
+	free( pcm );
+	free( buf );
+}
+
 /*
 ================
 S_Spatial_OcclusionTest_f
@@ -2606,7 +2760,10 @@ s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>
 Needs a loaded map and reflections. Renders <sound> at source position s
 heard from l (facing +x) three times, each followed by time for the reverb
 to ring out: direct only, direct plus reflections, reflections only.
-Simulates synchronously, so the output is repeatable. With s_reflectionEarly
+Simulates synchronously, so the output is repeatable. Also prints the
+energy fields (#17, SP_FieldTest): the engine's tracer's, and Steam Audio's
+response's when it is active, as decay times and energy per band in 10 ms
+bins, with what each cost. With s_reflectionEarly
 imagesource the image sources (#16) play the early part, validated every
 block on a level of the test's own.
 ================
@@ -2812,6 +2969,13 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		SPH_ReflectionsReset( slot );
 	sp_refl[slot].used = qfalse;
 	hadImages = images != NULL;
+	{
+		// the energy fields (#17): the engine's tracer, and Steam Audio's response, at these places
+		char map[MAX_QPATH];
+		SP_LoadedMap( map, sizeof( map ) );
+		SP_FieldTest( map, listener.origin, listener.axis, source, s_reflectionRays->integer, s_reflectionBounces->integer,
+			s_reflectionDuration->value, s_reflectionOrder->integer );
+	}
 	if ( images ) {
 		SP_ImageSync( NULL, NULL );
 		IS_FreeLevel( &images );
@@ -3265,17 +3429,22 @@ static void S_Spatial_PathingTest_f( void ) {
 ================
 S_Spatial_MapSpeakers_f
 
-s_mapSpeakers: the looping speakers of the map's entities (#92), then how
-many of the loops playing now are map speakers: those that
+s_mapSpeakers [check]: the looping speakers of the map's entities (#92),
+then how many of the loops playing now are map speakers: those that
 S_AddRealLoopingSound added and, of them, how many the entities match (all,
 when the cgame is baseq3's), and how many that S_AddLoopingSound added the
-entities match (CPMA's speakers).
+entities match (CPMA's speakers). With check, a loop of S_AddLoopingSound's
+kind is put at each speaker's origin, playing its sound, and then
+SP_SPEAKER_CHECK_OFF units off on x: it must match at the origin and not
+off it.
 ================
 */
+#define SP_SPEAKER_CHECK_OFF	( SPK_MATCH_DIST + 1.0f )	// just past the match's reach
+
 static void S_Spatial_MapSpeakers_f( void ) {
 	int i, n, real = 0, realMatched = 0, other = 0, otherMatched = 0;
 
-	SPK_SetMap( cl.mapname );
+	SPK_SetMap( SP_LevelName() );
 	n = SPK_NumSpeakers();
 	Com_Printf( "mapspeakers: %s: %i looping speakers\n", SPK_MapName()[0] ? SPK_MapName() : "no map", n );
 	for ( i = 0; i < n; i++ ) {
@@ -3297,6 +3466,26 @@ static void S_Spatial_MapSpeakers_f( void ) {
 	}
 	Com_Printf( "mapspeakers: loops now: %i from S_AddRealLoopingSound, %i of them matched; %i from S_AddLoopingSound, %i of them matched\n",
 		real, realMatched, other, otherMatched );
+
+	if ( Cmd_Argc() > 1 && !Q_stricmp( Cmd_Argv( 1 ), "check" ) ) {
+		int tried = 0, at = 0, off = 0;
+		for ( i = 0; i < n; i++ ) {
+			const spkSpeaker_t *s = SPK_Speaker( i );
+			spGameEntity_t ent;
+			Com_Memset( &ent, 0, sizeof( ent ) );
+			ent.kill = qtrue;		// as S_AddLoopingSound adds it
+			ent.sfx = SP_FindSfx( s->sound );
+			if ( !ent.sfx || ent.sfx->defaultSound )
+				continue;
+			tried++;
+			VectorCopy( s->origin, ent.origin );
+			at += SP_MatchSpeaker( &ent ) ? 1 : 0;
+			ent.origin[0] += SP_SPEAKER_CHECK_OFF;
+			off += SP_MatchSpeaker( &ent ) ? 1 : 0;
+		}
+		Com_Printf( "mapspeakers: check: of %i speakers, %i matched by a loop at their origin, %i by one %g units off\n",
+			tried, at, off, SP_SPEAKER_CHECK_OFF );
+	}
 }
 
 
@@ -3980,6 +4169,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_spatialWidthTest", S_Spatial_WidthTest_f );
 	Cmd_AddCommand( "s_mapSpeakers", S_Spatial_MapSpeakers_f );
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
+	Cmd_AddCommand( "s_nearFieldTest", S_Spatial_NearFieldTest_f );
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
 	Cmd_AddCommand( "s_reflectionOrderTest", S_Spatial_ReflectionOrderTest_f );

@@ -64,6 +64,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../steamaudio/include/phonon.h"
 
 #include "snd_thread.h"
+#include "snd_tracer.h"
 
 typedef IPLerror				(IPLCALL *pContextCreate_t)( IPLContextSettings*, IPLContext* );
 typedef void					(IPLCALL *pContextRelease_t)( IPLContext* );
@@ -2556,6 +2557,7 @@ typedef struct {
 	IPLSource		src[SA_TEST_SOURCES];
 	int				order;
 	float			duration;
+	int64_t			runUs;		// SimulatorRunReflections' time
 } saTestSim_t;
 
 static float SA_TestDiff( float **a, float **b, int c0, int c1, int n ) {
@@ -2639,7 +2641,9 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	shared.order = order;
 	shared.irradianceMinDistance = 1.0f;
 	sa.SimulatorSetSharedInputs( t->sim, IPL_SIMULATIONFLAGS_REFLECTIONS, &shared );
+	t->runUs = Sys_Microseconds();
 	sa.SimulatorRunReflections( t->sim );
+	t->runUs = Sys_Microseconds() - t->runUs;
 	return qtrue;
 }
 
@@ -2822,6 +2826,478 @@ qboolean SPH_ReflectionsOrderTest( int slot, sphOrderTest_t *t ) {
 	for ( k = 0; k < 3; k++ )
 		SA_TestSimFree( &sims[k] );
 	t->earlySeconds = (float)sar.earlyIrSize / sa.audio.samplingRate;
+	return ok;
+}
+
+
+/*
+================
+SA_EnergyFit
+
+Takes the response of SPH_ReflectionsEnergyTest back to the energy field
+it was made from. Steam Audio's reconstructor (reconstructor.cpp, v4.8.1)
+turns a field into noise shaped per bin by the square root of each band's
+energy, band-filters it and sums the bands; every band's noise comes from
+one default-seeded generator, so they are the same noise and the bands are
+correlated where the filters overlap, and band energies can't be taken
+apart. So the response is fitted in amplitude instead, by least squares,
+to the shapes the public reconstructor (the same noise) gives each band's
+amplitude in each bin, which ramps in from the bin before (SA_FitBins);
+the weights squared are the field's energies. The reconstructor's air
+absorption is in both and cancels; it is put back afterwards, so the
+energies are the field as heard, as the tracer's are.
+
+A round trip checks the fit: a field decaying at a different rate in each
+band, with a spike every seventh bin, reconstructed and fitted, must come back (roundTripRms, roundTripMax:
+dB, over the bins within 40 dB of each band's start). qfalse when the
+library lacks the functions.
+================
+*/
+typedef IPLerror	(IPLCALL *pEnergyFieldCreate_t)( IPLContext, IPLEnergyFieldSettings*, IPLEnergyField* );
+typedef void		(IPLCALL *pEnergyFieldRelease_t)( IPLEnergyField* );
+typedef IPLfloat32	*(IPLCALL *pEnergyFieldGetBand_t)( IPLEnergyField, IPLint32, IPLint32 );
+typedef IPLint32	(IPLCALL *pEnergyFieldGetNumBins_t)( IPLEnergyField );
+typedef void		(IPLCALL *pEnergyFieldReset_t)( IPLEnergyField );
+typedef IPLerror	(IPLCALL *pImpulseResponseCreate_t)( IPLContext, IPLImpulseResponseSettings*, IPLImpulseResponse* );
+typedef void		(IPLCALL *pImpulseResponseRelease_t)( IPLImpulseResponse* );
+typedef IPLfloat32	*(IPLCALL *pImpulseResponseGetChannel_t)( IPLImpulseResponse, int );
+typedef IPLint32	(IPLCALL *pImpulseResponseGetNumSamples_t)( IPLImpulseResponse );
+typedef IPLerror	(IPLCALL *pReconstructorCreate_t)( IPLContext, IPLReconstructorSettings*, IPLReconstructor* );
+typedef void		(IPLCALL *pReconstructorRelease_t)( IPLReconstructor* );
+typedef void		(IPLCALL *pReconstructorReconstruct_t)( IPLReconstructor, IPLint32, IPLReconstructorInputs*,
+						IPLReconstructorSharedInputs*, IPLReconstructorOutputs* );
+
+typedef struct {
+	pEnergyFieldCreate_t			fieldCreate;
+	pEnergyFieldRelease_t			fieldRelease;
+	pEnergyFieldGetBand_t			fieldBand;
+	pEnergyFieldGetNumBins_t		fieldBins;
+	pEnergyFieldReset_t				fieldReset;
+	pImpulseResponseCreate_t		irCreate;
+	pImpulseResponseRelease_t		irRelease;
+	pImpulseResponseGetChannel_t	irChannel;
+	pImpulseResponseGetNumSamples_t	irSamples;
+	pReconstructorCreate_t			recCreate;
+	pReconstructorRelease_t			recRelease;
+	pReconstructorReconstruct_t		reconstruct;
+	IPLEnergyField					field;
+	IPLImpulseResponse				response;
+	IPLReconstructor				rec;
+	float							duration;
+	int								bins;			// the field's
+} saRecon_t;
+
+static void SA_ReconFree( saRecon_t *r ) {
+	if ( r->rec )
+		r->recRelease( &r->rec );
+	if ( r->response )
+		r->irRelease( &r->response );
+	if ( r->field )
+		r->fieldRelease( &r->field );
+}
+
+static qboolean SA_ReconInit( saRecon_t *r, float duration ) {
+	IPLEnergyFieldSettings fs;
+	IPLImpulseResponseSettings is;
+	IPLReconstructorSettings rs;
+
+	Com_Memset( r, 0, sizeof( *r ) );
+	r->fieldCreate = (pEnergyFieldCreate_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldCreate" );
+	r->fieldRelease = (pEnergyFieldRelease_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldRelease" );
+	r->fieldBand = (pEnergyFieldGetBand_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldGetBand" );
+	r->fieldBins = (pEnergyFieldGetNumBins_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldGetNumBins" );
+	r->fieldReset = (pEnergyFieldReset_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldReset" );
+	r->irCreate = (pImpulseResponseCreate_t)Sys_LoadFunction( sa.lib, "iplImpulseResponseCreate" );
+	r->irRelease = (pImpulseResponseRelease_t)Sys_LoadFunction( sa.lib, "iplImpulseResponseRelease" );
+	r->irChannel = (pImpulseResponseGetChannel_t)Sys_LoadFunction( sa.lib, "iplImpulseResponseGetChannel" );
+	r->irSamples = (pImpulseResponseGetNumSamples_t)Sys_LoadFunction( sa.lib, "iplImpulseResponseGetNumSamples" );
+	r->recCreate = (pReconstructorCreate_t)Sys_LoadFunction( sa.lib, "iplReconstructorCreate" );
+	r->recRelease = (pReconstructorRelease_t)Sys_LoadFunction( sa.lib, "iplReconstructorRelease" );
+	r->reconstruct = (pReconstructorReconstruct_t)Sys_LoadFunction( sa.lib, "iplReconstructorReconstruct" );
+	if ( !r->fieldCreate || !r->fieldRelease || !r->fieldBand || !r->fieldBins || !r->fieldReset || !r->irCreate
+		|| !r->irRelease || !r->irChannel || !r->irSamples || !r->recCreate || !r->recRelease || !r->reconstruct )
+		return qfalse;
+	r->duration = duration;
+	fs.duration = duration;
+	fs.order = 0;
+	is.duration = duration;
+	is.order = 0;
+	is.samplingRate = sa.audio.samplingRate;
+	rs.maxDuration = duration;
+	rs.maxOrder = 0;
+	rs.samplingRate = sa.audio.samplingRate;
+	if ( r->fieldCreate( sa.context, &fs, &r->field ) != IPL_STATUS_SUCCESS ) {
+		r->field = NULL;
+		return qfalse;
+	}
+	if ( r->irCreate( sa.context, &is, &r->response ) != IPL_STATUS_SUCCESS ) {
+		r->response = NULL;
+		SA_ReconFree( r );
+		return qfalse;
+	}
+	if ( r->recCreate( sa.context, &rs, &r->rec ) != IPL_STATUS_SUCCESS ) {
+		r->rec = NULL;
+		SA_ReconFree( r );
+		return qfalse;
+	}
+	r->bins = r->fieldBins( r->field );
+	return qtrue;
+}
+
+// the omnidirectional response to energy[b][bin] (bins of them; the rest 0),
+// into out (n samples, zero past the reconstructor's)
+static void SA_Reconstruct( saRecon_t *r, const float *energy[SND_BANDS], int bins, float *out, int n ) {
+	IPLReconstructorInputs rin;
+	IPLReconstructorSharedInputs rsh;
+	IPLReconstructorOutputs rout;
+	const float *ir;
+	int b, i, m;
+
+	r->fieldReset( r->field );
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		float *e = r->fieldBand( r->field, 0, b );
+		for ( i = 0; i < r->bins && i < bins; i++ )
+			e[i] = energy[b] ? energy[b][i] * TR_Y00 : 0.0f;		// channel 0 holds it times Y00
+	}
+	rin.energyField = r->field;
+	rsh.duration = r->duration;
+	rsh.order = 0;
+	rout.impulseResponse = r->response;
+	r->reconstruct( r->rec, 1, &rin, &rsh, &rout );
+	ir = r->irChannel( r->response, 0 );
+	m = MIN( n, r->irSamples( r->response ) );
+	Com_Memcpy( out, ir, m * sizeof( float ) );
+	if ( m < n )
+		Com_Memset( out + m, 0, ( n - m ) * sizeof( float ) );
+}
+
+// a 3 x 3 inverse; qfalse when singular
+static qboolean SA_Inverse3( const double m[3][3], double inv[3][3] ) {
+	const double det = m[0][0] * ( m[1][1] * m[2][2] - m[1][2] * m[2][1] )
+		- m[0][1] * ( m[1][0] * m[2][2] - m[1][2] * m[2][0] )
+		+ m[0][2] * ( m[1][0] * m[2][1] - m[1][1] * m[2][0] );
+	int a, b;
+	if ( det == 0.0 || fabs( det ) <= 1e-12 * fabs( m[0][0] * m[1][1] * m[2][2] ) )
+		return qfalse;
+	for ( a = 0; a < 3; a++ ) {
+		for ( b = 0; b < 3; b++ ) {
+			// the cofactor of ( b, a ), from the cyclic minors
+			const int r0 = ( b + 1 ) % 3, r1 = ( b + 2 ) % 3, c0 = ( a + 1 ) % 3, c1 = ( a + 2 ) % 3;
+			inv[a][b] = ( m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0] ) / det;
+		}
+	}
+	return qtrue;
+}
+
+/*
+Fits x (n samples) as the reconstructor builds it: band b's amplitude in
+bin i ramps from bin i - 1's to bin i's (ReconstructionType::Linear, which
+the simulator uses; bin 0 holds its own), so weight i shapes the noise over
+bins i and i + 1. par[p][b] is the reconstruction of a field of 1 in band
+b's bins of parity p only, so over bins i and i + 1 it is weight i's shape
+exactly (filter ringing from two bins back aside). All the weights are
+solved at once by least squares: the normal equations are block
+tridiagonal, a 3 x 3 block a bin, solved by block elimination (Thomas).
+energy[b][bin] is the weights squared. Returns the share of x's energy the
+fit leaves; -1 when it can't solve.
+*/
+#define SA_SHAPE( b, i, k )	( ( k ) >= ( i ) * binSize && ( k ) < ( ( i ) + 2 ) * binSize ? par[( i ) & 1][b][k] : 0.0f )
+
+static double SA_FitBins( float *const par[2][SND_BANDS], const float *x, int n, int binSize, int bins,
+		float energy[SND_BANDS][SPH_ENERGY_BINS] ) {
+	double (*bk)[3][3], (*cp)[3][3], (*dp)[3], (*w)[3], total = 0.0, left = 0.0;
+	qboolean ok = qtrue;
+	int i, a, b, c, k;
+
+	bk = malloc( bins * sizeof( *bk ) );
+	cp = malloc( bins * sizeof( *cp ) );
+	dp = malloc( bins * sizeof( *dp ) );
+	w = malloc( bins * sizeof( *w ) );
+	if ( !bk || !cp || !dp || !w ) {
+		ok = qfalse;
+		goto done;
+	}
+	for ( i = 0; i < bins && ok; i++ ) {
+		// A: weight i's shapes with each other; bk: with weight i + 1's (they share bin i + 1); h: with x
+		double A[3][3], h[3], inv[3][3];
+		// the last weight stops at the last bin: past it the response ramps towards a bin not fitted
+		const int k0 = i * binSize, k1 = MIN( n, MIN( i + 2, bins ) * binSize );
+		Com_Memset( A, 0, sizeof( A ) );
+		Com_Memset( bk[i], 0, sizeof( bk[i] ) );
+		Com_Memset( h, 0, sizeof( h ) );
+		for ( k = k0; k < k1; k++ ) {
+			for ( a = 0; a < 3; a++ ) {
+				const double sa = SA_SHAPE( a, i, k );
+				h[a] += sa * x[k];
+				for ( b = 0; b < 3; b++ ) {
+					A[a][b] += sa * SA_SHAPE( b, i, k );
+					if ( i + 1 < bins )
+						bk[i][a][b] += sa * SA_SHAPE( b, i + 1, k );
+				}
+			}
+		}
+		// eliminate weight i - 1: A -= bk(i-1)^T cp(i-1), h -= bk(i-1)^T dp(i-1)
+		if ( i > 0 ) {
+			for ( a = 0; a < 3; a++ ) {
+				for ( c = 0; c < 3; c++ ) {
+					h[a] -= bk[i - 1][c][a] * dp[i - 1][c];
+					for ( b = 0; b < 3; b++ )
+						A[a][b] -= bk[i - 1][c][a] * cp[i - 1][c][b];
+				}
+			}
+		}
+		if ( !SA_Inverse3( (const double (*)[3])A, inv ) ) {
+			ok = qfalse;
+			break;
+		}
+		for ( a = 0; a < 3; a++ ) {
+			dp[i][a] = 0.0;
+			for ( b = 0; b < 3; b++ ) {
+				dp[i][a] += inv[a][b] * h[b];
+				cp[i][a][b] = 0.0;
+				for ( c = 0; c < 3; c++ )
+					cp[i][a][b] += inv[a][c] * bk[i][c][b];
+			}
+		}
+	}
+	if ( !ok )
+		goto done;
+	for ( i = bins - 1; i >= 0; i-- ) {
+		for ( a = 0; a < 3; a++ ) {
+			w[i][a] = dp[i][a];
+			if ( i + 1 < bins )
+				for ( b = 0; b < 3; b++ )
+					w[i][a] -= cp[i][a][b] * w[i + 1][b];
+		}
+	}
+	for ( k = 0; k < MIN( n, bins * binSize ); k++ ) {
+		const int bin = k / binSize;
+		double y = 0.0;
+		for ( i = MAX( bin - 1, 0 ); i <= bin; i++ )
+			for ( a = 0; a < 3; a++ )
+				y += w[i][a] * SA_SHAPE( a, i, k );
+		left += ( x[k] - y ) * ( x[k] - y );
+		total += (double)x[k] * x[k];
+	}
+	for ( i = 0; i < bins; i++ )
+		for ( a = 0; a < 3; a++ )
+			energy[a][i] = (float)( w[i][a] * w[i][a] );
+done:
+	free( bk );
+	free( cp );
+	free( dp );
+	free( w );
+	if ( !ok )
+		return -1.0;
+	return total > 0.0 ? left / total : 0.0;
+}
+#undef SA_SHAPE
+
+static qboolean SA_EnergyFit( const float *x, int n, sphEnergyTest_t *t ) {
+	static const float air[SND_BANDS] = { TR_AIR_LOW, TR_AIR_MID, TR_AIR_HIGH };
+	static const float decay[SND_BANDS] = { 1.0f, 0.6f, 0.3f };		// the round trip's, s to fall 60 dB
+	const int binSize = (int)ceilf( t->binSeconds * sa.audio.samplingRate - 1e-3f );
+	saRecon_t r;
+	float *par[2][SND_BANDS], *field[SND_BANDS], *trip, ones[2][SPH_ENERGY_BINS];
+	float (*back)[SPH_ENERGY_BINS];
+	const float *in[SND_BANDS];
+	double sum = 0.0, worst = 0.0, fit;
+	qboolean ok;
+	int a, b, i, p, count = 0;
+
+	if ( !SA_ReconInit( &r, t->duration ) )
+		return qfalse;
+	ok = qtrue;
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		par[0][b] = malloc( n * sizeof( float ) );
+		par[1][b] = malloc( n * sizeof( float ) );
+		field[b] = malloc( SPH_ENERGY_BINS * sizeof( float ) );
+		ok &= par[0][b] && par[1][b] && field[b];
+	}
+	trip = malloc( n * sizeof( float ) );
+	back = malloc( SND_BANDS * sizeof( *back ) );
+	if ( !ok || !trip || !back ) {
+		ok = qfalse;
+		goto done;
+	}
+	for ( i = 0; i < SPH_ENERGY_BINS; i++ ) {
+		ones[0][i] = ( i & 1 ) ? 0.0f : 1.0f;
+		ones[1][i] = ( i & 1 ) ? 1.0f : 0.0f;
+	}
+
+	// the shapes: a field of 1 in one band's even or odd bins
+	for ( p = 0; p < 2; p++ ) {
+		for ( b = 0; b < SND_BANDS; b++ ) {
+			for ( a = 0; a < SND_BANDS; a++ )
+				in[a] = a == b ? ones[p] : NULL;
+			SA_Reconstruct( &r, in, t->bins, par[p][b], n );
+		}
+	}
+
+	// the round trip: each band decaying at its own rate, with a reflection
+	// 10 dB up every seventh bin, as early reflections stand out of the field
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		for ( i = 0; i < t->bins; i++ )
+			field[b][i] = 0.1f * powf( 10.0f, -6.0f * i * t->binSeconds / decay[b] ) * ( i % 7 == 3 ? 10.0f : 1.0f );
+		in[b] = field[b];
+	}
+	SA_Reconstruct( &r, in, t->bins, trip, n );
+	if ( SA_FitBins( par, trip, n, binSize, t->bins, back ) < 0.0 ) {
+		ok = qfalse;
+		goto done;
+	}
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		for ( i = 0; i < t->bins - 1; i++ ) {		// the reconstructor fades the last bin
+			double d;
+			if ( field[b][i] < field[b][0] * 1e-4f )
+				break;
+			d = 10.0 * log10( MAX( back[b][i], 1e-30f ) / field[b][i] );
+			sum += d * d;
+			worst = MAX( worst, fabs( d ) );
+			count++;
+		}
+	}
+	t->roundTripRms = count ? (float)sqrt( sum / count ) : 0.0f;
+	t->roundTripMax = (float)worst;
+
+	// the response, and the air put back at each bin's middle
+	fit = SA_FitBins( par, x, n, binSize, t->bins, t->energy );
+	if ( fit < 0.0 ) {
+		ok = qfalse;
+		goto done;
+	}
+	t->fitResidual = (float)fit;
+	for ( b = 0; b < SND_BANDS; b++ )
+		for ( i = 0; i < t->bins; i++ )
+			t->energy[b][i] *= expf( -air[b] * SND_SPEED_OF_SOUND * ( i + 0.5f ) * t->binSeconds );
+
+done:
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		free( par[0][b] );
+		free( par[1][b] );
+		free( field[b] );
+	}
+	free( trip );
+	free( back );
+	SA_ReconFree( &r );
+	return ok;
+}
+
+
+/*
+================
+SPH_ReflectionsEnergyTest
+
+For s_reflectionTest (#17, step 1): Steam Audio's response from source to
+listener (game coordinates; axis as SPH_ReflectionsUpdate's) as energy per
+band in 10 ms bins, to set beside the engine's tracer at the same place. A
+simulator of its own at the live one's rays, bounces, duration and main
+order (as s_reflectionOrderTest's), then an impulse through an effect of
+that order; its omnidirectional channel is taken back to the energy field
+(SA_EnergyFit). Convolution only: a hybrid response has a parametric tail
+the fit doesn't model. Also the reverb times Steam Audio reports with the
+response, and how long its simulation ran. A test: main thread, sync mode.
+================
+*/
+qboolean SPH_ReflectionsEnergyTest( const vec3_t listenerOrigin, vec3_t axis[3], const vec3_t source, sphEnergyTest_t *t ) {
+	saTestSim_t sim;
+	IPLReflectionEffect effect = NULL;
+	IPLReflectionEffectSettings res;
+	IPLReflectionEffectParams p;
+	IPLCoordinateSpace3 listener;
+	IPLAudioBuffer in, amb;
+	float *inData[1], *acc[SA_MAX_CHANNELS], *mono, *ir;
+	vec3_t right;
+	const int n = sar.frame;
+	const int binSize = ( sa.audio.samplingRate * SA_TEST_BIN_MS + 999 ) / 1000;	// the reconstructor's: rounded up
+	qboolean ok;
+	int c, i, b, pos, channels;
+
+	Com_Memset( t, 0, sizeof( *t ) );
+	if ( !sar.active || !sar.scene )
+		return qfalse;
+	if ( sar.type != IPL_REFLECTIONEFFECTTYPE_CONVOLUTION ) {
+		Com_Printf( "reflectiontest: steamaudio: its response is compared with s_reflectionType convolution only\n" );
+		return qfalse;
+	}
+	VectorNegate( axis[1], right );
+	listener.origin = SA_Position( listenerOrigin );
+	listener.right = SA_Direction( right );
+	listener.up = SA_Direction( axis[2] );
+	listener.ahead = SA_Direction( axis[0] );
+
+	Snd_Lock( &sar.simLock );		// the scene stays
+	ok = SA_TestSim( &sim, sar.simOrder, sar.duration, SA_Position( source ), listener );
+	Snd_Unlock( &sar.simLock );
+	if ( !ok )
+		return qfalse;
+	t->simUs = sim.runUs;
+	t->sources = SA_TEST_SOURCES;
+	t->threads = SA_SIM_THREADS;
+	t->rays = sar.rays;
+	t->bounces = sar.bounces;
+	t->duration = sar.duration;
+	t->order = sar.simOrder;
+	SA_TestResponse( &sim, 0, &p );
+	for ( b = 0; b < SND_BANDS; b++ )
+		t->reverbTimes[b] = p.reverbTimes[b];
+	channels = ( sar.simOrder + 1 ) * ( sar.simOrder + 1 );
+	Com_Memset( &res, 0, sizeof( res ) );
+	res.type = sar.type;
+	res.irSize = sar.irSize;
+	res.numChannels = channels;
+	if ( !p.ir || sa.ReflectionCreate( sa.context, &sar.audio, &res, &effect ) != IPL_STATUS_SUCCESS ) {
+		SA_TestSimFree( &sim );
+		return qfalse;
+	}
+
+	ok = qtrue;
+	for ( c = 0; c < SA_MAX_CHANNELS; c++ ) {
+		acc[c] = calloc( n, sizeof( float ) );
+		ok &= acc[c] != NULL;
+	}
+	mono = calloc( n, sizeof( float ) );
+	ir = calloc( sar.irSize, sizeof( float ) );
+	if ( !ok || !mono || !ir ) {
+		for ( c = 0; c < SA_MAX_CHANNELS; c++ )
+			free( acc[c] );
+		free( mono );
+		free( ir );
+		sa.ReflectionRelease( &effect );
+		SA_TestSimFree( &sim );
+		return qfalse;
+	}
+	inData[0] = mono;
+	in.numChannels = 1;
+	in.numSamples = n;
+	in.data = inData;
+	amb.numSamples = n;
+	amb.numChannels = p.numChannels = channels;
+	amb.data = acc;
+	p.irSize = sar.irSize;
+	// after two silent blocks, as s_reflectionOrderTest's profile
+	for ( pos = -2 * n; pos < sar.irSize; pos += n ) {
+		Com_Memset( mono, 0, n * sizeof( float ) );
+		if ( pos == 0 )
+			mono[0] = 1.0f;
+		sa.ReflectionApply( effect, &p, &in, &amb, NULL );
+		for ( i = 0; pos >= 0 && i < n && pos + i < sar.irSize; i++ )
+			ir[pos + i] = acc[0][i];
+	}
+	sa.ReflectionRelease( &effect );
+
+	t->bins = MIN( SPH_ENERGY_BINS, sar.irSize / binSize );
+	t->binSeconds = (float)binSize / sa.audio.samplingRate;
+	ok = SA_EnergyFit( ir, sar.irSize, t );
+	if ( !ok )
+		Com_Printf( S_COLOR_YELLOW "reflectiontest: steamaudio: couldn't recover its field from its response "
+			"(its reconstructor missing, out of memory, or no solution)\n" );
+
+	for ( c = 0; c < SA_MAX_CHANNELS; c++ )
+		free( acc[c] );
+	free( mono );
+	free( ir );
+	SA_TestSimFree( &sim );
 	return ok;
 }
 

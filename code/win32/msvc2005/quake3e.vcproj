@@ -676,6 +676,14 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_tracer.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_field.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_sp_drive.c"
 				>
 			</File>
@@ -1022,6 +1030,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_room.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_tracer.h"
 				>
 			</File>
 			<File
