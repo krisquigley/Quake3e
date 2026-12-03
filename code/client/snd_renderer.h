@@ -68,8 +68,8 @@ typedef struct {
 	void		(*ResetVoice)( void *voice );		// silence: a new sound starts
 
 	// one block, the pose moving from start to end over it; writes (does
-	// not add) outL and outR. A provider that has no width renders the
-	// point source at dir.
+	// not add) outL and outR. Providers render the point source at dir: a
+	// wide source reaches them as its direct share, a point (snd_spread.c).
 	void		(*Process)( void *voice, const float *mono, const srPose_t *start, const srPose_t *end, float *outL, float *outR );
 	// the next block of output after the input stopped; qtrue while more remains
 	qboolean	(*Tail)( void *voice, float *outL, float *outR );
@@ -100,11 +100,5 @@ float				SR_FrontResponse( const sndRenderer_t *r, int frameSize );
 // into two ears (render writes outL and outR)
 typedef void		( *srBlockFn_t )( void *ctx, const float *in, float *outL, float *outR );
 float				SR_PinkResponse( srBlockFn_t render, void *ctx, int frameSize );
-// how r plays pink noise from a source of half-angle width (#88): level,
-// output RMS over input RMS for uncorrelated sources all over the sphere
-// played together (the same at every width when r keeps the loudness), and
-// iacc, the interaural cross-correlation of one source straight ahead.
-// qfalse if the provider can't make the voices.
-qboolean			SR_WidthResponse( const sndRenderer_t *r, int rate, int frameSize, float width, float *level, float *iacc );
 
 #endif

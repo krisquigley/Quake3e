@@ -92,7 +92,7 @@ typedef struct {
 // an entity's loop, as of S_Respatialize
 typedef struct {
 	spSfx_t		*sfx;				// NULL: not in the loop set
-	qboolean	kill;				// full volume (AddLoopingSound) or sphere volume (AddRealLoopingSound)
+	qboolean	mapSpeaker;			// one of the map's looping speakers (#92): sphere volume and s_ambientRadius
 	vec3_t		origin;
 	void		*voice;
 	spOccl_t	occl;
@@ -138,7 +138,7 @@ typedef enum {
 	SPS_TAIL,			// renderers' tails after a sound ended (SP_MixTail)
 	SPS_PATHS,			// the pathed voices (SP_MixPaths)
 	SPS_IMAGES,			// the image sources' early reflections (SP_MixImages, #16)
-	SPS_BUS,			// the renderer's bus (SP_MixBus)
+	SPS_BUS,			// the renderer's bus and the spread bus (SP_MixBus, SP_MixSpread)
 	SPS_REFL_SLOTS,		// each reflection slot: Steam Audio's effects, or the engine's tail
 	SPS_REFL_OUT,		// their decode, and the slots' places to the simulation
 	SPS_OTHER,			// the rest: music, volume, limiter, click, the loops' upkeep

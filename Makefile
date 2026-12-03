@@ -1086,6 +1086,7 @@ Q3OBJ = \
   $(B)/client/snd_sp_link.o \
   $(B)/client/snd_sp_mixer.o \
   $(B)/client/snd_sp_occlusion.o \
+  $(B)/client/snd_sp_speakers.o \
   $(B)/client/snd_sp_drive.o \
   $(B)/client/snd_geometry.o \
   $(B)/client/snd_imagesource.o \
@@ -1108,6 +1109,7 @@ Q3OBJ = \
   $(B)/client/snd_room.o \
   $(B)/client/snd_sp_room.o \
   $(B)/client/snd_reverb.o \
+  $(B)/client/snd_spread.o \
   $(B)/client/snd_codec.o \
   $(B)/client/snd_codec_wav.o \
   \
