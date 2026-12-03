@@ -1336,7 +1336,7 @@ again when the loop's sound or origin changes, or the map's list does.
 ================
 */
 static qboolean SP_MatchSpeaker( spGameEntity_t *ent ) {
-	const int generation = SPK_SetMap( cl.mapname );
+	const int generation = SPK_SetMap( SP_LevelName() );
 	if ( ent->matchGeneration != generation || ent->matchSfx != ent->sfx || !VectorCompare( ent->matchOrigin, ent->origin ) ) {
 		ent->matched = SPK_Match( ent->origin, ent->sfx->name );
 		ent->matchGeneration = generation;
@@ -1623,6 +1623,9 @@ static void S_Spatial_Update( int msec ) {
 	SP_ReflUpdateLevel( NULL );
 	SP_PathingSaveBakes();
 	SP_PathUpdateLevel();
+	// the map's speakers follow the level, and are dropped between levels, so
+	// that a level of the same name (another server's build) is read anew
+	SPK_SetMap( SP_LevelName() );
 	SPH_PathingSetEnabled( s_pathing->integer != 0 );
 
 	// the loop set and the settings as of now, for the next blocks
@@ -3150,17 +3153,22 @@ static void S_Spatial_PathingTest_f( void ) {
 ================
 S_Spatial_MapSpeakers_f
 
-s_mapSpeakers: the looping speakers of the map's entities (#92), then how
-many of the loops playing now are map speakers: those that
+s_mapSpeakers [check]: the looping speakers of the map's entities (#92),
+then how many of the loops playing now are map speakers: those that
 S_AddRealLoopingSound added and, of them, how many the entities match (all,
 when the cgame is baseq3's), and how many that S_AddLoopingSound added the
-entities match (CPMA's speakers).
+entities match (CPMA's speakers). With check, a loop of S_AddLoopingSound's
+kind is put at each speaker's origin, playing its sound, and then
+SP_SPEAKER_CHECK_OFF units off on x: it must match at the origin and not
+off it.
 ================
 */
+#define SP_SPEAKER_CHECK_OFF	( SPK_MATCH_DIST + 1.0f )	// just past the match's reach
+
 static void S_Spatial_MapSpeakers_f( void ) {
 	int i, n, real = 0, realMatched = 0, other = 0, otherMatched = 0;
 
-	SPK_SetMap( cl.mapname );
+	SPK_SetMap( SP_LevelName() );
 	n = SPK_NumSpeakers();
 	Com_Printf( "mapspeakers: %s: %i looping speakers\n", SPK_MapName()[0] ? SPK_MapName() : "no map", n );
 	for ( i = 0; i < n; i++ ) {
@@ -3182,6 +3190,26 @@ static void S_Spatial_MapSpeakers_f( void ) {
 	}
 	Com_Printf( "mapspeakers: loops now: %i from S_AddRealLoopingSound, %i of them matched; %i from S_AddLoopingSound, %i of them matched\n",
 		real, realMatched, other, otherMatched );
+
+	if ( Cmd_Argc() > 1 && !Q_stricmp( Cmd_Argv( 1 ), "check" ) ) {
+		int tried = 0, at = 0, off = 0;
+		for ( i = 0; i < n; i++ ) {
+			const spkSpeaker_t *s = SPK_Speaker( i );
+			spGameEntity_t ent;
+			Com_Memset( &ent, 0, sizeof( ent ) );
+			ent.kill = qtrue;		// as S_AddLoopingSound adds it
+			ent.sfx = SP_FindSfx( s->sound );
+			if ( !ent.sfx || ent.sfx->defaultSound )
+				continue;
+			tried++;
+			VectorCopy( s->origin, ent.origin );
+			at += SP_MatchSpeaker( &ent ) ? 1 : 0;
+			ent.origin[0] += SP_SPEAKER_CHECK_OFF;
+			off += SP_MatchSpeaker( &ent ) ? 1 : 0;
+		}
+		Com_Printf( "mapspeakers: check: of %i speakers, %i matched by a loop at their origin, %i by one %g units off\n",
+			tried, at, off, SP_SPEAKER_CHECK_OFF );
+	}
 }
 
 
