@@ -414,6 +414,139 @@ static void CheckCompound( void )
 }
 
 /*
+Per-hull materials: one compound of three floor slabs, the first
+frictionless, the second with the body's own friction (1) and restitution
+(0), the third bouncy. A box slid along each and a sphere dropped on each
+must feel its own slab's material.
+*/
+static void SlabHull( float *p, float x0, float x1 )
+{
+	int i;
+	for ( i = 0; i < 8; i++ ) {
+		p[i * 3 + 0] = ( i & 1 ) ? x1 : x0;
+		p[i * 3 + 1] = ( i & 2 ) ? 512.0f : -512.0f;
+		p[i * 3 + 2] = ( i & 4 ) ? 0.0f : -16.0f;
+	}
+}
+
+static const float slabX[3] = { -256.0f, 0.0f, 256.0f };
+
+/* the slabs, a box sliding and a ball dropped on each: boxes[i], balls[i] */
+static physWorld_t *MaterialsWorld( physBody_t *floor, int *skipped, physBody_t *boxes, physBody_t *balls )
+{
+	static const physMaterial_t materials[] = { { 0.0f, 0.0f }, { 0.5f, 0.9f } };
+	static const int hullMaterials[] = { 0, -1, 1 };
+	static const int counts[] = { 8, 8, 8 };
+	float points[3 * 8 * 3];
+	physWorldDesc_t wd;
+	physBodyDesc_t d;
+	physWorld_t *w;
+	int i;
+
+	for ( i = 0; i < 3; i++ )
+		SlabHull( points + i * 24, slabX[i] - 128.0f, slabX[i] + 128.0f );
+
+	memset( &wd, 0, sizeof( wd ) );
+	w = Phys_CreateWorld( &wd );
+	memset( &d, 0, sizeof( d ) );
+	d.motion = PHYS_MOTION_STATIC;
+	d.friction = 1.0f;
+	*floor = Phys_AddCompoundMaterials( w, &d, -1, points, counts, 3, materials, 2, hullMaterials, skipped );
+
+	for ( i = 0; i < 3; i++ ) {
+		memset( &d, 0, sizeof( d ) );
+		d.shape = PHYS_SHAPE_BOX;
+		d.motion = PHYS_MOTION_DYNAMIC;
+		d.halfExtents[0] = d.halfExtents[1] = d.halfExtents[2] = 8.0f;
+		d.origin[0] = slabX[i];
+		d.origin[1] = -400.0f;
+		d.origin[2] = 8.0f;
+		d.linearVelocity[1] = 300.0f;
+		d.friction = 1.0f;
+		boxes[i] = Phys_AddBody( w, &d );
+
+		memset( &d, 0, sizeof( d ) );
+		d.shape = PHYS_SHAPE_SPHERE;
+		d.motion = PHYS_MOTION_DYNAMIC;
+		d.radius = 8.0f;
+		d.origin[0] = slabX[i];
+		d.origin[1] = 300.0f;
+		d.origin[2] = 72.0f;
+		balls[i] = Phys_AddBody( w, &d );
+	}
+	return w;
+}
+
+/* per-frame hashes of the materials world, which run_physics_tests.py compares across builds */
+static int MaterialHashes( int frames )
+{
+	physBody_t floor, boxes[3], balls[3];
+	int skipped, f;
+	physWorld_t *w = MaterialsWorld( &floor, &skipped, boxes, balls );
+
+	for ( f = 1; f <= frames; f++ ) {
+		Phys_Step( w, FRAME_TIME, 1 );
+		printf( "%d %016llx\n", f, Phys_HashState( w ) );
+	}
+	Phys_DestroyWorld( w );
+	return 0;
+}
+
+static void CheckMaterials( void )
+{
+	physBodyState_t st;
+	physWorld_t *w;
+	physBody_t floor, boxes[3], balls[3];
+	float slid[3], bounce[3];
+	unsigned long long first[40];
+	int i, f, size, skipped = -1, same;
+	void *buf;
+
+	w = MaterialsWorld( &floor, &skipped, boxes, balls );
+	Check( floor != PHYS_INVALID_BODY && skipped == 0, "a compound with a material per hull" );
+	for ( i = 0; i < 3; i++ )
+		bounce[i] = 0.0f;
+
+	for ( f = 0; f < 90; f++ ) {
+		Phys_Step( w, FRAME_TIME, 1 );
+		for ( i = 0; i < 3; i++ ) {
+			/* the highest the ball gets after its first bounce (it lands near frame 24) */
+			if ( f > 30 && Phys_GetBodyState( w, balls[i], &st ) && st.origin[2] > bounce[i] )
+				bounce[i] = st.origin[2];
+		}
+	}
+	for ( i = 0; i < 3; i++ ) {
+		slid[i] = Phys_GetBodyState( w, boxes[i], &st ) ? st.origin[1] + 400.0f : -1.0f;
+	}
+	printf( "  slid %.0f %.0f %.0f, bounced to %.0f %.0f %.0f\n", slid[0], slid[1], slid[2], bounce[0], bounce[1], bounce[2] );
+	Check( slid[0] > 300.0f && slid[1] < 100.0f && slid[2] > slid[1] && slid[2] < slid[0],
+		"  ...a box slides furthest on the frictionless hull, least on the body's own friction" );
+	Check( bounce[2] > 40.0f && bounce[0] < 16.0f && bounce[1] < 16.0f,
+		"  ...and a ball bounces only off the bouncy hull" );
+	Phys_DestroyWorld( w );
+
+	/* rollback across material contacts: save at frame 20, run 40, restore, run 40 again */
+	w = MaterialsWorld( &floor, &skipped, boxes, balls );
+	for ( f = 0; f < 20; f++ )
+		Phys_Step( w, FRAME_TIME, 1 );
+	size = -Phys_SaveState( w, NULL, 0 );
+	buf = malloc( (size_t)size );
+	Phys_SaveState( w, buf, size );
+	for ( f = 0; f < 40; f++ ) {
+		Phys_Step( w, FRAME_TIME, 1 );
+		first[f] = Phys_HashState( w );
+	}
+	same = Phys_RestoreState( w, buf, size );
+	for ( f = 0; f < 40 && same; f++ ) {
+		Phys_Step( w, FRAME_TIME, 1 );
+		same = Phys_HashState( w ) == first[f];
+	}
+	Check( same, "  ...and a rollback across those contacts re-simulates the same (40 frames)" );
+	free( buf );
+	Phys_DestroyWorld( w );
+}
+
+/*
 A rollback that crosses a frame where a body was added: the peer removes the
 body, restores, and re-simulates, which adds it again. It must end up in
 exactly the same state as a peer that never rolled back.
@@ -467,6 +600,12 @@ int main( int argc, char **argv )
 {
 	Phys_Init( Print );
 
+	if ( argc >= 3 && !strcmp( argv[1], "materials" ) ) {
+		MaterialHashes( atoi( argv[2] ) );
+		Phys_Shutdown();
+		return 0;
+	}
+
 	if ( argc >= 3 && !strcmp( argv[1], "hashes" ) ) {
 		Hashes( atoi( argv[2] ) );
 		Phys_Shutdown();
@@ -480,11 +619,12 @@ int main( int argc, char **argv )
 		CheckRollback();
 		CheckRollbackAcrossAdd();
 		CheckCompound();
+		CheckMaterials();
 		Phys_Shutdown();
 		printf( "%s\n", failures ? "FAILED" : "all passed" );
 		return failures ? 1 : 0;
 	}
 
-	fprintf( stderr, "usage: %s check | hashes <frames>\n", argv[0] );
+	fprintf( stderr, "usage: %s check | hashes <frames> | materials <frames>\n", argv[0] );
 	return 2;
 }
