@@ -75,7 +75,12 @@ driver opens a 320x240 window for each run. Checks:
               early parts' levels and the lag between them are reported.
               A one-sample click over the engine's tail checks that a new
               sound's attack keeps its reflections (#212): its image sources'
-              first 10 ms must be heard, not faded in.
+              first 10 ms must be heard, not faded in. Then the early fill
+              (#212): a click at the same places through Steam Audio's
+              order-1 reflections and through the engine's tail with the
+              image sources, with s_reflectionFill 1 and 0. The fill must
+              bring the first 100 ms near Steam Audio's and raise the first
+              20 ms, and leave the tail after the early part as it was.
   field       The engine's tracer (#17, step 1): s_reflectionTest's energy
               fields on q3dm1, q3dm6, q3dm7, q3dm17 and q3tourney2, at three
               spawn points a map, the source 5 m ahead of each. The tracer must run
@@ -1468,6 +1473,67 @@ def test_imagesource_ab(args, work, results):
                         "first %.0f ms %+.1f dB with first-order image sources alone, against Steam Audio's (at least %+.0f; silent taps leave almost nothing)" % (
                             IS_AB_EARLY * 1000, db(cut[0], sa[0]), IS_AB_ADDED_DB))
             results.add(f"{where}: cut, onsets", "INFO", "at -%.0f dB, " % IS_AB_ONSET_DB + "; ".join(onsets))
+
+
+IS_FILL_SA_DB = 4.0                  # with the fill, the first 100 ms against Steam Audio's, within (measured -5.3 to -0.1 dB at six places, -1.1 and -0.1 here)
+IS_FILL_RAISE_DB = 3.0               # the fill raises the first 20 ms by at least this (measured 9 to 27 dB)
+IS_FILL_LATE_DB = 1.0                # the tail from 100 to 500 ms with the fill against without it, within (measured +0.1 to +0.2)
+
+
+def test_imagesource_fill(args, work, results):
+    """The early fill (#212): a click's first 100 ms in 10 ms bins, the engine's
+    tail and image sources with and without it, against Steam Audio's."""
+    if REFL_MAGLS_VARIANT not in VARIANTS or REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("early fill", "SKIP", "needs --steamaudio and --hrtf-data")
+        return
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if len(spawns) <= max(REFL_SPAWNS):
+        results.add("early fill", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    print("early fill")
+    runs = {"sa": VARIANTS[REFL_MAGLS_VARIANT] + ["+set", "s_reflectionBlock", "0", "+set", "s_hrtfRenderer", "hoa5"],
+            "fill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
+            "nofill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "0"]}
+    energy = {}
+    for tag, extra in runs.items():
+        home = os.path.join(work, "fill-" + tag)
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        write_click(home)
+        cmds = []
+        for i in REFL_SPAWNS:
+            x, y, z = spawns[i]
+            pos = (x, y, z + EYE_HEIGHT, x + IS_AB_AHEAD[0], y, z + EYE_HEIGHT)
+            cmds.append(f"s_reflectionTest {IS_CLICK} fill-{i}.wav " + " ".join("%g" % v for v in pos))
+        out = run_engine(args, home, extra + ["+map", OCCLUSION_MAP] + exec_script(home, "fill", cmds) + ["+quit"])
+        # one "wrote ..., the early fill" a render: each place had its field
+        filled = len(re.findall(r"wrote .*the early fill", out))
+        for i in REFL_SPAWNS:
+            path = os.path.join(home, "baseq3", f"fill-{i}.wav")
+            if not os.path.exists(path) or (tag == "fill" and filled != len(REFL_SPAWNS)):
+                results.add(f"early fill: {tag}", "FAIL", "no render with the fill; engine log:\n" + out[-2000:])
+                return
+            audio, rate = read_wav(path)
+            seg = len(audio) // 3
+            dry = audio[:seg].astype(np.float64)
+            m = ((audio[seg:2 * seg].astype(np.float64) - dry) ** 2).sum(axis=1)
+            w = int(0.01 * rate)
+            energy[(tag, i)] = [m[k * w:(k + 1) * w].sum() for k in range(50)]
+    db = lambda a, b: 10 * np.log10(a / b) if a > 0 and b > 0 else float("nan")
+    for i in REFL_SPAWNS:
+        where = f"early fill: spawn {i}"
+        sa, on, off = (np.array(energy[(t, i)]) for t in ("sa", "fill", "nofill"))
+        bins = " ".join("%+.1f" % db(on[k], sa[k]) for k in range(10))
+        d = db(on[:10].sum(), sa[:10].sum())
+        results.add(f"{where}: the first 100 ms near Steam Audio's", "PASS" if abs(d) <= IS_FILL_SA_DB else "FAIL",
+                    "%+.1f dB (within %.0f), without the fill %+.1f; per 10 ms with it: %s" % (d, IS_FILL_SA_DB, db(off[:10].sum(), sa[:10].sum()), bins))
+        r = db(on[:2].sum(), off[:2].sum())
+        results.add(f"{where}: it raises the first 20 ms", "PASS" if r >= IS_FILL_RAISE_DB else "FAIL",
+                    "%+.1f dB (at least %+.0f); against Steam Audio's %+.1f with it, %+.1f without" % (
+                        r, IS_FILL_RAISE_DB, db(on[:2].sum(), sa[:2].sum()), db(off[:2].sum(), sa[:2].sum())))
+        late = db(on[10:].sum(), off[10:].sum())
+        results.add(f"{where}: the tail after the early part stays", "PASS" if abs(late) <= IS_FILL_LATE_DB else "FAIL",
+                    "100 to 500 ms %+.2f dB with the fill (within %.1f)" % (late, IS_FILL_LATE_DB))
 
 
 def write_click(home):
@@ -2928,6 +2994,7 @@ def main():
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
         test_imagesource_ab(args, work, results)
+        test_imagesource_fill(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)
