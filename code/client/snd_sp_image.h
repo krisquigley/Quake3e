@@ -67,5 +67,7 @@ void		SP_MixImages( srBus_t *hoaBus );
 extern spPoseSet_t		sp_moverPoses;
 extern const spPose_t	*sp_moverByModel[SP_MAX_MODELS];		// NULL: not placed
 void		SP_SetMoverPoses( const spPoseSet_t *set );
+// s_imageSourceTest air (#218): one tap's render with air absorption off and on, frames samples of each
+qboolean	SP_ImageAirTest( float height, int frames, float *off, float *on );
 
 #endif

@@ -48,6 +48,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_mixer.h"
 #include "snd_sp_image.h"
 #include "snd_sinc.h"
+#include "snd_air.h"
 
 #define SP_IMAGE_TAPS		( 2 * IS_MAX_PATHS )	// the valid paths and those fading out
 #define SP_IMAGE_SPEED		( SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE )	// units per second
@@ -77,6 +78,10 @@ typedef struct {
 	float		gain[SND_BANDS];	// fade and bus gain included
 	float		sh[AMB_MAX_CHANNELS];
 	pthSplit_t	split;
+	// air absorption (#15) over the tap's path (#218), with s_airAbsorption: snd_air.c's filters
+	float		airPole;			// as the last block ended
+	float		airState[2];
+	qboolean	airEngaged;			// filters running (state valid)
 } spImageTap_t;
 
 typedef struct {
@@ -977,6 +982,7 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 			Com_Memcpy( tap->gain, gain, sizeof( tap->gain ) );		// whole from its first sample (above)
 		else
 			Com_Memset( tap->gain, 0, sizeof( tap->gain ) );
+		tap->airEngaged = qfalse;
 		tap->primed = qtrue;
 	}
 	// the delay glides: at most a block's worth of change a block (a pitch shift of an octave)
@@ -985,6 +991,16 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 	// the kernel's latency (SND_FD_HALF) is part of the delay, so a tap is
 	// as late after the direct sound as its path is longer, down to that latency
 	SND_DelayRead( sp_img.kernel, SND_FD_PHASES, SND_FD_HALF, in, MAX( tap->delay - SND_FD_HALF, 0.0f ), MAX( delay - SND_FD_HALF, 0.0f ), n, x );
+	// the air over the tap's whole path (#218): the voice's send comes before
+	// its own filter (SP_AirAbsorb), so none of it is taken twice
+	if ( sp_rs.airAbsorption ) {
+		const float pole = AIR_Pole( len / SND_UNITS_PER_METRE, sp_img.rate );
+		AIR_Process( tap->airState, !tap->airEngaged, tap->airEngaged ? tap->airPole : pole, pole, x, n );
+		tap->airPole = pole;
+		tap->airEngaged = qtrue;
+	} else {
+		tap->airEngaged = qfalse;
+	}
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		g[b] = tap->gain[b];
 		dg[b] = ( gain[b] - g[b] ) / n;
@@ -999,6 +1015,66 @@ static void SP_ImageRenderTap( spImageTap_t *tap, const float *in, const vec3_t 
 	Com_Memcpy( tap->sh, sh, channels * sizeof( float ) );
 	if ( fade <= 0.0f && ( !tap->live || tap->muted ) )
 		SP_ImageTapOff( tap );
+}
+
+
+/*
+================
+SP_ImageAirTest
+
+For s_imageSourceTest air (#218): white noise through one tap, rendered by
+SP_ImageRenderTap into an order-0 bus, once with air absorption off and once
+on. The tap is of order 1, off a floor height units under the listener, with
+the source at the listener, so that its path is 2 * height units long; its
+gains are 1 in every band. frames samples of each into off and on. Main
+thread, with the render side stopped (SP_TestBegin), and the image sources
+running (SP_ImageInit).
+================
+*/
+qboolean SP_ImageAirTest( float height, int frames, float *off, float *on ) {
+	const qboolean airWas = sp_rs.airAbsorption;
+	const spListener_t listenerWas = sp_listener;
+	const int hist = (int)ceilf( sp_img.maxDelay ) + 2 * SND_FD_HALF + 4;
+	const int len = hist + frames + sp_block;
+	float *line, *bus[1];
+	spImageTap_t tap;
+	vec3_t origin;
+	int pass, pos, i, b;
+
+	if ( !sp_img.active || !sp_img.kernel || frames <= 0 )
+		return qfalse;
+	line = calloc( len, sizeof( float ) );
+	if ( !line )
+		return qfalse;
+	{
+		unsigned int seed = 0x13579bdu;
+		for ( i = 0; i < len; i++ ) {
+			seed = seed * 1664525u + 1013904223u;
+			line[i] = (float)( (int)( seed >> 8 ) - 0x800000 ) / (float)0x800000;		// white, in [-1, 1)
+		}
+	}
+	VectorSet( origin, 0.0f, 0.0f, height );
+	VectorCopy( origin, sp_listener.origin );
+	for ( pass = 0; pass < 2; pass++ ) {
+		float *out = pass ? on : off;
+		Com_Memset( &tap, 0, sizeof( tap ) );
+		tap.used = tap.live = tap.on = qtrue;
+		tap.fade = 1.0f;
+		tap.path.order = 1;
+		tap.path.plane[0][2] = 1.0f;		// the floor: normal up, at z = 0
+		for ( b = 0; b < SND_BANDS; b++ )
+			tap.path.gain[b] = 1.0f;
+		sp_rs.airAbsorption = pass;
+		Com_Memset( out, 0, frames * sizeof( float ) );
+		for ( pos = 0; pos + sp_block <= frames; pos += sp_block ) {
+			bus[0] = out + pos;
+			SP_ImageRenderTap( &tap, line + hist + pos, origin, -1, 0, NULL, 1.0f, 1.0f, bus );		// a sound already playing: no whole start
+		}
+	}
+	sp_rs.airAbsorption = airWas;
+	sp_listener = listenerWas;
+	free( line );
+	return qtrue;
 }
 
 

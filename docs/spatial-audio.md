@@ -265,7 +265,7 @@ Amount of memory (RAM) assigned to the sound buffer (in MB).
 
 Default `0`; archived; 0 to 1, integer.
 
-Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. Takes effect at once.
+Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. The image sources' reflections (s_reflectionEarly imagesource) lose it over their own, longer paths. Takes effect at once.
 
 #### `s_ambientOneShots`
 

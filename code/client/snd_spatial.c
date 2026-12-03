@@ -3556,17 +3556,22 @@ static void S_Spatial_LocalSoundTest_f( void ) {
 S_Spatial_ImageSourceTest_f
 
 s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>
-
-The image sources (#16) in a shoebox room [0, x] x [0, y] x [0, z] built in
-code, with the source at s and the listener at l: the paths of orders 1
-and 2 against Allen and Berkley's images (IS_BoxTest). Needs no level.
-
+s_imageSourceTest air <height> <output.wav>
 s_imageSourceTest mover
 
-A panel as an inline model, placed by poses, against the same panel built
-in place (IS_MoverTest, #229). Needs no level.
+box: the image sources (#16) in a shoebox room [0, x] x [0, y] x [0, z]
+built in code, with the source at s and the listener at l: the paths of
+orders 1 and 2 against Allen and Berkley's images (IS_BoxTest). Needs no
+level.
+air: one tap's render (SP_ImageAirTest), off a floor height units under the
+listener and the source, so its path is 2 * height units, with air
+absorption off (left) and on (right), SP_IMAGE_AIR_TEST_SECONDS of white
+noise, both scaled by one factor (#218). Needs the image sources.
+mover: a panel as an inline model, placed by poses, against the same panel
+built in place (IS_MoverTest, #229). Needs no level.
 ================
 */
+#define SP_IMAGE_AIR_TEST_SECONDS	2.0f
 static void S_Spatial_ImageSourceTest_f( void ) {
 	vec3_t v[3];
 	int i;
@@ -3581,7 +3586,54 @@ static void S_Spatial_ImageSourceTest_f( void ) {
 		IS_MoverTest();
 		return;
 	}
-	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n       s_imageSourceTest mover\n" );
+	if ( Cmd_Argc() == 4 && !Q_stricmp( Cmd_Argv( 1 ), "air" ) ) {
+		const float height = atof( Cmd_Argv( 2 ) );
+		const int frames = (int)( SP_IMAGE_AIR_TEST_SECONDS * dma.speed ) / sp_block * sp_block;
+		float *off, *on, peak = 0.0f, scale;
+		short *pcm;
+		fileHandle_t f;
+
+		if ( !sp_started || !SP_ImageActive() ) {
+			Com_Printf( "s_imageSourceTest air: needs the image sources (s_backend spatial, with s_hrtfRenderer hoa5 or MagLS tables)\n" );
+			return;
+		}
+		off = calloc( frames, sizeof( float ) );
+		on = calloc( frames, sizeof( float ) );
+		pcm = calloc( frames * 2, sizeof( short ) );
+		if ( !off || !on || !pcm ) {
+			free( off ); free( on ); free( pcm );
+			return;
+		}
+		SP_TestBegin();
+		if ( !SP_ImageAirTest( height, frames, off, on ) ) {
+			Com_Printf( "s_imageSourceTest air: no render\n" );
+		} else {
+			for ( i = 0; i < frames; i++ )
+				peak = MAX( peak, MAX( fabsf( off[i] ), fabsf( on[i] ) ) );
+			scale = peak > 0.0f ? 0.5f / peak : 1.0f;
+			for ( i = 0; i < frames; i++ ) {
+				pcm[i * 2] = LittleShort( (short)lrintf( off[i] * scale * 32767.0f ) );
+				pcm[i * 2 + 1] = LittleShort( (short)lrintf( on[i] * scale * 32767.0f ) );
+			}
+			f = FS_FOpenFileWrite( Cmd_Argv( 3 ) );
+			if ( f == FS_INVALID_HANDLE ) {
+				Com_Printf( S_COLOR_YELLOW "s_imageSourceTest air: couldn't open %s for writing\n", Cmd_Argv( 3 ) );
+			} else {
+				SP_WriteWavHeader( f, frames, dma.speed );
+				FS_Write( pcm, frames * 2 * sizeof( short ), f );
+				FS_FCloseFile( f );
+				Com_Printf( "imagesourcetest: air: wrote %s, a tap's path of %.0f units (%.1f m), off left and on right, %i Hz\n",
+					Cmd_Argv( 3 ), 2.0f * height, 2.0f * height / SP_UNITS_PER_METRE, dma.speed );
+			}
+		}
+		free( off );
+		free( on );
+		free( pcm );
+		return;
+	}
+	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n"
+		"       s_imageSourceTest air <height> <output.wav>\n"
+		"       s_imageSourceTest mover\n" );
 }
 
 /*
@@ -4331,7 +4383,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_airAbsorption = Cvar_Get( "s_airAbsorption", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_airAbsorption, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_airAbsorption, "Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: "
-		"at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. Takes effect at once." );
+		"at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. The image sources' reflections (s_reflectionEarly imagesource) lose it over their own, longer paths. "
+		"Takes effect at once." );
 	s_dopplerOneShot = Cvar_Get( "s_dopplerOneShot", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_dopplerOneShot, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_dopplerOneShot, "Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls "
