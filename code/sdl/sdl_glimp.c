@@ -536,7 +536,13 @@ static int GLW_SetMode( int mode, const char *modeFS, qboolean fullscreen, qbool
 	glw_state.window_width = config->vidWidth;
 	glw_state.window_height = config->vidHeight;
 
-	SDL_WarpMouseInWindow( SDL_window, glw_state.window_width / 2, glw_state.window_height / 2 );
+	// Put the cursor in the new window, where IN_ActivateMouse will take it.
+	// Not with in_mouse 0: the engine then never takes the mouse (IN_Init), and
+	// the cursor stays wherever the user has it (#270). Until IN_Init registers
+	// in_mouse it exists only if the command line or a config set it; otherwise
+	// it will get its default, 1.
+	if ( Cvar_Flags( "in_mouse" ) == CVAR_NONEXISTENT || Cvar_VariableValue( "in_mouse" ) != 0 )
+		SDL_WarpMouseInWindow( SDL_window, glw_state.window_width / 2, glw_state.window_height / 2 );
 
 	return RSERR_OK;
 }
