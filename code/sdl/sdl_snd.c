@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "../client/snd_local.h"
 #include "../client/client.h"
+#include "../client/snd_thread.h"
 #include "sdl_snd_native.h"
 #ifdef USE_PIPEWIRE
 #include "../unix/pipewire_snd.h"
@@ -62,7 +63,8 @@ static const sndNativeDriver_t snd_natives[] = {
 static const sndNativeDriver_t *snd_native;
 static qboolean snd_nativeSdlAudio;	// SDL's audio subsystem is up for capture alongside it
 
-qboolean snd_inited = qfalse;
+// read by the callback's thread (#285)
+static sndAtomic_t snd_inited;
 
 extern cvar_t *s_khz;
 cvar_t *s_sdlBits;
@@ -71,7 +73,9 @@ cvar_t *s_sdlDevSamps;
 cvar_t *s_sdlMixSamps;
 
 /* The audio callback. All the magic happens here. */
-static int dmapos = 0;
+// the callback's position in mono samples: written by the callback, read by
+// SNDDMA_GetDMAPos on the game side (#285)
+static sndAtomic_t sdl_dmapos;
 static int dmasize = 0;
 
 static SDL_AudioDeviceID sdlPlaybackDevice;
@@ -92,12 +96,14 @@ SNDDMA_AudioCallback
 */
 static void SNDDMA_AudioCallback(void *userdata, Uint8 *stream, int len)
 {
+	int dmapos = Snd_AtomicGet( &sdl_dmapos );
 	int pos = (dmapos * (dma.samplebits/8));
 	if (pos >= dmasize)
 		dmapos = pos = 0;
 
-	if (!snd_inited)  /* shouldn't happen, but just in case... */
+	if (!Snd_AtomicGet( &snd_inited ))  /* shouldn't happen, but just in case... */
 	{
+		Snd_AtomicSet( &sdl_dmapos, dmapos );
 		memset(stream, '\0', len);
 		return;
 	}
@@ -133,6 +139,7 @@ static void SNDDMA_AudioCallback(void *userdata, Uint8 *stream, int len)
 
 	if (dmapos >= dmasize)
 		dmapos = 0;
+	Snd_AtomicSet( &sdl_dmapos, dmapos );
 
 #ifdef USE_SDL_AUDIO_CAPTURE
 	if (sdlMasterGain != 1.0f)
@@ -457,7 +464,7 @@ qboolean SNDDMA_Init( void )
 	SDL_AudioSpec obtained;
 	int tmp;
 
-	if ( snd_inited || snd_native )
+	if ( Snd_AtomicGet( &snd_inited ) || snd_native )
 		return qtrue;
 
 	//if ( !s_sdlBits )
@@ -554,7 +561,7 @@ qboolean SNDDMA_Init( void )
 	// round up to next power of 2
 	tmp = log2pad( tmp, 1 );
 
-	dmapos = 0;
+	Snd_AtomicSet( &sdl_dmapos, 0 );
 	dma.samplebits = SDL_AUDIO_BITSIZE( obtained.format );
 	dma.isfloat = SDL_AUDIO_ISFLOAT( obtained.format );
 	dma.driver = "SDL";
@@ -573,12 +580,15 @@ qboolean SNDDMA_Init( void )
 
 	SNDDMA_OpenCapture();
 
+	// set before the callback starts, and cleared in SNDDMA_Shutdown after
+	// SDL_CloseAudioDevice has stopped it (#285)
+	Snd_AtomicSet( &snd_inited, 1 );
+
 	Com_Printf("Starting SDL audio callback...\n");
 	SDL_PauseAudioDevice(sdlPlaybackDevice, 0);  // start callback.
 	// don't unpause the capture device; we'll do that in StartCapture.
 
 	Com_Printf("SDL audio initialized.\n");
-	snd_inited = qtrue;
 	return qtrue;
 }
 
@@ -592,7 +602,7 @@ int SNDDMA_GetDMAPos( void )
 {
 	if ( snd_native )
 		return snd_native->GetDMAPos();
-	return dmapos;
+	return Snd_AtomicGet( &sdl_dmapos );
 }
 
 
@@ -628,8 +638,9 @@ void SNDDMA_Shutdown( void )
 	dma.buffer = NULL;
 	dma.render = NULL;
 	dma.pull = 0;
-	dmapos = dmasize = 0;
-	snd_inited = qfalse;
+	dmasize = 0;
+	Snd_AtomicSet( &sdl_dmapos, 0 );
+	Snd_AtomicSet( &snd_inited, 0 );
 	Com_Printf("SDL audio shut down.\n");
 }
 
@@ -720,7 +731,12 @@ void SNDDMA_StopCapture(void)
 void SNDDMA_MasterGain( float val )
 {
 #ifdef USE_SDL_AUDIO_CAPTURE
+	// the callback reads it under the device's lock (#285)
+	if ( sdlPlaybackDevice )
+		SDL_LockAudioDevice( sdlPlaybackDevice );
 	sdlMasterGain = val;
+	if ( sdlPlaybackDevice )
+		SDL_UnlockAudioDevice( sdlPlaybackDevice );
 #endif
 	{
 		const sndNativeDriver_t *d;
