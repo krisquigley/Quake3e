@@ -1,4 +1,4 @@
-/* Traces against temporary capsule models (#174). Run from the repository root:
+/* Traces against temporary capsule models and boxes (#174, #239). Run from the repository root:
  * make -j8 BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR=/tmp/capsule-clip \
  *   LDFLAGS='tools/tests/capsule_clip.c -Wl,--wrap=main -lm -ldl'
  * /tmp/capsule-clip/release-linux-x86_64/quake3e.ded.x64 [work dir]
@@ -23,8 +23,17 @@
  *     capsule's bounds);
  *   - the provider, the server and CM_* agree.
  *
- * A capsule traced against a box goes through id's sphere-against-brush code
- * and is held to that: square edges and corners, never passing into it.
+ * Every pair with a capsule in it (a capsule target, or a capsule moving
+ * against a box, #239) is exact and held tighter:
+ *
+ *   - startsolid if and only if it starts inside;
+ *   - a trace that starts more than SURFACE_CLIP_EPSILON (0.125) clear and
+ *     stops, stops that far from it, within 0.01;
+ *   - a trace that starts more than the epsilon clear and comes within it
+ *     stops; one that stays more than the epsilon clear doesn't.
+ *
+ * Only a box or a point against a box is id's brush code, held to the looser
+ * checks above.
  *
  * Exit status 0 pass, 1 fail.
  */
@@ -35,9 +44,10 @@
 #include <math.h>
 
 #define TARGET_NUM	5
+#define EPSILON		0.125	// SURFACE_CLIP_EPSILON
 
 static int failures, checks;
-static int cur_target = -1, cur_mover = -1, pair_failures[6][6];
+static int cur_target = -1, cur_mover = -1, pair_failures[9][7];
 
 static void fail( const char *fmt, ... ) {
 	va_list ap;
@@ -278,9 +288,12 @@ static const shape_t targets[] = {
 	{ qtrue,  { -4, -6, -2 }, { 6, 2, 12 } },		// off its origin
 	{ qtrue,  { -30, -30, -8 }, { 30, 30, 8 } },	// wide: the radius from z
 	{ qfalse, { -15, -15, -24 }, { 15, 15, 32 } },	// the same bounds as a box
+	{ qfalse, { -4, -4, -4 }, { 4, 4, 4 } },		// a small cube, narrower than the capsules
+	{ qfalse, { -40, -10, -2 }, { 24, 30, 6 } },	// a flat plank off its origin
+	{ qfalse, { -2, -3, -30 }, { 2, 3, 40 } },		// a thin post
 };
 static const char *target_names[] = { "player capsule", "sphere capsule", "squat capsule", "offset capsule",
-	"wide capsule", "player box" };
+	"wide capsule", "player box", "small cube", "plank", "post" };
 
 static const shape_t movers[] = {
 	{ qfalse, { 0, 0, 0 }, { 0, 0, 0 } },			// a point
@@ -289,8 +302,10 @@ static const shape_t movers[] = {
 	{ qtrue,  { -15, -15, -24 }, { 15, 15, 32 } },	// a player capsule
 	{ qtrue,  { -6, -6, -6 }, { 6, 6, 6 } },		// a small sphere
 	{ qtrue,  { -3, -5, -10 }, { 7, 1, 20 } },		// a capsule off its origin
+	{ qtrue,  { -20, -20, -5 }, { 20, 20, 5 } },	// a wide capsule: the radius from z
 };
-static const char *mover_names[] = { "point", "box", "offset box", "player capsule", "sphere", "offset capsule" };
+static const char *mover_names[] = { "point", "box", "offset box", "player capsule", "sphere", "offset capsule",
+	"wide capsule" };
 
 static uint64_t rng = 174;
 
@@ -318,13 +333,21 @@ static void place_target( const shape_t *t, const vec3_t org ) {
 	SV_LinkEntity( ent );
 }
 
+// how far a capsule reaches outside its bounds in y: its radius comes from x
+// and z only
+static double y_overhang( const shape_t *s ) {
+	double hx = ( s->maxs[0] - s->mins[0] ) * 0.5, hy = ( s->maxs[1] - s->mins[1] ) * 0.5;
+	double hz = ( s->maxs[2] - s->mins[2] ) * 0.5, r = hx < hz ? hx : hz;
+	return s->capsule && r > hy ? r - hy : 0;
+}
+
 static int same_trace( const trace_t *a, const trace_t *b ) {
 	return a->allsolid == b->allsolid && a->startsolid == b->startsolid && a->fraction == b->fraction
 		&& VectorCompare( a->endpos, b->endpos ) && VectorCompare( a->plane.normal, b->plane.normal )
 		&& a->plane.dist == b->plane.dist && a->contents == b->contents && a->surfaceFlags == b->surfaceFlags;
 }
 
-static int hit_count[6][6], startsolid_count[6][6];
+static int hit_count[9][7], startsolid_count[9][7];
 
 // one trace through every path, checked against the reference
 static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, const vec3_t end, const char *what ) {
@@ -333,7 +356,8 @@ static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, c
 	trace_t tr, again, viaCol, viaSv;
 	clipHandle_t h;
 	expect_t e = reference( m, start, end, t, org );
-	double len = Distance( start, end ), at[3], gap, slack = 0;
+	double len = Distance( start, end ), at[3], gap;
+	const qboolean exact = m->capsule || t->capsule;
 	const double tp[3] = { org[0], org[1], org[2] };
 	char label[256];
 
@@ -356,22 +380,18 @@ static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, c
 	if ( !same_trace( &tr, &viaCol ) ) {
 		fail( "%s: the collision provider differs from CM_*", label );
 	}
-	// the server: the linked entity, and nothing else in the world
+	// the server: the linked entity, and nothing else in the world. It finds
+	// the entity from the two shapes' bounds, each grown by 1; a capsule
+	// wider in x than in y reaches outside its bounds in y, and when the two
+	// overhangs add up to more than that the server can miss it (#241).
 	SV_Trace( &viaSv, start, m->mins, m->maxs, end, ENTITYNUM_NONE, CONTENTS_BODY, m->capsule );
-	if ( viaSv.fraction != tr.fraction || viaSv.startsolid != tr.startsolid || viaSv.allsolid != tr.allsolid ) {
+	if ( y_overhang( m ) + y_overhang( t ) > 2 ) {
+		// left out
+	} else if ( viaSv.fraction != tr.fraction || viaSv.startsolid != tr.startsolid || viaSv.allsolid != tr.allsolid ) {
 		fail( "%s: SV_Trace (fraction %g startsolid %i) differs from CM_* (fraction %g startsolid %i)",
 			label, viaSv.fraction, viaSv.startsolid, tr.fraction, tr.startsolid );
 	} else if ( tr.fraction < 1 && viaSv.entityNum != TARGET_NUM ) {
 		fail( "%s: SV_Trace hit entity %i, not %i", label, viaSv.entityNum, TARGET_NUM );
-	}
-
-	// a capsule traced against a box goes through the box's brush, as
-	// against the world's brushes: grown by the radius along its faces'
-	// normals, so square at its edges and corners rather than rounded.
-	// That stops it, or finds it startsolid, up to this much early.
-	if ( m->capsule && !t->capsule ) {
-		const double hx = ( m->maxs[0] - m->mins[0] ) * 0.5, hz = ( m->maxs[2] - m->mins[2] ) * 0.5;
-		slack = ( hx < hz ? hx : hz ) * ( sqrt( 3.0 ) - 1 );
 	}
 
 	if ( e.startsolid ) {
@@ -382,10 +402,31 @@ static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, c
 		return;
 	}
 	if ( tr.startsolid ) {
-		if ( e.first > slack ) {
-			fail( "%s: starts %.3f clear, but startsolid", label, e.first );
-		}
+		fail( "%s: starts %.4f clear, but startsolid", label, e.first );
 		return;
+	}
+
+	// with a capsule in it, the answer is exact: a trace that starts more
+	// than the epsilon clear stops the epsilon from the target, and if and
+	// only if it comes within the epsilon
+	if ( exact && e.first > EPSILON + 0.01 ) {
+		if ( e.closest < EPSILON - 0.01 && tr.fraction >= 1 ) {
+			fail( "%s: comes within %.4f of it (%s), but doesn't stop", label, e.closest,
+				e.hits ? "touching it" : "a graze" );
+			return;
+		}
+		if ( e.closest > EPSILON + 0.01 && tr.fraction < 1 ) {
+			fail( "%s: stays %.4f clear, but stops at %.4f", label, e.closest, tr.fraction );
+			return;
+		}
+		if ( tr.fraction < 1 ) {
+			lerp( at, start, end, tr.fraction );
+			gap = separation( m, at, t, tp );
+			if ( fabs( gap - EPSILON ) > 0.01 ) {
+				fail( "%s: stops %.4f from it, not %g (fraction %.5f, first touch %.5f)", label, gap, EPSILON,
+					tr.fraction, e.fraction );
+			}
+		}
 	}
 	if ( e.hits ) {
 		hit_count[ti][mi]++;
@@ -396,7 +437,7 @@ static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, c
 			fail( "%s: reaches %.3f into it at fraction %.4f, but doesn't stop", label, -e.closest, e.fraction );
 			return;
 		}
-	} else if ( e.closest > 0.5 + slack ) {
+	} else if ( e.closest > 0.5 ) {
 		if ( tr.fraction < 1 ) {
 			fail( "%s: stays %.3f clear, but stops at %.4f", label, e.closest, tr.fraction );
 		}
@@ -407,7 +448,7 @@ static void check_trace( int ti, int mi, const vec3_t org, const vec3_t start, c
 	// stopped: short of the target and not inside it
 	lerp( at, start, end, tr.fraction );
 	gap = separation( m, at, t, tp );
-	if ( gap < -0.01 || gap > 0.5 + slack ) {
+	if ( gap < -0.01 || gap > 0.5 ) {
 		fail( "%s: stops %.3f from it at fraction %.4f (first touch %.4f)", label, gap, tr.fraction, e.fraction );
 	}
 	if ( tr.fraction > e.fraction + 0.01 / len ) {
