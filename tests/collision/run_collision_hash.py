@@ -56,7 +56,7 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(REPO, "tests", "collision", "golden.json")
 KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "tempcapsule", "geometry", "all"]
 QUERY_KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "tempcapsule"]
@@ -125,7 +125,7 @@ def server_hash(engine, args, home, mapname, log):
     hc = ["+col_hash", str(args.seed), str(args.count)]
     cmd = base_cmd(engine, args, home) + ["+set", "dedicated", "1", "+set", "net_enabled", "0",
                                           "+map", mapname] + hc + hc + ["+quit"]
-    text, status = run(cmd, log, args.timeout)
+    text, status = run(cmd, log, args.timeout, engine_env())
     lines = [parse_hash(l) for l in text.splitlines() if l.startswith("col_hash: provider ")]
     return lines, status
 
@@ -140,10 +140,10 @@ def client_hash(server, client, args, home, mapname, log):
     scmd = base_cmd(server, args, shome) + ["+set", "dedicated", "1", "+set", "net_ip", "127.0.0.1",
                                             "+set", "net_port", str(port), "+map", mapname]
     slog = open(log + ".server", "w")
-    sp = subprocess.Popen(scmd, stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT)
+    sp = subprocess.Popen(scmd, stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT, env=engine_env())
     try:
         time.sleep(2)
-        env = dict(os.environ, SDL_VIDEODRIVER="offscreen")
+        env = engine_env(SDL_VIDEODRIVER="offscreen")
         ccmd = base_cmd(client, args, chome) + [
             "+set", "r_mode", "-2", "+set", "com_maxfps", "125",
             "+set", "activeAction", f"col_hash {args.seed} {args.count}; quit",

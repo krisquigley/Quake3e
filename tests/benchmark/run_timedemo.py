@@ -47,7 +47,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 DEFAULT_BASELINES = os.path.join(os.path.expanduser("~"), ".cache", "quake3e-tests", "benchmarks")
 RENDERERS = ("opengl", "vulkan")
 FPS_LINE = re.compile(r"^(\d+) frames, ([\d.]+) seconds: ([\d.]+) fps", re.M)
@@ -94,7 +94,7 @@ def run_timedemo(args, renderer, home):
            "+set", "r_fullscreen", "0", "+set", "r_swapInterval", "0", "+set", "in_nograb", "1",
            "+set", "com_skipIdLogo", "1",
            "+set", "timedemo", "1", "+exec", "bench.cfg", "+vstr", "bench1"]
-    env = dict(os.environ, SDL_AUDIODRIVER="dummy")
+    env = engine_env(SDL_AUDIODRIVER="dummy")
     if args.video_driver:
         env["SDL_VIDEODRIVER"] = args.video_driver
     log_path = os.path.join(home, "console.log")

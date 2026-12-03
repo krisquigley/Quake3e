@@ -49,7 +49,7 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 LINE = re.compile(r"phystest: (.*?) frames (\d+) hash ([0-9a-f]{16}) rollback (\S+) ray (\S+) players (\S+) world (\S+)")
 MATLINE = re.compile(r"physmat: (.*)")
 MAPLINE = re.compile(r"physmap: brushes (\d+) curves (\d+) pieces (\d+) skipped (\d+) rays (\d+) hits (\d+) agree (\d+) missed (\d+) behind (\d+) outside (-?\d+) extra (\d+) fingerprint ([0-9a-f]{8}) budget (\S+)")
@@ -101,10 +101,10 @@ def main():
     results = []
     for vm in ("1", "2"):
         out = run(ded_cmd + ["+set", "dedicated", "1", "+set", "vm_game", vm,
-                             "+map", args.map, "+wait", "5", "+exec", "ded.cfg"])
+                             "+map", args.map, "+wait", "5", "+exec", "ded.cfg"], env=engine_env())
         results.append((f"dedicated vm_game {vm}", out, ["new", "kept", "new", "new"]))
         if client:
-            env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")
+            env = engine_env(SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")
             out = run(client_cmd + ["+set", "vm_game", vm, "+set", "vm_cgame", vm, "+set", "vm_ui", "2",
                                     "+set", "r_mode", "-1", "+set", "r_customwidth", "320",
                                     "+set", "r_customheight", "240", "+set", "s_initsound", "0",
