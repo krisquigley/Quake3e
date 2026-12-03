@@ -42,6 +42,7 @@ static struct {
 	qboolean	running;
 	spJob_t		*head, *tail;
 	spJob_t		*kept;			// the kept jobs, in the order kept
+	qboolean	keptLast;		// the worker's: the job it ran last was a kept one
 
 	// under the lock, for s_spatialProfile: since the last SP_WorkerDescribe
 	int			runs;
@@ -59,18 +60,23 @@ void SP_WorkerRun( spJob_t *job ) {
 
 
 // the next job, under the lock: a kept job that was asked for, before the
-// queue's first. Taking a kept job clears its ask, so an ask from then on
-// runs it again
+// queue's first, but not twice running while the queue waits, so that
+// neither starves the other when the kept job is asked for faster than it
+// runs. Taking a kept job clears its ask, so an ask from then on runs it again
 static spJob_t *SP_WorkerNext( qboolean *kept ) {
 	spJob_t *job;
 	*kept = qtrue;
-	for ( job = sp_worker.kept; job; job = job->next ) {
-		if ( Snd_AtomicExchange( &job->asked, 0 ) ) {
-			Snd_AtomicSet( &job->done, 0 );		// running: SP_WorkerRelease waits for it
-			return job;
+	if ( !sp_worker.keptLast || !sp_worker.head ) {
+		for ( job = sp_worker.kept; job; job = job->next ) {
+			if ( Snd_AtomicExchange( &job->asked, 0 ) ) {
+				Snd_AtomicSet( &job->done, 0 );		// running: SP_WorkerRelease waits for it
+				sp_worker.keptLast = qtrue;
+				return job;
+			}
 		}
 	}
 	*kept = qfalse;
+	sp_worker.keptLast = qfalse;
 	job = sp_worker.head;
 	if ( job ) {
 		sp_worker.head = job->next;
@@ -116,6 +122,7 @@ qboolean SP_WorkerStart( void ) {
 	Snd_MutexInit( &sp_worker.lock );
 	sp_worker.head = sp_worker.tail = NULL;
 	sp_worker.kept = NULL;
+	sp_worker.keptLast = qfalse;
 	sp_worker.runs = sp_worker.keptRuns = sp_worker.maxUs = 0;
 	sp_worker.busyUs = 0;
 	sp_worker.since = Sys_Microseconds();

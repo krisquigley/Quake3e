@@ -33,8 +33,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * A job can also be kept (#253): it stays with the worker, which runs it
  * each time it is asked for. Asking takes no lock and allocates nothing,
  * so the render side may ask. A kept job that has been asked for runs
- * before the queued jobs. Asks that come before it starts run it once; an
- * ask that comes while it runs runs it again afterwards. A long job can
+ * before the queued jobs, though not twice in a row while one waits, so
+ * neither starves the other. Asks that come before it starts run it once;
+ * an ask that comes while it runs runs it again afterwards. A long job can
  * check SP_WorkerAsked between its parts and stop early, leaving the rest
  * for its next run, so that a kept job waits for one part at most.
  * Without a worker, the game side runs a kept job that was asked for at
