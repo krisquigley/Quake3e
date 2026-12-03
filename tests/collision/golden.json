@@ -75,82 +75,82 @@
  },
  "linux-x86_64 seed 1 count 50000": {
   "kqcook1": {
-   "all": "ddb5d238a5c95eed",
+   "all": "efc52979917570eb",
    "box": "e24d00a38704f049",
-   "capsule": "f1838ec6519ac1c4",
+   "capsule": "28c571f6d9f8693b",
    "contents": "1bbd866bb4726ee4",
    "geometry": "e14e4423223b319c",
    "model": "2abbe165c19fb74e",
    "point": "02c98b7644d90d5b",
-   "position": "5db4e887e5a8e5bf",
+   "position": "49ce5160611600db",
    "rotated": "885830dc6ff05014",
-   "tempbox": "9936dfc19e31d674",
-   "tempcapsule": "beda2cf6763b5e09"
+   "tempbox": "62d9f082ef7cab5f",
+   "tempcapsule": "b511462c5b2bd820"
   },
   "q3ctf2": {
-   "all": "24cbd3db37b37fc0",
+   "all": "23c84d1713e94e8b",
    "box": "4c9a73070cb0d199",
-   "capsule": "f142527c9c6c5390",
+   "capsule": "30ae01f51c63b564",
    "contents": "3ccc7a3d1923d8bd",
    "geometry": "6e2930bf0b153b37",
    "model": "bc03ab7863cc305e",
    "point": "ea06938b1f364021",
-   "position": "67d5fa64558a6a1b",
+   "position": "2c6a95d625683eab",
    "rotated": "78d23d03b0156332",
-   "tempbox": "24e0223053d301f4",
-   "tempcapsule": "325f5779e0e505c6"
+   "tempbox": "c125bc6f753812fa",
+   "tempcapsule": "845a1c00556a9f38"
   },
   "q3dm11": {
-   "all": "4420c75794daad66",
+   "all": "476277db96133b11",
    "box": "2635a58df2767242",
-   "capsule": "3493fd865913038b",
+   "capsule": "76f0eaa76d4e0b3f",
    "contents": "e317f5df40b6a2fd",
    "geometry": "83358d6d0cae6e4f",
    "model": "b8bbae94d34bb57c",
    "point": "6c2099ffc3b3ee16",
-   "position": "c918e4060a87bf2b",
+   "position": "fdb6f12f04ac482f",
    "rotated": "a45ab2733db2af0c",
-   "tempbox": "4eb53c40f4526bf1",
-   "tempcapsule": "30004df4957cc5d1"
+   "tempbox": "9acce6230e028d1b",
+   "tempcapsule": "a294b06c66555f5f"
   },
   "q3dm17": {
-   "all": "8db38cfc54f32a34",
+   "all": "a9b9a9edb2b1706e",
    "box": "935d5799954b1835",
-   "capsule": "633444f98140a556",
+   "capsule": "3d26e10e472d631a",
    "contents": "8634195fda95d765",
    "geometry": "a189d6039fb9be79",
    "model": "d11b579190436535",
    "point": "83d9006ee473e4e9",
-   "position": "be7b3a871c9f213a",
+   "position": "6d5e5716d71f0d2a",
    "rotated": "9a35ab2ac03992ab",
-   "tempbox": "35d022a352af8515",
-   "tempcapsule": "c83c60db7da5a400"
+   "tempbox": "f170930952ae3ed6",
+   "tempcapsule": "e77a8d27b8762f83"
   },
   "q3dm7": {
-   "all": "a73f3dfbfcc96c22",
+   "all": "1d282d72b0d31b0d",
    "box": "cfcc44dca6c1d01a",
-   "capsule": "bf45c15a2c9be4e8",
+   "capsule": "a0e4e7fc2594cbbe",
    "contents": "eaf0e113216eb73c",
    "geometry": "dd8511707ffdf794",
    "model": "c8ad1211442a9146",
    "point": "5960c6f7a79b2a92",
-   "position": "9b9e9cff7aed5cdd",
+   "position": "1b2426614322d541",
    "rotated": "4f5d7cb7c53b9050",
-   "tempbox": "ae2278584cf86699",
-   "tempcapsule": "41954f318a8dcff8"
+   "tempbox": "50bec7f006786982",
+   "tempcapsule": "5fbf6309a6265dcf"
   },
   "q3tourney2": {
-   "all": "0548b2704e82a5d9",
+   "all": "44130134a60026c3",
    "box": "9bd517d462c2c373",
-   "capsule": "4dcb4782015fb7f7",
+   "capsule": "51a0eab3731e2c02",
    "contents": "0f2d2556a06f87c4",
    "geometry": "34b810edd15a6da3",
    "model": "41234cdcf9c61eed",
    "point": "a9deb1f01f88f32d",
-   "position": "77f3a73bef486d6f",
+   "position": "f0518cf2657e647b",
    "rotated": "b6388c2b46b3349f",
-   "tempbox": "0cfb00374bd1c8c7",
-   "tempcapsule": "4757fdced7fe6cf9"
+   "tempbox": "a3e29dedb986d484",
+   "tempcapsule": "6f42fd44cf4f6efe"
   }
  }
 }
