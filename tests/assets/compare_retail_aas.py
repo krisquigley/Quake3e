@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-Compares the pinned bspc's AAS with the AAS files in the retail paks (#142).
+Compares bspc's AAS with the AAS files in the retail paks (#142), or the
+engine repo's bspc with the pinned upstream one (#143).
 Local only: it reads pak0.pk3 to pak8.pk3 from --basepath into a temporary
 folder and copies nothing into the repository.
 
@@ -20,6 +21,13 @@ With bots (the default), on --bot-maps a real-time dedicated-server match
 AAS and once with ours (the first option set), and bot_speedstats is compared.
 One match per side is a single noisy sample: it shows gross breakage (bots
 stuck or standing), not small differences.
+
+--bspc engine runs the engine repo's bspc (make bspc, #143) instead of the
+pinned upstream one. --against upstream compares it with the pinned upstream
+bspc's AAS for the same map and options, instead of with the retail AAS: the
+bot matches are then upstream's AAS against the engine bspc's. Either way only
+maps that have a retail AAS are compared. --json writes {"bspc", "against",
+"maps": {map: results}} (the #142 results used the bare {map: results}).
 
 Prints a table and, with --json, writes the results. Exit status 0 when it
 ran (the comparison is a report, not a pass or fail), 2 on missing setup.
@@ -145,6 +153,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", "~/Downloads/q3a"))
     ap.add_argument("--tools", default=cook_map.DEFAULT_TOOLS)
+    ap.add_argument("--bspc", choices=cook_map.BSPC_CHOICES, default="upstream",
+                    help="whose AAS to test: the pinned upstream bspc's or the engine repo's (make bspc)")
+    ap.add_argument("--against", choices=("retail", "upstream"), default="retail",
+                    help="compare with the retail AAS, or with the pinned upstream bspc's")
     ap.add_argument("--maps", help="comma-separated (default: every retail map)")
     ap.add_argument("--no-bots", action="store_true", help="skip the bot matches")
     ap.add_argument("--bot-maps", default="q3dm6,q3dm7,q3dm12,q3dm17")
@@ -158,7 +170,12 @@ def main():
     args = ap.parse_args()
     args.basepath = os.path.abspath(os.path.expanduser(args.basepath))
     try:
-        bspc = cook_map.tool_paths(args.tools)["bspc"]
+        if args.bspc == "upstream" and args.against == "upstream":
+            print("--against upstream compares the engine's bspc with upstream's: pass --bspc engine",
+                  file=sys.stderr)
+            return 2
+        upstream = cook_map.tool_paths(args.tools)["bspc"] if "upstream" in (args.bspc, args.against) else None
+        bspc = cook_map.engine_bspc()[0] if args.bspc == "engine" else upstream
     except (FileNotFoundError, cook_map.CookError) as e:
         print(e, file=sys.stderr)
         return 2
@@ -182,21 +199,32 @@ def main():
             return 2
         maps = wanted
     results = {}
+    reference = {}  # (map, option set) -> the AAS ours is compared with
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            jobs = {(m, o): pool.submit(run_bspc, bspc, os.path.join(retail, m + ".bsp"),
-                                        os.path.join(work, o, m), opts)
-                    for m in maps for o, opts in OPTION_SETS.items()
+            sides = {"ours": bspc}
+            if args.against == "upstream":
+                sides["upstream"] = upstream
+            jobs = {(m, o, side): pool.submit(run_bspc, exe, os.path.join(retail, m + ".bsp"),
+                                              os.path.join(work, side, o, m), opts)
+                    for m in maps for o, opts in OPTION_SETS.items() for side, exe in sides.items()
                     if os.path.isfile(os.path.join(retail, m + ".aas"))}
-            ours = {}
-            for (m, o), f in jobs.items():
+            built = {}
+            for (m, o, side), f in jobs.items():
                 try:
-                    ours[(m, o)] = f.result()
+                    built[(m, o, side)] = f.result()
                 except RuntimeError as e:
-                    results.setdefault(m, {})[o] = {"error": str(e)}
+                    entry = results.setdefault(m, {}).setdefault(o, {"error": ""})
+                    entry["error"] = "; ".join(x for x in (entry["error"], f"{side}: {e}") if x)
+        ours = {}
+        for (m, o, side), aas in built.items():
+            ref = (built.get((m, o, "upstream")) if args.against == "upstream"
+                   else os.path.join(retail, m + ".aas"))
+            if side == "ours" and ref and "error" not in results.get(m, {}).get(o, {}):
+                ours[(m, o)], reference[(m, o)] = aas, ref
         for (m, o), aas in sorted(ours.items()):
-            mine, theirs = aas_info(aas), aas_info(os.path.join(retail, m + ".aas"))
-            with open(aas, "rb") as a, open(os.path.join(retail, m + ".aas"), "rb") as b:
+            mine, theirs = aas_info(aas), aas_info(reference[(m, o)])
+            with open(aas, "rb") as a, open(reference[(m, o)], "rb") as b:
                 identical = a.read() == b.read()
             differs = {k: [theirs[k], mine[k]] for k in mine if mine[k] != theirs[k]}
             results.setdefault(m, {})[o] = {"identical": identical, "differs": differs}
@@ -208,8 +236,8 @@ def main():
                 jobs = {}
                 for m in bot_maps:
                     bsp = os.path.join(retail, m + ".bsp")
-                    jobs[(m, "retail")] = pool.submit(bot_match, args, engine, os.path.join(work, "bots"),
-                                                      f"{m}-retail", m, bsp, os.path.join(retail, m + ".aas"))
+                    jobs[(m, args.against)] = pool.submit(bot_match, args, engine, os.path.join(work, "bots"),
+                                                          f"{m}-{args.against}", m, bsp, reference[(m, first)])
                     jobs[(m, "ours")] = pool.submit(bot_match, args, engine, os.path.join(work, "bots"),
                                                     f"{m}-ours", m, bsp, ours[(m, first)])
                 for (m, side), f in jobs.items():
@@ -249,10 +277,10 @@ def main():
                 if b.get("average_ups") is None:
                     return f"{s}: no reports{errors}"
                 return f"{s} {b['average_ups']:.0f} ups, {b['stopped_percent']:.0f}% stopped{errors}"
-            print(f"{m:14} {'bots (retail vs optimize)':27} {fmt('retail')}; {fmt('ours')}")
+            print(f"{m:14} {'bots (' + args.against + ' vs ours)':27} {fmt(args.against)}; {fmt('ours')}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
-            json.dump(results, f, indent=2)
+            json.dump({"bspc": args.bspc, "against": args.against, "maps": results}, f, indent=2)
             f.write("\n")
     return 0
 

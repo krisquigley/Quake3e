@@ -7,6 +7,11 @@ navigation file with the pinned q3map2 and bspc (#140, step 1 of #41).
     python3 tools/assets/build_maptools.py          # once: fetch and build the tools
     python3 tools/assets/cook_map.py --content tests/assets/content --map kqcook1 --out /tmp/cook
 
+--bspc engine runs the engine repo's own bspc instead of the pinned upstream
+one (#143): code/bspc, built by `make bspc` into build/release-*/tools/bspc,
+compiles the engine's botlib and collision code. Its AAS differs from
+upstream's only on maps with curves (code/bspc/README.md).
+
 --content is a game-data root: <content>/baseq3/maps/<map>.map, with the
 shader scripts in <content>/baseq3/scripts (listed in shaderlist.txt). It is
 copied to <out>/work, so the source tree is never written to (an existing <out>/maps
@@ -26,9 +31,11 @@ tools' commits and compilers and the outputs' SHA-256), and each stage's log to
 """
 
 import argparse
+import glob
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -37,6 +44,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_maptools import TOOLS  # noqa: E402  pinned commits
 
 DEFAULT_TOOLS = "~/workspace/maptools"
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+BSPC_CHOICES = ("upstream", "engine")
 Q3MAP2_STAGES = [["-meta"], ["-vis"], ["-light", "-fast"]]
 BSPC_ARGS = ["-forcesidesvisible", "-optimize"]
 
@@ -81,6 +90,39 @@ def tool_paths(tools_dir):
             raise CookError(f"{exe} was built from {built}, not the pinned {t['commit']}; rebuild it")
         paths[name] = exe
     return paths
+
+
+def engine_bspc():
+    """The engine repo's bspc (make bspc), and a record of what it was built from.
+
+    $ENGINE_BSPC names the binary; otherwise build/release-<this platform>/tools/bspc in the
+    repository this script is in (make's PLATFORM-ARCH, e.g. release-linux-x86_64)."""
+    exe = os.environ.get("ENGINE_BSPC")
+    if not exe:
+        machine = platform.machine().lower()
+        machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+        exe = os.path.join(REPO, "build", f"release-{platform.system().lower()}-{machine}", "tools", "bspc")
+    if not os.access(exe, os.X_OK):
+        raise FileNotFoundError(f"no {exe}; run make bspc (or set ENGINE_BSPC)")
+    try:
+        with open(exe + ".compiler", encoding="utf-8") as f:
+            compiler = f.read().strip()
+    except FileNotFoundError:
+        compiler = "unknown"
+
+    def git(*a):
+        p = subprocess.run(["git", "-C", REPO, *a], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        return p.stdout.strip() if p.returncode == 0 else None
+    paths = ("code/bspc", "code/botlib", "code/qcommon", "Makefile")
+    status = git("status", "--porcelain", "--", *paths)
+    trees = git("rev-parse", *(f"HEAD:{p}" for p in paths))
+    build = {"source": "engine", "path": os.path.relpath(exe, REPO), "commit": git("rev-parse", "HEAD"),
+             # the git objects of what bspc compiles at that commit, so an unrelated commit doesn't count
+             "sources": None if trees is None else dict(zip(paths, trees.split())),
+             # the sources bspc compiles, changed since that commit (None: git couldn't tell);
+             # the binary itself may also be older than the sources
+             "modified": None if status is None else bool(status)}
+    return exe, compiler, build
 
 
 BSP_HEADER_LUMPS = 18  # q3map2 writes 18 lump slots; the engine reads the first 17
@@ -129,20 +171,44 @@ def stage(cmd, label, log, cwd, env, fail_on=()):
     return p.stdout
 
 
-def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS):
-    """Cooks <content>/baseq3/maps/<mapname>.map into <out>; returns the cook.json record."""
+def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream", prepare=None):
+    """Cooks <content>/baseq3/maps/<mapname>.map into <out>; returns the cook.json record.
+
+    bspc is "upstream" (the pinned tool) or "engine" (make bspc's, #143).
+    prepare(work_baseq3) runs on the work copy before q3map2 (cook_level.py writes the generated
+    .map and the props' models there) and returns (record entries, {file name: bytes} to write
+    beside the BSP).
+    """
+    if bspc not in BSPC_CHOICES:
+        raise CookError(f"bspc must be one of {BSPC_CHOICES}, not {bspc!r}")
     tools = tool_paths(tools_dir)
+    commits = {name: TOOLS[name]["commit"] for name in sorted(TOOLS)}
+    built_with = compilers(tools_dir)
+    bspc_build = {"source": "upstream"}
+    if bspc == "engine":
+        tools["bspc"], built_with["bspc"], bspc_build = engine_bspc()
+        commits["bspc"] = "engine"  # the commit is in bspc_build; goldens key on the source
     content = os.path.abspath(content)
     out = os.path.abspath(out)
     src_map = os.path.join(content, "baseq3", "maps", mapname + ".map")
-    if not os.path.isfile(src_map):
+    if prepare is None and not os.path.isfile(src_map):
         raise FileNotFoundError(f"no {src_map}")
 
     work = os.path.join(out, "work")
     logs = os.path.join(out, "logs")
     maps_out = os.path.join(out, "maps")
-    if os.path.isdir(maps_out) and not os.path.isfile(os.path.join(out, "cook.json")):
+    record_path = os.path.join(out, "cook.json")
+    pending = os.path.join(out, "cook.pending")  # a cook started here and hasn't finished
+    if os.path.isdir(maps_out) and os.listdir(maps_out) and not os.path.isfile(record_path) and \
+            not os.path.isfile(pending):
         raise CookError(f"{maps_out} exists and wasn't made by a cook (no cook.json beside it); not replacing it")
+    if len(work) > 180:  # q3map2 copies <work>/<game path> into 255-byte buffers
+        raise CookError(f"{out} is too long a path for q3map2; use a shorter --out")
+    os.makedirs(out, exist_ok=True)
+    with open(pending, "w", encoding="utf-8") as f:
+        f.write("a cook started here; cook.json is written when it finishes\n")
+    if os.path.isfile(record_path):
+        os.remove(record_path)  # written again last: a cook that fails leaves no record of the old one
     for d in (work, logs, maps_out):
         shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(os.path.join(content, "baseq3"), os.path.join(work, "baseq3"))
@@ -151,6 +217,7 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS):
     os.makedirs(logs)
     os.makedirs(maps_out)
     env = dict(os.environ, HOME=home)
+    extra_record, extra_files = prepare(os.path.join(work, "baseq3")) if prepare else ({}, {})
 
     work_maps = os.path.join(work, "baseq3", "maps")
     map_path = os.path.join(work_maps, mapname + ".map")
@@ -169,19 +236,27 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS):
     for path in (bsp, aas):
         if not os.path.isfile(path):
             raise CookError(f"{path} was not written")
+    for path in (bsp, aas):
         shutil.copy2(path, maps_out)
+    for name, data in sorted(extra_files.items()):
+        with open(os.path.join(maps_out, name), "wb") as f:
+            f.write(data)
+    extra_paths = [os.path.join(maps_out, name) for name in sorted(extra_files)]
 
     record = {
         "map": mapname,
-        "tools": {name: TOOLS[name]["commit"] for name in sorted(TOOLS)},
-        "compilers": compilers(tools_dir),
+        "tools": commits,
+        "compilers": built_with,
+        "bspc_build": bspc_build,
         "q3map2_stages": Q3MAP2_STAGES,
         "bspc_args": BSPC_ARGS,
-        "files": {os.path.basename(p): sha256(p) for p in (bsp, aas)},
+        "files": {os.path.basename(p): sha256(p) for p in (bsp, aas, *extra_paths)},
     }
+    record.update(extra_record)
     with open(os.path.join(out, "cook.json"), "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=2)
+        json.dump(record, f, indent=2, sort_keys=True)
         f.write("\n")
+    os.remove(pending)
     return record
 
 
@@ -191,9 +266,11 @@ def main():
     ap.add_argument("--map", required=True, help="map name, without .map")
     ap.add_argument("--out", required=True, help="output folder (its work, logs and maps folders are replaced)")
     ap.add_argument("--tools", default=DEFAULT_TOOLS, help="the --prefix given to build_maptools.py")
+    ap.add_argument("--bspc", choices=BSPC_CHOICES, default="upstream",
+                    help="the pinned upstream bspc, or the engine repo's (make bspc)")
     args = ap.parse_args()
     try:
-        record = cook(args.content, args.map, args.out, args.tools)
+        record = cook(args.content, args.map, args.out, args.tools, args.bspc)
     except FileNotFoundError as e:
         print(e, file=sys.stderr)
         return 2
