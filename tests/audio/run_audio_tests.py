@@ -134,9 +134,10 @@ driver opens a 320x240 window for each run. Checks:
               other loop. With check, a loop of S_AddLoopingSound's kind
               (CPMA's speakers) must match at each speaker's origin, and
               not just off it. Then s_levelKeyTest (#159): the same map name
-              with another checksum must rebuild the speaker list, the
-              reflections and image sources (spatial-refl), and the engine's
-              pathing (spatial-paths).
+              with another checksum must rebuild the speaker list, Steam
+              Audio's reflections (spatial-refl), the engine's pathing
+              (spatial-paths), and the image sources and the engine tail's
+              rooms (spatial-refl-engine).
   cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
@@ -2249,29 +2250,44 @@ def looping_speakers(basepath, mapname):
     return out
 
 
+LEVEL_KEY_USERS = ("speakers", "reflections", "image sources", "rooms", "pathing")   # as s_levelKeyTest prints them
+# variant -> (its extra settings, the users it must cover)
+LEVEL_KEY_CASES = (
+    (REFL_VARIANT, [], ("speakers", "reflections")),
+    (PATHS_VARIANT, [], ("speakers", "pathing")),
+    (REFL_ENGINE_VARIANT, ["+set", "s_reflectionEarly", "imagesource"], ("speakers", "image sources", "rooms")),
+)
+
+
 def test_level_key(args, work, results):
     """s_levelKeyTest (#159): as if a new gamestate brought another build of the
     map under the same name (a different checksum), every user that builds for
-    the level must rebuild: the speaker list, Steam Audio's reflections and the
-    image sources (spatial-refl), and the engine's pathing graph (spatial-paths)."""
+    the level must rebuild: the speaker list and Steam Audio's reflections
+    (spatial-refl), the engine's pathing graph (spatial-paths), and the image
+    sources and the engine tail's rooms (spatial-refl-engine). A user a variant
+    must cover that isn't running there fails."""
     mapname = SPEAKER_MAPS[-1]
-    for variant in [v for v in (REFL_VARIANT, PATHS_VARIANT) if v in VARIANTS] or ["spatial"]:
+    cases = [c for c in LEVEL_KEY_CASES if c[0] in VARIANTS]
+    if not cases:
+        results.add("level key", "SKIP", "needs --steamaudio or --hrtf-data (spatial-refl, spatial-paths, spatial-refl-engine)")
+    for variant, extra, covers in cases:
         print(f"level key test ({variant})")
         home = os.path.join(work, f"level-key-{variant}")
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
-        out = run_engine(args, home, VARIANTS[variant] + [
+        out = run_engine(args, home, VARIANTS[variant] + extra + [
             "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
             "+devmap", mapname, "+wait 250", "+s_levelKeyTest", "+quit"])
-        m = re.search(r"levelkeytest: (\S+) -> (\S+): speakers (\S+), reflections (\S+), image sources (\S+), pathing (\S+)", out)
+        m = re.search(r"levelkeytest: (\S+) -> (\S+): " + ", ".join(f"{u} (\\S+)" for u in LEVEL_KEY_USERS), out)
         if not m:
             results.add(f"[{variant}] level key", "FAIL", "missing s_levelKeyTest output; engine log:\n" + out[-2000:])
             continue
         before, after = m.group(1), m.group(2)
-        for user, state in zip(("speakers", "reflections", "image sources", "pathing"), m.groups()[2:]):
-            if state != "n/a":
-                results.add(f"[{variant}] {mapname}, the same name with another checksum: the {user} rebuild",
-                            "PASS" if state == "rebuilt" and before != after else "FAIL", f"{before} -> {after}: {state}")
+        for user, state in zip(LEVEL_KEY_USERS, m.groups()[2:]):
+            if state == "n/a" and user not in covers:
+                continue
+            results.add(f"[{variant}] {mapname}, the same name with another checksum: the {user} rebuild",
+                        "PASS" if state == "rebuilt" and before != after else "FAIL", f"{before} -> {after}: {state}")
 
 
 def test_speakers(args, work, results):

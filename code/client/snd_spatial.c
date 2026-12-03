@@ -470,7 +470,10 @@ one frame, so the client never drops below CA_PRIMED, and another build of a
 map under the same name changes only the checksum. Every user that builds
 something for a level (the speakers, the reflections and image sources, the
 engine's pathing, the rooms) keeps the key it built for and rebuilds when it
-changes. The returned string lasts until the next call.
+changes. The checksum is always the loaded collision map's: a test command
+that names another map (s_reflectionBorrowTest, s_reflectionTest) gets that
+map's name with it, which still tells the two apart by name. The returned
+string lasts until the next call.
 */
 static const char *SP_LevelKeyOf( const char *name ) {
 	static char key[MAX_QPATH + 16];
@@ -3573,8 +3576,8 @@ s_levelKeyTest: as if a new gamestate had brought another build of the
 level's map under the same name (#159), the map's checksum seen as changed
 (sp_levelSalt), with the level-change paths run as each frame runs them.
 Every user that builds for the level must rebuild: the speaker list, the
-reflections and image sources, and the engine's pathing graph. Prints which
-did, n/a for those not running. The next frame rebuilds them for the real
+reflections and image sources, the engine tail's rooms, and the engine's
+pathing graph. Prints which did, n/a for those not running. The next frame rebuilds them for the real
 level. Needs a level.
 ================
 */
@@ -3594,10 +3597,11 @@ static void S_Spatial_LevelKeyTest_f( void ) {
 	gen1 = SPK_SetMap( name, after );
 	SP_ReflUpdateLevel( NULL );
 	SP_PathUpdateLevel();
-	Com_Printf( "levelkeytest: %s -> %s: speakers %s, reflections %s, image sources %s, pathing %s\n", before, after,
+	Com_Printf( "levelkeytest: %s -> %s: speakers %s, reflections %s, image sources %s, rooms %s, pathing %s\n", before, after,
 		gen1 != gen0 ? "rebuilt" : "kept",
 		!sp_reflActive ? "n/a" : Q_stricmp( sp_reflKey, after ) ? "kept" : "rebuilt",
 		!SP_ImageWanted() ? "n/a" : Q_stricmp( sp_imageKey, after ) ? "kept" : "rebuilt",
+		!sp_tailActive ? "n/a" : Q_stricmp( SP_RoomLevel(), after ) ? "kept" : "rebuilt",
 		!SP_EnginePathing() ? "n/a" : Q_stricmp( sp_pathKey, after ) ? "kept" : "rebuilt" );
 	sp_levelSalt--;
 }
