@@ -8,9 +8,8 @@ this repository alone:
     for id's pak files): a stub default.cfg, this repo's QVMs (make qvm-pk3),
     and a test sound generated here (pink noise with a decay, fixed seed)
     in place of the retail footstep;
-  - the engine is started with +set fs_basegame ciboot, and each home
-    folder's ciboot is a link to its baseq3, where the harness reads the
-    renders.
+  - the harness runs on it through its own options: --basegame ciboot
+    (fs_basegame), --sound for the test sound, and --no-golden.
 
 Groups (--only, several allowed; default all of them):
   imagesource  s_imageSourceTest box: the shoebox rooms against Allen and
@@ -39,6 +38,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -47,7 +47,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import run_audio_tests as rat  # noqa: E402
+import run_audio_tests as rat  # noqa: E402  (host_build, for the default engine)
 
 BASEGAME = "ciboot"
 SOUND = "sound/ci/burst.wav"
@@ -75,8 +75,7 @@ def burst_wav():
 
 
 def make_base(work, qvm_pk3):
-    """<work>/base: ciboot/pak0.pk3, and baseq3 a link to ciboot, where the
-    harness reads the test sound for its placement checks."""
+    """<work>/base/ciboot/pak0.pk3: this repo's QVMs, a stub default.cfg and the test sound."""
     base = os.path.join(work, "base")
     game = os.path.join(base, BASEGAME)
     os.makedirs(game, exist_ok=True)
@@ -85,45 +84,24 @@ def make_base(work, qvm_pk3):
             z.writestr(name, src.read(name))
         z.writestr("default.cfg", "// retail-free test data (tests/audio/run_retail_free.py)\n")
         z.writestr(SOUND, burst_wav())
-    link = os.path.join(base, "baseq3")
-    if not os.path.lexists(link):
-        os.symlink(BASEGAME, link)
     return base
 
 
-def patch_harness(rows):
-    run_engine = rat.run_engine
+# SADIE II D1's front direction is about 0.45 dB louder in the right ear, so
+# with it (the engine's renderers, and Steam Audio with the cooked SOFA)
+# "front is centred" (5%) measures the set, not the renderer, and passes or
+# fails with the sound's spectrum (the retail footstep gives 5.0%). The
+# engine's renderers' "front: ITD and ILD as in the tables" holds them to the
+# set's own front within 0.1 dB, so here this one is reported, not checked.
+# spatial-sofa has no such check: there only the mirroring and left/right
+# checks remain.
+XFAIL = re.compile(r"\[spatial-(voice|hoa5|sofa)\] front is centred")
 
-    def run_engine_ciboot(args, home, extra, audio_device=False, timeout=None):
-        os.makedirs(os.path.join(home, "baseq3"), exist_ok=True)
-        if not os.path.lexists(os.path.join(home, BASEGAME)):
-            os.symlink("baseq3", os.path.join(home, BASEGAME))
-        return run_engine(args, home, ["+set", "fs_basegame", BASEGAME] + extra, audio_device, timeout)
 
-    add = rat.Results.add
-
-    def add_row(self, name, status, detail=""):
-        # SADIE II D1's front direction is about 0.45 dB louder in the right
-        # ear, so with it (the engine's renderers, and Steam Audio with the
-        # cooked SOFA) "front is centred" (5%) measures the set, not the
-        # renderer, and passes or fails with the sound's spectrum (the retail
-        # footstep gives 5.0%). The engine's renderers' "front: ITD and ILD
-        # as in the tables" holds them to the set's own front within 0.1 dB,
-        # so here this one is reported, not checked. spatial-sofa has no such
-        # check: there only the mirroring and left/right checks remain.
-        if status == "FAIL" and re.fullmatch(r"\[spatial-(voice|hoa5|sofa)\] front is centred", name):
-            status, detail = "XFAIL", detail + " (the HRTF set's own asymmetry; see 'front: ITD and ILD as in the tables')"
-        rows.append(dict(name=name, status=status, detail=detail))
-        add(self, name, status, detail)
-
-    rat.run_engine = run_engine_ciboot
-    rat.POSITIONAL_SOUND = SOUND
-    rat.Results.add = add_row
-    # no golden table: the goldens are of the retail sound, per machine
-    rat.load_golden = lambda build: ({}, {})
-    # its A/B half plays in q3dm1
-    rat.test_imagesource_ab = lambda args, work, results: results.add(
-        "image sources A/B", "SKIP", "needs q3dm1 (retail data); run tests/audio/run_audio_tests.py locally")
+def expect(row):
+    if row["status"] == "FAIL" and XFAIL.fullmatch(row["name"]):
+        row = dict(row, status="XFAIL", detail=row["detail"] + " (the HRTF set's own asymmetry; see 'front: ITD and ILD as in the tables')")
+    return row
 
 
 def main():
@@ -148,27 +126,26 @@ def main():
     work = args.workdir or tempfile.mkdtemp(prefix="q3e-audio-ci-")
     os.makedirs(work, exist_ok=True)
     base = make_base(work, args.qvm_pk3)
-    rows = []
-    patch_harness(rows)
 
-    status = 0
+    rows = []
     for group in args.only or GROUPS:
-        argv = ["run_audio_tests.py", "--engine", args.engine, "--basepath", base, "--only", group,
-                "--workdir", os.path.join(work, group), "--timeout", str(args.timeout)]
+        out = os.path.join(work, group + ".json")
+        if os.path.exists(out):
+            os.remove(out)
+        cmd = [sys.executable, os.path.join(HERE, "run_audio_tests.py"), "--engine", args.engine,
+               "--basepath", base, "--basegame", BASEGAME, "--sound", SOUND, "--no-golden",
+               "--only", group, "--workdir", os.path.join(work, group), "--timeout", str(args.timeout), "--json", out]
         for opt, value in (("--hrtf-data", args.hrtf_data), ("--steamaudio", args.steamaudio), ("--hrtf-file", args.hrtf_file)):
             if value:
-                argv += [opt, value]
+                cmd += [opt, value]
         print(f"\n=== {group}", flush=True)
-        sys.argv = argv
-        try:
-            rat.main()
-        except SystemExit as e:
-            if isinstance(e.code, int):
-                status = max(status, e.code)
-            elif e.code is not None:
-                # the harness stops with a message when its setup is missing
-                print(f"{group}: {e.code}", file=sys.stderr)
-                sys.exit(2)
+        code = subprocess.run(cmd).returncode
+        if not os.path.exists(out):
+            # the harness stops with a message when its setup is missing
+            print(f"{group}: the harness stopped without results (exit {code})", file=sys.stderr)
+            sys.exit(2)
+        with open(out) as f:
+            rows += [expect(r) for r in json.load(f)]
     if args.json:
         with open(args.json, "w") as f:
             json.dump(rows, f, indent=1)
@@ -178,7 +155,7 @@ def main():
         print(f"  FAIL {r['name']}: {r['detail'][:300]}")
     if not args.workdir:
         shutil.rmtree(work, ignore_errors=True)
-    sys.exit(1 if failed else status)
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

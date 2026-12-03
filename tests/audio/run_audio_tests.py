@@ -184,6 +184,13 @@ the tests run on a folder of links to pak0-pak8 in the work dir.
 
 Example:
   tests/audio/run_audio_tests.py --basepath ~/Downloads/q3a
+
+Without the retail data (tests/audio/run_retail_free.py, CI): --basegame
+runs another base game folder of --basepath (fs_basegame), --sound plays
+another sound from it in place of the retail footstep, and --no-golden leaves
+the golden hashes unchecked, as they are renders of the retail sound. The
+image-source A/B half is skipped when the game data has no q3dm1. --json
+writes every result row.
 """
 
 import argparse
@@ -211,6 +218,7 @@ from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine'
 import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
 import hrtf_tables  # noqa: E402
 GOLDEN = os.path.join(HERE, "golden.json")
+BASEGAME = "baseq3"     # the game data's folder under basepath (--basegame)
 
 POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
 DEMO = "four"
@@ -341,6 +349,10 @@ class Results:
     def __init__(self):
         self.rows = []
 
+    def write_json(self, path):
+        with open(path, "w") as f:
+            json.dump([dict(name=n, status=s, detail=d) for n, s, d in self.rows], f, indent=1)
+
     def add(self, name, status, detail=""):
         self.rows.append((name, status, detail))
         print(f"  [{status}] {name}" + (f": {detail}" if detail else ""), flush=True)
@@ -410,6 +422,12 @@ def choose_video_driver(args, work):
 
 
 def run_engine(args, home, extra, audio_device=False, timeout=None):
+    if BASEGAME != "baseq3":
+        # the engine writes to <home>/<fs_basegame>; the tests read <home>/baseq3
+        os.makedirs(os.path.join(home, "baseq3"), exist_ok=True)
+        if not os.path.lexists(os.path.join(home, BASEGAME)):
+            os.symlink("baseq3", os.path.join(home, BASEGAME))
+        extra = ["+set", "fs_basegame", BASEGAME] + extra
     env = dict(os.environ)
     if not audio_device:
         env["SDL_AUDIODRIVER"] = "dummy"
@@ -507,6 +525,10 @@ def envelope(a, rate, win=0.02):
     return np.sqrt((a[:m * n].reshape(m, n, a.shape[1]) ** 2).mean(axis=1))
 
 
+class NoGolden(dict):
+    """The golden table under --no-golden: empty, and never written."""
+
+
 def load_golden(build):
     """(whole file, this build's table); the table is created if missing."""
     data = {}
@@ -520,6 +542,8 @@ def check_golden(results, golden, key, digest, update):
     if update:
         golden[key] = digest
         results.add(f"golden {key}", "UPDATED", digest)
+    elif isinstance(golden, NoGolden):
+        results.add(f"golden {key}", "SKIP", "not checked (--no-golden)")
     elif key not in golden:
         results.add(f"golden {key}", "SKIP", "no golden yet (run with --update-golden)")
     elif golden[key] == digest:
@@ -636,10 +660,10 @@ def retail_base(basepath, work):
 
 
 def game_file(basepath, name):
-    """A file from baseq3's pk3s, the later pak first, as the game reads it."""
-    for pk3 in sorted(os.listdir(os.path.join(basepath, "baseq3")), reverse=True):
+    """A file from the base game's pk3s, the later pak first, as the game reads it."""
+    for pk3 in sorted(os.listdir(os.path.join(basepath, BASEGAME)), reverse=True):
         if pk3.endswith(".pk3"):
-            with zipfile.ZipFile(os.path.join(basepath, "baseq3", pk3)) as z:
+            with zipfile.ZipFile(os.path.join(basepath, BASEGAME, pk3)) as z:
                 if name in z.namelist():
                     return z.read(name)
     raise FileNotFoundError(name)
@@ -699,11 +723,11 @@ def check_placements(args, results, variant, audio, rate, names):
 
 
 def map_entities(basepath, mapname):
-    """The entities (key/value dicts) of a map inside baseq3 pk3s."""
-    for pk3 in sorted(os.listdir(os.path.join(basepath, "baseq3")), reverse=True):
+    """The entities (key/value dicts) of a map inside the base game's pk3s."""
+    for pk3 in sorted(os.listdir(os.path.join(basepath, BASEGAME)), reverse=True):
         if not pk3.endswith(".pk3"):
             continue
-        with zipfile.ZipFile(os.path.join(basepath, "baseq3", pk3)) as z:
+        with zipfile.ZipFile(os.path.join(basepath, BASEGAME, pk3)) as z:
             name = f"maps/{mapname}.bsp"
             if name not in z.namelist():
                 continue
@@ -715,7 +739,7 @@ def map_entities(basepath, mapname):
 
 
 def spawn_points(basepath, mapname):
-    """info_player_deathmatch origins from a map inside baseq3 pk3s."""
+    """info_player_deathmatch origins from a map inside the base game's pk3s."""
     return [tuple(float(v) for v in kv["origin"].split()) for kv in map_entities(basepath, mapname)
             if kv.get("classname") == "info_player_deathmatch" and "origin" in kv]
 
@@ -1302,6 +1326,9 @@ def early_late(path, early, late_from):
 def test_imagesource_ab(args, work, results):
     """s_reflectionTest with s_reflectionEarly steamaudio and imagesource (#16)."""
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if not spawns:
+        results.add("image sources A/B", "SKIP", f"needs {OCCLUSION_MAP}, which the game data doesn't have (retail data)")
+        return
     for case, (base, extra) in IS_AB_CASES.items():
         if base not in VARIANTS:
             results.add(f"image sources A/B: {case}", "SKIP", f"needs the {base} variant (--steamaudio, --hrtf-data)")
@@ -2725,6 +2752,13 @@ def main():
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
+    ap.add_argument("--no-golden", action="store_true",
+                    help="don't check the golden hashes (renders of the retail sound): for other game data")
+    ap.add_argument("--basegame", default=BASEGAME,
+                    help="the base game folder under --basepath (fs_basegame); other than baseq3, the data is used as it is")
+    ap.add_argument("--sound", default=POSITIONAL_SOUND,
+                    help="the sound the tests play, a path in the game data (default the retail footstep, %(default)s)")
+    ap.add_argument("--json", help="write every result row here (name, status, detail)")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"),
                     help="path to libphonon.so, libphonon.dylib or phonon.dll; adds the spatial-hrtf variant (env STEAMAUDIO_LIB)")
     ap.add_argument("--hrtf-data", default=os.environ.get("HRTF_DATA"),
@@ -2736,17 +2770,27 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--lead-seconds", type=int, default=300, help="measured play per setting in the lead test")
     args = ap.parse_args()
+    global BASEGAME, POSITIONAL_SOUND
+    BASEGAME, POSITIONAL_SOUND = args.basegame, args.sound
 
     if not os.path.exists(args.engine):
         sys.exit(f"engine not found: {args.engine} (build it with make)")
-    if not os.path.exists(os.path.join(args.basepath, "baseq3", "pak0.pk3")):
-        sys.exit(f"no baseq3/pak0.pk3 under {args.basepath}")
+    if args.update_golden and args.no_golden:
+        sys.exit("--update-golden and --no-golden together")
+    if BASEGAME == "baseq3":
+        if not os.path.exists(os.path.join(args.basepath, "baseq3", "pak0.pk3")):
+            sys.exit(f"no baseq3/pak0.pk3 under {args.basepath}")
+    else:
+        game = os.path.join(args.basepath, BASEGAME)
+        if not os.path.isdir(game) or not any(f.endswith(".pk3") for f in os.listdir(game)):
+            sys.exit(f"no pk3 in {game}")
 
     work = args.workdir or tempfile.mkdtemp(prefix="q3e-audio-")
     os.makedirs(work, exist_ok=True)
     print(f"work dir: {work}")
     print(f"build: {build} (golden table)")
-    args.basepath = retail_base(args.basepath, work)
+    if BASEGAME == "baseq3":
+        args.basepath = retail_base(args.basepath, work)
     args.video_driver = choose_video_driver(args, work)
 
     if args.steamaudio:
@@ -2786,7 +2830,7 @@ def main():
         # Steam-free reflections: the engine's late tail (#17)
         VARIANTS[REFL_ENGINE_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
 
-    golden_file, golden = load_golden(build)
+    golden_file, golden = ({}, NoGolden()) if args.no_golden else load_golden(build)
     results = Results()
     if args.hrtf_data:
         # the own renderers' goldens hold only for these tables: when they differ, so do those
@@ -2852,6 +2896,8 @@ def main():
             json.dump(golden_file, f, indent=2, sort_keys=True)
             f.write("\n")
 
+    if args.json:
+        results.write_json(args.json)
     failed = results.failed
     print(f"\n{len(results.rows) - len(failed)} ok, {len(failed)} failed")
     if not args.workdir:
