@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "../bspc/l_qfiles.h"
 
+#ifndef BSPC_ENGINE_NAMES_H	// code/bspc links q_math.c, which has it
 void SetPlaneSignbits( cplane_t *out ) {
 	int	bits, j;
 
@@ -39,6 +40,7 @@ void SetPlaneSignbits( cplane_t *out ) {
 	}
 	out->signbits = bits;
 }
+#endif
 #endif //BSPC
 
 // to allow boxes to be treated as brush models, we allocate
@@ -630,6 +632,7 @@ static void CMod_LoadPatches( const lump_t *surfs, const lump_t *verts ) {
 		}
 		patch->contents = cm.shaders[shaderNum].contentFlags;
 		patch->surfaceFlags = cm.shaders[shaderNum].surfaceFlags;
+		patch->shaderNum = shaderNum;
 
 		// create the internal facet structure
 		patch->pc = CM_GeneratePatchCollide( width, height, points );
@@ -1133,4 +1136,152 @@ int CM_BrushVertices( int brushNum, vec3_t *verts, int maxVerts ) {
 		}
 	}
 	return count;
+}
+
+
+/*
+===================
+CM_ModelPatches
+
+The curved surfaces (patches) of an inline model whose contents match
+contentsMask, written to patches (which may be NULL, to count) as surface
+numbers. The world (model 0) gets the patches its leaves reference and no
+submodel owns, which are the ones traces against it find (cm_noCurves
+aside). Returns how many there are.
+===================
+*/
+int CM_ModelPatches( clipHandle_t model, int contentsMask, int *patches, int maxPatches ) {
+	int i, j, count = 0;
+	byte *inWorld;
+
+	if ( model < 0 || model >= cm.numSubModels || !cm.surfaces ) {
+		return 0;
+	}
+
+	if ( model > 0 ) {
+		const cLeaf_t *leaf = &cm.cmodels[model].leaf;
+		for ( i = 0; i < leaf->numLeafSurfaces; i++ ) {
+			const int n = cm.leafsurfaces[ leaf->firstLeafSurface + i ];
+			if ( cm.surfaces[n] && ( cm.surfaces[n]->contents & contentsMask ) ) {
+				if ( patches && count < maxPatches ) {
+					patches[count] = n;
+				}
+				count++;
+			}
+		}
+		return count;
+	}
+
+	// the world: every patch a leaf references (traces find no other),
+	// less the submodels' own. q3map writes each submodel's leaves into the
+	// leafs lump too, out of reach of the world's tree, so a patch listed
+	// there belongs to the submodel (a door or platform) and not the world.
+	inWorld = Z_Malloc( cm.numSurfaces ? cm.numSurfaces : 1 );
+	for ( i = 0; i < cm.numLeafs; i++ ) {
+		const cLeaf_t *leaf = &cm.leafs[i];
+		for ( j = 0; j < leaf->numLeafSurfaces; j++ ) {
+			inWorld[ cm.leafsurfaces[ leaf->firstLeafSurface + j ] ] = 1;
+		}
+	}
+	for ( i = 1; i < cm.numSubModels; i++ ) {
+		const cLeaf_t *leaf = &cm.cmodels[i].leaf;
+		for ( j = 0; j < leaf->numLeafSurfaces; j++ ) {
+			inWorld[ cm.leafsurfaces[ leaf->firstLeafSurface + j ] ] = 0;
+		}
+	}
+	for ( i = 0; i < cm.numSurfaces; i++ ) {
+		if ( inWorld[i] && cm.surfaces[i] && ( cm.surfaces[i]->contents & contentsMask ) ) {
+			if ( patches && count < maxPatches ) {
+				patches[count] = i;
+			}
+			count++;
+		}
+	}
+	Z_Free( inWorld );
+	return count;
+}
+
+
+static const struct patchCollide_s *CM_PatchCollide( int patch ) {
+	if ( patch < 0 || patch >= cm.numSurfaces || !cm.surfaces || !cm.surfaces[patch] ) {
+		return NULL;
+	}
+	return cm.surfaces[patch]->pc;
+}
+
+
+/*
+===================
+CM_PatchFacets
+
+How many flat facets the collision map made a patch of (0 if it isn't one).
+===================
+*/
+int CM_PatchFacets( int patch ) {
+	return CM_PatchCollideFacets( CM_PatchCollide( patch ) );
+}
+
+
+/*
+===================
+CM_PatchFacetVertices
+
+The corners of one facet of a patch as a slab thickness units deep behind
+its face (CM_PatchFacetSlab). -1 if there are more than maxVerts corners,
+0 for no such facet or a degenerate one.
+===================
+*/
+int CM_PatchFacetVertices( int patch, int facet, float thickness, vec3_t *verts, int maxVerts ) {
+	return CM_PatchFacetSlab( CM_PatchCollide( patch ), facet, thickness, verts, maxVerts );
+}
+
+
+static qboolean CM_ShaderSurface( int shaderNum, char *shader, int shaderSize, int *surfaceFlags, int *contents ) {
+	const dshader_t *sh;
+	if ( shaderNum < 0 || shaderNum >= cm.numShaders ) {
+		return qfalse;
+	}
+	sh = &cm.shaders[shaderNum];
+	if ( shader && shaderSize > 0 ) {
+		Q_strncpyz( shader, sh->shader, shaderSize );
+	}
+	if ( surfaceFlags ) {
+		*surfaceFlags = sh->surfaceFlags;
+	}
+	if ( contents ) {
+		*contents = sh->contentFlags;
+	}
+	return qtrue;
+}
+
+
+/*
+===================
+CM_BrushSurface
+
+The shader that gave a brush its contents (BSP keeps one per brush), with
+that shader's surface flags and contents: what a physics material is chosen
+by. qfalse for no such brush.
+===================
+*/
+qboolean CM_BrushSurface( int brushNum, char *shader, int shaderSize, int *surfaceFlags, int *contents ) {
+	if ( brushNum < 0 || brushNum >= cm.numBrushes ) {
+		return qfalse;
+	}
+	return CM_ShaderSurface( cm.brushes[brushNum].shaderNum, shader, shaderSize, surfaceFlags, contents );
+}
+
+
+/*
+===================
+CM_PatchSurface
+
+A patch's shader, surface flags and contents. qfalse if it isn't a patch.
+===================
+*/
+qboolean CM_PatchSurface( int patch, char *shader, int shaderSize, int *surfaceFlags, int *contents ) {
+	if ( patch < 0 || patch >= cm.numSurfaces || !cm.surfaces || !cm.surfaces[patch] ) {
+		return qfalse;
+	}
+	return CM_ShaderSurface( cm.surfaces[patch]->shaderNum, shader, shaderSize, surfaceFlags, contents );
 }

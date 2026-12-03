@@ -39,7 +39,9 @@ typedef struct svEntity_s {
 	struct svEntity_s *nextEntityInWorldSector;
 
 	entityState_t	baseline;		// for delta compression of initial sighting
-	int			numClusters;		// if -1, use headnode instead
+	// set by the relevance provider's LinkEntity (these are the BSP
+	// provider's; trap_AdjustAreaPortalState also reads the areas)
+	int			numClusters;
 	int			clusternums[MAX_ENT_CLUSTERS];
 	int			lastCluster;		// if all the clusters don't fit in clusternums
 	int			areanum, areanum2;
@@ -65,6 +67,7 @@ typedef struct snapshotFrame_s {
 
 typedef struct {
 	serverState_t	state;
+	qboolean		relevanceOverflowWarned;	// a full snapshot reported, once per map
 	qboolean		restarting;			// if true, send configstring changes during SS_LOADING
 	int				pure;				// fixed at level spawn
 	int				maxclients;			// fixed at level spawn
@@ -412,6 +415,7 @@ sharedEntity_t *SV_GEntityForSvEntity( svEntity_t *svEnt );
 void		SV_InitGameProgs ( void );
 void		SV_ShutdownGameProgs ( void );
 void		SV_CloseSnapshotHash( void );
+void		SV_HashSnapshot( int clientNum, const clientSnapshot_t *frame );
 void		SV_RestartGameProgs( void );
 qboolean	SV_inPVS (const vec3_t p1, const vec3_t p2);
 
@@ -455,6 +459,80 @@ void SV_LinkEntity( sharedEntity_t *ent );
 
 
 clipHandle_t SV_ClipHandleForEntity( const sharedEntity_t *ent );
+
+//
+// sv_relevance.c: network relevance providers (phase 5, #42)
+//
+// A relevance provider decides which entities each client's snapshot
+// carries, and which areas its renderer may draw. BSP (the collision map's
+// PVS and area portals) is the first provider, and so far the only one.
+// The game's own visibility calls (trap_InPVS, trap_InPVSIgnorePortals,
+// trap_AreasConnected, trap_AdjustAreaPortalState) stay on BSP, like the
+// legacy collision calls. Bots see the world through their snapshots, so a
+// provider's answers must be deterministic: they may depend only on the map
+// and on game state, and any state of their own must advance once per game
+// frame (Frame), never per snapshot: snapshots are built when a client's
+// rate allows, which depends on the network.
+//
+// Whatever the provider, the area portal state (doors) lives in the
+// collision map, and SV_SaveRelevanceState saves it with the provider's.
+//
+#define RELEVANCE_API_VERSION	2
+
+typedef union {
+	struct {
+		int			area;		// the viewpoint's area
+		const byte	*pvs;		// its cluster's row of the PVS
+	} bsp;
+	intptr_t	opaque[8];		// room for other providers
+} svRelView_t;
+
+typedef struct svRelevance_s {
+	const char	*name;
+	int			apiVersion;		// RELEVANCE_API_VERSION
+
+	// gEnt has moved (its absmin and absmax are set): record in svEnt what
+	// EntityRelevant needs. Returns qfalse when the box is outside the
+	// world, and the entity then stays unlinked: for BSP this test also
+	// decides whether the entity is linked for clipping.
+	// Any provider must call the BSP test (SV_LinkEntityBSP) and return its
+	// answer, so the choice of provider never changes clipping.
+	qboolean	(*LinkEntity)( svEntity_t *svEnt, const sharedEntity_t *gEnt );
+	// a viewpoint: once per snapshot built for client slot clientNum (the
+	// receiving client, not the player a spectator follows), and again for
+	// each portal camera seen from it. ORs the areas it sees into areabits and sets
+	// areabytes.
+	void		(*SetView)( svRelView_t *view, int clientNum, const vec3_t origin, byte *areabits, int *areabytes );
+	// whether an entity is sent to that viewpoint (SVF_ flags and portals
+	// are handled by the snapshot code before and after this)
+	qboolean	(*EntityRelevant)( const svRelView_t *view, const svEntity_t *svEnt );
+
+	// version 2; each may be NULL for a provider with no state of its own
+
+	// a map was loaded: forget any state
+	void		(*Clear)( void );
+	// once per game frame, after every GAME_RUN_FRAME (map load and
+	// map_restart's settling frames included): advance any state
+	void		(*Frame)( int time );
+	// the provider's state as bytes, for rollback and the R hash lines
+	int			(*StateSize)( void );
+	void		(*SaveState)( void *buf );
+	void		(*RestoreState)( const void *buf );
+} svRelevance_t;
+
+// the provider chosen for the loaded map (sv_relevance, at map load)
+extern const svRelevance_t	*sv_relevance;
+extern cvar_t				*sv_relevanceName;
+
+qboolean	SV_LinkEntityBSP( svEntity_t *svEnt, const sharedEntity_t *gEnt );
+void		SV_InitRelevance( void );			// at map load, after the collision map
+void		SV_ClearRelevance( void );			// map_restart: the provider forgets its state
+void		SV_RelevanceFrame( void );			// after each GAME_RUN_FRAME
+// area portals and the provider's state, for rollback (#49)
+int			SV_RelevanceStateSize( void );
+void		SV_SaveRelevanceState( void *buf );
+void		SV_RestoreRelevanceState( const void *buf );
+void		SV_AddRelevanceCommands( void );
 
 
 void SV_SectorList_f( void );

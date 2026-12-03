@@ -242,6 +242,23 @@ writes the shelves for the set's own distance (`NFRD`, `NFTH`, `NFLD`). The
 engine designs each ear's filter from them every block
 (`code/client/snd_nearfield.c`).
 
+In the engine it is `s_nearField` (off by default), with the voice and hoa5
+renderers:
+- **voice:** each ear's output goes through its shelf;
+- **hoa5:** a near voice's shelved copy for each ear goes into a bus of that
+  ear's own, decoded for that ear only.
+
+At the set's distance the shelves are flat, so a voice moves in and out
+without a step. `s_nearFieldMaxBoost` (default 9 dB) limits how much an ear
+may gain. With SADIE II the near ear gains at most 6.3 dB, at 0.2 m, so the
+limit only matters for sets measured further away. The harness's `distance`
+group checks, with both renderers:
+- **At 0.25 and 0.5 m,** each ear changes by its shelf at every placement,
+  within 0.08 dB per octave from 250 Hz to 8 kHz.
+- **At 2 m,** turning it on changes nothing.
+- **A pass 1 m away,** which crosses 1.2 m twice, gains no ILD steps or
+  block-boundary flux.
+
 Checked against a measured set: the TH Köln near-field compilation of the
 KU100, the head SADIE II's D1 is (Arend, Neidhardt and Pörschmann 2016;
 Pörschmann, Arend and Neidhardt 2017; [Zenodo 4297951](https://zenodo.org/records/4297951),

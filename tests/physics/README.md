@@ -39,10 +39,21 @@ checks a ray and two body states. Every run must pass, and all runs must give th
 
 By hand: `phystest` in the server console, or `cg_phystest` in the client.
 
-Each run also runs a map test, which prints a `physmap:` line. It turns the map's brushes into
-one physics body (`PB_ADD_MAP_MODEL`) and casts 2000 rays through both the physics world and
-the engine's collision map. No ray may hit physics geometry clearly before the collision map
-does, no brush may be skipped, and at least 90% of the rays that hit something in either world
-must agree. Every run on a map must give the same fingerprint. Rays that hit nothing on
-either side aren't counted, and in the server, neither are rays a door or platform blocks.
-The misses are curved surfaces, which aren't converted yet.
+Each run also runs a map test, which prints a `physmap:` line. It turns the map's brushes and
+curved surfaces into one physics body (`PB_ADD_MAP_GEOMETRY`; each flat piece of a curve
+becomes a slab 8 units deep) and casts 2000 rays through both the physics world and the
+engine's collision map. No brush or curve piece may be skipped, and at least 97% of the rays
+that hit something in either world must agree. Every run on a map must give the same
+fingerprint. Rays that hit nothing on either side aren't counted, and in the server, neither
+are rays a door or platform blocks.
+
+A ray the physics world stops clearly earlier than the collision map is one of:
+- `behind`: at the back of a curve, or starting inside its slab. Traces pass through curves
+  from behind; a trace through the slab along the hit normal must meet the surface;
+- `outside`: at a curve in the void outside the map (no cluster), where traces miss it because
+  no leaf there lists it. Only the game module can test for this (`trap_InPVS`); the cgame
+  prints `outside -1` and counts these as extra;
+- `extra`: geometry that isn't there. The game's runs must have none.
+
+The few misses left are not missing geometry: physics stops those rays 1 to 3 units past the
+collision map, just over the 1-unit tolerance.

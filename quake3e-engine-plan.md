@@ -263,6 +263,12 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - The harness's reflection test (128 units ahead): level −1.7 and −4.9 dB against the direct sound (Steam Audio through MagLS: +0.4 and −5.6, early reflections included), T60 1.00 and 1.49 s (0.94 and 1.19), coherence 0.11 and 0.10 RMS from the HRTF's diffuse field (0.26 and 0.29).
     - **Cost**: q3dm1 with three bots, 128-frame period, Core Audio: the callback at 3.8% of its period on average, 7.8% at most, no underruns.
     - Still to do: the default by ear; early reflections (#16), without which the engine's sound is drier than Steam Audio's in its first 80 ms; the tracer (#17 step 1) to give the estimate real materials.
+  - **Near field in the renderers (#13 part 2): `s_nearField` (off by default) and `s_nearFieldMaxBoost` (9 dB).**
+    - **The pose:** `srPose_t` gains the distance in metres, where 0 means far. The mixer sets it with `s_nearField`. The glide doesn't blend across 0, since 0 means far, not nearest.
+    - **The renderers:** voice shelves each ear's output (`NF_Begin`, `NF_Process`). hoa5 sends a near voice's shelved copy for each ear to a bus of that ear's own, decoded for that ear only; the ear buses cost nothing while no near voice feeds them. A voice that starts near starts with its shelves; one that comes near while playing glides in from flat.
+    - **Harness** (`distance` group, voice and hoa5): at 0.25 and 0.5 m each ear changes by the sphere's shelf within 0.08 dB per octave, at every placement. At 2 m, on equals off. A pass at 1 m, which crosses the set's 1.2 m twice, has the same largest ILD step (1.14 and 1.21 dB) and block-boundary flux as with it off.
+    - **Tables:** they need the shelves (`NFRD`, `NFTH`, `NFLD`), so tables cooked before #13 must be cooked again. Without them the renderers print a line and play as before. The harness's `hrtf-data` golden is the re-cooked D1 tables'.
+    - Not done: listening; Steam Audio's renderer has no near field.
   - **Distance cues (#15): `s_airAbsorption` and `s_dopplerOneShot`, both off by default** as they change how the game sounds; the launcher has a toggle for each.
     - **Air absorption**: ISO 9613-1 (20 °C, 50% humidity) as two equal one-pole low-passes per voice after occlusion, their pole set from the distance so that together they lose ISO's loss at 10 kHz (`snd_air.c`). Within 0.3 dB RMS of ISO from 200 Hz to 11 kHz up to 42 m (1,330 units). A fourth band in occlusion's filter, as #15 planned, did worse: 0.5 dB RMS, 2.2 dB at most (`tools/audio/air.py`). At the game's ranges the effect is small: 3.3 dB at 8 kHz and 0.9 dB at 4 kHz at 1,000 units.
     - **One-shot Doppler**: a one-shot that starts with it on is read at 1 − v/c, where v is the rate at which its distance changed between the game's last two updates. That rate is measured over game time, which the snapshot now carries, and glided over 25 ms. A distance that jumps faster than half the speed of sound (a teleport) keeps the last rate. One-shots off their samples are read with the voice renderer's fractional-delay kernel, now one table (`SND_FracDelayKernel`). Reading ahead in the sound's samples while the source approaches needs no delay line and no start delay, so it adds no latency, where #15 planned 5 ms of headroom. Loops keep the game's own Doppler (`s_doppler`).
@@ -284,6 +290,15 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
 
     `s_spatialMixAhead` defaults to 0, which picks 0.02 s with the mixer thread and 0.04 s on the main thread (`SP_MixAhead`); a set value still wins.
   - **macOS against Linux.** The reflection tail's ear correlation above 1 kHz measures 0.81–0.83 on macOS (harness limit 0.75; ≈0.2–0.35 on Linux), where Steam Audio uses its built-in ray tracer because Embree is not loaded. Spawn 0's T60 measured 0.78–0.99 s over three runs. The renders without Steam Audio (`positional/spatial`, `occlusion/spatial`) hash the same on macOS arm64 and Linux x86-64.
+  - **The reflection lane (#14, `s_reflectionBlock`, default 512).**
+    - **What moved:** Steam Audio's reflection convolution, diffusion and decode left the device callback for a thread of their own (`snd_sp_lane.c`). They work in blocks of 512 frames, and play the block plus two periods less a mix block after the direct sound (16 ms at a 256-frame period).
+    - **What stays in the mix block:** the paths, the image sources and the engine's tail.
+    - **`auto`:** it now renders heavy settings in the callback, where before it mixed them ahead (#106). `s_reflectionBlock 0` restores the old path.
+    - **Cost:** Linux, 256-frame period, before → after.
+      - Callback mean: four reflections 37% → 9%; four reflections-high 81% → 9% of the period; bots reflections-high 45% → 6%.
+      - Device underruns under pull with reflections-high: four 960 → 0; bots 832 → 0.
+      - The lane at 512 uses 10–28% of its block on average. At 256 it costs about twice as much.
+    - **Follow-ups:** waking the lane instead of polling it, an exact `cut`, and the extra delay by ear.
 - Next: doors and platforms in reflections (they're only in occlusion so far).
 
 ## Core principles
@@ -302,12 +317,14 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
 |---|---|---|
 | 0. Own the game code | **Done.** ioquake3's GPL game, cgame and ui, built as QVMs (`make qvm`, `make qvm-pk3`) | #31, PR #56 |
 | 1. Test harness | **Done**, run locally on retail data (no CI runner yet, #33) | #32 |
-| — deterministic test mode and snapshot hashing | `com_deterministic`, `com_seed`, `sv_snapshotHash`; `tests/determinism/run_determinism.py` | #34, #35, PR #57 |
+| — deterministic test mode and snapshot hashing | `com_deterministic`, `com_seed`, `sv_snapshotHash` (`sv_snapshotHashDetail 2` adds each client's snapshot); `tests/determinism/run_determinism.py` | #34, #35, PR #57 |
 | — screenshot tests and timedemo benchmarks | `tests/renderer/run_screenshot_tests.py`, `tests/benchmark/run_timedemo.py` | #36, #37, PR #60 |
 | — retail baseq3 and CPMA regression | `tests/compat/run_compat.py` | #38, PR #59 |
 | — deterministic maths | `DM_*` in `q_math.c`, opt-in `trap_DeterministicMath_KQ` (syscall 1000), `-ffp-contract=off`; `tests/detmath/run_detmath.py` | #45, PR #58 |
 | 2. Formalise the game API | **Done.** `docs/game-api/`: every syscall, the compatibility policy, explicit extension numbers from 1000, key suffix `_KQ`. Bugs found and fixed: #62, PR #66 | #39, PRs #61, #63 |
-| 3–6 | Not started | #40, #41, #42 |
+| 3, 6 | Phase 3 under way (the shared frontend, #40, #119); 6 not started | #40 |
+| 5. Separate the world model | **Under way.** Design and decisions on #42. Step 1: collision (`colProvider_t`, `qcommon/col_public.h`) and network relevance (`svRelevance_t`, `server/sv_relevance.c`) behind interfaces with BSP the only provider, no behaviour change; `run_determinism.py --snapshots --against <build>` checks snapshots against another build. Next: #168 to #172 | #42, #167, PR #166 |
+| 4. Asset pipeline | **Done** (#139–#145): q3map2 and bspc pinned and built by `tools/assets/build_maptools.py`; `tools/assets/cook_map.py` cooks our test map to byte-identical BSP and AAS, and `tests/assets/run_asset_tests.py` loads it with both renderers and checks bots reach both ledges in real time; `compare_retail_aas.py` measures bspc against id's AAS. bspc is forked into `code/bspc` and built against the engine's own botlib and collision code (`--bspc engine`; byte-identical on the test map, within a few per cent on retail maps with curves). `tools/assets/cook_model.py` (MIT, our own glTF reader) cooks glTF to IQM and MD3. `tools/assets/cook_level.py` cooks a `.map` plus its `<level>.level.json` manifest (glTF props, physics materials with sound classes, cook settings) into BSP, AAS and a props file. Decisions D1–D5 in #139. Left for later, after other work: #165 (per-map audio bake, physics shapes, moving props, engine-side checks, macOS) | #41, PRs #153, #156, #158, #160, #164 |
 | Target game: rollback prototype, Jolt, animation, protocol, netcode | Not started; next on the critical path is the rollback prototype | #43, #44, #46–#49 |
 | Bots: strafe-jump physics from the mod | PR #64, into #19's branch | #52 |
 | Housekeeping: one build system, system libraries | Not started | #50, #51 |

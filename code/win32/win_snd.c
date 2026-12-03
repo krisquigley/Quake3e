@@ -1109,9 +1109,9 @@ qboolean SNDDMA_Init( void ) {
 
 	s_driver = Cvar_Get( "s_driver", defdrv, CVAR_LATCH | CVAR_ARCHIVE_ND );
 
-	Cvar_SetDescription( s_driver, "Specify sound subsystem in win32 environment:\n"
-		" dsound - DirectSound\n"
-		" wasapi - WASAPI\n" );
+	Cvar_SetDescription( s_driver, "Sound output driver of a Windows build without SDL (MSVC, or MinGW with USE_SDL=0):\n"
+		" wasapi - WASAPI, the default on Windows 7 and later; with s_spatialDriver pull it renders in the device's callback (experimental: not yet run on Windows)\n"
+		" dsound - DirectSound, the default before Windows 7, and what plays when WASAPI doesn't start\n" );
 
 	s_wasapiExclusive = Cvar_Get( "s_wasapiExclusive", "0", CVAR_LATCH | CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_wasapiExclusive, "0", "1", CV_INTEGER );

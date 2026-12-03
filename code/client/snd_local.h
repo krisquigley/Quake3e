@@ -379,6 +379,7 @@ typedef struct {
 	qboolean	embree;				// Intel Embree ray tracer instead of Steam Audio's own
 	int			order;				// Ambisonics order: 1, or 3 for the early part (#12)
 	float		earlyTime;			// seconds of the response at that order; the rest at order 1
+	int			frame;				// the lane's block (#14), a multiple of the render block; 0: the render block, no lane
 } sphReflSettings_t;
 
 qboolean	SPH_ReflectionsInit( const sphReflSettings_t *settings );
@@ -391,6 +392,20 @@ void		SPH_ReflectionsSetSync( qboolean sync );
 void		SPH_ReflectionsSimulate( void );
 void		SPH_ReflectionsUpdate( const vec3_t listener, vec3_t axis[3], const vec3_t *origins, const qboolean *active );
 void		SPH_ReflectionsReset( int slot );
+// the lane (#14): the reflection side runs on it, in blocks of
+// SPH_ReflectionsFrame, and the render side keeps Steam Audio's paths:
+// SPH_PathsReset gives a slot's new generation for the lane's
+// SPH_ReflectionsResetEffects; SPH_PathsProcess, SPH_PathsSetListener,
+// and SPH_PathsBus or SPH_PathsOutput each render block
+int			SPH_ReflectionsFrame( void );
+qboolean	SPH_ReflectionsSplit( void );
+void		SPH_ReflectionsSetLaneDelay( int frames );
+void		SPH_ReflectionsResetEffects( int slot, int gen );
+int			SPH_PathsReset( int slot );
+qboolean	SPH_PathsProcess( int slot, const float *pathMono );
+void		SPH_PathsSetListener( vec3_t axis[3] );
+qboolean	SPH_PathsBus( float *const *bus, float *pathL, float *pathR );
+void		SPH_PathsOutput( float *outL, float *outR, qboolean binaural );
 // pull rendering (#6): the render side runs on the device callback, so it
 // doesn't wait for the simulation's lock: it skips an update, or reuses the
 // slot's last simulation result, when the lock is held. Render side.

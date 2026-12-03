@@ -7,6 +7,7 @@ the same in every run.
     python3 tests/determinism/run_determinism.py
     python3 tests/determinism/run_determinism.py --map q3dm17 --bots sarge,doom,major --frames 4800
     python3 tests/determinism/run_determinism.py --game cpma --bots arQon,rat --sv-fps 40
+    python3 tests/determinism/run_determinism.py --snapshots --against <other build>/quake3e.ded.x64
 
 What the engine does (see com_deterministic and sv_snapshotHash):
   - com_deterministic 1: the game and bots see a test clock, the random seed
@@ -17,6 +18,17 @@ What the engine does (see com_deterministic and sv_snapshotHash):
 
 By default a final run with a different seed checks that the hashes do change
 (otherwise the test would pass even if nothing were hashed).
+
+--snapshots (sv_snapshotHashDetail 2) also hashes each client's snapshot: the
+entity numbers and area bits network relevance chose to send it.
+--against <binary> runs the same seed on a second build, which must give the
+same frames (and snapshots): a refactor that claims no behaviour change is
+checked against a build without it. --snapshots also compares the relevance
+state each game frame (R lines: area portals and the provider's own state),
+and --relevance chooses the provider (sv_relevance). Builds older than
+sv_snapshotHashDetail 2 write no snapshot lines, and builds older than
+relevance API version 2 no R lines: whichever a run lacks is left out of the
+comparison, with a warning.
 
 Exit status 0 when all runs match (and the different seed diverges), 1 when
 they don't, 2 on a setup error. A JSON report goes to --json if given.
@@ -48,6 +60,12 @@ def find_server():
     return None
 
 
+DETAIL_KINDS = {"E": "entity", "C": "client", "S": "snapshot"}
+# written with sv_snapshotHashDetail 2 by builds that have them: left out of a
+# comparison when a run lacks them
+OPTIONAL_KINDS = ("snapshot", "relevance")
+
+
 def read_frames(path):
     """{time: frame hash} and {time: {key: hash}} from a hash file."""
     frames, detail = {}, {}
@@ -62,17 +80,20 @@ def read_frames(path):
                 if t not in frames:
                     order.append(t)
                 frames[t] = parts[2]
-            elif len(parts) == 4 and parts[0] in ("E", "C"):
-                detail.setdefault(int(parts[1]), {})[f"{'entity' if parts[0] == 'E' else 'client'} {parts[2]}"] = parts[3]
+            elif len(parts) == 4 and parts[0] in DETAIL_KINDS:
+                detail.setdefault(int(parts[1]), {})[f"{DETAIL_KINDS[parts[0]]} {parts[2]}"] = parts[3]
+            elif len(parts) == 3 and parts[0] == "R":
+                # the relevance state: area portals and the provider's own
+                detail.setdefault(int(parts[1]), {})["relevance 0"] = parts[2]
     return order, frames, detail
 
 
-def run_once(args, seed, workdir, label):
+def run_once(args, seed, workdir, label, engine=None):
     home = os.path.join(workdir, label)
     os.makedirs(home, exist_ok=True)
     gamedir = args.game
     hash_path = os.path.join(home, gamedir, HASH_FILE)
-    cmd = [args.engine,
+    cmd = [engine or args.engine,
            "+set", "fs_basepath", os.path.expanduser(args.basepath),
            "+set", "fs_homepath", home,
            "+set", "com_deterministic", "0" if args.control else "1",
@@ -84,7 +105,8 @@ def run_once(args, seed, workdir, label):
            "+set", "sv_fps", str(args.sv_fps),
            "+set", "bot_thinktime", str(args.bot_thinktime),
            "+set", "sv_snapshotHash", HASH_FILE,
-           "+set", "sv_snapshotHashDetail", "1",
+           "+set", "sv_snapshotHashDetail", "2" if args.snapshots else "1",
+           "+set", "sv_relevance", args.relevance,
            "+set", "timelimit", "0", "+set", "fraglimit", "0"]
     if args.game != "baseq3":
         cmd += ["+set", "fs_game", args.game]
@@ -124,8 +146,8 @@ def first_divergence(a, b, limit):
     for t in a["order"][:limit]:
         if t not in b["hashes"]:
             return t, ["frame missing in " + b["label"]]
-        if a["hashes"][t] != b["hashes"][t]:
-            da, db = a["detail"].get(t, {}), b["detail"].get(t, {})
+        da, db = a["detail"].get(t, {}), b["detail"].get(t, {})
+        if a["hashes"][t] != b["hashes"][t] or da != db:
             keys = sorted(set(da) | set(db), key=lambda k: (k.split()[0], int(k.split()[1])))
             diff = [k + (" only in " + (a["label"] if k in da else b["label"]) if (k in da) != (k in db) else "")
                     for k in keys if da.get(k) != db.get(k)]
@@ -151,6 +173,13 @@ def main():
     ap.add_argument("--no-seed-check", action="store_true", help="skip the run with a different seed")
     ap.add_argument("--control", action="store_true",
                     help="run without com_deterministic (in real time) to show that the runs then differ")
+    ap.add_argument("--snapshots", action="store_true",
+                    help="also hash each client's snapshot contents and the relevance state "
+                         "(sv_snapshotHashDetail 2)")
+    ap.add_argument("--relevance", default="bsp",
+                    help="network relevance provider (sv_relevance): bsp or everyone. A build "
+                         "without sv_relevance always uses bsp")
+    ap.add_argument("--against", help="a second server binary that must give the same frames for the same seed")
     ap.add_argument("--keep", action="store_true", help="keep the run folders (logs and hash files)")
     ap.add_argument("--json", help="write a JSON report here")
     args = ap.parse_args()
@@ -161,6 +190,10 @@ def main():
         return 2
     if not os.path.isfile(os.path.join(os.path.expanduser(args.basepath), "baseq3", "pak0.pk3")):
         print(f"No baseq3/pak0.pk3 in {args.basepath}; pass --basepath.", file=sys.stderr)
+        return 2
+
+    if args.against and not os.path.isfile(args.against):
+        print(f"No such binary: {args.against}", file=sys.stderr)
         return 2
 
     workdir = tempfile.mkdtemp(prefix="q3det-")
@@ -175,6 +208,10 @@ def main():
         r = run_once(args, args.seed, workdir, f"run{i + 1}")
         print(f"  {r['label']}: {r['frames']} frames in {r['seconds']} s")
         runs.append(r)
+    if args.against:
+        r = run_once(args, args.seed, workdir, "against", engine=args.against)
+        print(f"  {r['label']} ({os.path.relpath(args.against, REPO)}): {r['frames']} frames in {r['seconds']} s")
+        runs.append(r)
     other = None
     if not args.no_seed_check:
         # no '+' in labels: they become paths on the command line, where '+' starts a command
@@ -184,6 +221,18 @@ def main():
     ok = True
     report = {"engine": args.engine, "game": args.game, "map": args.map, "bots": args.bots,
               "sv_fps": args.sv_fps, "frames": args.frames, "seed": args.seed, "runs": [], "result": None}
+    # the seed run counts too: if it alone kept a kind, it would diverge on
+    # that from the first frame, whatever the game state did
+    compared = runs + ([other] if other else [])
+    for kind in OPTIONAL_KINDS if args.snapshots else ():
+        with_kind = [r for r in compared if any(k.startswith(kind + " ") for d in r["detail"].values() for k in d)]
+        if len(with_kind) != len(compared):
+            print("WARNING: " + ", ".join(r["label"] for r in compared if r not in with_kind) +
+                  f" wrote no {kind} hashes (an older build?); leaving them out of the comparison")
+            for r in compared:
+                for d in r["detail"].values():
+                    for k in [k for k in d if k.startswith(kind + " ")]:
+                        del d[k]
     base = runs[0]
     if base["frames"] < args.frames:
         print(f"FAIL: {base['label']} only reached {base['frames']} frames (see {base['home']}/console.log)")

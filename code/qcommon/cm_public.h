@@ -33,6 +33,11 @@ void		CM_ModelBounds( clipHandle_t model, vec3_t mins, vec3_t maxs );
 // for physics collision (qcommon/phys_vm.c)
 int			CM_ModelBrushes( clipHandle_t model, int contentsMask, int *brushes, int maxBrushes );
 int			CM_BrushVertices( int brushNum, vec3_t *verts, int maxVerts );	// -1 if more than maxVerts
+int			CM_ModelPatches( clipHandle_t model, int contentsMask, int *patches, int maxPatches );
+int			CM_PatchFacets( int patch );
+int			CM_PatchFacetVertices( int patch, int facet, float thickness, vec3_t *verts, int maxVerts );	// -1 if more than maxVerts
+qboolean	CM_BrushSurface( int brushNum, char *shader, int shaderSize, int *surfaceFlags, int *contents );
+qboolean	CM_PatchSurface( int patch, char *shader, int shaderSize, int *surfaceFlags, int *contents );
 int			CM_NumBrushes( void );
 
 int			CM_NumClusters (void);
@@ -65,6 +70,9 @@ int			CM_LeafArea (int leafnum);
 
 void		CM_AdjustAreaPortalState( int area1, int area2, qboolean open );
 qboolean	CM_AreasConnected( int area1, int area2 );
+int			CM_AreaPortalStateSize( void );
+void		CM_SaveAreaPortalState( void *buf );
+void		CM_RestoreAreaPortalState( const void *buf );
 
 int			CM_WriteAreaBits( byte *buffer, int area );
 

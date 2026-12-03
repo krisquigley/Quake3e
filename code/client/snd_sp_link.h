@@ -49,6 +49,7 @@ typedef struct {
 	vec3_t		origin;				// where it starts (the entity's position for entity sounds)
 	float		masterVol;
 	qboolean	headLocked;
+	qboolean	local;				// a local sound (#155): head-locked, and nothing to the reflections
 	spOccl_t	occl;
 } spStartCmd_t;
 
@@ -92,7 +93,7 @@ typedef struct {
 // an entity's loop, as of S_Respatialize
 typedef struct {
 	spSfx_t		*sfx;				// NULL: not in the loop set
-	qboolean	kill;				// full volume (AddLoopingSound) or sphere volume (AddRealLoopingSound)
+	qboolean	mapSpeaker;			// one of the map's looping speakers (#92): sphere volume and s_ambientRadius
 	vec3_t		origin;
 	void		*voice;
 	spOccl_t	occl;

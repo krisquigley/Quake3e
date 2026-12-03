@@ -71,6 +71,7 @@ typedef struct {
 typedef struct {
 	int			surfacePlane;
 	int			numBorders;		// 3 or four + 6 axial bevels + 4 or 3 * 4 edge bevels
+	int			numEdges;		// the first 3 or 4 borders: the facet's edges
 	int			borderPlanes[4+6+16];
 	int			borderInward[4+6+16];
 	qboolean	borderNoAdjust[4+6+16];

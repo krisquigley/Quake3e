@@ -29,10 +29,12 @@ const pbHeader_t	*BG_PB_Result( const void *results, int resultBytes, int n );
 // a line trace against the world's brushes (the engine's collision map),
 // for comparing with the physics world
 typedef void ( *bgTraceFunc_t )( const vec3_t start, const vec3_t end, float *fraction, qboolean *startSolid );
+// qtrue for a point in the void outside the map (no cluster)
+typedef qboolean ( *bgOutsideFunc_t )( const vec3_t p );
 
-// with trace, first the map's brushes against the collision map ("physmap:"
+// with trace, first the map's brushes and curves against the collision map ("physmap:"
 // line); then a fixed scene, run twice through a rollback ("phystest:"
 // line). The tests compare both between game and cgame, interpreted and compiled
-void		BG_PhysicsSelfTest( void (*print)( const char *msg ), bgTraceFunc_t trace );
+void		BG_PhysicsSelfTest( void (*print)( const char *msg ), bgTraceFunc_t trace, bgOutsideFunc_t outside );
 
 #endif

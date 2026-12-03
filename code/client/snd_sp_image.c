@@ -720,7 +720,7 @@ void SP_MixImages( void *hoaBus ) {
 	if ( sp_img.dest == SP_IMAGE_HOA5 ) {
 		order = 5;
 		for ( i = 0; i < SND_SH_CHANNELS( order ); i++ )
-			bus[i] = AMB_BusInput( hoaBus, i );
+			bus[i] = AMB_BusInput( HOA_FarBus( hoaBus ), i );		// #146 made hoa5's bus a set of buses
 		busGain = sp_hrtfGain;
 	} else {
 		order = 3;

@@ -84,3 +84,23 @@ textures/kqcook/trigger
 	surfaceparm trans
 	surfaceparm noimpact
 }
+
+// the model cooker's test models (#144): flat colours, so a screenshot shows
+// which model drew where; one-sided (the default), so a wrong winding shows
+// as a missing model
+
+kqmodel/red
+{
+	{
+		map $whiteimage
+		rgbGen const ( 1 0 0 )
+	}
+}
+
+kqmodel/green
+{
+	{
+		map $whiteimage
+		rgbGen const ( 0 1 0 )
+	}
+}

@@ -456,6 +456,11 @@ static void G_PhysTestTrace( const vec3_t start, const vec3_t end, float *fracti
 	*startSolid = tr.startsolid || ( tr.fraction < 1.0f && tr.entityNum != ENTITYNUM_WORLD );
 }
 
+// a point with no cluster is not in its own PVS
+static qboolean G_PhysTestOutside( const vec3_t p ) {
+	return !trap_InPVS( p, p );
+}
+
 /*
 =================
 ConsoleCommand
@@ -483,7 +488,7 @@ qboolean	ConsoleCommand( void ) {
 	}
 
 	if ( Q_stricmp( cmd, "phystest" ) == 0 ) {
-		BG_PhysicsSelfTest( G_PhysTestPrint, G_PhysTestTrace );
+		BG_PhysicsSelfTest( G_PhysTestPrint, G_PhysTestTrace, G_PhysTestOutside );
 		return qtrue;
 	}
 

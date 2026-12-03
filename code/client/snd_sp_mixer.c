@@ -27,9 +27,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_sp_mixer.h"
 #include "snd_sp_image.h"
+#include "snd_sp_lane.h"
 #include "snd_noise.h"
 #include "snd_sh.h"
 #include "snd_sinc.h"
+#include "snd_nearfield.h"
 
 // ---- render side ----
 
@@ -224,7 +226,10 @@ static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
 	free->sumWeight = 0.0f;
 	free->lastFed = sp_mixtime;
 	VectorCopy( origin, free->origin );
-	SPH_ReflectionsReset( free - sp_refl );
+	if ( sp_lane )
+		SP_LaneReset( sp_lane, free - sp_refl, SPH_PathsReset( free - sp_refl ) );		// the lane resets its effects (#14)
+	else
+		SPH_ReflectionsReset( free - sp_refl );
 	if ( free->tail )
 		SP_TailOpen( free, nearest );
 	return free;
@@ -295,21 +300,35 @@ ambDecoder_t		sp_reflDecoder;		// loaded when there are reflections and tables
 ambDecoder_t		sp_reflEarlyDecoder;	// and when there's an early part
 static ambRotator_t		sp_reflRotator;
 static ambRotator_t		sp_reflEarlyRotator;
+static ambRotator_t		sp_reflPathRotator;		// order 1, for Steam Audio's paths with the lane (#14)
 static float			sp_reflDecodeGain;
 spReflDecode_t	sp_reflDecode;		// the main mix's
 
-// a decode state of its own, for a mix apart from the main one (the tests)
-void SP_NewReflDecode( spReflDecode_t *d ) {
+#define SP_REFL_WORK_CHANNELS	( 2 * AMB_MAX_CHANNELS + 4 )	// SP_ReflectionsOutN: world, early, pl, pr, el, er
+
+// a decode state of its own, for a mix apart from the main one (the tests),
+// at the render block, or at the lane's (#14)
+void SP_NewReflDecodeFrames( spReflDecode_t *d, int frames ) {
 	Com_Memset( d, 0, sizeof( *d ) );
+	d->frames = frames;
+	d->work = calloc( (size_t)SP_REFL_WORK_CHANNELS * frames, sizeof( float ) );
+	if ( !d->work )
+		return;
 	if ( sp_reflDecoder.h )
-		d->bus = AMB_CreateBus( &sp_reflDecoder, sp_block );
+		d->bus = AMB_CreateBus( &sp_reflDecoder, frames );
 	if ( sp_reflEarlyDecoder.h )
-		d->earlyBus = AMB_CreateBus( &sp_reflEarlyDecoder, sp_block );
+		d->earlyBus = AMB_CreateBus( &sp_reflEarlyDecoder, frames );
+}
+
+void SP_NewReflDecode( spReflDecode_t *d ) {
+	SP_NewReflDecodeFrames( d, sp_block );
 }
 
 void SP_FreeReflDecode( spReflDecode_t *d ) {
 	AMB_FreeBus( &d->bus );
 	AMB_FreeBus( &d->earlyBus );
+	free( d->work );
+	d->work = NULL;
 }
 
 // tail: for the engine's late tail (#17), at order 1, and with sends that
@@ -346,6 +365,7 @@ void SP_ReflDecodeInit( qboolean tail ) {
 		}
 	}
 	AMB_InitRotator( &sp_reflRotator, order );
+	AMB_InitRotator( &sp_reflPathRotator, 1 );
 	// the level reference: the tables' highest-order decoder, else this one
 	if ( !AMB_LoadDecoder( &reference, path, dma.speed, SND_SH_MAX_ORDER ) ) {
 		response = AMB_FrontResponse( &reference, sp_block );
@@ -366,9 +386,9 @@ void SP_ReflDecodeShutdown( void ) {
 	AMB_FreeDecoder( &sp_reflEarlyDecoder );
 }
 
-// render side, from the settings
-static qboolean SP_ReflDecodeMagLS( const spReflDecode_t *d ) {
-	return d->bus && ( d->earlyBus || !sp_reflEarlyDecoder.h ) && sp_rs.hrtf && sp_rs.reflMagLS;
+// from the settings
+static qboolean SP_ReflDecodeMagLS( const spReflDecode_t *d, qboolean hrtf, qboolean magls ) {
+	return d->bus && d->work && ( d->earlyBus || !sp_reflEarlyDecoder.h ) && hrtf && magls;
 }
 
 /*
@@ -377,34 +397,44 @@ SP_ReflectionsOut
 
 This block's reflections and paths into l and r, through the decoder that
 s_reflectionDecoder picks; axis is the listener's (forward, left, up).
+SP_ReflectionsOutN works in d's block (the lane's, #14) with the settings
+given, as the lane's thread can't read the render side's.
 ================
 */
 void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images ) {
-	float world[AMB_MAX_CHANNELS][SP_MAX_BLOCK], early[AMB_MAX_CHANNELS][SP_MAX_BLOCK];
-	float pl[SP_MAX_BLOCK], pr[SP_MAX_BLOCK], el[SP_MAX_BLOCK], er[SP_MAX_BLOCK];
+	SP_ReflectionsOutN( d, axis, l, r, images, sp_rs.hrtf, sp_rs.reflMagLS );
+}
+
+void SP_ReflectionsOutN( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images, qboolean hrtf, qboolean magls ) {
+	const int n = d->frames;
 	float *w[AMB_MAX_CHANNELS], *we[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
+	float *pl, *pr, *el, *er;
 	float R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], Re[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
 	const int channels = sp_reflDecoder.channels;
 	const int earlyChannels = d->earlyBus ? sp_reflEarlyDecoder.channels : 0;
 	int c, i;
 
-	if ( !SP_ReflDecodeMagLS( d ) ) {
-		SPH_ReflectionsOutput( l, r, sp_rs.hrtf );
+	if ( !SP_ReflDecodeMagLS( d, hrtf, magls ) ) {
+		SPH_ReflectionsOutput( l, r, hrtf );
 		return;
 	}
 	for ( c = 0; c < channels; c++ )
-		w[c] = world[c];
+		w[c] = d->work + c * n;
 	for ( c = 0; c < earlyChannels; c++ )
-		we[c] = early[c];
+		we[c] = d->work + ( AMB_MAX_CHANNELS + c ) * n;
+	pl = d->work + 2 * AMB_MAX_CHANNELS * n;
+	pr = pl + n;
+	el = pr + n;
+	er = el + n;
 	if ( SPH_ReflectionsBus( w, we, pl, pr ) < 0 ) {
-		Com_Memset( l, 0, sp_block * sizeof( float ) );
-		Com_Memset( r, 0, sp_block * sizeof( float ) );
+		Com_Memset( l, 0, n * sizeof( float ) );
+		Com_Memset( r, 0, n * sizeof( float ) );
 		return;
 	}
-	if ( images && sp_imageEarlyFed && earlyChannels ) {
+	if ( images && sp_imageEarlyFed && earlyChannels && n == sp_block ) {
 		// the image sources' taps (#16), with Steam Audio's early part left out (SPH_ReflectionsSetImageSources)
 		for ( c = 0; c < earlyChannels && c < SND_SH_CHANNELS( 3 ); c++ )
-			for ( i = 0; i < sp_block; i++ )
+			for ( i = 0; i < n; i++ )
 				we[c][i] += sp_imageEarly[c][i];
 	}
 	for ( i = 0; i < 3; i++ )
@@ -420,23 +450,71 @@ void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, q
 	}
 	for ( c = 0; c < channels; c++ )
 		in[c] = AMB_BusInput( d->bus, c );
-	AMB_Rotate( channels, d->R, R, (const float *const *)w, in, sp_block );
+	AMB_Rotate( channels, d->R, R, (const float *const *)w, in, n );
 	Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
 	AMB_Decode( d->bus, l, r );
 	if ( earlyChannels ) {
 		for ( c = 0; c < earlyChannels; c++ )
 			in[c] = AMB_BusInput( d->earlyBus, c );
-		AMB_Rotate( earlyChannels, d->earlyR, Re, (const float *const *)we, in, sp_block );
+		AMB_Rotate( earlyChannels, d->earlyR, Re, (const float *const *)we, in, n );
 		Com_Memcpy( d->earlyR, Re, sizeof( float ) * earlyChannels * earlyChannels );
 		AMB_Decode( d->earlyBus, el, er );
-		for ( i = 0; i < sp_block; i++ ) {
+		for ( i = 0; i < n; i++ ) {
 			l[i] += el[i];
 			r[i] += er[i];
 		}
 	}
-	for ( i = 0; i < sp_block; i++ ) {
+	for ( i = 0; i < n; i++ ) {
 		l[i] = l[i] * sp_reflDecodeGain + pl[i];
 		r[i] = r[i] * sp_reflDecodeGain + pr[i];
+	}
+}
+
+
+/*
+================
+SP_PathsOut
+
+With the lane (#14), Steam Audio's paths stay on the render side: the
+block's ambisonic paths, rotated to the listener and decoded by d's bus (at
+the reflections' level, as SP_ReflectionsOut decodes them without the
+lane), or by Steam Audio's decoder, and the paths played as point sources,
+added into l and r. d is at the render block.
+================
+*/
+void SP_PathsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
+	const int n = d->frames, low = SND_SH_CHANNELS( 1 );
+	float *w[SND_SH_CHANNELS( 1 )], *in[SND_SH_CHANNELS( 1 )], *pl, *pr, *el, *er;
+	float R[SND_SH_CHANNELS( 1 ) * SND_SH_CHANNELS( 1 )], m[3][3];
+	int c, i;
+
+	if ( !SP_ReflDecodeMagLS( d, sp_rs.hrtf, sp_rs.reflMagLS ) ) {
+		SPH_PathsOutput( l, r, sp_rs.hrtf );
+		return;
+	}
+	for ( c = 0; c < low; c++ )
+		w[c] = d->work + c * n;
+	pl = d->work + 2 * AMB_MAX_CHANNELS * n;
+	pr = pl + n;
+	el = pr + n;
+	er = el + n;
+	if ( !SPH_PathsBus( w, pl, pr ) )
+		return;		// none for a while
+	for ( i = 0; i < 3; i++ )
+		VectorCopy( axis[i], m[i] );
+	AMB_Rotation( &sp_reflPathRotator, (const float (*)[3])m, R );
+	if ( !d->pathPrimed ) {
+		Com_Memcpy( d->pathR, R, sizeof( R ) );
+		d->pathPrimed = qtrue;
+	}
+	for ( c = 0; c < low; c++ )
+		in[c] = AMB_BusInput( d->bus, c );
+	AMB_Rotate( low, d->pathR, R, (const float *const *)w, in, n );
+	Com_Memcpy( d->pathR, R, sizeof( R ) );
+	AMB_Decode( d->bus, el, er );
+	for ( i = 0; i < n; i++ ) {
+		l[i] += el[i] * sp_reflDecodeGain + pl[i];
+		r[i] += er[i] * sp_reflDecodeGain + pr[i];
 	}
 }
 
@@ -527,8 +605,9 @@ void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r ) {
 	}
 }
 
-// the image sources' early part (#16) over the engine's tail: rotated to the
-// listener and added to l and r at the reflections' level
+// the image sources' early part (#16) over the engine's tail, or over Steam
+// Audio's reflections with the lane (#14), which has their early part:
+// rotated to the listener and added to l and r at the reflections' level
 void SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
 	float el[SP_MAX_BLOCK], er[SP_MAX_BLOCK], Re[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
 	float *we[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
@@ -596,6 +675,63 @@ static void SP_ApplyRoom( const spRoomCmd_t *c ) {
 }
 
 
+/*
+With the lane (#14): each slot's send goes to the lane, which plays them
+back delayed, and Steam Audio's paths and the image sources stay here. A
+slot is free once its input has stopped, its paths have rung out and the
+lane has found its reflections rung out since its last send.
+*/
+static void SP_MixLane( float *out ) {
+	const int hold = (int)( SP_REFL_HOLD * dma.speed );
+	const qboolean saPaths = !sp_rs.enginePathing;
+	spLaneState_t st;
+	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
+	spReflSlot_t *slot;
+	int i;
+
+	SPH_PathsSetListener( sp_listener.axis );
+	SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
+	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
+		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold )
+			slot->used = qfalse;
+		if ( slot->sumWeight > 0.0f ) {
+			VectorScale( slot->sumPos, 1.0f / slot->sumWeight, slot->origin );
+			VectorClear( slot->sumPos );
+			slot->sumWeight = 0.0f;
+		}
+		if ( slot->used ) {
+			const qboolean paths = saPaths && SPH_PathsProcess( i, slot->pathFed ? slot->pathIn : NULL );
+			SP_LaneSend( sp_lane, i, slot->fed ? slot->in : NULL );
+			if ( !slot->fed && !slot->pathFed && !paths && SP_LaneQuiet( sp_lane, i ) )
+				slot->used = qfalse;		// rung out
+		}
+		st.active[i] = slot->used;
+		VectorCopy( slot->origin, st.origins[i] );
+		slot->fed = qfalse;
+		slot->pathFed = qfalse;
+	}
+	VectorCopy( sp_listener.origin, st.origin );
+	for ( i = 0; i < 3; i++ )
+		VectorCopy( sp_listener.axis[i], st.axis[i] );
+	st.bounces = sp_rs.reflBounces;
+	st.intervalMs = sp_rs.reflInterval;
+	st.imageMode = sp_rs.imageDest ? sp_rs.imageHandOver : SPH_IMAGES_OFF;
+	st.hrtf = sp_rs.hrtf;
+	st.magls = sp_rs.reflMagLS;
+	SP_LaneEnd( sp_lane, &st );
+
+	SP_LaneOut( sp_lane, l, r );
+	if ( saPaths )
+		SP_PathsOut( &sp_reflDecode, sp_listener.axis, l, r );
+	if ( sp_rs.imageDest == SP_IMAGE_EARLY3 )
+		SP_TailImagesOut( &sp_reflDecode, sp_listener.axis, l, r );
+	for ( i = 0; i < sp_block; i++ ) {
+		out[i * 2] += l[i];
+		out[i * 2 + 1] += r[i];
+	}
+}
+
+
 static void SP_MixReflections( float *out ) {
 	const int hold = (int)( SP_REFL_HOLD * dma.speed );
 	vec3_t origins[SP_REFL_SLOTS];
@@ -608,6 +744,10 @@ static void SP_MixReflections( float *out ) {
 
 	if ( !sp_rs.slotsActive )
 		return;
+	if ( sp_reflActive && sp_lane ) {
+		SP_MixLane( out );
+		return;
+	}
 
 	if ( sp_rs.reflTail ) {
 		for ( i = 0; i < RVB_OUTPUTS; i++ ) {
@@ -765,6 +905,9 @@ static void SP_GlideBlock( spSpatial_t *sp ) {
 		else
 			VectorCopy( sp->toPose.dir, sp->endPose.dir );
 		sp->endPose.width = sp->fromPose.width + ( sp->toPose.width - sp->fromPose.width ) * f;
+		// 0 is none, not nearest: from or to none, the target (the shelves glide per block)
+		sp->endPose.distance = ( sp->fromPose.distance > 0.0f && sp->toPose.distance > 0.0f )
+			? sp->fromPose.distance + ( sp->toPose.distance - sp->fromPose.distance ) * f : sp->toPose.distance;
 	}
 }
 
@@ -845,6 +988,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 
 	sp->headLocked = headLocked;
 	sp->width = 0.0f;
+	sp->distance = 0.0f;
 	VectorCopy( headLocked ? listener->origin : origin, sp->origin );
 	// Steam Audio's reflections handle their own distance falloff and carry
 	// its normalisation; the engine's tail's send is set below
@@ -861,6 +1005,17 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		dist = VectorNormalize( dir );
 		straight = dist;
 		sp->width = SP_Width( radius, dist );
+		if ( sp_rs.nearField ) {
+			// on top of the listener counts as nearest, not as none. A wide
+			// source's shelf fades with its width (#13 review): its distance
+			// moves out as the cone grows, twice as far at a half-angle of
+			// 90 degrees and past any set's distance as the cone closes round
+			// the listener, so a point keeps its whole shelf, a source all
+			// round the listener has none, and nothing steps in between
+			const float point = 1.0f - sp->width / (float)M_PI;
+			if ( point > 1e-3f )
+				sp->distance = MAX( dist, 1.0f ) / SP_UNITS_PER_METRE / point;
+		}
 
 		if ( dist < 1.0f ) {
 			// on top of the listener: no meaningful direction
@@ -934,8 +1089,10 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		VectorCopy( sp->occlTarget, sp->occlCurrent );
 		sp->occlEngaged = qfalse;
 		sp->primed = qtrue;
+		Com_Memset( &sp->split, 0, sizeof( sp->split ) );
 		VectorCopy( sp->dir, sp->toPose.dir );
 		sp->toPose.width = sp->width;
+		sp->toPose.distance = sp->distance;
 		sp->fromPose = sp->endPose = sp->toPose;
 		VectorCopy( sp->dir, sp->prevDir );
 	} else {
@@ -943,6 +1100,7 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 		sp->fromPose = sp->endPose;
 		VectorCopy( sp->dir, sp->toPose.dir );
 		sp->toPose.width = sp->width;
+		sp->toPose.distance = sp->distance;
 		if ( sp_rs.glide == 2 && sp_glideSpan > 0 ) {
 			// reach where the direction will be by the next update, if it keeps turning as it did
 			vec3_t ahead;
@@ -988,6 +1146,22 @@ void SP_MixBus( void *bus, float *out ) {
 	sp_renderer->MixBus( bus, l, r );
 	sp_stats.busUs += Sys_Microseconds() - t0;
 	sp_stats.busBlocks++;
+	for ( i = 0; i < sp_block; i++ ) {
+		out[i * 2] += l[i];
+		out[i * 2 + 1] += r[i];
+	}
+}
+
+// adds a block of the spread bus's sound to out (interleaved stereo), after its voices
+void SP_MixSpread( sprBus_t *spread, float *out ) {
+	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
+	int64_t t0;
+	int i;
+	if ( !spread )
+		return;
+	t0 = Sys_Microseconds();
+	SPR_Mix( spread, l, r );
+	sp_stats.busUs += Sys_Microseconds() - t0;
 	for ( i = 0; i < sp_block; i++ ) {
 		out[i * 2] += l[i];
 		out[i * 2 + 1] += r[i];
@@ -1164,10 +1338,12 @@ int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, floa
 SP_MixVoice
 
 Mixes one block of a voice into out (interleaved stereo), ramping gains
-from the previous block's values to the targets. Returns the frames read.
+from the previous block's values to the targets. spread: the mix's spread
+bus, for the diffuse share of a wide source (#88); NULL plays it through
+the renderer alone. Returns the frames read.
 ================
 */
-int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, float *out ) {
+int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, sprBus_t *spread, float *out ) {
 	float a[SP_MAX_BLOCK], b[SP_MAX_BLOCK];
 	const float step = 1.0f / sp_block;
 	int i, n;
@@ -1189,8 +1365,13 @@ int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, 
 		for ( i = 0; i < sp_block; i++ )
 			a[i] *= g0 + dg * i;
 		{
-			const int64_t t0 = Sys_Microseconds();
-			sp_renderer->Process( sp->hrtf, a, &start, &sp->endPose, l, r );
+			srPose_t from = start, to = sp->endPose;
+			int64_t t0;
+			// a wide source: the diffuse share into the mix's spread bus, the direct share through the renderer
+			if ( spread )
+				SPR_Split( spread, &sp->split, a, &start, &sp->endPose, a, &from, &to );
+			t0 = Sys_Microseconds();
+			sp_renderer->Process( sp->hrtf, a, &from, &to, l, r );
 			sp_stats.hrtfUs += Sys_Microseconds() - t0;
 			sp_stats.hrtfBlocks++;
 		}
@@ -1332,8 +1513,9 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	SP_ClearVoice( ch->spatial.hrtf );
 	ch->spatial.doppler = sp_rs.dopplerOneShot && !c->headLocked;
 
-	// reflections are shared per entity, or per channel for sounds at a fixed spot
-	ch->spatial.reflKey = 1 + ( c->fixedOrigin ? MAX_GENTITIES + c->slot : c->entnum );
+	// reflections are shared per entity, or per channel for sounds at a fixed
+	// spot; a local sound has none (#155), so it feeds no slot
+	ch->spatial.reflKey = c->local ? 0 : 1 + ( c->fixedOrigin ? MAX_GENTITIES + c->slot : c->entnum );
 
 	// spatialize now so the first block has the right gains
 	SP_Spatialize( &ch->spatial, &sp_listener, c->origin, ch->masterVol, 0.0f, c->headLocked, &c->occl );
@@ -1375,8 +1557,8 @@ static void SP_ApplyRespatialize( const spSnapshot_t *snap ) {
 				Snd_AtomicSet( &sp_loopPlaying[i], 1 + (int)( in->sfx - sp_sfx ) );
 			}
 			fresh = !ent->spatial.primed;
-			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->kill ? SP_MASTER_VOL : SP_SPHERE_VOL,
-				in->kill ? 0.0f : sp_rs.ambientRadius, qfalse, &in->occl );
+			SP_Spatialize( &ent->spatial, &sp_listener, in->origin, in->mapSpeaker ? SP_SPHERE_VOL : SP_MASTER_VOL,
+				in->mapSpeaker ? sp_rs.ambientRadius : 0.0f, qfalse, &in->occl );
 			if ( ent->fadeIn ) {
 				// back after the stale fade (pull rendering): a loop that faded
 				// all the way out glides up from silence instead of starting at
@@ -1507,6 +1689,7 @@ void SP_Drain( void ) {
 		case SPC_SETTINGS: {
 			const float decay = sp_rs.tailDecay;
 			sp_rs = c->u.settings;
+			NF_SetMaxBoost( sp_rs.nearFieldMaxBoost );
 			if ( sp_rs.tailDecay != decay )
 				SP_TailsRetune();
 			break;
@@ -1648,7 +1831,7 @@ static void SP_MixBlock( float *out ) {
 				continue;
 			}
 			phase = ch->pos;
-			SP_MixVoice( ch->sfx, &phase, 1.0, qfalse, &ch->spatial, tmp );
+			SP_MixVoice( ch->sfx, &phase, 1.0, qfalse, &ch->spatial, sp_spread, tmp );
 			ch->pos = phase;
 			if ( ch->pos >= ch->sfx->frames )
 				SP_ChannelFree( ch );
@@ -1666,7 +1849,7 @@ static void SP_MixBlock( float *out ) {
 				ent->spatial.pathTarget = 0.0f;
 				ent->spatial.imageTarget = 0.0f;
 			}
-			SP_MixVoice( ent->playing, &ent->phase, rate, qtrue, &ent->spatial, tmp );
+			SP_MixVoice( ent->playing, &ent->phase, rate, qtrue, &ent->spatial, sp_spread, tmp );
 			if ( !ent->active && ent->spatial.current[0] == 0.0f && ent->spatial.current[1] == 0.0f
 				&& ent->spatial.monoCurrent == 0.0f && ent->spatial.reflCurrent == 0.0f && ent->spatial.pathCurrent == 0.0f ) {
 				SP_LoopStopped( i );		// faded out
@@ -1676,6 +1859,7 @@ static void SP_MixBlock( float *out ) {
 		SP_MixPaths( tmp );
 		SP_MixImages( sp_renderer == &sr_hoa5 ? sp_bus : NULL );
 		SP_MixBus( sp_bus, tmp );
+		SP_MixSpread( sp_spread, tmp );
 		SP_MixReflections( tmp );
 
 		for ( i = 0; i < sp_block * 2; i++ )

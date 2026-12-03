@@ -47,9 +47,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
 #include "snd_sp_mixer.h"
+#include "snd_sp_speakers.h"
 #include "snd_noise.h"
 #include "snd_sinc.h"
 #include "snd_sp_image.h"
+#include "snd_sp_lane.h"
 
 // ---- read-only while sound runs: set at init, cleared at shutdown ----
 
@@ -59,6 +61,7 @@ float		sp_hrtfGain = SP_HRTF_FRONT_LEVEL;	// direct sound, through sp_renderer
 float		sp_saGain = SP_HRTF_FRONT_LEVEL;	// reflections and paths, through Steam Audio's HRTF
 const sndRenderer_t	*sp_renderer;		// HRTF of the direct sound; NULL: stereo pan
 void			*sp_bus;				// the main mix's bus, for a renderer with buses
+sprBus_t		*sp_spread;				// the main mix's spread bus: the diffuse share of wide sources (#88)
 qboolean		sp_reflActive;
 static qboolean	sp_tailActive;		// the engine's late tail plays the reflections (s_reflectionEngine engine, #17)
 spSfx_t		sp_sfx[SP_MAX_SFX];		// appended by the game side; entries never move
@@ -143,6 +146,7 @@ static cvar_t		*s_reflectionRays;
 static cvar_t		*s_reflectionDuration;
 static cvar_t		*s_reflectionOrder;
 static cvar_t		*s_reflectionEarlyTime;
+static cvar_t		*s_reflectionBlock;
 static cvar_t		*s_reflectionBounces;
 static cvar_t		*s_reflectionInterval;
 static cvar_t		*s_reflectionEmbree;
@@ -156,6 +160,8 @@ static cvar_t		*s_imageSourceInterval;
 static cvar_t		*s_imageSourceHandOver;
 static cvar_t		*s_airAbsorption;
 static cvar_t		*s_dopplerOneShot;
+static cvar_t		*s_nearField;
+static cvar_t		*s_nearFieldMaxBoost;
 extern cvar_t		*s_khz;
 extern cvar_t		*s_show;
 
@@ -529,6 +535,14 @@ static void SP_PathGraphForLevel( const char *map ) {
 		PTH_Bake( 1000 );
 	SP_PathSaveBake();
 	Com_Printf( "pathing graph: %s, %s\n", map, PTH_Describe() );
+}
+
+/*
+The level being played, as the level-change paths go by it: "" until the
+client is primed, so that a level loading or left is no level.
+*/
+static const char *SP_LevelName( void ) {
+	return ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
 }
 
 /*
@@ -1027,6 +1041,8 @@ static void SP_SyncSettings( void ) {
 	s.ambientRadius = s_ambientRadius->value;
 	s.airAbsorption = s_airAbsorption->integer != 0;
 	s.dopplerOneShot = s_dopplerOneShot->integer != 0;
+	s.nearField = s_nearField->integer != 0;
+	s.nearFieldMaxBoost = s_nearFieldMaxBoost->value;
 
 	if ( sp_settingsValid && !memcmp( &s, &sp_settingsSent, sizeof( s ) ) )
 		return;
@@ -1081,7 +1097,18 @@ static void S_Spatial_StopAllSounds( void ) {
 }
 
 
-static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfxHandle ) {
+/*
+================
+SP_StartSound
+
+local: started by S_StartLocalSound. A local sound (#155) plays head-locked
+and sends nothing to the reflections: the UI's and the announcer's (also
+CHAN_ANNOUNCER through S_StartSound), CHAN_LOCAL_SOUND's (hit beeps, chat),
+and any sound started with no level loaded (the menus). The listener's own
+sounds in the world, on its other channels, keep their reflections.
+================
+*/
+static void SP_StartSound( const vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfxHandle, qboolean local ) {
 	spGameChannel_t *ch;
 	spOcclState_t occl;
 	spSfx_t *sfx;
@@ -1187,7 +1214,8 @@ static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entcha
 	cmd.u.start.fixedOrigin = origin != NULL;
 	VectorCopy( origin ? origin : sp_gameEntities[entityNum].origin, cmd.u.start.origin );
 	cmd.u.start.masterVol = SP_MASTER_VOL;
-	cmd.u.start.headLocked = entityNum == sp_gameListener.entnum;
+	cmd.u.start.local = local || entchannel == CHAN_ANNOUNCER || entchannel == CHAN_LOCAL_SOUND || !SP_LevelName()[0];
+	cmd.u.start.headLocked = cmd.u.start.local || entityNum == sp_gameListener.entnum;
 
 	ch = &sp_gameChannels[chosen];
 	occl = ch->occl;
@@ -1204,9 +1232,15 @@ static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entcha
 	ch->entnum = entityNum;
 	ch->entchannel = entchannel;
 	ch->fixedOrigin = origin != NULL;
+	ch->local = cmd.u.start.local;
 	if ( origin )
 		VectorCopy( origin, ch->origin );
 	SP_Flush();
+}
+
+
+static void S_Spatial_StartSound( const vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfxHandle ) {
+	SP_StartSound( origin, entityNum, entchannel, sfxHandle, qfalse );
 }
 
 
@@ -1217,7 +1251,7 @@ static void S_Spatial_StartLocalSound( sfxHandle_t sfxHandle, int channelNum ) {
 		Com_Printf( S_COLOR_YELLOW "S_StartLocalSound: handle %i out of range\n", sfxHandle );
 		return;
 	}
-	S_Spatial_StartSound( NULL, sp_gameListener.entnum, channelNum, sfxHandle );
+	SP_StartSound( NULL, sp_gameListener.entnum, channelNum, sfxHandle, qtrue );
 }
 
 
@@ -1291,6 +1325,28 @@ static void SP_AddLoop( int entityNum, const vec3_t origin, const vec3_t velocit
 }
 
 
+/*
+================
+SP_MatchSpeaker
+
+Whether an entity's loop is one of the map's looping speakers (#92), by its
+origin and sound, so that a mod whose cgame plays them through
+S_AddLoopingSound (CPMA) gets the speakers' level and width too. Checked
+again when the loop's sound or origin changes, or the map's list does.
+================
+*/
+static qboolean SP_MatchSpeaker( spGameEntity_t *ent ) {
+	const int generation = SPK_SetMap( cl.mapname );
+	if ( ent->matchGeneration != generation || ent->matchSfx != ent->sfx || !VectorCompare( ent->matchOrigin, ent->origin ) ) {
+		ent->matched = SPK_Match( ent->origin, ent->sfx->name );
+		ent->matchGeneration = generation;
+		ent->matchSfx = ent->sfx;
+		VectorCopy( ent->origin, ent->matchOrigin );
+	}
+	return ent->matched;
+}
+
+
 static void S_Spatial_AddLoopingSound( int entityNum, const vec3_t origin, const vec3_t velocity, sfxHandle_t sfxHandle ) {
 	SP_AddLoop( entityNum, origin, velocity, sfxHandle, qtrue, "S_AddLoopingSound" );
 }
@@ -1361,7 +1417,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		}
 		in->seq = ch->seq;
 		VectorCopy( ch->fixedOrigin ? ch->origin : sp_gameEntities[ch->entnum].origin, in->origin );
-		in->headLocked = ch->entnum == entityNum;
+		in->headLocked = ch->local || ch->entnum == entityNum;
 		SP_OcclUpdate( &ch->occl, qfalse, in->headLocked, sp_gameListener.origin, in->origin );
 		in->occl = ch->occl.occl;
 	}
@@ -1374,7 +1430,8 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 			continue;
 		}
 		in->sfx = ent->sfx;
-		in->kill = ent->kill;
+		// a map speaker by the call baseq3's cgame plays them with, or by the map's entities
+		in->mapSpeaker = !ent->kill || SP_MatchSpeaker( ent );
 		in->voice = ent->voice;
 		VectorCopy( ent->origin, in->origin );
 		// the render side starts a loop afresh unless it plays this sound already
@@ -1408,15 +1465,33 @@ the measured value for the mixer in use.
 */
 /*
 Steam Audio's reflections heavier than the reflections profile (s_profile:
-2048 rays, 8 bounces, 1.0 s, every 100 ms, 12 sources). Their fills run
-past a device period (#90: reflections-high took up to 172% of a 256-frame
-period on the four demo), which the device callback can't absorb and the
-mix-ahead can.
+2048 rays, 8 bounces, 1.0 s, every 100 ms, 12 sources), convolved in the
+mix block (s_reflectionBlock 0). Their fills run past a device period (#90:
+reflections-high took up to 172% of a 256-frame period on the four demo),
+which the device callback can't absorb and the mix-ahead can. In the lane
+(#14) the convolution is off the callback, which then keeps up (#114).
 */
 static qboolean SP_SteamReflections( void );
 
+/*
+The lane's block (s_reflectionBlock, #14), 0 for none: with Steam Audio's
+reflections, a block no smaller than the mix block. Decided at start, after
+the mix block.
+*/
+static int SP_LaneBlock( void ) {
+	int block;
+	if ( !SP_SteamReflections() || s_reflectionBlock->integer <= 0 )
+		return 0;
+	block = s_reflectionBlock->integer;
+	if ( block != 256 && block != 512 ) {
+		Com_Printf( S_COLOR_YELLOW "s_reflectionBlock: %i is not 0, 256 or 512, using 512\n", block );
+		block = 512;
+	}
+	return block >= sp_block ? block : 0;
+}
+
 static qboolean SP_ReflectionsHeavy( void ) {
-	if ( !SP_SteamReflections() )
+	if ( !SP_SteamReflections() || s_reflectionBlock->integer > 0 )
 		return qfalse;
 	return s_reflectionRays->integer > 2048 || s_reflectionBounces->integer > 8 || s_reflectionDuration->value > 1.0f
 		|| s_reflectionInterval->integer < 100 || s_reflectionSources->integer > 12;
@@ -1525,14 +1600,17 @@ static void S_Spatial_Update( int msec ) {
 				total++;
 			}
 		}
-		// loops: "entity" from S_AddLoopingSound, "map" from S_AddRealLoopingSound
-		// (target_speaker in baseq3's cgame), with the width that s_ambientRadius gives
+		// loops: "map (call)" from S_AddRealLoopingSound (target_speaker in
+		// baseq3's cgame), "map (entities)" from S_AddLoopingSound at one of the
+		// map's speakers (#92), "entity" otherwise; with the width that
+		// s_ambientRadius gives
 		for ( i = 0; i < sp_gameLoopsHigh; i++ ) {
 			const spLoopInput_t *in = &sp_snapBuild.loops[i];
 			if ( sp_gameEntities[i].active && in->sfx ) {
 				const float dist = Distance( in->origin, sp_gameListener.origin );
-				Com_Printf( "loop %i %s: dist %.0f width %.0f %s\n", i, in->kill ? "entity" : "map", dist,
-					RAD2DEG( SP_Width( in->kill ? 0.0f : s_ambientRadius->value, dist ) ), in->sfx->name );
+				Com_Printf( "loop %i %s: dist %.0f width %.0f %s\n", i,
+					!in->mapSpeaker ? "entity" : sp_gameEntities[i].kill ? "map (entities)" : "map (call)", dist,
+					RAD2DEG( SP_Width( in->mapSpeaker ? s_ambientRadius->value : 0.0f, dist ) ), in->sfx->name );
 				total++;
 			}
 		}
@@ -1728,6 +1806,8 @@ static void S_Spatial_SoundInfo( void ) {
 		if ( sp_reflActive )
 			Com_Printf( "reflections decoded by: %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer && !Q_stricmp( s_reflectionDecoder->string, "magls" ) )
 				? va( "MagLS, order %i, %i taps", sp_reflDecoder.order, sp_reflDecoder.taps ) : "Steam Audio" );
+		if ( sp_lane )
+			SP_LaneDescribe( sp_lane );
 		Com_Printf( "%5d channels\n", dma.channels );
 		Com_Printf( "%5d samples\n", dma.samples );
 		Com_Printf( "%5d samplebits (%s)\n", dma.samplebits, dma.isfloat ? "float" : "int" );
@@ -1749,8 +1829,9 @@ static void S_Spatial_SoundInfo( void ) {
 		} else {
 			Com_Printf( "limiter: off\n" );
 		}
-		Com_Printf( "distance cues: air absorption %s, one-shot Doppler %s\n",
-			s_airAbsorption->integer ? "on (ISO 9613-1, 20 C, 50% humidity)" : "off", s_dopplerOneShot->integer ? "on" : "off" );
+		Com_Printf( "distance cues: air absorption %s, one-shot Doppler %s, near field %s\n",
+			s_airAbsorption->integer ? "on (ISO 9613-1, 20 C, 50% humidity)" : "off", s_dopplerOneShot->integer ? "on" : "off",
+			s_nearField->integer ? va( "on (at most +%g dB)", s_nearFieldMaxBoost->value ) : "off" );
 		if ( sp_pullRunning ) {
 			// the frames of the last callback; before the first, what the device took
 			const int frames = st->pullFrames ? st->pullFrames : ( dma.period > 0 ? dma.period : sp_pullPeriod );
@@ -1817,11 +1898,14 @@ static void S_Spatial_Shutdown( void ) {
 		}
 		SP_PathVoicesFree();
 		SP_FreeBus( &sp_bus );
+		SPR_FreeBus( &sp_spread );
+		SPR_Shutdown();
 	}
 	SP_TailsFree();
 	if ( sp_renderer )
 		sp_renderer->Shutdown();
 	sp_renderer = NULL;
+	SP_LaneFree( &sp_lane );
 	SP_ReflDecodeShutdown();
 	PTH_Clear();
 	sp_pathMap[0] = '\0';
@@ -1838,11 +1922,13 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_pathingCompare" );
 	Cmd_RemoveCommand( "s_spatialCostTest" );
 	Cmd_RemoveCommand( "s_spatialWidthTest" );
+	Cmd_RemoveCommand( "s_mapSpeakers" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
 	Cmd_RemoveCommand( "s_reflectionOrderTest" );
 	Cmd_RemoveCommand( "s_reflectionBorrowTest" );
+	Cmd_RemoveCommand( "s_localSoundTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
 	Cmd_RemoveCommand( "s_imageSourceTest" );
 	Cmd_RemoveCommand( "s_latencyTest" );
@@ -1872,10 +1958,12 @@ static int SP_TestBegin( void ) {
 }
 
 
-// SP_Spatialize, with occlusion traced on the game side's schedule as for a live voice
-static void SP_TestSpatialize( spSpatial_t *sp, spOcclState_t *os, const spListener_t *listener, const vec3_t origin, float masterVol ) {
+// SP_Spatialize, with occlusion traced on the game side's schedule as for a live voice;
+// radius: the source's size, 0 for a point source (#88)
+static void SP_TestSpatialize( spSpatial_t *sp, spOcclState_t *os, const spListener_t *listener, const vec3_t origin, float masterVol,
+	float radius ) {
 	SP_OcclUpdate( os, !sp->primed, qfalse, listener->origin, origin );
-	SP_Spatialize( sp, listener, origin, masterVol, 0.0f, qfalse, &os->occl );
+	SP_Spatialize( sp, listener, origin, masterVol, radius, qfalse, &os->occl );
 }
 
 typedef struct {
@@ -2029,11 +2117,11 @@ static void S_Spatial_Test_f( void ) {
 		Com_Memset( &os, 0, sizeof( os ) );
 		sp.hrtf = hrtf;
 		SP_ClearVoice( hrtf );
-		SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL );
+		SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, 0.0f );
 
 		// keep processing after the sound ends so the filter tail is included
 		for ( b = 0; b < segment; b += sp_block ) {
-			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, seg + b * 2 );
+			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, NULL, seg + b * 2 );
 			SP_MixBus( bus, seg + b * 2 );
 		}
 		for ( i = 0; i < segment; i++ ) {
@@ -2071,7 +2159,7 @@ static void S_Spatial_Test_f( void ) {
 
 
 // the pose of s_spatialSweepTest at a time in seconds
-static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t *listener, vec3_t origin ) {
+static void SP_SweepPose( qboolean yaw, float rate, float offset, double seconds, spListener_t *listener, vec3_t origin ) {
 	VectorClear( listener->origin );
 	if ( yaw ) {
 		const float a = (float)DEG2RAD( rate * seconds );
@@ -2083,7 +2171,7 @@ static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t
 		VectorSet( listener->axis[0], 1.0f, 0.0f, 0.0f );
 		VectorSet( listener->axis[1], 0.0f, 1.0f, 0.0f );
 		VectorSet( listener->axis[2], 0.0f, 0.0f, 1.0f );
-		VectorSet( origin, (float)( -640.0 + rate * seconds ), 32.0f, 0.0f );
+		VectorSet( origin, (float)( -640.0 + rate * seconds ), offset, 0.0f );
 	}
 }
 
@@ -2092,23 +2180,27 @@ static void SP_SweepPose( qboolean yaw, float rate, double seconds, spListener_t
 ================
 S_Spatial_SweepTest_f
 
-s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device]
+s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius] [offset]
 
 Renders pink noise through SP_Spatialize and SP_MixVoice with the timing of
 live play, so the harness can measure how the interaural cues follow
 movement:
   yaw   the listener at the origin turns left at <rate> degrees per second,
         the source 200 units ahead at the start; two turns, at least 2 s
-  pass  the listener faces +X; the source passes 32 units (1 m) to its left
-        at <rate> units per second, from x = -640 to x = +640
+  pass  the listener faces +X; the source passes <offset> units (default 32,
+        1 m) to its left at <rate> units per second, from x = -640 to +640
 The voice's parameters are set <updateHz> times per second from the pose at
 that time. The noise plays as a one-shot that starts with the render, so
 with s_dopplerOneShot 1 it has its Doppler (#15). The device position advances <chunk> frames at a time (default
 SP_DEVICE_FRAMES), and blocks are mixed up to SP_MixAhead() past it:
 after each update with "frame" (mixing on the game thread, the default), or
-at each device step with "device" (the mixer thread). The WAV starts at mix
-position 0. Independent of live sound state: the same arguments write the
-same file.
+at each device step with "device" (the mixer thread). With a radius (game
+units, #88) the source is that size: its width grows as it comes closer, and
+its diffuse share plays through a spread bus of the test's own, so the harness can check that the width brings no steps. Reports
+the largest change from one block to the next in the pose the renderer gets,
+its direction and its width. The WAV
+starts at mix position 0. Independent of live sound state: the same
+arguments write the same file.
 ================
 */
 static void S_Spatial_SweepTest_f( void ) {
@@ -2117,17 +2209,20 @@ static void S_Spatial_SweepTest_f( void ) {
 	spOcclState_t os;
 	spSfx_t noise;
 	void *bus;
+	sprBus_t *spread = NULL;
 	sndPinkNoise_t pink;
 	fileHandle_t f;
 	vec3_t origin;
-	qboolean yaw, deviceMix;
-	float rate, updateHz, seconds, tmp[SP_MAX_BLOCK], *buf;
+	qboolean yaw, deviceMix, diffuse;
+	srPose_t prev;
+	float dirStep = 0.0f, widthStep = 0.0f;
+	float rate, updateHz, radius, offset, seconds, tmp[SP_MAX_BLOCK], *buf;
 	double updateStep, phase = 0.0;
 	int chunk, lead, total, cursor, soundtime, update, savedGlideSpan, savedUpdateSpan, i, j;
 	short *pcm;
 
 	if ( Cmd_Argc() < 5 ) {
-		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device]\n" );
+		Com_Printf( "usage: s_spatialSweepTest <output.wav> <yaw|pass> <rate> <updateHz> [chunk] [frame|device] [radius] [offset]\n" );
 		return;
 	}
 	if ( !sp_started ) {
@@ -2143,11 +2238,13 @@ static void S_Spatial_SweepTest_f( void ) {
 	updateHz = atof( Cmd_Argv( 4 ) );
 	chunk = ( Cmd_Argc() > 5 ) ? atoi( Cmd_Argv( 5 ) ) : SP_DEVICE_FRAMES;
 	deviceMix = ( Cmd_Argc() > 6 && !Q_stricmp( Cmd_Argv( 6 ), "device" ) );
+	radius = ( Cmd_Argc() > 7 ) ? atof( Cmd_Argv( 7 ) ) : 0.0f;
+	offset = ( Cmd_Argc() > 8 ) ? atof( Cmd_Argv( 8 ) ) : 32.0f;
 	// a "set s_hrtfInterpolation" in the same frame has not reached S_Spatial_Update yet
 	if ( s_hrtfInterpolation->modified )
 		SP_ApplyHRTFInterpolation();
-	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 ) {
-		Com_Printf( "s_spatialSweepTest: rate, updateHz and chunk must be positive\n" );
+	if ( rate <= 0.0f || updateHz <= 0.0f || chunk <= 0 || radius < 0.0f || offset <= 0.0f ) {
+		Com_Printf( "s_spatialSweepTest: rate, updateHz, chunk and offset must be positive, and radius not negative\n" );
 		return;
 	}
 
@@ -2180,6 +2277,10 @@ static void S_Spatial_SweepTest_f( void ) {
 	bus = SP_NewBus();
 	sp.hrtf = SP_NewVoice( bus );
 	sp.doppler = sp_rs.dopplerOneShot;		// as a one-shot starting now (#15)
+	// a wide source's diffuse share, as the main mix plays it
+	if ( radius > 0.0f && sp_renderer )
+		spread = SPR_CreateBus( sp_renderer );
+	diffuse = spread != NULL;
 
 	cursor = 0;
 	soundtime = 0;
@@ -2194,22 +2295,29 @@ static void S_Spatial_SweepTest_f( void ) {
 			// the mixer thread mixes when the device position moves; every
 			// update made before then has set the voice's targets
 			while ( update * updateStep <= soundtime ) {
-				SP_SweepPose( yaw, rate, update * updateStep / dma.speed, &listener, origin );
-				SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL );
+				SP_SweepPose( yaw, rate, offset, update * updateStep / dma.speed, &listener, origin );
+				SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, radius );
 				update++;
 			}
 		} else {
 			// the game thread mixes right after each update, up to the lead
 			// past the last device position
 			const double t = update * updateStep;
-			SP_SweepPose( yaw, rate, t / dma.speed, &listener, origin );
-			SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL );
+			SP_SweepPose( yaw, rate, offset, t / dma.speed, &listener, origin );
+			SP_TestSpatialize( &sp, &os, &listener, origin, SP_MASTER_VOL, radius );
 			soundtime = (int)( t / chunk ) * chunk;
 			update++;
 		}
 		while ( cursor < total && cursor < soundtime + lead ) {
-			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, buf + cursor * 2 );
+			SP_MixVoice( &noise, &phase, 1.0, qfalse, &sp, spread, buf + cursor * 2 );
 			SP_MixBus( bus, buf + cursor * 2 );
+			SP_MixSpread( spread, buf + cursor * 2 );
+			// the pose's largest change between blocks, after the first
+			if ( cursor > 0 ) {
+				dirStep = MAX( dirStep, RAD2DEG( acosf( Com_Clamp( -1.0f, 1.0f, DotProduct( prev.dir, sp.endPose.dir ) ) ) ) );
+				widthStep = MAX( widthStep, RAD2DEG( fabsf( sp.endPose.width - prev.width ) ) );
+			}
+			prev = sp.endPose;
 			cursor += sp_block;
 		}
 		if ( deviceMix )
@@ -2220,6 +2328,7 @@ static void S_Spatial_SweepTest_f( void ) {
 	sp_updateSpan = savedUpdateSpan;
 	SP_FreeVoice( &sp.hrtf );
 	SP_FreeBus( &bus );
+	SPR_FreeBus( &spread );
 
 	for ( i = 0; i < total * 2; i++ ) {
 		float s = buf[i];
@@ -2235,9 +2344,11 @@ static void S_Spatial_SweepTest_f( void ) {
 		SP_WriteWavHeader( f, total, dma.speed );
 		FS_Write( pcm, total * 2 * sizeof( short ), f );
 		FS_FCloseFile( f );
-		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i, glide %i, %i frames at %i Hz, %s)\n",
-			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead, s_spatialGlide->integer, total, dma.speed,
-			SP_HRTFMode() );
+		Com_Printf( "sweeptest: wrote %s (%s, rate %g, %g updates/s, chunk %i, %s, lead %i%s, glide %i, %i frames at %i Hz, %s)\n",
+			Cmd_Argv( 1 ), yaw ? "yaw" : "pass", rate, updateHz, chunk, deviceMix ? "device" : "frame", lead,
+			radius > 0.0f ? va( ", radius %g %s", radius, diffuse ? "with the spread bus" : "through the renderer alone" ) : "",
+			s_spatialGlide->integer, total, dma.speed, SP_HRTFMode() );
+		Com_Printf( "sweeptest: %s: largest change per block: direction %.2f deg, width %.2f deg\n", Cmd_Argv( 1 ), dirStep, widthStep );
 	}
 
 	free( pcm );
@@ -2327,13 +2438,13 @@ static void S_Spatial_OcclusionTest_f( void ) {
 		Com_Memset( &os, 0, sizeof( os ) );
 		sp.hrtf = hrtf;
 		SP_ClearVoice( hrtf );
-		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL );
+		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL, 0.0f );
 		if ( p ) {
 			occl = sp.occlAmount;
 			VectorCopy( sp.occlTarget, loss );
 		}
 		for ( b = 0; b < segment; b += sp_block ) {
-			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, buf + ( p * segment + b ) * 2 );
+			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, NULL, buf + ( p * segment + b ) * 2 );
 			SP_MixBus( bus, buf + ( p * segment + b ) * 2 );
 		}
 	}
@@ -2401,6 +2512,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	rvbParams_t room, tuned;
 	float coupling = 1.0f;
 	isLevel_t *images = NULL;
+	spLane_t *lane = NULL;
+	spLaneState_t laneState;
 	const spListener_t liveListener = sp_listener;
 	const int64_t tapsBefore = sp_stats.imageTaps;
 	const int blocksBefore = sp_stats.imageBlocks;
@@ -2498,7 +2611,24 @@ static void S_Spatial_ReflectionTest_f( void ) {
 			SPH_ReflectionsReset( slot );
 			SPH_ReflectionsSimulate();		// also picks up the level if it is new
 		}
-		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL );
+		if ( sp_lane && p > 0 ) {
+			// the reflections through a lane of the test's own, as the main
+			// mix plays them (#14), processed as each block completes
+			SP_LaneFree( &lane );
+			lane = SP_LaneCreate( SPH_ReflectionsFrame(), sp_block, SP_LaneDelay( sp_lane ) );
+			Com_Memset( &laneState, 0, sizeof( laneState ) );
+			VectorCopy( listener.origin, laneState.origin );
+			for ( i = 0; i < 3; i++ )
+				VectorCopy( listener.axis[i], laneState.axis[i] );
+			VectorCopy( source, laneState.origins[slot] );
+			laneState.active[slot] = qtrue;
+			laneState.bounces = sp_rs.reflBounces;
+			laneState.intervalMs = sp_rs.reflInterval;
+			laneState.imageMode = images ? sp_rs.imageHandOver : SPH_IMAGES_OFF;
+			laneState.hrtf = sp_rs.hrtf;
+			laneState.magls = sp_rs.reflMagLS;
+		}
+		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL, 0.0f );
 		if ( p == 2 )
 			sp.monoTarget = sp.monoCurrent = sp.target[0] = sp.target[1] = sp.current[0] = sp.current[1] = 0.0f;
 		// the image sources from the second pass, afresh each pass
@@ -2512,7 +2642,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		for ( b = 0; b < segment; b += sp_block ) {
 			out = buf + ( p * segment + b ) * 2;
 			sp_listener = listener;		// the taps are rendered from it
-			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
+			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, NULL, out );
 			if ( sp_imageSend )
 				SP_MixImages( sp_rs.imageDest == SP_IMAGE_HOA5 ? bus : NULL );
 			SP_MixBus( bus, out );
@@ -2536,9 +2666,20 @@ static void S_Spatial_ReflectionTest_f( void ) {
 					SP_TailsOut( &refl, fieldp, l, r );
 					if ( sp_imageSend )
 						SP_TailImagesOut( &refl, listener.axis, l, r );
-				} else {
+				} else if ( lane ) {
+					SP_LaneSend( lane, slot, n > 0 ? mono : NULL );
+					SP_LaneEnd( lane, &laneState );
+					SP_LaneOut( lane, l, r );
+					if ( sp_imageSend && sp_rs.imageDest == SP_IMAGE_EARLY3 )
+						SP_TailImagesOut( &refl, listener.axis, l, r );
+				} else if ( !SPH_ReflectionsSplit() ) {
 					SPH_ReflectionsProcess( slot, n > 0 ? mono : NULL, NULL );
 					SP_ReflectionsOut( &refl, listener.axis, l, r, sp_imageSend );
+				} else {
+					// split with no lane of the test's (out of memory): the
+					// reflections work in the lane's blocks, too big here
+					Com_Memset( l, 0, sp_block * sizeof( float ) );
+					Com_Memset( r, 0, sp_block * sizeof( float ) );
 				}
 				for ( i = 0; i < sp_block; i++ ) {
 					out[i * 2] += l[i];
@@ -2550,6 +2691,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	SP_FreeVoice( &hrtf );
 	SP_FreeBus( &bus );
 	SP_FreeReflDecode( &refl );
+	SP_LaneFree( &lane );
 	if ( tail )
 		RVB_Reset( tail );
 	else
@@ -2583,9 +2725,10 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		Com_Printf( "reflectiontest: image sources: %.2f taps a block over %i blocks\n",
 			sp_stats.imageBlocks > blocksBefore ? (double)( sp_stats.imageTaps - tapsBefore ) / ( sp_stats.imageBlocks - blocksBefore ) : 0.0,
 			sp_stats.imageBlocks - blocksBefore );
-	Com_Printf( "reflectiontest: wrote %s (%s, %s%s)\n", Cmd_Argv( 2 ),
+	Com_Printf( "reflectiontest: wrote %s (%s, %s%s%s)\n", Cmd_Argv( 2 ),
 		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", tail ? "the engine's late tail" : SPH_ReflectionsDescribe(),
-		hadImages ? ", the image sources' early part" : "" );
+		hadImages ? ", the image sources' early part" : "",
+		!tail && sp_lane ? va( ", in a lane of %i-frame blocks %i frames late", SPH_ReflectionsFrame(), SP_LaneDelay( sp_lane ) ) : "" );
 
 	free( pcm );
 	free( buf );
@@ -2692,10 +2835,12 @@ SP_BORROW_DIST units further along x. Each round, one simulation gives both
 a new response; then B starts a new sound (SPH_ReflectionsReset), whose
 position isn't simulated yet, and runs a block before A; then A's effect is
 probed with an impulse. A received the round's response if its impulse
-response changed. Prints how many rounds' responses A received, and how
-loud B plays an impulse after a last reset with no simulation since: a slot
-starting a new sound has only what its effect kept. Simulates
-synchronously.
+response changed. Then B starts a short sound (one block) at a new place,
+followed by silence for longer than a response, and then its simulation: B
+must be kept all along, so that the next sounds there can join it (Kris's
+review). Prints how many rounds' responses A received, and whether B was
+kept. Simulates synchronously. Runs the effects directly, in the mixer's
+blocks, so it needs s_reflectionBlock 0 (no reflection lane, #14).
 ================
 */
 #define SP_BORROW_DIST		64.0f		// units between the two slots
@@ -2731,7 +2876,7 @@ static void S_Spatial_ReflectionBorrowTest_f( void ) {
 	qboolean active[SP_REFL_SLOTS];
 	spReflDecode_t refl;
 	float in[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK], *prev, *cur, *swap;
-	double kept = 0.0;
+	qboolean kept;
 	int rounds, received = 0, flush, size, k, i;
 
 	if ( Cmd_Argc() < 7 ) {
@@ -2740,6 +2885,11 @@ static void S_Spatial_ReflectionBorrowTest_f( void ) {
 	}
 	if ( !sp_started || !sp_reflActive ) {
 		Com_Printf( "s_reflectionBorrowTest: Steam Audio's reflections not active\n" );
+		return;
+	}
+	if ( SPH_ReflectionsFrame() != sp_block ) {
+		Com_Printf( "s_reflectionBorrowTest: the reflections run in %i-frame blocks and the mixer in %i: needs s_reflectionBlock 0\n",
+			SPH_ReflectionsFrame(), sp_block );
 		return;
 	}
 	// the client may not have the map yet when run straight after +map
@@ -2792,12 +2942,17 @@ static void S_Spatial_ReflectionBorrowTest_f( void ) {
 		prev = cur;
 		cur = swap;
 	}
-	// a new sound at B with no simulation since: what B's effect kept
+	// a short sound at a new place at B, then silence until its simulation: B is kept
 	SPH_ReflectionsReset( b );
-	SP_BorrowProbe( b, &refl, listener.axis, flush, cur );
-	for ( i = 0; i < size; i++ )
-		kept += (double)cur[i] * cur[i];
-	kept = sqrt( kept / size );
+	Com_Memset( in, 0, sizeof( in ) );
+	in[0] = 1.0f;
+	kept = SPH_ReflectionsProcess( b, in, NULL );
+	SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
+	for ( k = 0; k < flush && kept; k++ ) {
+		kept = SPH_ReflectionsProcess( b, NULL, NULL );
+		SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
+	}
+	SPH_ReflectionsSimulate();
 
 	SPH_ReflectionsReset( a );
 	SPH_ReflectionsReset( b );
@@ -2805,8 +2960,79 @@ static void S_Spatial_ReflectionBorrowTest_f( void ) {
 	free( prev );
 	free( cur );
 	Com_Printf( "borrowtest: slot A received %i of %i responses while slot B started new sounds beside it; "
-		"B's impulse response after a reset with no simulation since: RMS %.3g (%s)\n",
-		received, rounds, kept, SPH_ReflectionsDescribe() );
+		"B, a short sound at a new place, kept through %i silent blocks until its simulation: %s (%s)\n",
+		received, rounds, flush, kept ? "yes" : "no", SPH_ReflectionsDescribe() );
+}
+
+
+/*
+================
+S_Spatial_LocalSoundTest_f
+
+s_localSoundTest <sound>: starts <sound> through the game side as the
+cgame and the UI do (#155), and reports whether it plays as a local sound
+and how many reflection slots its voice feeds in SP_LOCAL_TEST_BLOCKS
+blocks: by S_StartLocalSound, on CHAN_ANNOUNCER, on CHAN_LOCAL_SOUND, and
+on the listener's own CHAN_BODY. Run with no level loaded (the menus), all
+four are local and feed no slot; with a level, only the last one feeds a
+slot. Stops every sound.
+================
+*/
+#define SP_LOCAL_TEST_BLOCKS	8
+
+static void S_Spatial_LocalSoundTest_f( void ) {
+	static const char *const names[4] = { "S_StartLocalSound", "CHAN_ANNOUNCER", "CHAN_LOCAL_SOUND", "own CHAN_BODY" };
+	static const int chans[4] = { CHAN_LOCAL_SOUND, CHAN_ANNOUNCER, CHAN_LOCAL_SOUND, CHAN_BODY };
+	float buf[SP_MAX_BLOCK * 2];
+	sfxHandle_t sfx;
+	int k, i, b;
+
+	if ( Cmd_Argc() < 2 ) {
+		Com_Printf( "usage: s_localSoundTest <sound>\n" );
+		return;
+	}
+	if ( !sp_started ) {
+		Com_Printf( "s_localSoundTest: sound system not started\n" );
+		return;
+	}
+	sfx = S_Spatial_RegisterSound( Cmd_Argv( 1 ), qfalse );
+	SP_TestBegin();
+	for ( k = 0; k < 4; k++ ) {
+		spChannel_t *ch = NULL;
+		double phase = 0.0;
+		int fed = 0;
+
+		S_Spatial_ClearSoundBuffer();
+		if ( k == 0 )
+			S_Spatial_StartLocalSound( sfx, chans[k] );
+		else
+			S_Spatial_StartSound( NULL, sp_gameListener.entnum, chans[k], sfx );
+		SP_Drain();		// the START reaches the render side
+		for ( i = 0; i < MAX_CHANNELS; i++ ) {
+			if ( sp_channels[i].sfx && sp_channels[i].seq == sp_startSeq )
+				ch = &sp_channels[i];
+		}
+		if ( !ch ) {
+			Com_Printf( "localsoundtest: %s: didn't start\n", names[k] );
+			continue;
+		}
+		// what its voice feeds; the slots' own processing doesn't run here
+		for ( i = 0; i < SP_REFL_SLOTS; i++ )
+			sp_refl[i].fed = qfalse;
+		for ( b = 0; b < SP_LOCAL_TEST_BLOCKS; b++ ) {
+			Com_Memset( buf, 0, sizeof( buf ) );
+			SP_MixVoice( ch->sfx, &phase, 1.0, qfalse, &ch->spatial, NULL, buf );
+		}
+		for ( i = 0; i < SP_REFL_SLOTS; i++ )
+			fed += sp_refl[i].fed ? 1 : 0;
+		Com_Printf( "localsoundtest: %s: local %i, head-locked %i, reflection slots fed %i (level %s, slots %s)\n",
+			names[k], ch->spatial.reflKey == 0, ch->spatial.headLocked, fed,
+			SP_LevelName()[0] ? SP_LevelName() : "none", sp_rs.slotsActive ? "running" : "off" );
+	}
+	S_Spatial_ClearSoundBuffer();
+	SP_Drain();
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		sp_refl[i].fed = qfalse;
 }
 
 /*
@@ -2905,6 +3131,7 @@ static void S_Spatial_PathingTest_f( void ) {
 		SPH_PathingSetEnabled( s_pathing->integer != 0 );
 		SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
 		SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
+		SPH_PathsSetListener( listener.axis );		// with the lane (#14), the paths' own
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();		// picks up the level, baking its paths if needed
 		SP_PathingSaveBakes();
@@ -2943,7 +3170,7 @@ static void S_Spatial_PathingTest_f( void ) {
 			SPH_ReflectionsReset( slot );
 			SPH_ReflectionsSimulate();
 		}
-		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL );
+		SP_TestSpatialize( &sp, &os, &listener, source, SP_MASTER_VOL, 0.0f );
 		if ( engine ) {
 			// each run from silence, as Steam Audio's slot is reset above
 			PTHV_Init( &pathVoices, sp_renderer, bus, (float)dma.speed );
@@ -2981,7 +3208,7 @@ static void S_Spatial_PathingTest_f( void ) {
 			float mono[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 			int n = 0;
 			out = buf + ( p * segment + b ) * 2;
-			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, out );
+			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, NULL, out );
 			if ( p > 0 ) {
 				n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
 				for ( i = 0; i < sp_block; i++ )
@@ -2998,7 +3225,17 @@ static void S_Spatial_PathingTest_f( void ) {
 				}
 			}
 			SP_MixBus( bus, out );
-			if ( p > 0 && !engine ) {
+			if ( p > 0 && !engine && SPH_ReflectionsSplit() ) {
+				// the lane (#14) leaves the paths here, and the slot has no reflections to play
+				SPH_PathsProcess( slot, n > 0 ? mono : NULL );
+				Com_Memset( l, 0, sizeof( l ) );
+				Com_Memset( r, 0, sizeof( r ) );
+				SP_PathsOut( &refl, listener.axis, l, r );
+				for ( i = 0; i < sp_block; i++ ) {
+					out[i * 2] += l[i];
+					out[i * 2 + 1] += r[i];
+				}
+			} else if ( p > 0 && !engine ) {
 				SPH_ReflectionsProcess( slot, NULL, n > 0 ? mono : NULL );
 				SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
 				for ( i = 0; i < sp_block; i++ ) {
@@ -3056,13 +3293,52 @@ static void S_Spatial_PathingTest_f( void ) {
 
 /*
 ================
+S_Spatial_MapSpeakers_f
+
+s_mapSpeakers: the looping speakers of the map's entities (#92), then how
+many of the loops playing now are map speakers: those that
+S_AddRealLoopingSound added and, of them, how many the entities match (all,
+when the cgame is baseq3's), and how many that S_AddLoopingSound added the
+entities match (CPMA's speakers).
+================
+*/
+static void S_Spatial_MapSpeakers_f( void ) {
+	int i, n, real = 0, realMatched = 0, other = 0, otherMatched = 0;
+
+	SPK_SetMap( cl.mapname );
+	n = SPK_NumSpeakers();
+	Com_Printf( "mapspeakers: %s: %i looping speakers\n", SPK_MapName()[0] ? SPK_MapName() : "no map", n );
+	for ( i = 0; i < n; i++ ) {
+		const spkSpeaker_t *s = SPK_Speaker( i );
+		Com_Printf( "speaker %i: %.0f %.0f %.0f %s %s\n", i, s->origin[0], s->origin[1], s->origin[2],
+			( s->spawnflags & 1 ) ? "looped-on" : "looped-off", s->sound );
+	}
+	for ( i = 0; i < sp_gameLoopsHigh; i++ ) {
+		spGameEntity_t *ent = &sp_gameEntities[i];
+		if ( !ent->active || !ent->sfx )
+			continue;
+		if ( ent->kill ) {
+			other++;
+			otherMatched += SP_MatchSpeaker( ent ) ? 1 : 0;
+		} else {
+			real++;
+			realMatched += SP_MatchSpeaker( ent ) ? 1 : 0;
+		}
+	}
+	Com_Printf( "mapspeakers: loops now: %i from S_AddRealLoopingSound, %i of them matched; %i from S_AddLoopingSound, %i of them matched\n",
+		real, realMatched, other, otherMatched );
+}
+
+
+/*
+================
 S_Spatial_WidthTest_f
 
 s_spatialWidthTest [step]: for widths (half-angles) from 0 to 180 degrees in
-steps of step degrees (default 15), the HRTF renderer's level for pink
-noise from sources all over the sphere, in dB relative to point sources,
-and the interaural cross-correlation of one source straight ahead
-(SR_WidthResponse, #88).
+steps of step degrees (default 15), the level for pink noise from sources
+all over the sphere, in dB relative to point sources, and the interaural
+cross-correlation of one source straight ahead (SPR_WidthResponse, #88),
+through the HRTF renderer and the spread bus. Needs the spread bus.
 ================
 */
 static void S_Spatial_WidthTest_f( void ) {
@@ -3078,10 +3354,14 @@ static void S_Spatial_WidthTest_f( void ) {
 		Com_Printf( "usage: s_spatialWidthTest [step in degrees, 1 to 180]\n" );
 		return;
 	}
+	if ( !sp_spread ) {
+		Com_Printf( "widthtest: no spread bus (%s)\n", SPR_Describe() );
+		return;
+	}
 	SP_TestBegin();
 	for ( deg = 0; deg <= 180; deg += step ) {
 		float level, iacc;
-		if ( !SR_WidthResponse( sp_renderer, dma.speed, sp_block, DEG2RAD( deg ), &level, &iacc ) ) {
+		if ( !SPR_WidthResponse( sp_renderer, dma.speed, sp_block, DEG2RAD( deg ), &level, &iacc ) ) {
 			Com_Printf( "s_spatialWidthTest: the renderer made no voices\n" );
 			return;
 		}
@@ -3097,11 +3377,13 @@ static void S_Spatial_WidthTest_f( void ) {
 ================
 S_Spatial_CostTest_f
 
-s_spatialCostTest <voices> [seconds]: the HRTF renderer's time for that many
-voices at once (#10 compares the renderers at 8, 32 and 96). Each voice plays
-its own pink noise and circles the listener at its own speed (60 to 360
-degrees per second) and elevation, so every voice moves in every block. Only
-the renderer is timed: every voice's Process, then its bus if it has one.
+s_spatialCostTest <voices> [seconds] [width]: the HRTF renderer's time for
+that many voices at once (#10 compares the renderers at 8, 32 and 96). Each
+voice plays its own pink noise and circles the listener at its own speed (60
+to 360 degrees per second) and elevation, so every voice moves in every
+block. Only the renderer is timed: every voice's Process, then its bus if it
+has one. With a width in degrees (#88), every voice is that wide and the
+spread bus's split and mix are timed with it.
 ================
 */
 #define SP_COST_MAX_VOICES	256
@@ -3111,13 +3393,17 @@ static void S_Spatial_CostTest_f( void ) {
 	static sndPinkNoise_t pink[SP_COST_MAX_VOICES];
 	void *voices[SP_COST_MAX_VOICES];
 	srPose_t poses[SP_COST_MAX_VOICES];
+	static sprVoice_t split[SP_COST_MAX_VOICES];
+	float direct[SP_MAX_BLOCK];
+	sprBus_t *spread = NULL;
+	float width = 0.0f;
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	void *bus;
 	int numVoices, blocks, timed = 0, b, v;
 	int64_t us = 0;
 
 	if ( Cmd_Argc() < 2 ) {
-		Com_Printf( "usage: s_spatialCostTest <voices> [seconds]\n" );
+		Com_Printf( "usage: s_spatialCostTest <voices> [seconds] [width in degrees]\n" );
 		return;
 	}
 	if ( !sp_started || !sp_renderer ) {
@@ -3134,6 +3420,15 @@ static void S_Spatial_CostTest_f( void ) {
 		blocks = 8;
 
 	SP_TestBegin();
+	if ( Cmd_Argc() > 3 ) {
+		width = DEG2RAD( Com_Clamp( 0.0f, 180.0f, atof( Cmd_Argv( 3 ) ) ) );
+		if ( width > 0.0f && !( spread = SPR_CreateBus( sp_renderer ) ) ) {
+			Com_Printf( "s_spatialCostTest: no spread bus (%s)\n", SPR_Describe() );
+			return;
+		}
+		Com_Memset( split, 0, sizeof( split ) );
+	}
+
 	bus = SP_NewBus();
 	for ( v = 0; v < numVoices; v++ ) {
 		voices[v] = SP_NewVoice( bus );
@@ -3144,7 +3439,8 @@ static void S_Spatial_CostTest_f( void ) {
 		}
 		SND_PinkNoiseInit( &pink[v], 1000 + v );
 		VectorSet( poses[v].dir, 1.0f, 0.0f, 0.0f );
-		poses[v].width = 0.0f;
+		poses[v].width = width;
+		poses[v].distance = 0.0f;
 	}
 
 	for ( b = 0; b < blocks && numVoices; b++ ) {
@@ -3157,13 +3453,23 @@ static void S_Spatial_CostTest_f( void ) {
 			const double el = DEG2RAD( -60.0 + 120.0 * ( ( v * 7 ) % numVoices ) / numVoices );
 			SND_PinkNoiseFill( &pink[v], in[v], sp_block );
 			VectorSet( ends[v].dir, (float)( cos( el ) * cos( az ) ), (float)( cos( el ) * sin( az ) ), (float)sin( el ) );
-			ends[v].width = 0.0f;
+			ends[v].width = width;
+			ends[v].distance = 0.0f;
 		}
 		t0 = Sys_Microseconds();
-		for ( v = 0; v < numVoices; v++ )
-			sp_renderer->Process( voices[v], in[v], &poses[v], &ends[v], l, r );
+		for ( v = 0; v < numVoices; v++ ) {
+			if ( spread ) {
+				srPose_t from, to;
+				SPR_Split( spread, &split[v], in[v], &poses[v], &ends[v], direct, &from, &to );
+				sp_renderer->Process( voices[v], direct, &from, &to, l, r );
+			} else {
+				sp_renderer->Process( voices[v], in[v], &poses[v], &ends[v], l, r );
+			}
+		}
 		if ( bus )
 			sp_renderer->MixBus( bus, l, r );
+		if ( spread )
+			SPR_Mix( spread, l, r );
 		if ( b >= 4 ) {		// after the caches warm up
 			us += Sys_Microseconds() - t0;
 			timed++;
@@ -3173,12 +3479,13 @@ static void S_Spatial_CostTest_f( void ) {
 	}
 
 	if ( timed )
-		Com_Printf( "costtest: %s renderer, %i voices, %i blocks of %i frames: %.1f us per block (%.2f us per voice), %.2f%% of a core\n",
+		Com_Printf( "costtest: %s renderer, %i voices, %i blocks of %i frames: %.1f us per block (%.2f us per voice), %.2f%% of a core%s\n",
 			sp_renderer->name, numVoices, timed, sp_block, (double)us / timed, (double)us / timed / numVoices,
-			(double)us / timed * dma.speed / sp_block * 1e-4 );
+			(double)us / timed * dma.speed / sp_block * 1e-4, spread ? va( ", width %.0f with the spread bus", RAD2DEG( width ) ) : "" );
 	for ( v = 0; v < numVoices; v++ )
 		SP_FreeVoice( &voices[v] );
 	SP_FreeBus( &bus );
+	SPR_FreeBus( &spread );
 }
 
 /*
@@ -3243,6 +3550,7 @@ static void S_Spatial_PathingCompare_f( void ) {
 		SPH_PathingSetEnabled( qtrue );
 		SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
 		SPH_ReflectionsUpdate( listener, axis, (const vec3_t *)origins, active );
+		SPH_PathsSetListener( axis );		// the lane leaves the paths' listener to the render side (#14)
 		SPH_ReflectionsReset( slot );
 		SPH_ReflectionsSimulate();
 		SP_PathingSaveBakes();
@@ -3297,8 +3605,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	}
 	s_spatialDriver = Cvar_Get( "s_spatialDriver", "auto", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_spatialDriver, "Spatial backend: how audio reaches the device.\n"
-		" auto - rendered in the device's callback where that is measured to work (SDL, PipeWire), otherwise push; push also with\n"
-		"        reflections heavier than s_profile reflections, or after the callback runs late repeatedly (until snd_restart)\n"
+		" auto - rendered in the device's callback where that is measured to work (SDL, PipeWire, Core Audio), otherwise push; push also with\n"
+		"        reflections heavier than s_profile reflections with no lane (s_reflectionBlock 0), or after the callback runs late repeatedly (until snd_restart)\n"
 		" pull - rendered in the device's callback with any driver that can (SDL; WASAPI, experimental: not yet tested on Windows)\n"
 		" push - mixed ahead into the device's buffer, on the mixer thread (s_spatialThread) or the main thread\n"
 		"Requires snd_restart." );
@@ -3339,7 +3647,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflections, "Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine). Requires snd_restart." );
 	s_pathing = Cvar_Get( "s_pathing", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathing, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( s_pathing, "Spatial backend, with reflections: sound blocked by walls finds its way round them and is heard from the doorway or corner it comes through. Each level is baked once (saved in spatial/)." );
+	Cvar_SetDescription( s_pathing, "Spatial backend: sound blocked by walls finds its way round them and is heard from the doorway or corner it comes through (s_pathingEngine; Steam Audio's needs its reflections, s_reflections). Each level is baked once (saved in spatial/)." );
 	s_pathingGain = Cvar_Get( "s_pathingGain", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathingGain, "0", "4", CV_FLOAT );
 	Cvar_SetDescription( s_pathingGain, "Spatial backend: level of sound that comes round obstacles (pathing)." );
@@ -3356,6 +3664,15 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_dopplerOneShot, "Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls "
 		"and lower while it grows, by the speed at which the distance changes over the speed of sound (a player running past at 320 units/s: 3%, half a semitone). "
 		"Adds no delay. Looping sounds keep the game's own Doppler (s_doppler)." );
+	s_nearField = Cvar_Get( "s_nearField", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_nearField, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_nearField, "Spatial backend: a sound nearer than the HRTF set's measurement distance (1.2 m, 38 units, for SADIE II) "
+		"changes each ear as it does near a head: the near ear louder, most at low frequencies, and the far ear quieter, most at high ones. "
+		"With the engine's renderers (s_hrtfRenderer voice and hoa5) and tables cooked since #13. Takes effect at once." );
+	s_nearFieldMaxBoost = Cvar_Get( "s_nearFieldMaxBoost", "9", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_nearFieldMaxBoost, "0", "24", CV_FLOAT );
+	Cvar_SetDescription( s_nearFieldMaxBoost, "Spatial backend, with s_nearField 1: the most the near field may raise an ear, in dB. "
+		"With SADIE II the near ear gains at most 6.3 dB, for a sound 0.2 m away or nearer. Takes effect at once." );
 	s_pathingRender = Cvar_Get( "s_pathingRender", "ambisonic", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_pathingRender, "Spatial backend, with pathing: \"ambisonic\" renders sound that comes round obstacles at order 1 with the reflections; \"source\" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1)." );
 	// engine by default, chosen by ear over Steam Audio's pathing (#87); it needs no Steam Audio
@@ -3379,7 +3696,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionEngine = Cvar_Get( "s_reflectionEngine", "steamaudio", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionEngine, "Spatial backend, with s_reflections: what makes the reflections and reverb.\n"
 		" steamaudio - Steam Audio's ray tracing and convolution (needs s_steamAudioLib) (default)\n"
-		" engine     - the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, estimated from the level's collision model; needs no Steam Audio, and has no early reflections yet\n"
+		" engine     - the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, estimated from the level's collision model; needs no Steam Audio; its early reflections come from the image sources (s_reflectionEarly imagesource)\n"
 		"Requires snd_restart." );
 	// 0.2: about Steam Audio's reverb in q3dm1's halls (#17)
 	s_reflectionDecayScale = Cvar_Get( "s_reflectionDecayScale", "0.2", CVAR_ARCHIVE_ND );
@@ -3398,7 +3715,13 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionOrder, "Spatial backend: Ambisonics order of the early reflections, 1 or 3 (2 counts as 1). At 3, the first s_reflectionEarlyTime seconds of each response are rendered at order 3 (sharper directions) and the rest at order 1, from a second, short simulation at order 3. On the bots demo with the reflections profile it took the reflections' mixing from 16% to 28% of a core and each simulation step from 12 to 20 ms; memory after loading q3dm6 with the reflections profile was 509 MB at order 1 and 612 MB at order 3 (1224 MB with s_reflectionEarlyTime covering the whole response). Needs s_reflectionType convolution. Requires snd_restart." );
 	s_reflectionEarlyTime = Cvar_Get( "s_reflectionEarlyTime", "0.1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionEarlyTime, "0", "3", CV_FLOAT );
-	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the mix block; 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart." );
+	Cvar_SetDescription( s_reflectionEarlyTime, "Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the reflections' block (the mix block, or s_reflectionBlock's lane); 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart." );
+	s_reflectionBlock = Cvar_Get( "s_reflectionBlock", "512", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_SetDescription( s_reflectionBlock, "Spatial backend, with Steam Audio's reflections: frames in each block of their convolution, which runs in a lane of its own, off the device callback (#14).\n"
+		" 0       - no lane: the reflections are convolved in the mix block, with the rest of the mix\n"
+		" 256/512 - a lane of that block (512, the default, costs least); the reflections then play the block plus two device periods less a mix block later than the direct sound "
+		"(16 ms at 512 with a 256-frame period and mix block), and Steam Audio's paths, the image sources and the engine's tail stay in the mix block with no added delay\n"
+		"Requires snd_restart." );
 	s_reflectionEarly = Cvar_Get( "s_reflectionEarly", "steamaudio", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_reflectionEarly, "Spatial backend: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).\n"
 		" steamaudio  - Steam Audio's reflections, convolved in blocks (default)\n"
@@ -3459,9 +3782,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" 1 - over the time to the next update, reaching each update's values one update later\n"
 		" 2 - as 1, with the direction aimed where it will be at the next update if it keeps turning\n"
 		"Gaps over 100 ms are not glided across." );
-	s_ambientRadius = Cvar_Get( "s_ambientRadius", "0", CVAR_ARCHIVE_ND );
+	s_ambientRadius = Cvar_Get( "s_ambientRadius", "192", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_ambientRadius, "0", "1024", CV_FLOAT );
-	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. 0 plays them as point sources. Takes effect at once." );
+	Cvar_SetDescription( s_ambientRadius, "Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. Below 500 Hz, and for the share ((1 + cos w) / 2)^2 of the power above, a wide sound plays as a point at its direction; the rest is decorrelated over the directions its width w covers (snd_spread.c). Needs the HRTF tables (s_hrtfData); without them, and at 0, the sounds play as point sources. Takes effect at once." );
 
 	// the device period for pull rendering: from the four demo's callbacks
 	// (#6), Steam Audio's reflections need 256 frames, the rest fits in 128
@@ -3608,6 +3931,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		sp_bus = SP_NewBus();
 		for ( i = 0; i < MAX_CHANNELS; i++ )
 			sp_chanHRTF[i] = SP_NewVoice( sp_bus );
+		// the diffuse share of wide sources, at the renderer's level (#88)
+		if ( sp_renderer && SPR_Init( dma.speed, sp_block ) )
+			sp_spread = SPR_CreateBus( sp_renderer );
 	}
 	if ( SPH_Active() ) {
 		if ( SP_SteamReflections() ) {
@@ -3619,9 +3945,27 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 			rs.embree = s_reflectionEmbree->integer != 0;
 			rs.order = s_reflectionOrder->integer;
 			rs.earlyTime = s_reflectionEarlyTime->value;
+			rs.frame = SP_LaneBlock();
 			sp_reflActive = SPH_ReflectionsInit( &rs );
 			if ( sp_reflActive )
 				SP_ReflDecodeInit( qfalse );
+			if ( sp_reflActive && SPH_ReflectionsSplit() ) {
+				// the lane (#14): its block plus two device periods less a
+				// render block, in render blocks (snd_sp_lane.c)
+				const int period = dma.period > 0 ? dma.period : sp_pullPeriod;
+				const int delay = SPH_ReflectionsFrame() + ( 2 * MAX( period, sp_block ) - sp_block + sp_block - 1 ) / sp_block * sp_block;
+				sp_lane = SP_LaneCreate( SPH_ReflectionsFrame(), sp_block, delay );
+				if ( sp_lane ) {
+					SPH_ReflectionsSetLaneDelay( delay );
+					Com_Printf( "reflections: a lane of their own, blocks of %i frames, %.1f ms after the direct sound\n",
+						SPH_ReflectionsFrame(), delay * 1000.0f / dma.speed );
+				} else {
+					Com_Printf( S_COLOR_YELLOW "reflections: couldn't make their lane, no reflections (s_reflectionBlock 0 plays them without one)\n" );
+					SP_ReflDecodeShutdown();
+					SPH_ReflectionsShutdown();
+					sp_reflActive = qfalse;
+				}
+			}
 		}
 	}
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
@@ -3659,11 +4003,13 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_pathingCompare", S_Spatial_PathingCompare_f );
 	Cmd_AddCommand( "s_spatialCostTest", S_Spatial_CostTest_f );
 	Cmd_AddCommand( "s_spatialWidthTest", S_Spatial_WidthTest_f );
+	Cmd_AddCommand( "s_mapSpeakers", S_Spatial_MapSpeakers_f );
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
 	Cmd_AddCommand( "s_reflectionOrderTest", S_Spatial_ReflectionOrderTest_f );
 	Cmd_AddCommand( "s_reflectionBorrowTest", S_Spatial_ReflectionBorrowTest_f );
+	Cmd_AddCommand( "s_localSoundTest", S_Spatial_LocalSoundTest_f );
 	Cmd_AddCommand( "s_pathingTest", S_Spatial_PathingTest_f );
 	Cmd_AddCommand( "s_imageSourceTest", S_Spatial_ImageSourceTest_f );
 	Cmd_AddCommand( "s_latencyTest", S_Spatial_LatencyTest_f );

@@ -432,6 +432,14 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\qcommon\col_bsp.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\qcommon\col_hash.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\qcommon\cmd.c"
 				>
 			</File>
@@ -644,6 +652,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_spread.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_spatial.c"
 				>
 			</File>
@@ -665,6 +677,14 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sp_drive.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_lane.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_speakers.c"
 				>
 			</File>
 			<File
@@ -729,6 +749,10 @@
 			</File>
 			<File
 				RelativePath="..\..\server\sv_net_chan.c"
+				>
+			</File>
+			<File
+				RelativePath="..\..\server\sv_relevance.c"
 				>
 			</File>
 			<File
@@ -849,6 +873,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\qcommon\col_public.h"
+				>
+			</File>
+			<File
 				RelativePath="..\..\game\g_public.h"
 				>
 			</File>
@@ -914,6 +942,14 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_sp_mixer.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_lane.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_sp_speakers.h"
 				>
 			</File>
 			<File
@@ -986,6 +1022,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_room.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_spread.h"
 				>
 			</File>
 			<File

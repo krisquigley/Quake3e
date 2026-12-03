@@ -62,6 +62,11 @@ typedef struct {
 	ambBus_t	*earlyBus;			// the early part at its own order (SPH_ReflectionsEarlyOrder)
 	float		earlyR[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];
 	qboolean	primed;
+	int			frames;				// the block it decodes: the render block, or the lane's (#14)
+	float		*work;				// SP_ReflectionsOutN's channels, frames each
+	// with the lane, the render side's decodes Steam Audio's paths (SP_PathsOut)
+	float		pathR[SND_SH_CHANNELS( 1 ) * SND_SH_CHANNELS( 1 )];
+	qboolean	pathPrimed;
 } spReflDecode_t;
 
 extern spChannel_t	sp_channels[MAX_CHANNELS];
@@ -85,18 +90,23 @@ extern ambDecoder_t		sp_reflDecoder;
 extern ambDecoder_t		sp_reflEarlyDecoder;
 extern spReflDecode_t	sp_reflDecode;
 void SP_NewReflDecode( spReflDecode_t *d );
+void SP_NewReflDecodeFrames( spReflDecode_t *d, int frames );
 void SP_FreeReflDecode( spReflDecode_t *d );
 void SP_ReflDecodeInit( qboolean tail );
 void SP_TailsInit( void );
 void SP_TailsFree( void );
 void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r );
-void			SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );	// the image sources (#16) over it
+void			SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );	// the image sources (#16) over it, or over the lane
 void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail );
 float SP_TailHeard( float share );
 void SP_TailsRetune( void );
 void SP_ReflDecodeShutdown( void );
 // images: with the image sources' taps of the block (sp_imageEarly), when they go there
 void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images );
+// the same in d's block, with the settings given (the lane's, #14)
+void SP_ReflectionsOutN( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images, qboolean hrtf, qboolean magls );
+// with the lane, the render block's Steam Audio paths added into l and r
+void SP_PathsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );
 float SP_Width( float radius, float dist );
 void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, float radius,
 	qboolean headLocked, const spOccl_t *occl );
@@ -104,10 +114,11 @@ void *SP_NewVoice( void *bus );
 void *SP_NewBus( void );
 void SP_FreeBus( void **bus );
 void SP_MixBus( void *bus, float *out );
+void SP_MixSpread( sprBus_t *spread, float *out );
 void SP_FreeVoice( void **voice );
 void SP_ClearVoice( void *voice );
 int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, float *left, float *right );
-int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, float *out );
+int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, sprBus_t *spread, float *out );
 void SP_LimiterReset( void );
 extern int			sp_clickLeft;		// frames of s_latencyClick's click still to play; 0: none
 int SP_ClickFrames( void );
