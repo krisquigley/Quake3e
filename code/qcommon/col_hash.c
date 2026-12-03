@@ -15,7 +15,9 @@ and prints one 64-bit hash per kind of query, and one over them all:
   contents  point contents, world and moved inline models
   tempbox   box and capsule traces against a temporary box model on the
             trace's path, as the server clips entities
-  geometry  every inline model's solids, as physics imports them
+  geometry  every inline model's solids and curve pieces, as physics
+            imports them (curve pieces as COLH_CURVE_THICKNESS slabs), with
+            the surface each is made of
 
 A quarter of the world traces run along one axis only (pmove's ground trace
 is straight down, and axial planes take their own paths in the code).
@@ -54,6 +56,7 @@ tests/collision/run_collision_hash.py runs it.
 #define COLH_FNV_OFFSET	0xcbf29ce484222325ULL
 #define COLH_FNV_PRIME	0x100000001b3ULL
 #define COLH_MAX_VERTS	1024
+#define COLH_CURVE_THICKNESS	8.0f	// PB_ADD_MAP_GEOMETRY's default
 
 enum { CH_POINT, CH_BOX, CH_CAPSULE, CH_POSITION, CH_MODEL, CH_ROTATED, CH_CONTENTS, CH_TEMPBOX, CH_KINDS };
 static const char *colh_kindNames[CH_KINDS] = {
@@ -100,6 +103,26 @@ static uint64_t ColH_Float( uint64_t h, float f ) {
 	uint32_t bits;
 	memcpy( &bits, &f, sizeof( bits ) );
 	return ColH_Bytes( h, &bits, sizeof( bits ) );
+}
+
+static uint64_t ColH_Verts( uint64_t h, const vec3_t *verts, int numVerts ) {
+	int v;
+	h = ColH_Int32( h, numVerts );
+	for ( v = 0; v < numVerts; v++ ) {
+		h = ColH_Float( ColH_Float( ColH_Float( h, verts[v][0] ), verts[v][1] ), verts[v][2] );
+	}
+	return h;
+}
+
+// the shader name up to its end, then the flags
+static uint64_t ColH_Surface( uint64_t h, qboolean ok, const colSurface_t *surf ) {
+	h = ColH_Int32( h, ok );
+	if ( ok ) {
+		h = ColH_Bytes( h, surf->shader, strlen( surf->shader ) + 1 );
+		h = ColH_Int32( h, surf->surfaceFlags );
+		h = ColH_Int32( h, surf->contents );
+	}
+	return h;
 }
 
 // the fields of a trace, not its padding
@@ -333,26 +356,45 @@ static void Col_Hash_f( void ) {
 		}
 	}
 
-	// the solids physics imports, in the order it reads them
+	// the solids and curve pieces physics imports, in the order it reads
+	// them, and what each is made of
 	geometry = COLH_FNV_OFFSET;
 	for ( i = 0; i < numModels; i++ ) {
 		const clipHandle_t model = col->InlineModel( i );
 		int n = col->ModelSolids( model, -1, NULL, 0 );
-		int *solids, s, v;
+		int *list, s, p, pieces;
+		colSurface_t surf;
+		qboolean ok;
+
 		geometry = ColH_Int32( geometry, n );
-		if ( n <= 0 ) {
-			continue;
-		}
-		solids = Z_Malloc( n * sizeof( *solids ) );
-		col->ModelSolids( model, -1, solids, n );
-		for ( s = 0; s < n; s++ ) {
-			const int numVerts = col->SolidVertices( solids[s], verts, COLH_MAX_VERTS );
-			geometry = ColH_Int32( geometry, numVerts );
-			for ( v = 0; v < numVerts; v++ ) {
-				geometry = ColH_Float( ColH_Float( ColH_Float( geometry, verts[v][0] ), verts[v][1] ), verts[v][2] );
+		if ( n > 0 ) {
+			list = Z_Malloc( n * sizeof( *list ) );
+			col->ModelSolids( model, -1, list, n );
+			for ( s = 0; s < n; s++ ) {
+				geometry = ColH_Verts( geometry, verts, col->SolidVertices( list[s], verts, COLH_MAX_VERTS ) );
+				ok = col->SolidSurface( list[s], &surf );
+				geometry = ColH_Surface( geometry, ok, &surf );
 			}
+			Z_Free( list );
 		}
-		Z_Free( solids );
+
+		n = col->ModelCurves( model, -1, NULL, 0 );
+		geometry = ColH_Int32( geometry, n );
+		if ( n > 0 ) {
+			list = Z_Malloc( n * sizeof( *list ) );
+			col->ModelCurves( model, -1, list, n );
+			for ( s = 0; s < n; s++ ) {
+				pieces = col->CurvePieces( list[s] );
+				geometry = ColH_Int32( geometry, pieces );
+				for ( p = 0; p < pieces; p++ ) {
+					geometry = ColH_Verts( geometry, verts,
+						col->CurvePieceVertices( list[s], p, COLH_CURVE_THICKNESS, verts, COLH_MAX_VERTS ) );
+				}
+				ok = col->CurveSurface( list[s], &surf );
+				geometry = ColH_Surface( geometry, ok, &surf );
+			}
+			Z_Free( list );
+		}
 	}
 
 	all = COLH_FNV_OFFSET;
