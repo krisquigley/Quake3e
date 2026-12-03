@@ -58,8 +58,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
 from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(REPO, "tests", "collision", "golden.json")
-KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "geometry", "all"]
-QUERY_KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox"]
+KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "tempcapsule", "geometry", "all"]
+QUERY_KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "tempcapsule"]
 COMPILERS = ["gcc", "clang"]
 
 results = []

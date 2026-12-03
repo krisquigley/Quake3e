@@ -67,6 +67,9 @@ cvar_t		*cm_playerCurveClip;
 #endif
 
 static cmodel_t box_model;
+// a temporary capsule's bounds, kept apart from box_model: a box traced
+// against a capsule builds a temporary box of its own (#174)
+static cmodel_t capsule_model;
 static cplane_t *box_planes;
 static cbrush_t *box_brush;
 
@@ -832,6 +835,9 @@ cmodel_t *CM_ClipHandleToModel( clipHandle_t handle ) {
 	if ( handle == BOX_MODEL_HANDLE ) {
 		return &box_model;
 	}
+	if ( handle == CAPSULE_MODEL_HANDLE ) {
+		return &capsule_model;
+	}
 	if ( handle < MAX_SUBMODELS ) {
 		Com_Error( ERR_DROP, "CM_ClipHandleToModel: bad handle %i < %i < %i", 
 			cm.numSubModels, handle, MAX_SUBMODELS );
@@ -948,17 +954,22 @@ CM_TempBoxModel
 
 To keep everything totally uniform, bounding boxes are turned into small
 BSP trees instead of being compared directly.
-Capsules are handled differently though.
+Capsules are handled differently though: CM_Trace and CM_PointContents
+take them from their bounds alone. A temporary capsule lasts until the next
+temporary capsule; a temporary box until the next temporary box, which a
+box traced against a capsule also makes.
 ===================
 */
 clipHandle_t CM_TempBoxModel( const vec3_t mins, const vec3_t maxs, int capsule ) {
 
-	VectorCopy( mins, box_model.mins );
-	VectorCopy( maxs, box_model.maxs );
-
 	if ( capsule ) {
+		VectorCopy( mins, capsule_model.mins );
+		VectorCopy( maxs, capsule_model.maxs );
 		return CAPSULE_MODEL_HANDLE;
 	}
+
+	VectorCopy( mins, box_model.mins );
+	VectorCopy( maxs, box_model.maxs );
 
 	box_planes[0].dist = maxs[0];
 	box_planes[1].dist = -maxs[0];
