@@ -2742,6 +2742,7 @@ def test_demo(args, work, results, golden):
 # ---------------------------------------------------------------------------
 
 def main():
+    global BASEGAME, POSITIONAL_SOUND
     build, engine = host_build()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", default=engine, help=f"client binary (default: this host's release build, {engine})")
@@ -2770,7 +2771,6 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--lead-seconds", type=int, default=300, help="measured play per setting in the lead test")
     args = ap.parse_args()
-    global BASEGAME, POSITIONAL_SOUND
     BASEGAME, POSITIONAL_SOUND = args.basegame, args.sound
 
     if not os.path.exists(args.engine):
