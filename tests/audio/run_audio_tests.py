@@ -1131,13 +1131,20 @@ FIELD_ROUND_TRIP_DB = 0.2            # dB RMS: the fit's round trip on a known f
 # place's is reported
 FIELD_EDT_RATIO = 1.3                # 1.00-1.02 seen; a mean over Steam Audio's random rays
 FIELD_RE = re.compile(
-    r"^reflectiontest: tracer: (\d+) rays, (\d+) bounces, ([\d.]+) s, order (\d+), (\d+) triangles: ([\d.]+) ms for 1 source, "
-    r"([\d.]+) ms for (\d+), ([\d.]+) ms for (\d+), on (a worker thread|the main thread) \((\d+) rays and shadow rays for 1, "
-    r"(\d+) hits\); scene (\d+) kB built in ([\d.]+) ms, field ([\d.]+) kB a source$", re.M)
+    r"^reflectiontest: tracer: (?P<rays>\d+) rays, (?P<bounces>\d+) bounces, ([\d.]+) s, order (\d+), (?P<tris>\d+) triangles: "
+    r"(?P<ms1>[\d.]+) ms for 1 source, (?P<ms4>[\d.]+) ms for (?P<n4>\d+), (?P<ms32>[\d.]+) ms for (?P<n32>\d+), "
+    r"on (?P<threads>\d+) threads from (?P<from>a worker|the main thread) "
+    r"\(on (?P<threads2>\d+): (?P<ms1_2>[\d.]+) / (?P<ms4_2>[\d.]+) / (?P<ms32_2>[\d.]+) ms; "
+    r"on (?P<threads1>\d+): (?P<ms1_1>[\d.]+) / (?P<ms4_1>[\d.]+) / (?P<ms32_1>[\d.]+) ms; the same fields on each: (?P<same>yes|no), hash (?P<hash>[0-9a-f]{8}) for 1 source\) "
+    r"\((?P<casts>\d+) rays and shadow rays for 1, (?P<hits>\d+) hits\); scene (?P<scene>\d+) kB built in ([\d.]+) ms, "
+    r"field (?P<field>[\d.]+) kB a source$", re.M)
 FIELD_DECAY_RE = r"^reflectiontest: {who} decay \(s\): EDT (\S+) (\S+) (\S+), T20 (\S+) (\S+) (\S+), T30 (\S+) (\S+) (\S+)$"
 FIELD_ENERGY_RE = r"^reflectiontest: {who} energy band (\d) \(dB per 10 ms, total (\S+) dB\):(.*)$"
 FIELD_FIT_RE = re.compile(r"^reflectiontest: steamaudio: fitted to its reconstructor's bands, ([\d.]+)% of the response's energy left; "
                           r"round trip ([\d.]+) dB RMS, ([\d.]+) dB at most$", re.M)
+FIELD_SA_TIME_RE = re.compile(
+    r"^reflectiontest: steamaudio: simulation alone: (?P<ms1>[\d.]+) / (?P<ms4>[\d.]+) / (?P<ms32>[\d.]+) ms for 1 / 4 / 32 sources "
+    r"on (?P<threads>\d+) threads, (?P<ms1_n>[\d.]+) / (?P<ms4_n>[\d.]+) / (?P<ms32_n>[\d.]+) ms on (?P<threads_n>\d+)$", re.M)
 FIELD_SA_RE = re.compile(r"^reflectiontest: steamaudio: (\d+) rays, (\d+) bounces, ([\d.]+) s, order (\d+): "
                          r"([\d.]+) ms for (\d+) sources on (\d+) threads", re.M)
 
@@ -1194,19 +1201,25 @@ def test_reflection_field(args, work, results, golden):
         lines = [f"s_reflectionTest {POSITIONAL_SOUND} field-{n}.wav " + " ".join("%g" % v for v in listener + source)
                  for n, (_, listener, source) in enumerate(places)]
         out = run_engine(args, home, VARIANTS[variant] + ["+map", mapname] + exec_script(home, "field", lines) + ["+quit"])
-        heads = FIELD_RE.findall(out)
+        heads = [m.groupdict() for m in FIELD_RE.finditer(out)]
         tracer = field_blocks(out, "tracer")
         sa = field_blocks(out, "steamaudio") if with_sa else []
         sa_heads = FIELD_SA_RE.findall(out) if with_sa else []
+        sa_times = [m.groupdict() for m in FIELD_SA_TIME_RE.finditer(out)] if with_sa else []
         fits = FIELD_FIT_RE.findall(out) if with_sa else []
         if len(heads) != len(lines) or len(tracer) != len(lines) or (
-                with_sa and (len(sa) != len(lines) or len(sa_heads) != len(lines) or len(fits) != len(lines))):
+                with_sa and (len(sa) != len(lines) or len(sa_heads) != len(lines) or len(sa_times) != len(lines)
+                             or len(fits) != len(lines))):
             results.add(f"[field] {mapname}", "FAIL", "missing output; engine log:\n" + out[-2000:])
             continue
-        ok(f"{mapname}: tracer on a worker thread", all(h[10] == "a worker thread" for h in heads),
-           ", ".join(sorted(set(h[10] for h in heads))))
-        ok(f"{mapname}: tracer repeats itself", tracer[0] == tracer[-1] and heads[0][11:13] == heads[-1][11:13],
+        ok(f"{mapname}: tracer from a worker thread", all(h["from"] == "a worker" for h in heads),
+           ", ".join(sorted(set(h["from"] for h in heads))))
+        ok(f"{mapname}: tracer repeats itself", tracer[0] == tracer[-1] and
+           (heads[0]["casts"], heads[0]["hits"]) == (heads[-1]["casts"], heads[-1]["hits"]),
            "spawn %d traced twice" % places[0][0])
+        ok(f"{mapname}: tracer gives the same fields on any number of threads", all(h["same"] == "yes" for h in heads),
+           "on %s, %s and %s threads, for 1, %s and %s sources, at every place" % (
+               heads[0]["threads"], heads[0]["threads2"], heads[0]["threads1"], heads[0]["n4"], heads[0]["n32"]))
         for line in re.findall(r"^reflectiontest: tracer (?:decay|energy).*$", out, re.M):
             digest.update(line.encode())
         for n, (spawn, _, _) in enumerate(places[:-1]):
@@ -1217,7 +1230,7 @@ def test_reflection_field(args, work, results, golden):
             row = {"map": mapname, "pair": str(spawn), "tracer": t, "cost": h}
             if with_sa:
                 s = sa[n]
-                row["sa"], row["sa_cost"] = s, sa_heads[n]
+                row["sa"], row["sa_cost"] = s, sa_times[n]
                 fit = [float(x) for x in fits[n]]
                 ok(f"{where}: Steam Audio's field recovered from its response", fit[0] <= FIELD_FIT_LEFT and fit[1] <= FIELD_ROUND_TRIP_DB,
                    "the fit leaves %.2f%% of the response (at most %g%%); round trip %.2f dB RMS (at most %g), %.2f dB at most" % (
@@ -1235,10 +1248,13 @@ def test_reflection_field(args, work, results, golden):
             rows.append(row)
         h = heads[0]
         results.add(f"[field] {mapname}: tracer cost", "INFO",
-                    "%s rays, %s bounces, %s triangles: %s ms for 1 source, %s ms for %s, %s ms for %s on one worker; "
-                    "scene %s kB, field %s kB a source%s" % (
-                        h[0], h[1], h[4], h[5], h[6], h[7], h[8], h[9], h[13], h[15],
-                        "; Steam Audio %s ms for %s sources on %s threads" % (sa_heads[0][4], sa_heads[0][5], sa_heads[0][6])
+                    "%s rays, %s bounces, %s triangles: %s ms for 1 source, %s ms for %s, %s ms for %s on %s threads "
+                    "(%s / %s / %s ms on %s, %s / %s / %s ms on %s); scene %s kB, field %s kB a source%s" % (
+                        h["rays"], h["bounces"], h["tris"], h["ms1"], h["ms4"], h["n4"], h["ms32"], h["n32"], h["threads"],
+                        h["ms1_2"], h["ms4_2"], h["ms32_2"], h["threads2"], h["ms1_1"], h["ms4_1"], h["ms32_1"], h["threads1"],
+                        h["scene"], h["field"],
+                        "; Steam Audio's simulation %s / %s / %s ms on %s threads, %s / %s / %s ms on %s" % tuple(
+                            sa_times[0][k] for k in ("ms1", "ms4", "ms32", "threads", "ms1_n", "ms4_n", "ms32_n", "threads_n"))
                         if with_sa else ""))
     if with_sa and rows:
         for k, limit in (("edt", FIELD_EDT_RATIO), ("t30", None)):
@@ -1270,27 +1286,35 @@ def print_field_table(rows, with_sa):
             t, s = r["tracer"], r["sa"]
             print(f"| {r['map']} | {r['pair']} | {f3(t['edt'])} | {f3(s['edt'])} | {f3(t['t30'])} | {f3(s['t30'])} | "
                   f"{f3(t['total'], '%.1f')} | {f3(s['total'], '%.1f')} |")
-        print("\n| Map | Triangles | Tracer, 1 / 4 / 32 sources (ms, one worker) | Steam Audio, 4 sources (ms, 2 threads) "
-              "| Scene (kB) | Field (kB a source) |")
-        print("|---|---|---|---|---|---|")
     else:
         print("| Map | Spawn | EDT (s) | T20 (s) | T30 (s) | Energy (dB) |")
         print("|---|---|---|---|---|---|")
         for r in rows:
             t = r["tracer"]
             print(f"| {r['map']} | {r['pair']} | {f3(t['edt'])} | {f3(t['t20'])} | {f3(t['t30'])} | {f3(t['total'], '%.1f')} |")
-        print("\n| Map | Triangles | Tracer, 1 / 4 / 32 sources (ms, one worker) | Scene (kB) | Field (kB a source) |")
-        print("|---|---|---|---|---|")
+    print()
+    h0 = rows[0]["cost"]
+    on = lambda key: "Tracer on %s, 1 / 4 / 32 sources (ms)" % ("%s threads" % h0[key] if h0[key] != "1" else "1 thread")
+    heads = "| Map | Triangles | %s | %s | %s |" % (on("threads"), on("threads2"), on("threads1"))
+    if with_sa:
+        s0 = rows[0]["sa_cost"]
+        print(heads + " Steam Audio on %s threads, 1 / 4 / 32 sources (ms) | Steam Audio on %s threads, 1 / 4 / 32 sources (ms) "
+              "| Scene (kB) | Field (kB a source) |" % (s0["threads_n"], s0["threads"]))
+        print("|---|---|---|---|---|---|---|---|---|")
+    else:
+        print(heads + " Scene (kB) | Field (kB a source) |")
+        print("|---|---|---|---|---|---|---|")
     for mapname in dict.fromkeys(r["map"] for r in rows):
         mine = [r for r in rows if r["map"] == mapname]
-        mean = lambda i: sum(float(r["cost"][i]) for r in mine) / len(mine)
+        mean = lambda key: sum(float(r["cost"][key]) for r in mine) / len(mine)
         h = mine[0]["cost"]
-        tracer = "%.1f / %.1f / %.1f" % (mean(5), mean(6), mean(8))
+        tracer = " | ".join("%.1f / %.1f / %.1f" % (mean("ms1" + t), mean("ms4" + t), mean("ms32" + t)) for t in ("", "_2", "_1"))
         if with_sa:
-            sa_ms = sum(float(r["sa_cost"][4]) for r in mine) / len(mine)
-            print(f"| {mapname} | {h[4]} | {tracer} | {sa_ms:.1f} | {h[13]} | {h[15]} |")
+            sa_mean = lambda key: sum(float(r["sa_cost"][key]) for r in mine) / len(mine)
+            sa_ms = " | ".join("%.1f / %.1f / %.1f" % (sa_mean("ms1" + t), sa_mean("ms4" + t), sa_mean("ms32" + t)) for t in ("_n", ""))
+            print(f"| {mapname} | {h['tris']} | {tracer} | {sa_ms} | {h['scene']} | {h['field']} |")
         else:
-            print(f"| {mapname} | {h[4]} | {tracer} | {h[13]} | {h[15]} |")
+            print(f"| {mapname} | {h['tris']} | {tracer} | {h['scene']} | {h['field']} |")
     print("\n(costs: the mean over the map's places)\n")
 
 

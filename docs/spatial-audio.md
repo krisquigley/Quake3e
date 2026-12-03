@@ -123,7 +123,13 @@ python3 tests/audio/run_audio_tests.py --only positional \
 
 `s_spatialTest`, `s_spatialSweepTest`, `s_occlusionTest`, `s_reflectionTest`, `s_imageSourceTest` and the other `s_*Test` commands render the cases the harness checks, and can be run from the console.
 
-`s_reflectionTest` also prints the energy fields of #17's step 1, the first step towards the engine's own reflections: the engine's diffuse tracer (`snd_tracer.c`, on a worker thread) and, when Steam Audio's reflections are on, Steam Audio's response at the same listener and source. For each, the decay times per band (EDT, T20 and T30, by Schroeder's backward integration) and the energy per band in 10 ms bins, from the direct sound's arrival, in dB over a unit source's at 1 m, with what each cost. The `field` group compares the two on five maps.
+`s_reflectionTest` also prints the energy fields of #17's step 1, the first step towards the engine's own reflections: the engine's diffuse tracer (`snd_tracer.c`) and, when Steam Audio's reflections are on, Steam Audio's response at the same listener and source. For each, the decay times per band (EDT, T20 and T30, by Schroeder's backward integration) and the energy per band in 10 ms bins, from the direct sound's arrival, in dB over a unit source's at 1 m, with what each cost. The `field` group compares the two on five maps.
+
+What each costs is timed for 1, 4 and 32 sources at the same place (#198):
+- the tracer on the machine's workers (half its logical processors, `TR_DefaultThreads`), on 2 and on 1. All three must give the same fields, and the line prints the field's hash;
+- Steam Audio's simulation alone, on its live 2 threads and on as many as the tracer.
+
+The tracer's hierarchy (`snd_sp_bvh.c`) is 4 wide and tests four boxes or four triangles at once, with SSE2 on x86, NEON on arm64, or plain C elsewhere. All three give the same answers; define `BVH_SCALAR` to build the plain C one. MinGW builds the engine with `-ffast-math`, which may reorder the sums, so there they agree only within rounding.
 
 ## Cvar reference
 

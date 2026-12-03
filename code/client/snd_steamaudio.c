@@ -2537,10 +2537,12 @@ Each effect takes the response of a source of its own:
 */
 #define SA_TEST_BIN_MS		10
 #define SA_TEST_SOURCES		4
+#define SA_TEST_MAX_SOURCES	32		// for timing the simulation (SPH_ReflectionsEnergyTest)
 
 typedef struct {
 	IPLSimulator	sim;
-	IPLSource		src[SA_TEST_SOURCES];
+	IPLSource		src[SA_TEST_MAX_SOURCES];
+	int				numSources;
 	int				order;
 	float			duration;
 	int64_t			runUs;		// SimulatorRunReflections' time
@@ -2557,16 +2559,17 @@ static float SA_TestDiff( float **a, float **b, int c0, int c1, int n ) {
 
 static void SA_TestSimFree( saTestSim_t *t ) {
 	int i;
-	for ( i = 0; i < SA_TEST_SOURCES; i++ )
+	for ( i = 0; i < t->numSources; i++ )
 		if ( t->src[i] )
 			sa.SourceRelease( &t->src[i] );
 	if ( t->sim )
 		sa.SimulatorRelease( &t->sim );
 }
 
-// a simulator at order and duration with SA_TEST_SOURCES sources at origin,
-// simulated once
-static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector3 origin, IPLCoordinateSpace3 listener ) {
+// a simulator at order and duration with numSources sources at origin
+// (at most SA_TEST_MAX_SOURCES) on threads threads, simulated once
+static qboolean SA_TestSimOn( saTestSim_t *t, int order, float duration, IPLVector3 origin, IPLCoordinateSpace3 listener,
+		int numSources, int threads ) {
 	IPLSimulationSettings sim;
 	IPLSourceSettings src;
 	IPLSimulationInputs inputs;
@@ -2576,6 +2579,7 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	Com_Memset( t, 0, sizeof( *t ) );
 	t->order = order;
 	t->duration = duration;
+	t->numSources = numSources = (int)Com_Clamp( 1, SA_TEST_MAX_SOURCES, numSources );
 	Com_Memset( &sim, 0, sizeof( sim ) );
 	sim.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
 	sim.sceneType = sar.embree ? IPL_SCENETYPE_EMBREE : IPL_SCENETYPE_DEFAULT;
@@ -2584,8 +2588,8 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	sim.numDiffuseSamples = SA_DIFFUSE_SAMPLES;
 	sim.maxDuration = duration;
 	sim.maxOrder = order;
-	sim.maxNumSources = SA_TEST_SOURCES;
-	sim.numThreads = SA_SIM_THREADS;
+	sim.maxNumSources = numSources;
+	sim.numThreads = threads;
 	sim.rayBatchSize = 1;
 	sim.samplingRate = sa.audio.samplingRate;
 	sim.frameSize = sar.frame;
@@ -2596,7 +2600,7 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	sa.SimulatorSetScene( t->sim, sar.scene );
 	Com_Memset( &src, 0, sizeof( src ) );
 	src.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
-	for ( i = 0; i < SA_TEST_SOURCES; i++ ) {
+	for ( i = 0; i < numSources; i++ ) {
 		if ( sa.SourceCreate( t->sim, &src, &t->src[i] ) != IPL_STATUS_SUCCESS ) {
 			t->src[i] = NULL;
 			SA_TestSimFree( t );
@@ -2617,7 +2621,7 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	inputs.reverbScale[0] = inputs.reverbScale[1] = inputs.reverbScale[2] = 1.0f;
 	inputs.hybridReverbTransitionTime = SA_HYBRID_TRANSITION;
 	inputs.hybridReverbOverlapPercent = 0.25f;
-	for ( i = 0; i < SA_TEST_SOURCES; i++ )
+	for ( i = 0; i < numSources; i++ )
 		sa.SourceSetInputs( t->src[i], IPL_SIMULATIONFLAGS_REFLECTIONS, &inputs );
 	Com_Memset( &shared, 0, sizeof( shared ) );
 	shared.listener = listener;
@@ -2631,6 +2635,11 @@ static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector
 	sa.SimulatorRunReflections( t->sim );
 	t->runUs = Sys_Microseconds() - t->runUs;
 	return qtrue;
+}
+
+// SA_TEST_SOURCES sources on the live simulator's threads
+static qboolean SA_TestSim( saTestSim_t *t, int order, float duration, IPLVector3 origin, IPLCoordinateSpace3 listener ) {
+	return SA_TestSimOn( t, order, duration, origin, listener, SA_TEST_SOURCES, SA_SIM_THREADS );
 }
 
 static void SA_TestResponse( const saTestSim_t *t, int i, IPLReflectionEffectParams *params ) {
@@ -3213,6 +3222,17 @@ qboolean SPH_ReflectionsEnergyTest( const vec3_t listenerOrigin, vec3_t axis[3],
 	listener.ahead = SA_Direction( axis[0] );
 
 	Snd_Lock( &sar.simLock );		// the scene stays
+	// the simulation's time alone, for 1, 4 and 32 sources, on the live
+	// simulator's threads and on as many as the engine's tracer
+	for ( i = 0; i < 2; i++ ) {
+		static const int counts[SPH_TIMED_COUNTS] = { 1, 4, 32 };
+		t->timedThreads[i] = i == 0 ? SA_SIM_THREADS : TR_DefaultThreads();
+		for ( c = 0; c < SPH_TIMED_COUNTS; c++ ) {
+			if ( SA_TestSimOn( &sim, sar.simOrder, sar.duration, SA_Position( source ), listener, counts[c], t->timedThreads[i] ) )
+				t->timedUs[i][c] = sim.runUs;
+			SA_TestSimFree( &sim );
+		}
+	}
 	ok = SA_TestSim( &sim, sar.simOrder, sar.duration, SA_Position( source ), listener );
 	Snd_Unlock( &sar.simLock );
 	if ( !ok )
