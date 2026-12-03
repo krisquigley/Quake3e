@@ -34,9 +34,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * absorption per band; and the air takes its share over each path.
  *
  * A scene is read-only once built, so a trace may run on any thread; the
- * engine runs it on a worker, never on the audio callback. A trace is
- * deterministic: the same scene, settings and positions give the same field.
- * Needs no other code of the engine.
+ * engine runs it on workers, never on the audio callback. The calling
+ * thread and settings.threads - 1 more share the rays, in chunks whose
+ * fields add in a fixed order (#198). A trace is deterministic: the same
+ * scene, settings and positions give the same field, on any number of
+ * threads. Needs no other code of the engine but snd_thread.h.
  */
 
 #ifndef SND_TRACER_H
