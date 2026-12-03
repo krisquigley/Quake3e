@@ -25,13 +25,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * the same directions. At a hit, a source the surface faces and can see
  * receives, back along the ray, the energy
  *
- *   (4 pi / rays) * 1 / ( 4 pi d^2 ) * BRDF * ( 1 - absorption ) * carried
+ *   (4 pi / rays) * 1 / ( 4 pi d^2 ) * BRDF * ( 1 - absorption ) * carried * exp( -air L )
  *
  * with d the hit's distance to the source in metres (at least minDistance),
  * BRDF = scattering cos / pi + ( 1 - scattering ) ( n + 2 ) / ( 8 pi )
  * ( h . normal )^n, the normalised Blinn-Phong lobe round the mirror
  * direction (h halfway between the shadow ray and the reversed ray), and
- * carried the product of ( 1 - absorption ) over the hits before. The ray
+ * carried the product of ( 1 - absorption ) over the hits before, and L the
+ * path's length from the listener to the source. The ray
  * then goes on, diffusely (cosine-weighted) with the scattering's
  * probability and specularly otherwise, from a generator seeded per ray.
  */
@@ -273,7 +274,7 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 			// diffuse rain: what reaches each source from here, back along the ray
 			for ( k = 0; k < numSources; k++ ) {
 				vec3_t toSrc, half;
-				float d, cosS, brdf, spec, e, delay;
+				float d, dIrr, cosS, brdf, spec, e, delay;
 				int bin, c;
 
 				VectorSubtract( sources[k], hit, toSrc );
@@ -297,11 +298,12 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 				VectorSubtract( toSrc, dir, half );
 				VectorNormalize( half );
 				spec = DotProduct( half, normal );
+				dIrr = MAX( d, minDist );
 				brdf = scat * cosS / M_PI + ( spec > 0.0f ? ( 1.0f - scat ) * lobeNorm * powf( spec, TR_SPECULAR_EXP ) : 0.0f );
-				d = MAX( d, minDist );
-				e = scalar * brdf / ( 4.0f * M_PI * d * d );
+				e = scalar * brdf / ( 4.0f * M_PI * dIrr * dIrr );
 				for ( b = 0; b < SND_BANDS; b++ ) {
-					const float eb = e * refl[b] * carried[b];
+					const float air = set->air[b] > 0.0f ? expf( -set->air[b] * ( path + d ) ) : 1.0f;
+					const float eb = e * refl[b] * carried[b] * air;
 					for ( c = 0; c < fields[k].channels; c++ )
 						TR_FIELD( &fields[k], c, b, bin ) += harm[c] * eb;
 				}
@@ -320,6 +322,22 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 			}
 		}
 	}
+}
+
+
+// the time the decay curve (dB at the bins' starts) first falls to level,
+// linear between bins; the curve starts at 0 dB
+static double TR_Crossing( const double *edc, int bins, float binSeconds, double level ) {
+	int i;
+	if ( level >= 0.0 )
+		return 0.0;
+	for ( i = 1; i < bins; i++ ) {
+		if ( edc[i] <= level ) {
+			const double f = ( edc[i - 1] - level ) / ( edc[i - 1] - edc[i] );
+			return ( i - 1 + f ) * binSeconds;
+		}
+	}
+	return bins * binSeconds;
 }
 
 
@@ -363,11 +381,18 @@ void TR_Decay( const float *energy, int bins, float binSeconds, trDecay_t *out )
 				n++;
 			}
 		}
-		if ( n < 2 || n * sxx - sx * sx <= 0.0 )
-			continue;
-		slope = ( n * sxy - sx * sy ) / ( n * sxx - sx * sx );
-		if ( slope < 0.0 )
-			*times[r] = (float)( -60.0 / slope );
+		if ( n >= 3 && n * sxx - sx * sx > 0.0 ) {
+			slope = ( n * sxy - sx * sy ) / ( n * sxx - sx * sx );
+			if ( slope < 0.0 )
+				*times[r] = (float)( -60.0 / slope );
+		} else {
+			// too few bins in the range (a steep fall over 10 ms bins): the
+			// times the curve crosses its ends, linear between bins
+			const double t0 = TR_Crossing( edc, bins, binSeconds, ranges[r][0] );
+			const double t1 = TR_Crossing( edc, bins, binSeconds, ranges[r][1] );
+			if ( t1 > t0 )
+				*times[r] = (float)( 60.0 * ( t1 - t0 ) / ( ranges[r][0] - ranges[r][1] ) );
+		}
 	}
 	free( edc );
 }

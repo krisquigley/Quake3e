@@ -31,7 +31,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * bins, the time counted from the direct sound's arrival. The surfaces are
  * Steam Audio's model, so the two compare: a Lambertian part in proportion
  * to the material's scattering, a specular lobe for the rest, and the
- * absorption per band.
+ * absorption per band; and the air takes its share over each path.
  *
  * A scene is read-only once built, so a trace may run on any thread; the
  * engine runs it on a worker, never on the audio callback. A trace is
@@ -51,6 +51,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define TR_MAX_CHANNELS		( ( TR_MAX_ORDER + 1 ) * ( TR_MAX_ORDER + 1 ) )
 #define TR_SPECULAR_EXP		100.0f		// the specular lobe's exponent, Steam Audio's
 #define TR_SURFACE_OFFSET	0.01f		// m: a hit point is moved this far off its surface
+// Steam Audio's default air absorption per band (AirAbsorptionModel, v4.8.1),
+// as trSettings_t.air: its reconstructor applies it to the energy over the
+// path's length, so the tracer does too where the two are compared
+#define TR_AIR_LOW			0.0002f
+#define TR_AIR_MID			0.0017f
+#define TR_AIR_HIGH			0.0182f
 
 typedef struct trScene_s trScene_t;
 
@@ -74,6 +80,7 @@ typedef struct {
 	float	duration;		// s of the field
 	int		order;			// 0 to TR_MAX_ORDER
 	float	minDistance;	// m: a hit closer to a source counts as this far (Steam Audio's irradianceMinDistance)
+	float	air[SND_BANDS];	// per m of path: the energy left after L m is exp( -air * L ); 0 for none
 	unsigned seed;			// of the bounces' random choices
 } trSettings_t;
 
@@ -108,8 +115,9 @@ void		TR_Trace( const trScene_t *scene, const trSettings_t *settings, const vec3
 
 // decay times from energy per bin by Schroeder's backward integration (1965):
 // the time to fall 60 dB from the slope of the decay curve, fitted by least
-// squares over 0 to -10 dB (EDT), -5 to -25 dB (T20) and -5 to -35 dB (T30).
-// 0 where the curve doesn't fall that far.
+// squares over 0 to -10 dB (EDT), -5 to -25 dB (T20) and -5 to -35 dB (T30),
+// or from where the curve crosses a range's ends when fewer than three bins
+// fall in it. 0 where the curve doesn't fall that far.
 typedef struct {
 	float	edt, t20, t30;
 	float	total;			// the energy summed

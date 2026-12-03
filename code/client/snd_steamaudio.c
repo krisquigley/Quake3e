@@ -2832,6 +2832,154 @@ qboolean SPH_ReflectionsOrderTest( int slot, sphOrderTest_t *t ) {
 
 /*
 ================
+SA_EnergyUnmix
+
+Takes SPH_ReflectionsEnergyTest's band energies of the response back to the
+energy field's units. Steam Audio's reconstructor turns a field into an IR
+of band-filtered noise, so what each band of the field puts in each of
+TR_BandEnergy's bands depends on its filters and noise: it is measured here
+by reconstructing a field of 1 in one band at a time, through the public
+reconstructor (which applies Steam Audio's default air absorption, as the
+simulation's response has, so it is taken off here), and the 3 x 3 mix
+undone bin by bin. qfalse when the library
+lacks the functions.
+================
+*/
+typedef IPLerror	(IPLCALL *pEnergyFieldCreate_t)( IPLContext, IPLEnergyFieldSettings*, IPLEnergyField* );
+typedef void		(IPLCALL *pEnergyFieldRelease_t)( IPLEnergyField* );
+typedef IPLfloat32	*(IPLCALL *pEnergyFieldGetBand_t)( IPLEnergyField, IPLint32, IPLint32 );
+typedef IPLint32	(IPLCALL *pEnergyFieldGetNumBins_t)( IPLEnergyField );
+typedef void		(IPLCALL *pEnergyFieldReset_t)( IPLEnergyField );
+typedef IPLerror	(IPLCALL *pImpulseResponseCreate_t)( IPLContext, IPLImpulseResponseSettings*, IPLImpulseResponse* );
+typedef void		(IPLCALL *pImpulseResponseRelease_t)( IPLImpulseResponse* );
+typedef IPLfloat32	*(IPLCALL *pImpulseResponseGetChannel_t)( IPLImpulseResponse, int );
+typedef IPLint32	(IPLCALL *pImpulseResponseGetNumSamples_t)( IPLImpulseResponse );
+typedef IPLerror	(IPLCALL *pReconstructorCreate_t)( IPLContext, IPLReconstructorSettings*, IPLReconstructor* );
+typedef void		(IPLCALL *pReconstructorRelease_t)( IPLReconstructor* );
+typedef void		(IPLCALL *pReconstructorReconstruct_t)( IPLReconstructor, IPLint32, IPLReconstructorInputs*,
+						IPLReconstructorSharedInputs*, IPLReconstructorOutputs* );
+
+static qboolean SA_EnergyUnmix( sphEnergyTest_t *t ) {
+	pEnergyFieldCreate_t fieldCreate = (pEnergyFieldCreate_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldCreate" );
+	pEnergyFieldRelease_t fieldRelease = (pEnergyFieldRelease_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldRelease" );
+	pEnergyFieldGetBand_t fieldBand = (pEnergyFieldGetBand_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldGetBand" );
+	pEnergyFieldGetNumBins_t fieldBins = (pEnergyFieldGetNumBins_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldGetNumBins" );
+	pEnergyFieldReset_t fieldReset = (pEnergyFieldReset_t)Sys_LoadFunction( sa.lib, "iplEnergyFieldReset" );
+	pImpulseResponseCreate_t irCreate = (pImpulseResponseCreate_t)Sys_LoadFunction( sa.lib, "iplImpulseResponseCreate" );
+	pImpulseResponseRelease_t irRelease = (pImpulseResponseRelease_t)Sys_LoadFunction( sa.lib, "iplImpulseResponseRelease" );
+	pImpulseResponseGetChannel_t irChannel = (pImpulseResponseGetChannel_t)Sys_LoadFunction( sa.lib, "iplImpulseResponseGetChannel" );
+	pImpulseResponseGetNumSamples_t irSamples = (pImpulseResponseGetNumSamples_t)Sys_LoadFunction( sa.lib, "iplImpulseResponseGetNumSamples" );
+	pReconstructorCreate_t recCreate = (pReconstructorCreate_t)Sys_LoadFunction( sa.lib, "iplReconstructorCreate" );
+	pReconstructorRelease_t recRelease = (pReconstructorRelease_t)Sys_LoadFunction( sa.lib, "iplReconstructorRelease" );
+	pReconstructorReconstruct_t reconstruct = (pReconstructorReconstruct_t)Sys_LoadFunction( sa.lib, "iplReconstructorReconstruct" );
+	IPLEnergyFieldSettings fs;
+	IPLImpulseResponseSettings is;
+	IPLReconstructorSettings rs;
+	IPLReconstructorInputs rin;
+	IPLReconstructorSharedInputs rsh;
+	IPLReconstructorOutputs rout;
+	IPLEnergyField field = NULL;
+	IPLImpulseResponse response = NULL;
+	IPLReconstructor rec = NULL;
+	const int binSize = sa.audio.samplingRate * SA_TEST_BIN_MS / 1000;
+	static const double air[SND_BANDS] = { TR_AIR_LOW, TR_AIR_MID, TR_AIR_HIGH };
+	double mix[SND_BANDS][SND_BANDS], inv[SND_BANDS][SND_BANDS], det, gain[SND_BANDS];
+	float *bands[SND_BANDS], (*perBin)[SND_BANDS][SND_BANDS];
+	qboolean ok = qfalse;
+	int in, out, i, bins;
+
+	if ( !fieldCreate || !fieldRelease || !fieldBand || !fieldBins || !fieldReset || !irCreate || !irRelease || !irChannel
+		|| !irSamples || !recCreate || !recRelease || !reconstruct || t->bins < 3 )
+		return qfalse;
+	fs.duration = t->duration;
+	fs.order = 0;
+	is.duration = t->duration;
+	is.order = 0;
+	is.samplingRate = sa.audio.samplingRate;
+	rs.maxDuration = t->duration;
+	rs.maxOrder = 0;
+	rs.samplingRate = sa.audio.samplingRate;
+	if ( fieldCreate( sa.context, &fs, &field ) != IPL_STATUS_SUCCESS || irCreate( sa.context, &is, &response ) != IPL_STATUS_SUCCESS
+		|| recCreate( sa.context, &rs, &rec ) != IPL_STATUS_SUCCESS )
+		goto done;
+	bins = MIN( fieldBins( field ), t->bins );
+	perBin = calloc( t->bins, sizeof( *perBin ) );
+	for ( out = 0; out < SND_BANDS; out++ )
+		bands[out] = calloc( t->bins, sizeof( float ) );
+	for ( in = 0; in < SND_BANDS; in++ ) {
+		// omnidirectional energy 1 in every bin of band in: channel 0 holds it times Y00
+		float *e;
+		fieldReset( field );
+		e = fieldBand( field, 0, in );
+		for ( i = 0; i < bins; i++ )
+			e[i] = TR_Y00;
+		rin.energyField = field;
+		rsh.duration = t->duration;
+		rsh.order = 0;
+		rout.impulseResponse = response;
+		reconstruct( rec, 1, &rin, &rsh, &rout );
+		TR_BandEnergy( irChannel( response, 0 ), irSamples( response ), sa.audio.samplingRate, binSize, t->bins, bands );
+		// the reconstructor applies the default air absorption to band in
+		// at each bin's middle, which is taken off; its noise is the same
+		// every time, as the simulation's, so the mix is kept per bin
+		for ( out = 0; out < SND_BANDS; out++ )
+			for ( i = 0; i < bins; i++ )
+				perBin[i][in][out] = bands[out][i] * (float)exp( air[in] * SND_SPEED_OF_SOUND * ( i + 0.5 ) * t->binSeconds );
+		gain[in] = 0.0;
+		for ( i = 1; i < bins - 1; i++ )
+			gain[in] += perBin[i][in][in] / ( bins - 2 );
+	}
+	for ( out = 0; out < SND_BANDS; out++ )
+		free( bands[out] );
+
+	// measured[out] = sum over in of field[in] mix[in][out]: undone by the
+	// inverse, bin by bin (the last bin as the one before: the reconstructor
+	// fades it)
+	for ( i = 0; i < t->bins; i++ ) {
+		float m[SND_BANDS];
+		for ( in = 0; in < SND_BANDS; in++ )
+			for ( out = 0; out < SND_BANDS; out++ )
+				mix[in][out] = perBin[MIN( i, bins - 2 )][in][out];
+		det = mix[0][0] * ( mix[1][1] * mix[2][2] - mix[1][2] * mix[2][1] )
+			- mix[0][1] * ( mix[1][0] * mix[2][2] - mix[1][2] * mix[2][0] )
+			+ mix[0][2] * ( mix[1][0] * mix[2][1] - mix[1][1] * mix[2][0] );
+		if ( fabs( det ) < 1e-30 ) {
+			free( perBin );
+			goto done;
+		}
+		for ( in = 0; in < SND_BANDS; in++ ) {
+			for ( out = 0; out < SND_BANDS; out++ ) {
+				// the cofactor, transposed
+				const int r0 = ( out + 1 ) % 3, r1 = ( out + 2 ) % 3, c0 = ( in + 1 ) % 3, c1 = ( in + 2 ) % 3;
+				inv[in][out] = ( mix[r0][c0] * mix[r1][c1] - mix[r0][c1] * mix[r1][c0] ) / det;
+			}
+		}
+		for ( out = 0; out < SND_BANDS; out++ )
+			m[out] = t->energy[out][i];
+		for ( in = 0; in < SND_BANDS; in++ ) {
+			double e = 0.0;
+			for ( out = 0; out < SND_BANDS; out++ )
+				e += m[out] * inv[out][in];
+			t->energy[in][i] = (float)MAX( e, 0.0 );
+		}
+	}
+	free( perBin );
+	for ( in = 0; in < SND_BANDS; in++ )
+		t->bandGain[in] = (float)gain[in];
+	ok = qtrue;
+done:
+	if ( rec )
+		recRelease( &rec );
+	if ( response )
+		irRelease( &response );
+	if ( field )
+		fieldRelease( &field );
+	return ok;
+}
+
+
+/*
+================
 SPH_ReflectionsEnergyTest
 
 For s_reflectionTest (#17, step 1): Steam Audio's response from source to
@@ -2840,7 +2988,8 @@ band in 10 ms bins, to set beside the engine's tracer at the same place. A
 simulator of its own at the live one's rays, bounces, duration and main
 order (as s_reflectionOrderTest's), then an impulse through an effect of
 that order; the omnidirectional channel is split into the bands
-(TR_BandEnergy). Also the reverb times Steam Audio reports with the
+(TR_BandEnergy) and taken back to the energy field's units
+(SA_EnergyUnmix). Also the reverb times Steam Audio reports with the
 response, and how long its simulation ran. A test: main thread, sync mode.
 ================
 */
@@ -2920,6 +3069,8 @@ qboolean SPH_ReflectionsEnergyTest( const vec3_t listenerOrigin, vec3_t axis[3],
 	for ( b = 0; b < SND_BANDS; b++ )
 		bands[b] = t->energy[b];
 	TR_BandEnergy( ir, sar.irSize, sa.audio.samplingRate, binSize, t->bins, bands );
+	if ( !SA_EnergyUnmix( t ) )
+		Com_Printf( S_COLOR_YELLOW "reflectiontest: Steam Audio's reconstructor isn't available: its energies are left as the response's\n" );
 
 	for ( c = 0; c < SA_MAX_CHANNELS; c++ )
 		free( acc[c] );

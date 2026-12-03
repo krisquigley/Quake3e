@@ -153,6 +153,9 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 	sp_fieldJob.set.order = order;
 	sp_fieldJob.set.minDistance = 1.0f;		// as the engine gives Steam Audio
 	sp_fieldJob.set.seed = SP_FIELD_SEED;
+	sp_fieldJob.set.air[0] = TR_AIR_LOW;		// Steam Audio's, as its response has
+	sp_fieldJob.set.air[1] = TR_AIR_MID;
+	sp_fieldJob.set.air[2] = TR_AIR_HIGH;
 	VectorCopy( listener, sp_fieldJob.listener );
 	for ( i = 0; i < SP_REFL_SLOTS; i++ )
 		VectorCopy( source, sp_fieldJob.sources[i] );
@@ -185,8 +188,12 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 	sa = malloc( sizeof( *sa ) );
 	if ( sa && SPH_ReflectionsEnergyTest( listener, axis, source, sa ) ) {
 		Com_Printf( "reflectiontest: steamaudio: %i rays, %i bounces, %.2f s, order %i: %.2f ms for %i sources on %i threads; "
-			"reverb times %.3f %.3f %.3f s\n", sa->rays, sa->bounces, sa->duration, sa->order, sa->simUs / 1000.0,
-			sa->sources, sa->threads, sa->reverbTimes[0], sa->reverbTimes[1], sa->reverbTimes[2] );
+			"reverb times %s\n", sa->rays, sa->bounces, sa->duration, sa->order, sa->simUs / 1000.0, sa->sources, sa->threads,
+			sa->reverbTimes[0] > 0.0f ? va( "%.3f %.3f %.3f s", sa->reverbTimes[0], sa->reverbTimes[1], sa->reverbTimes[2] )
+			: "none (it reports them for its parametric and hybrid tails only)" );
+		Com_Printf( "reflectiontest: steamaudio: its reconstructor's response per bin to a field of 1 in each band, %.2f %.2f %.2f dB, undone\n",
+			10.0f * log10f( MAX( sa->bandGain[0], 1e-30f ) ), 10.0f * log10f( MAX( sa->bandGain[1], 1e-30f ) ),
+			10.0f * log10f( MAX( sa->bandGain[2], 1e-30f ) ) );
 		for ( b = 0; b < SND_BANDS; b++ )
 			energy[b] = sa->energy[b];
 		SP_FieldPrint( "steamaudio", energy, sa->bins, sa->binSeconds );
