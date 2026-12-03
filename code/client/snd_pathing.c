@@ -985,11 +985,16 @@ static void PTH_MoverReport( const char *what, const vec3_t listener, const vec3
 	pthPath_t paths[PTH_MAX_PATHS];
 	const int n = PTH_FindPaths( listener, source, paths, PTH_MAX_PATHS );
 	const pthMoverStats_t *st = PTH_MoverStats();
+	float open = 0.0f;
+	int k;
+	for ( k = 0; k < pth.numFading; k++ )
+		open += pth.linkOpen[pth.fading[2 * k]];
+	open = pth.numFading ? open / pth.numFading : 0.0f;
 	if ( n )
-		Com_Printf( "pathingdoortest: %s: %i paths, the shortest %.0f units, its least open link %.2f; %i links closed\n",
-			what, n, paths[0].length, paths[0].open, st->closed );
+		Com_Printf( "pathingdoortest: %s: %i paths, the shortest %.0f units, its least open link %.2f; %i links closed; %i fading, %.2f open on average\n",
+			what, n, paths[0].length, paths[0].open, st->closed, pth.numFading, open );
 	else
-		Com_Printf( "pathingdoortest: %s: 0 paths; %i links closed\n", what, st->closed );
+		Com_Printf( "pathingdoortest: %s: 0 paths; %i links closed; %i fading, %.2f open on average\n", what, st->closed, pth.numFading, open );
 }
 
 static void PTH_MoverUpdate( const spPoseSet_t *poses, float seconds, const char *what ) {

@@ -2090,8 +2090,9 @@ def test_pathing_door(args, work, results):
                      "+devmap", DOOR_MAP] + exec_script(home, "pathdoor", [
                          "wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500",
                          "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE), "quit"]))
-    cases = {m[0]: (int(m[1]), float(m[2]) if m[2] else None, float(m[3]) if m[3] else None, int(m[4])) for m in re.findall(
-        r"pathingdoortest: (.+?): (\d+) paths(?:, the shortest (\d+) units, its least open link ([\d.]+))?; (\d+) links closed", out)}
+    cases = {m[0]: (int(m[1]), float(m[2]) if m[2] else None, float(m[3]) if m[3] else None, int(m[4]), int(m[5]), float(m[6]))
+             for m in re.findall(r"pathingdoortest: (.+?): (\d+) paths(?:, the shortest (\d+) units, its least open link ([\d.]+))?; "
+                                 r"(\d+) links closed; (\d+) fading, ([\d.]+) open on average", out)}
     costs = re.findall(r"pathingdoortest: (.+?): (\d+) movers updated, ([\d.]+) us each on average, (\d+) link traces; the call (\d+) us", out)
     summary = re.search(r"pathingdoortest: (\d+) poses, (\d+) solid movers, (\d+) links they can cover; the movers' calls (\d+) us at most", out)
     names = ("without the movers", "as they stand", "raised, halfway through the fade", "raised", "back as they stand")
@@ -2100,8 +2101,9 @@ def test_pathing_door(args, work, results):
         return
 
     def show(name):
-        n, shortest, open_, closed = cases[name]
-        return f"{n} paths" + (f", the shortest {shortest:.0f} units at {open_:.2f} open" if n else "") + f"; {closed} links shut"
+        n, shortest, open_, closed, fading, fade_open = cases[name]
+        return (f"{n} paths" + (f", the shortest {shortest:.0f} units at {open_:.2f} open" if n else "") + f"; {closed} links shut"
+                + (f"; {fading} fading, {fade_open:.2f} open on average" if fading else ""))
 
     free = cases["without the movers"]
     results.add(f"[{variant}] pathing: a door: without the movers, a path goes through the doorway",
@@ -2110,17 +2112,19 @@ def test_pathing_door(args, work, results):
         return
     through = free[1]
     for name in ("as they stand", "back as they stand"):
-        n, shortest, open_, closed = cases[name]
+        n, shortest, open_, closed, fading, fade_open = cases[name]
         results.add(f"[{variant}] pathing: a door: {name}, it shuts the path through the doorway",
                     "PASS" if closed > 0 and ( n == 0 or shortest >= through + PATH_DOOR_DETOUR ) else "FAIL",
                     show(name) + f" (none within {PATH_DOOR_DETOUR:.0f} units of the doorway's {through:.0f})")
-    n, shortest, open_, closed = cases["raised, halfway through the fade"]
-    results.add(f"[{variant}] pathing: a door: raised, the path through the doorway fades back in",
-                "PASS" if n and abs(shortest - through) <= 1.0 and PATH_DOOR_HALF[0] <= open_ <= PATH_DOOR_HALF[1] else "FAIL",
-                show("raised, halfway through the fade") + f" halfway through the fade (open {PATH_DOOR_HALF[0]} to {PATH_DOOR_HALF[1]})")
-    n, shortest, open_, closed = cases["raised"]
+    # the fade is the doorway's links': a path crossing it by an end, the sound's
+    # or the listener's own sight of a probe beyond, follows the door at once
+    n, shortest, open_, closed, fading, fade_open = cases["raised, halfway through the fade"]
+    results.add(f"[{variant}] pathing: a door: raised, its links fade open and the path through the doorway is back",
+                "PASS" if n and abs(shortest - through) <= 1.0 and fading > 0 and PATH_DOOR_HALF[0] <= fade_open <= PATH_DOOR_HALF[1] else "FAIL",
+                show("raised, halfway through the fade") + f" halfway through the fade (the links {PATH_DOOR_HALF[0]} to {PATH_DOOR_HALF[1]} open)")
+    n, shortest, open_, closed, fading, fade_open = cases["raised"]
     results.add(f"[{variant}] pathing: a door: raised clear, the path through the doorway is back",
-                "PASS" if n and abs(shortest - through) <= 1.0 and open_ >= 0.999 and closed == 0 else "FAIL", show("raised"))
+                "PASS" if n and abs(shortest - through) <= 1.0 and open_ >= 0.999 and closed == 0 and fading == 0 else "FAIL", show("raised"))
     results.add(f"[{variant}] pathing: a door: the movers' updates", "INFO",
                 f"{summary[1]} poses, {summary[2]} solid movers, {summary[3]} links they can cover; "
                 + "; ".join(f"{what}: {upd} updated, {us} us each, {tests} traces" for what, upd, us, tests, call in costs)
