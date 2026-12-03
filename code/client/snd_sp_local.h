@@ -253,6 +253,7 @@ typedef struct {
 	spSfx_t		*sfx;				// NULL: the slot is free
 	int			seq;				// the START that put it there
 	float		masterVol;			// 0..255 before spatialization
+	qboolean	ambient;			// one of the map's one-shot speakers (#159): s_ambientRadius's width
 	double		pos;				// next frame to play; between frames with one-shot Doppler (#15)
 	spSpatial_t	spatial;
 } spChannel_t;

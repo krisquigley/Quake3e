@@ -267,6 +267,12 @@ Default `0`; archived; 0 to 1, integer.
 
 Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. Takes effect at once.
 
+#### `s_ambientOneShots`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: 1 gives the one-shot sounds of the map's target_speakers (growls, choirs, bubbles: triggered by the map, or on the speaker's timer) the width of s_ambientRadius, as the looping ones have; their level stays the classic one-shot level. 0 plays them as points, as before (#159). For sounds started after it is set.
+
 #### `s_ambientRadius`
 
 Default `192`; archived; 0 to 1024, number.
@@ -278,6 +284,12 @@ Spatial backend: size, in game units, of the looping sounds that maps place (tar
 Default `0`; archived; 0 to 1, integer.
 
 Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls and lower while it grows, by the speed at which the distance changes over the speed of sound (a player running past at 320 units/s: 3%, half a semitone). Adds no delay. Looping sounds keep the game's own Doppler (s_doppler).
+
+#### `s_globalSpeakersLocal`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: 1 plays the atmosphere of the map's global target_speakers (drones, klaxons, a gong), which the game plays as if from the player's head, as local sounds: nothing to the reflections. 0 lets it send reflections from the player's position, as before (#159). Their narration (q3dm0's, sound/feedback/) is always local, like the announcer; the powerups' global pickup and respawn sounds aren't changed. For sounds started after it is set.
 
 #### `s_hrtfFile`
 
