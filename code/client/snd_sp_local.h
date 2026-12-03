@@ -41,6 +41,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_renderer.h"
 #include "snd_ambisonics.h"
 #include "snd_reverb.h"
+#include "snd_room.h"
 #include "snd_air.h"
 #include "snd_hrtfdata.h"
 #include "snd_pathing.h"
@@ -342,9 +343,28 @@ void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, cons
 // snd_sp_room.c (game side)
 // =======================================================================
 
-void SP_RoomEstimate( const vec3_t origin, rvbParams_t *p );
-float SP_RoomCoupling( const vec3_t listener, int walls, const vec3_t *wall );
-float SP_RoomEstimateHeard( const vec3_t origin, const vec3_t listener, rvbParams_t *p );
+// The engine tail's input (#17): each slot's room, as a decay time and a
+// level per band, and the share of it the listener hears; the tail takes them
+// as SPC_ROOM. A room model makes them from the level's scene, on the sound
+// worker (#189). The room estimate is the model now; the tracer's fields can
+// be another (#17 steps 2-3).
+typedef struct spRoomScene_s spRoomScene_t;		// the level's triangles (snd_sp_room.c)
+typedef struct {
+	rvbParams_t	params;				// decay (s) and level per band
+	int			walls;				// points that show the room, for Heard
+	vec3_t		wall[RM_RAYS];
+} spRoom_t;
+typedef struct {
+	const char	*name;
+	void		( *Estimate )( const spRoomScene_t *scene, const vec3_t origin, spRoom_t *room );
+	float		( *Heard )( const spRoomScene_t *scene, const vec3_t listener, const spRoom_t *room );	// 0 to 1
+} spRoomModel_t;
+
+void SP_RoomInit( void );
+void SP_RoomShutdown( void );
+void SP_RoomSetLevel( const spGeometry_t *geom );
+const char *SP_RoomLevel( void );
+float SP_RoomEstimateHeard( const char *map, const vec3_t origin, const vec3_t listener, rvbParams_t *p );
 void SP_RoomUpdate( const char *map, const vec3_t listener );
 void SP_RoomClear( void );
 void SP_RoomInfo( void );
