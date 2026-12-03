@@ -362,15 +362,27 @@ typedef struct {
 } spRoom_t;
 typedef struct {
 	const char	*name;
+	// its calibration, which goes with each of its rooms to the tail (spRoomParams_t)
+	qboolean	decayScaled;
+	float		levelScale;
 	void		( *Estimate )( const spRoomScene_t *scene, const vec3_t origin, spRoom_t *room );
 	float		( *Heard )( const spRoomScene_t *scene, const vec3_t listener, const spRoom_t *room );	// 0 to 1
 } spRoomModel_t;
+
+// a room as the tail takes it (SPC_ROOM; SP_TailRoom makes the tail's
+// parameters): the model's decay and level, with the model's own
+// calibration of them (#216)
+typedef struct {
+	rvbParams_t	room;				// decay (s) and level per band, as the model made them
+	qboolean	decayScaled;		// s_reflectionDecayScale applies to the decay, the level by its inverse
+	float		levelScale;			// then the level by this
+} spRoomParams_t;
 
 void SP_RoomInit( void );
 void SP_RoomShutdown( void );
 void SP_RoomSetLevel( const spGeometry_t *geom );
 const char *SP_RoomLevel( void );
-float SP_RoomEstimateHeard( const char *map, const vec3_t origin, const vec3_t listener, rvbParams_t *p );
+float SP_RoomEstimateHeard( const char *map, const vec3_t origin, const vec3_t listener, spRoomParams_t *p );
 void SP_RoomUpdate( const char *map, const vec3_t listener );
 void SP_RoomClear( void );
 void SP_RoomInfo( void );

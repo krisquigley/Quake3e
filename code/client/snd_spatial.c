@@ -2764,7 +2764,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	void *hrtf, *bus;
 	spReflDecode_t refl;
 	rvbTail_t *tail = NULL;
-	rvbParams_t room, tuned;
+	spRoomParams_t room;
+	rvbParams_t tuned;
 	float coupling = 1.0f;
 	isLevel_t *images = NULL;
 	spLane_t *lane = NULL;
@@ -2819,7 +2820,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		SP_TailRoom( &room, &tuned );
 		Com_Printf( "reflectiontest: room at the source: decay %.2f %.2f %.2f s, level %.3f %.3f %.3f; heard %.2f; "
 			"the tail's decay %.2f %.2f %.2f s, level %.3f %.3f %.3f\n",
-			room.decay[0], room.decay[1], room.decay[2], room.level[0], room.level[1], room.level[2], coupling,
+			room.room.decay[0], room.room.decay[1], room.room.decay[2], room.room.level[0], room.room.level[1], room.room.level[2], coupling,
 			tuned.decay[0], tuned.decay[1], tuned.decay[2], tuned.level[0], tuned.level[1], tuned.level[2] );
 	} else {
 		// simulate just this position, in step with the test

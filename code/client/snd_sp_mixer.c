@@ -533,27 +533,21 @@ and Y play as wide stereo, at the level of a sound panned ahead.
 */
 #define SP_TAIL_STEREO		0.35355339f		// 0.5 / sqrt(2): W + Y at a centred pan's power per ear
 #define SP_TAIL_GLIDE		0.1f			// s for a slot's coupling to move most of the way to a new value
-// calibration against Steam Audio's reflections (#17, quake3e-engine-plan.md):
-// fitted again for the rooms on the level's triangles (#189), on q3dm1, q3dm6
-// and q3dm7, as the median of 40 places in the source's room (it was 1.2 on
-// the collision model, fitted on q3dm1)
-#define SP_TAIL_LEVEL		3.08f			// the tail's level over the room's, past the decay's scale
 #define SP_TAIL_NEAR		64.0f			// game units: past this, the send falls 3 dB each doubling of distance
 
 /*
-The tail's parameters for a room as estimated. Its decay times are scaled
-by s_reflectionDecayScale and its level by the scale's inverse, so the
-reverb keeps its energy: a shorter one starts louder. That is how Steam
-Audio's late reverb compares with the room's (about 1 s in q3dm1's halls
-against the 3 to 5 s their stone gives, and 7.7 dB above the room's level
-at a fifth of its decay), and SP_TAIL_LEVEL is what is left over.
+The tail's parameters for a slot's room. The room comes with its model's
+calibration (spRoomParams_t, snd_sp_room.c; #216). Where the model says so
+(the estimate), the decay times are scaled by s_reflectionDecayScale and
+the level by the scale's inverse, so the reverb keeps its energy: a shorter
+one starts louder. Then the level is scaled by the model's own factor.
 */
-void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail ) {
-	const float scale = MAX( sp_rs.tailDecay, 0.05f );
+void SP_TailRoom( const spRoomParams_t *room, rvbParams_t *tail ) {
+	const float scale = room->decayScaled ? MAX( sp_rs.tailDecay, 0.05f ) : 1.0f;
 	int b;
 	for ( b = 0; b < SND_BANDS; b++ ) {
-		tail->decay[b] = room->decay[b] * scale;
-		tail->level[b] = room->level[b] * SP_TAIL_LEVEL / scale;
+		tail->decay[b] = room->room.decay[b] * scale;
+		tail->level[b] = room->room.level[b] * room->levelScale / scale;
 	}
 }
 

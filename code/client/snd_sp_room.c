@@ -243,9 +243,30 @@ static float SP_RoomHeardModel( const spRoomScene_t *scene, const vec3_t listene
 	return (float)seen / room->walls;
 }
 
+/*
+The estimate's calibration against Steam Audio's reflections (#17,
+quake3e-engine-plan.md). Its decay times are scaled by
+s_reflectionDecayScale and its level by the scale's inverse. That is how
+Steam Audio's late reverb compares with the room's (about 1 s in q3dm1's
+halls against the 3 to 5 s their stone gives, and 7.7 dB above the room's
+level at a fifth of its decay), and SP_TAIL_LEVEL is what is left over.
+Fitted again for the rooms on the level's triangles (#189), on q3dm1, q3dm6
+and q3dm7, as the median of 40 places in the source's room (it was 1.2 on
+the collision model, fitted on q3dm1).
+*/
+#define SP_TAIL_LEVEL		3.08f			// the tail's level over the room's, past the decay's scale
+
 static const spRoomModel_t sp_roomEstimate = { "the room estimate (RM_Estimate) on the level's triangles",
-	SP_RoomEstimateModel, SP_RoomHeardModel };
+	qtrue, SP_TAIL_LEVEL, SP_RoomEstimateModel, SP_RoomHeardModel };
 static const spRoomModel_t *sp_roomModel = &sp_roomEstimate;
+
+
+// a room of the model, with the model's calibration, as the tail takes it
+static void SP_RoomParams( const spRoomModel_t *model, const spRoom_t *room, spRoomParams_t *p ) {
+	p->room = room->params;
+	p->decayScaled = model->decayScaled;
+	p->levelScale = model->levelScale;
+}
 
 
 // =======================================================================
@@ -329,7 +350,7 @@ static void SP_RoomApply( void ) {
 		cmd.u.room.slot = s;
 		cmd.u.room.room = j->item[i].newRoom;
 		VectorCopy( j->item[i].at, cmd.u.room.at );
-		cmd.u.room.params = j->item[i].room.params;
+		SP_RoomParams( j->model, &j->item[i].room, &cmd.u.room.params );
 		cmd.u.room.coupling = j->item[i].coupling;
 		if ( !SP_Push( &cmd ) )
 			continue;		// the queue is full: done again by a later job
@@ -400,9 +421,10 @@ void SP_RoomUpdate( const char *map, const vec3_t listener ) {
 }
 
 
-// for s_reflectionTest: the room at origin on the level loaded (map), and how
-// much of it listener hears; a level of 0 without a scene. Main thread
-float SP_RoomEstimateHeard( const char *map, const vec3_t origin, const vec3_t listener, rvbParams_t *p ) {
+// for s_reflectionTest: the room at origin on the level loaded (map), with
+// its model's calibration, and how much of it listener hears; a level of 0
+// without a scene. Main thread
+float SP_RoomEstimateHeard( const char *map, const vec3_t origin, const vec3_t listener, spRoomParams_t *p ) {
 	spRoom_t room;
 	SP_RoomSettle();
 	SP_RoomTakePending();
@@ -411,11 +433,12 @@ float SP_RoomEstimateHeard( const char *map, const vec3_t origin, const vec3_t l
 		SP_RoomSetLevel( geom );
 		SP_FreeGeometry( geom );
 	}
-	Com_Memset( p, 0, sizeof( *p ) );
+	Com_Memset( &room, 0, sizeof( room ) );
+	SP_RoomParams( sp_roomModel, &room, p );
 	if ( !sp_roomScene )
 		return 0.0f;
 	sp_roomModel->Estimate( sp_roomScene, origin, &room );
-	*p = room.params;
+	SP_RoomParams( sp_roomModel, &room, p );
 	return sp_roomModel->Heard( sp_roomScene, listener, &room );
 }
 
