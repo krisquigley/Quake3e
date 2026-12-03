@@ -127,7 +127,7 @@ jobs:
 
   # Native test programs on the libraries: physics (Jolt) across gcc and
   # clang at -O0 and -O2, skeleton poses across compilers and sanitizers,
-  # deterministic maths, the rollback prototype, and the asset cook.
+  # deterministic maths and the rollback prototype.
   linux-native:
     name: Linux native tests
     runs-on: ubuntu-24.04
@@ -145,8 +145,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get -qq update
-          sudo apt-get -y -qq install --no-install-recommends clang ninja-build ccache gcc-multilib \
-            libglib2.0-dev libxml2-dev libpng-dev libjpeg-dev
+          sudo apt-get -y -qq install --no-install-recommends clang ninja-build ccache gcc-multilib
 
       - uses: actions/setup-python@v7
         with:
@@ -176,21 +175,41 @@ jobs:
         if: success() || failure()
         run: python3 tests/rollback/run_rollback.py --seconds 30 --build-dir "$RUNNER_TEMP/native/rollback" 2>&1 | tee -a results.txt
 
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: native-results
+          path: |
+            results*.txt
+            results-*.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The asset cook (tests/assets --only cook). In an Arch container: on
+  # Ubuntu, libxml2 is built with ICU, whose umachine.h includes stdbool.h,
+  # and q3map2's bytebool.h then fails ("typedef qboolean bool").
+  assets:
+    name: Asset cook
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    timeout-minutes: 15
+    steps:
+      - name: Install packages
+        run: pacman -Syu --noconfirm --needed git gcc make pkgconf python glib2 libxml2 libpng libjpeg-turbo tar zstd gzip
+      - uses: actions/checkout@v7
       # q3map2 and bspc at their pinned commits (GPL, run only, never linked)
       - name: Cache map tools
         id: maptools
-        if: success() || failure()
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/maptools/bin
           key: maptools-${{ hashFiles('tools/assets/build_maptools.py') }}
       - name: Build map tools
-        if: (success() || failure()) && steps.maptools.outputs.cache-hit != 'true'
+        if: steps.maptools.outputs.cache-hit != 'true'
         run: python3 tools/assets/build_maptools.py --prefix "$RUNNER_TEMP/maptools"
       # The goldens in tests/assets/golden.json are per machine (gcc and CPU),
       # so here two cooks must be byte-identical; the goldens are reported.
       - name: Asset cook
-        if: success() || failure()
         run: |
           python3 tests/assets/run_asset_tests.py --only cook --tools "$RUNNER_TEMP/maptools" --json results-assets.json || true
           python3 - <<'EOF'
@@ -205,10 +224,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: native-results
-          path: |
-            results*.txt
-            results-*.json
+          name: asset-results
+          path: results-assets.json
           if-no-files-found: ignore
           retention-days: 7
 
