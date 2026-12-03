@@ -260,13 +260,33 @@ REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0
 #        percentiles 1.9-7.8%
 #   T30  20.5% (refl3, spawn 0), else at most 16%; 90th percentiles 5.5-12%
 #   (the crossings' T60: 47.5%, lane 256 spawn 3)
-# The limits are 1.8 times the largest EDT and 1.5 times the largest T30. The
-# EDT's fit starts where the reflections segment does, so the lane's delay adds
-# about 1% to the lane's EDT.
+# The EDT's limit is 1.8 times the largest EDT. The EDT's fit starts where the
+# reflections segment does, so the lane's delay adds about 1% to the lane's EDT.
 # spatial-refl-engine's two runs are identical (0 in each).
+# T30, measured again for spatial-refl3 (#224), which failed at 30% on both
+# builds. The decay has two slopes (EDT about 1.2-1.6 s, T30 about 0.9-1.3 s),
+# and the knee lies inside T30's fit, which makes T30 the noisiest of the three.
+# Largest difference of any pair, against the first run's T30:
+#   linux-x86_64, 25 more runs (each variant's two runs and each lane block):
+#     refl3 23.2% (spawn 3, one render at 0.92 s against 1.04-1.21 s), else
+#     at most 17.0% (lane 512); no failures; level at most 0.60 dB (lane
+#     512), EDT at most 9.8% (lane 512), refl3's 4.7%
+#   darwin-aarch64, 10 runs (Matt, #224; from the printed figures, about +-1%;
+#     no lane rows): refl3 34.4% (spawn 0, 0.90 s against 1.21 s: a
+#     failure), else at most 24.8%; level at most 0.3 dB, EDT at most 4.5%
+# At refl3's spawn 0 on darwin the T30 has two modes, 0.90-1.08 s and
+# 1.18-1.30 s (on linux it stays 0.86-1.02 s), so a pair can be 1.44 times
+# apart (1.30 s against 0.90 s). So T30 is checked as the ratio of the two,
+# either way round, at most 1.6: the modes' ends seen so far, with room for
+# their real ends being wider. The other variants and the lane rows share it:
+# they run the same simulation, and darwin's reach 25%. The EDT does most of the
+# work of catching a change in decay. Over the 300 pairs of the 25 linux runs,
+# with the second render altered, the old 30% against the first run's T30 and
+# this ratio fail: +15 dB/s of decay 266 and 255; 10 dB/s slower 136 and 121;
+# +2 dB, +20 dB/s or 15 dB/s slower at least 297 each; nothing altered, none.
 REFL_REPEAT_DB = 1.5                 # dB
 REFL_REPEAT_EDT = 0.2                # relative
-REFL_REPEAT_T30 = 0.3                # relative
+REFL_REPEAT_T30 = 0.6                # the T30s' ratio, larger over smaller, at most 1 + this
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
 REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
@@ -890,12 +910,15 @@ def decay_times(path):
 
 
 def same_decay(a, b):
-    """(within REFL_REPEAT_*, detail) for two reflection renders' level, EDT and T30."""
+    """(within REFL_REPEAT_*, detail) for two reflection renders' level, EDT and
+    T30: the T30s' ratio either way round, so the order of the renders doesn't
+    matter (a nan fails)."""
     la, lb = reflection_metrics(a)[0], reflection_metrics(b)[0]
     (ea, ta), (eb, tb) = decay_times(a), decay_times(b)
-    ok = abs(lb - la) <= REFL_REPEAT_DB and abs(eb - ea) <= REFL_REPEAT_EDT * ea and abs(tb - ta) <= REFL_REPEAT_T30 * ta
-    return ok, "%+.1f dB, EDT %.2f s, T30 %.2f s; against %+.1f dB, EDT %.2f s, T30 %.2f s (within %.1f dB, %.0f%%, %.0f%%)" % (
-        lb, eb, tb, la, ea, ta, REFL_REPEAT_DB, REFL_REPEAT_EDT * 100, REFL_REPEAT_T30 * 100)
+    ok = (abs(lb - la) <= REFL_REPEAT_DB and abs(eb - ea) <= REFL_REPEAT_EDT * ea
+          and ta > 0 and tb > 0 and max(ta / tb, tb / ta) <= 1 + REFL_REPEAT_T30)
+    return ok, "%+.1f dB, EDT %.2f s, T30 %.2f s; against %+.1f dB, EDT %.2f s, T30 %.2f s (within %.1f dB, %.0f%%, T30s' ratio %.2f)" % (
+        lb, eb, tb, la, ea, ta, REFL_REPEAT_DB, REFL_REPEAT_EDT * 100, 1 + REFL_REPEAT_T30)
 
 
 def band_coherence(x, rate, bands, seg=4096):
