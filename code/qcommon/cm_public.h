@@ -37,6 +37,7 @@ int			CM_BrushVertices( int brushNum, vec3_t *verts, int maxVerts );	// -1 if mo
 int			CM_ModelPatches( clipHandle_t model, int contentsMask, int *patches, int maxPatches );
 int			CM_PatchFacets( int patch );
 int			CM_PatchFacetVertices( int patch, int facet, float thickness, vec3_t *verts, int maxVerts );	// -1 if more than maxVerts
+int			CM_PatchFacetPolygon( int patch, int facet, vec3_t *verts, int maxVerts );	// what a capsule meets (#247): 0 none, -1 if more than maxVerts
 qboolean	CM_BrushSurface( int brushNum, char *shader, int shaderSize, int *surfaceFlags, int *contents );
 qboolean	CM_PatchSurface( int patch, char *shader, int shaderSize, int *surfaceFlags, int *contents );
 int			CM_NumBrushes( void );

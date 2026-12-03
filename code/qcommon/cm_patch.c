@@ -2276,3 +2276,29 @@ int CM_PatchFacetSlab( const struct patchCollide_s *pc, int facetNum, float thic
 	FreeWinding( w );
 	return n;
 }
+
+
+/*
+==================
+CM_PatchCollideFacetPolygon
+
+A facet's polygon, as capsules meet it (#247): its corners in order round
+the surface normal. 0 for none, -1 if more than maxVerts.
+==================
+*/
+int CM_PatchCollideFacetPolygon( const struct patchCollide_s *pc, int facetNum, vec3_t *verts, int maxVerts ) {
+	const facetHull_t *h;
+	int i;
+
+	if ( !pc || !pc->hulls || facetNum < 0 || facetNum >= pc->numFacets ) {
+		return 0;
+	}
+	h = &pc->hulls[facetNum];
+	if ( h->numVerts > maxVerts ) {
+		return -1;
+	}
+	for ( i = 0; i < h->numVerts; i++ ) {
+		VectorCopy( pc->hullVerts[h->firstVert + i], verts[i] );
+	}
+	return h->numVerts;
+}

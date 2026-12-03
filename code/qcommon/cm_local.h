@@ -283,3 +283,4 @@ qboolean CM_PositionTestInPatchCollide( traceWork_t *tw, const struct patchColli
 void CM_ClearLevelPatches( void );
 int CM_PatchCollideFacets( const struct patchCollide_s *pc );
 int CM_PatchFacetSlab( const struct patchCollide_s *pc, int facetNum, float thickness, vec3_t *verts, int maxVerts );
+int CM_PatchCollideFacetPolygon( const struct patchCollide_s *pc, int facetNum, vec3_t *verts, int maxVerts );
