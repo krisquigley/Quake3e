@@ -537,7 +537,9 @@ physBody_t Phys_AddCompoundMaterials( physWorld_t *world, const physBodyDesc_t *
 	Array<RefConst<PhysicsMaterial>> joltMaterials;
 	for ( int i = 0; i < numMaterials; i++ ) {
 		const float f = materials[i].friction, r = materials[i].restitution;
-		joltMaterials.push_back( new SurfaceMaterial( f >= 0.0f ? f : 0.0f, r >= 0.0f ? ( r <= 1.0f ? r : 1.0f ) : 0.0f ) );
+		// NaN and negatives 0; friction at most 1000 (an infinite one would make NaN)
+		joltMaterials.push_back( new SurfaceMaterial( f > 0.0f ? ( f < 1000.0f ? f : 1000.0f ) : 0.0f,
+			r > 0.0f ? ( r < 1.0f ? r : 1.0f ) : 0.0f ) );
 	}
 
 	// each hull on its own first, so one degenerate brush can't sink the rest

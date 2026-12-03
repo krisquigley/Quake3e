@@ -420,6 +420,8 @@ REFUSALS = [
     ("a surface pattern with a space", {"surfaces": [{"shader": "textures/a b", "material": "m"}]},
      "shader must be"),
     ("a surface pattern too long", {"surfaces": [{"shader": "t" * 64, "material": "m"}]}, "shader must be"),
+    ("a surface pattern ending in a newline", {"surfaces": [{"shader": "textures/a\n", "material": "m"}]},
+     "shader must be"),
     ("surfaces as an object", {"surfaces": {"textures/*": "m"}}, "surfaces must be a list"),
     ("a surface with an extra key", {"surfaces": [{"shader": "textures/*", "material": "m", "flags": 1}]},
      "unknown key 'flags'"),

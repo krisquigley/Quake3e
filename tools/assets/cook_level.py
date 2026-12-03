@@ -101,7 +101,8 @@ import cook_model  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMAT = 1
 # spMaterial_t / spg_acoustics in code/client/snd_local.h and snd_geometry.c, in their order
-# PB_MATERIAL_PATTERN (code/physics/phys_batch.h) is 64 bytes with the NUL
+# PB_MATERIAL_PATTERN (code/physics/phys_batch.h) is 64 bytes with the NUL.
+# These are used with fullmatch: $ alone would let a final newline through
 SHADER_PATTERN_RE = re.compile(r"^[A-Za-z0-9_./*-]{1,63}$")
 SOUND_CLASSES = ("stone", "metal", "wood", "glass", "tile", "soft", "fabric")
 BODY_TYPES = {"static": 2, "none": 0}  # misc_model spawnflags: 2, q3map2 clips the model from its triangles
@@ -119,7 +120,7 @@ class ManifestError(Exception):
 
 
 def check_level(level):
-    if not isinstance(level, str) or not ID_RE.match(level):
+    if not isinstance(level, str) or not ID_RE.fullmatch(level):
         raise ManifestError(f"level {level!r}: names are 1-48 letters, digits, _ and -")
 
 
@@ -174,7 +175,7 @@ def _name(v, where, choices):
 
 def _inside(root, rel, where):
     """rel (a normalised /-separated path of letters, digits, _ . -) under root, as an absolute path."""
-    if not isinstance(rel, str) or not PATH_RE.match(rel) or posixpath.normpath(rel) != rel or \
+    if not isinstance(rel, str) or not PATH_RE.fullmatch(rel) or posixpath.normpath(rel) != rel or \
             rel.split("/")[0] == "..":
         raise ManifestError(f"{where} {rel!r} must be a normalised relative path of letters, digits, "
                             "_ . - and / separators")
@@ -260,7 +261,7 @@ def load_manifest(content, level):
         raise ManifestError(f"{where}: materials must be an object")
     for name, m in mats.items():
         w = f"{where}: material {name!r}"
-        if not ID_RE.match(name):
+        if not ID_RE.fullmatch(name):
             raise ManifestError(f"{w}: names are 1-48 letters, digits, _ and -")
         _keys(m, w, ("friction", "restitution", "density", "sound"))
         materials[name] = {"friction": _number(m["friction"], f"{w}: friction", 0, 1000),
@@ -275,7 +276,7 @@ def load_manifest(content, level):
     for k, s in enumerate(slist):
         w = f"{where}: surfaces[{k}]"
         _keys(s, w, ("shader", "material"))
-        if not isinstance(s["shader"], str) or not SHADER_PATTERN_RE.match(s["shader"]):
+        if not isinstance(s["shader"], str) or not SHADER_PATTERN_RE.fullmatch(s["shader"]):
             raise ManifestError(f"{w}: shader must be 1-63 letters, digits, _ . - / and *")
         if not isinstance(s["material"], str) or s["material"] not in materials:
             raise ManifestError(f"{w}: no material {s['material']!r}")
@@ -288,7 +289,7 @@ def load_manifest(content, level):
     for k, p in enumerate(plist):
         w = f"{where}: props[{k}]"
         _keys(p, w, ("id", "model", "origin", "body"), ("angles", "scale"))
-        if not isinstance(p["id"], str) or not ID_RE.match(p["id"]):
+        if not isinstance(p["id"], str) or not ID_RE.fullmatch(p["id"]):
             raise ManifestError(f"{w}: id must be 1-48 letters, digits, _ and -")
         if p["id"] in ids:
             raise ManifestError(f"{w}: id {p['id']!r} is used twice")

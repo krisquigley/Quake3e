@@ -286,16 +286,17 @@ static float MT_Random( float range ) {
 Per-surface materials on the map (PB_SET_MAP_MATERIALS): find a flat stretch
 of floor with room above it, then slide a box along it (friction 1, 300 u/s,
 half a second) on the map's geometry added with friction 1, under five
-tables. Every retail shader is under textures/, so "*" and "TEXTURES/*" (case
-ignored) make all of it frictionless and the box slides much further;
-"nonesuch/*" and a surface-flags rule nothing has match nothing, and the box
-slides exactly as far as with no table.
+tables. Every retail shader is under textures/, so "*", "TEXTURES/*" (case
+ignored) and an empty pattern (any shader) make all of it frictionless and
+the box slides much further; "nonesuch/*" and a surface-flags rule nothing
+has match nothing, and the box slides exactly as far as with no table.
 */
-#define MM_CASES		5
+#define MM_CASES		6
 #define MM_SLIDE		220.0f
 #define MM_FRAMES		30
 
-static const char *const mm_patterns[MM_CASES] = { NULL, "*", "TEXTURES/*", "nonesuch/*", "" };
+// the last two have empty patterns: with a flag nothing has, and with none (any shader)
+static const char *const mm_patterns[MM_CASES] = { NULL, "*", "TEXTURES/*", "nonesuch/*", "", "" };
 
 static qboolean MM_Ray( const float *start, const float *end, pbRayResult_t *out ) {
 	pbBuffer_t b;
@@ -361,7 +362,8 @@ static void ST_MaterialTest( void (*print)( const char *msg ) ) {
 	const pbStatesResult_t *sr;
 	const pbResult_t *res;
 	float floorPos[3], slid[MM_CASES];
-	int k, f, set[MM_CASES], box_body = -1;
+	int k, f, set[MM_CASES];
+	qboolean bodiesOk = qtrue;
 	qboolean found = qfalse, ok;
 	char line[256];
 
@@ -374,7 +376,7 @@ static void ST_MaterialTest( void (*print)( const char *msg ) ) {
 		if ( mm_patterns[k] ) {
 			mat = (pbMapMaterial_t *)( sm + 1 );
 			Q_strncpyz( mat->shader, mm_patterns[k], sizeof( mat->shader ) );
-			mat->surfaceFlags = mm_patterns[k][0] ? 0 : 0x40000000;	// no shader has this flag
+			mat->surfaceFlags = k == 4 ? 0x40000000 : 0;	// no shader has this flag
 			mat->friction = 0.0f;
 			mat->restitution = 0.0f;
 		}
@@ -418,16 +420,19 @@ static void ST_MaterialTest( void (*print)( const char *msg ) ) {
 			print( "physmat: FAILED to slide\n" );
 			return;
 		}
-		box_body = ( (const pbResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 ) )->value;
+		if ( ( (const pbResult_t *)BG_PB_Result( st_results, sizeof( st_results ), 0 ) )->value == PB_INVALID_BODY ) {
+			bodiesOk = qfalse;
+		}
 		sr = (const pbStatesResult_t *)BG_PB_Result( st_results, sizeof( st_results ), MM_FRAMES + 1 );
 		slid[k] = ( sr && sr->numBodies == 1 && ( (const pbBodyState_t *)( sr + 1 ) )->valid )
 			? ( (const pbBodyState_t *)( sr + 1 ) )->origin[0] - floorPos[0] : -1.0f;
 	}
 
-	ok = box_body != PB_INVALID_BODY && set[0] == 0 && set[1] == 1 && set[2] == 1 && set[3] == 1 && set[4] == 1
-		&& slid[0] > 0.0f && slid[1] > 2.0f * slid[0] && slid[2] == slid[1] && slid[3] == slid[0] && slid[4] == slid[0];
-	Com_sprintf( line, sizeof( line ), "physmat: floor %.0f %.0f %.0f slid none %.2f all %.2f case %.2f unmatched %.2f flags %.2f %s\n",
-		floorPos[0], floorPos[1], floorPos[2], slid[0], slid[1], slid[2], slid[3], slid[4], ok ? "ok" : "FAILED" );
+	ok = bodiesOk && set[0] == 0 && set[1] == 1 && set[2] == 1 && set[3] == 1 && set[4] == 1 && set[5] == 1
+		&& slid[0] > 0.0f && slid[1] > 2.0f * slid[0] && slid[2] == slid[1] && slid[3] == slid[0] && slid[4] == slid[0]
+		&& slid[5] == slid[1];
+	Com_sprintf( line, sizeof( line ), "physmat: floor %.0f %.0f %.0f slid none %.2f all %.2f case %.2f unmatched %.2f flags %.2f any %.2f %s\n",
+		floorPos[0], floorPos[1], floorPos[2], slid[0], slid[1], slid[2], slid[3], slid[4], slid[5], ok ? "ok" : "FAILED" );
 	print( line );
 }
 

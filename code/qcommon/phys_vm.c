@@ -312,11 +312,20 @@ static int PB_SurfaceMaterial( const pbModule_t *m, const colSurface_t *s ) {
 	return -1;
 }
 
+static int PB_CurvePiecesOf( const colProvider_t *col, const int *curves, int numCurves ) {
+	int i, n = 0;
+	for ( i = 0; i < numCurves; i++ ) {
+		n += col->CurvePieces( curves[i] );
+	}
+	return n;
+}
+
 // each hull's material, in PB_GatherHulls' order: brushes, then each curve's pieces
 static void PB_HullMaterials( const pbModule_t *m, const colProvider_t *col,
 		const int *brushes, int numBrushes, const int *curves, int numCurves, int *hullMaterials ) {
 	colSurface_t s;
 	int i, j, h = 0, mat;
+	const int numHulls = numBrushes + PB_CurvePiecesOf( col, curves, numCurves );
 
 	for ( i = 0; i < numBrushes; i++ ) {
 		Com_Memset( &s, 0, sizeof( s ) );
@@ -329,6 +338,9 @@ static void PB_HullMaterials( const pbModule_t *m, const colProvider_t *col,
 		for ( j = 0; j < pieces; j++ ) {
 			hullMaterials[h++] = mat;
 		}
+	}
+	if ( h != numHulls ) {
+		Com_Error( ERR_DROP, "PB_HullMaterials: %i hulls, expected %i", h, numHulls );
 	}
 }
 

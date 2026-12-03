@@ -159,7 +159,12 @@ physBody_t		Phys_AddCompound( physWorld_t *world, const physBodyDesc_t *desc, in
    or is -1 for the body's own friction and restitution (desc). Where two
    bodies touch, friction combines as the geometric mean and restitution as
    the larger, each side's taken from the hull it touches with: Jolt's own
-   rule, per hull instead of per body. hullMaterials may be NULL. */
+   rule, per hull instead of per body. hullMaterials may be NULL. A
+   material's friction is used as given (0 is frictionless; clamped to
+   0..1000), unlike a body's, where 0 means the default 0.2. Where a body
+   rests across two hulls with different materials, Jolt merges the
+   contacts and one hull's material applies to them all (the same one on
+   every machine). */
 physBody_t		Phys_AddCompoundMaterials( physWorld_t *world, const physBodyDesc_t *desc, int index,
 					const float *points, const int *hullCounts, int numHulls,
 					const physMaterial_t *materials, int numMaterials, const int *hullMaterials, int *numSkipped );
