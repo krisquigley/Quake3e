@@ -1105,6 +1105,7 @@ Q3OBJ = \
   $(B)/client/snd_sinc.o \
   $(B)/client/snd_renderer.o \
   $(B)/client/snd_hrtfdata.o \
+  $(B)/client/snd_fft.o \
   $(B)/client/snd_fir.o \
   $(B)/client/snd_sh.o \
   $(B)/client/snd_ambisonics.o \

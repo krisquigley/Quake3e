@@ -608,6 +608,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_fft.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_fir.c"
 				>
 			</File>
@@ -994,6 +998,10 @@
 			</File>
 			<File
 				RelativePath="..\..\client\snd_nearfield.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\client\snd_fft.h"
 				>
 			</File>
 			<File

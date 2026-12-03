@@ -22,25 +22,61 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * snd_ambisonics.h)
  *
  * A decoder's output for one ear is the sum over channels of the channel
- * through that channel's direct-form FIR (snd_fir.c): no partitioning, so
- * it adds no delay at any block size beyond the decoder's own DLAT.
+ * through that ear's filter for the channel. A bus does it in one of two
+ * ways, which AMB_Partition chooses:
+ *
+ * - The direct-form FIR (snd_fir.c), channel by channel.
+ * - Uniformly partitioned convolution by FFT, overlap-save (#194): the
+ *   filters are cut into partitions of P taps, and each one's spectrum at
+ *   2P points is computed once, when the decoder's first bus at P is made.
+ *   Every P frames, each channel's last 2P samples are transformed (four
+ *   channels at once, snd_fft.c), and kept in a ring of the last
+ *   ceil( taps / P ) spectra. Each ear's spectrum is the sum over channels
+ *   and partitions of a spectrum from the ring times a filter's, and its
+ *   inverse transform's second half is the ear's next P frames (Oppenheim
+ *   and Schafer, "Discrete-Time Signal Processing", section 8.7.3, with the
+ *   filter partitioned as in Stockham, "High-speed convolution and
+ *   correlation", 1966).
+ *
+ * P divides the block, so each block's output is complete in that block:
+ * neither way adds delay beyond the decoder's own DLAT.
  */
 
 #include "snd_ambisonics.h"
 #include "snd_hrtfdata.h"
 #include "snd_fir.h"
+#include "snd_fft.h"
 #include "snd_renderer.h"
 #include "../qcommon/qcommon.h"
 
 #define AMB_MAX_TAPS	1024
 
+// a decoder's filters as spectra at one partition (AMB_Spectra)
+typedef struct ambSpectra_s {
+	struct ambSpectra_s	*next;
+	int					partition;		// P: frames, and taps of each filter part
+	int					parts;			// ceil( taps / P )
+	int					batches;		// channels in groups of FFT_LANES, the last padded with silence
+	fftPlan_t			*plan;			// real transforms of 2P samples
+	float				*h;				// [batches][ears][parts][re, im][P][FFT_LANES]
+} ambSpectra_t;
+
 struct ambBus_s {
 	const ambDecoder_t	*dec;
+	const ambSpectra_t	*spec;					// the FFT decode's; NULL: the direct FIR
 	int					block, hist;
 	float				*sig[AMB_MAX_CHANNELS];	// [hist + block]: history, then this block
-	float				*tmp;					// [block]
+	float				*tmp;					// the direct FIR's output, [block]
 	qboolean			fed;					// something was added to this block
 	int					ringing;				// output frames that earlier blocks still owe
+	// the FFT decode
+	int					slot;					// the newest input spectra's place in the ring
+	qboolean			clear;					// the ring and history hold only silence
+	float				*ring;					// [parts][batches][re, im][P][FFT_LANES]
+	float				*acc;					// [ears][re, im][P][FFT_LANES]
+	float				*work;					// FFT_WorkFloats
+	float				*lane[FFT_LANES];		// [P] each: the inverse transform's output
+	float				*mem;
 };
 
 
@@ -86,6 +122,13 @@ const char *AMB_LoadDecoder( ambDecoder_t *d, const char *path, int rate, int or
 
 
 void AMB_FreeDecoder( ambDecoder_t *d ) {
+	ambSpectra_t *sp, *next;
+	for ( sp = d->spectra; sp; sp = next ) {
+		next = sp->next;
+		FFT_FreePlan( &sp->plan );
+		free( sp->h );
+		free( sp );
+	}
 	free( d->h );
 	Com_Memset( d, 0, sizeof( *d ) );
 }
@@ -109,7 +152,7 @@ static void AMB_FrontBlock( void *ctx, const float *in, float *outL, float *outR
 }
 
 
-float AMB_FrontResponse( const ambDecoder_t *d, int block ) {
+float AMB_FrontResponse( ambDecoder_t *d, int block ) {
 	const float front[3] = { 1.0f, 0.0f, 0.0f };
 	ambFront_t f;
 	float response;
@@ -128,28 +171,144 @@ float AMB_FrontResponse( const ambDecoder_t *d, int block ) {
 // Buses
 // =======================================================================
 
-ambBus_t *AMB_CreateBus( const ambDecoder_t *d, int block ) {
-	const int hist = d->taps - 1;
+/*
+The one home of the choice between the decode's two ways: the partition of
+the FFT decode in frames, or 0 for the direct FIR.
+
+- No longer than the block, and dividing it: each block's output is then
+  complete in that block, and the FFT adds no delay.
+- Otherwise the smallest power of two that holds the taps: one partition per
+  filter, the fewest operations per frame. A block shorter than the taps
+  takes partitions of the block (two for 128 taps at 64 frames).
+- The direct FIR below AMB_FFT_MIN_TAPS, where the transforms cost more
+  than they save.
+*/
+#define AMB_FFT_MIN_TAPS		32
+
+int AMB_Partition( int taps, int channels, int block ) {
+	int p = 1;
+	if ( taps < AMB_FFT_MIN_TAPS || channels < 1 || block <= 0 )
+		return 0;
+	while ( p < taps )
+		p *= 2;
+	while ( p > block || block % p )
+		p /= 2;
+	return ( 2 * p >= FFT_MIN_SIZE ) ? p : 0;
+}
+
+
+// the decoder's filters as spectra at partition P, computed the first time
+// a bus asks for them; NULL when out of memory
+static const ambSpectra_t *AMB_Spectra( ambDecoder_t *d, int partition ) {
+	const int count = partition * FFT_LANES;
+	ambSpectra_t *sp;
+	int b, e, j, l;
+
+	for ( sp = d->spectra; sp; sp = sp->next ) {
+		if ( sp->partition == partition )
+			return sp;
+	}
+	sp = calloc( 1, sizeof( *sp ) );
+	if ( !sp )
+		return NULL;
+	sp->partition = partition;
+	sp->parts = ( d->taps + partition - 1 ) / partition;
+	sp->batches = ( d->channels + FFT_LANES - 1 ) / FFT_LANES;
+	sp->plan = FFT_NewPlan( 2 * partition );
+	sp->h = malloc( sizeof( float ) * sp->batches * 2 * sp->parts * 2 * count );
+	if ( !sp->plan || !sp->h ) {
+		FFT_FreePlan( &sp->plan );
+		free( sp->h );
+		free( sp );
+		return NULL;
+	}
+	for ( b = 0; b < sp->batches; b++ ) {
+		for ( e = 0; e < 2; e++ ) {
+			for ( j = 0; j < sp->parts; j++ ) {
+				float *h = sp->h + ( ( b * 2 + e ) * sp->parts + j ) * 2 * count;
+				const float *part[FFT_LANES];
+				for ( l = 0; l < FFT_LANES; l++ ) {
+					const int c = b * FFT_LANES + l;
+					part[l] = ( c < d->channels ) ? d->h + ( c * 2 + e ) * d->taps + j * partition : NULL;
+				}
+				if ( !FFT_FilterSpectra( sp->plan, part, MIN( partition, d->taps - j * partition ), h, h + count ) ) {
+					FFT_FreePlan( &sp->plan );
+					free( sp->h );
+					free( sp );
+					return NULL;
+				}
+			}
+		}
+	}
+	sp->next = d->spectra;
+	d->spectra = sp;
+	return sp;
+}
+
+
+ambBus_t *AMB_CreateBusPartitioned( ambDecoder_t *d, int block, int partition ) {
+	const ambSpectra_t *sp = NULL;
+	size_t floats;
 	ambBus_t *bus;
 	float *f;
-	int c;
+	int c, l;
+
 	if ( !d->h || block <= 0 || block % SND_FIR_CHUNK )
 		return NULL;
-	bus = calloc( 1, sizeof( *bus ) + sizeof( float ) * ( (size_t)d->channels * ( hist + block ) + block ) );
+	if ( partition ) {
+		if ( partition < 0 || block % partition || 2 * partition < FFT_MIN_SIZE || 2 * partition > FFT_MAX_SIZE
+			|| ( partition & ( partition - 1 ) ) || !( sp = AMB_Spectra( d, partition ) ) )
+			return NULL;
+	}
+	bus = calloc( 1, sizeof( *bus ) );
 	if ( !bus )
 		return NULL;
 	bus->dec = d;
+	bus->spec = sp;
 	bus->block = block;
-	bus->hist = hist;
-	f = (float *)( bus + 1 );
-	for ( c = 0; c < d->channels; c++, f += hist + block )
+	bus->hist = sp ? partition : d->taps - 1;
+	bus->clear = qtrue;
+	// each array a whole number of vectors from the start
+	floats = (size_t)d->channels * ( ( bus->hist + block + 3 ) & ~3 );
+	if ( sp ) {
+		const int count = partition * FFT_LANES;
+		floats += (size_t)sp->parts * sp->batches * 2 * count + 2 * 2 * count
+			+ FFT_WorkFloats( sp->plan ) + FFT_LANES * partition;
+	} else {
+		floats += block;
+	}
+	bus->mem = f = calloc( floats, sizeof( float ) );
+	if ( !f ) {
+		free( bus );
+		return NULL;
+	}
+	for ( c = 0; c < d->channels; c++, f += ( bus->hist + block + 3 ) & ~3 )
 		bus->sig[c] = f;
-	bus->tmp = f;
+	if ( sp ) {
+		const int count = partition * FFT_LANES;
+		bus->ring = f;
+		f += sp->parts * sp->batches * 2 * count;
+		bus->acc = f;
+		f += 2 * 2 * count;
+		bus->work = f;
+		f += FFT_WorkFloats( sp->plan );
+		for ( l = 0; l < FFT_LANES; l++, f += partition )
+			bus->lane[l] = f;
+	} else {
+		bus->tmp = f;
+	}
 	return bus;
 }
 
 
+ambBus_t *AMB_CreateBus( ambDecoder_t *d, int block ) {
+	return AMB_CreateBusPartitioned( d, block, AMB_Partition( d->taps, d->channels, block ) );
+}
+
+
 void AMB_FreeBus( ambBus_t **bus ) {
+	if ( *bus )
+		free( ( *bus )->mem );
 	free( *bus );
 	*bus = NULL;
 }
@@ -161,20 +320,10 @@ float *AMB_BusInput( ambBus_t *bus, int c ) {
 }
 
 
-void AMB_Decode( ambBus_t *bus, float *outL, float *outR ) {
+static void AMB_DecodeFIR( ambBus_t *bus, float *const out[2] ) {
 	const ambDecoder_t *d = bus->dec;
 	const int n = bus->block, hist = bus->hist;
-	float *out[2];
 	int c, e, i;
-
-	out[0] = outL;
-	out[1] = outR;
-	for ( e = 0; e < 2; e++ ) {
-		if ( out[e] )
-			Com_Memset( out[e], 0, n * sizeof( float ) );
-	}
-	if ( !bus->fed && bus->ringing <= 0 )
-		return;		// every channel's history and block are silent
 
 	for ( c = 0; c < d->channels; c++ ) {
 		const float *x = bus->sig[c] + hist;
@@ -185,10 +334,118 @@ void AMB_Decode( ambBus_t *bus, float *outL, float *outR ) {
 			for ( i = 0; i < n; i++ )
 				out[e][i] += bus->tmp[i];
 		}
+	}
+}
+
+
+/*
+Each partition of P frames: the channels' last 2P samples into the ring as
+spectra, then each ear's sum of ring spectra times filter spectra. Both
+ears share one inverse transform: lanes 0 and 1 carry the left ear's sum of
+lanes 0 + 2 and 1 + 3, lanes 2 and 3 the right's. One ear takes all four.
+*/
+static void AMB_DecodeFFT( ambBus_t *bus, float *const out[2] ) {
+	const ambDecoder_t *d = bus->dec;
+	const ambSpectra_t *sp = bus->spec;
+	const int P = sp->partition, count = P * FFT_LANES, batchFloats = 2 * count;
+	const int slotFloats = sp->batches * batchFloats, earFloats = sp->parts * batchFloats;
+	float *accL = bus->acc, *accR = bus->acc + batchFloats;
+	int s, b, e, j, l, k, i;
+
+	for ( s = 0; s < bus->block; s += P ) {
+		float *x = bus->ring + bus->slot * slotFloats;
+		float *const *lane = bus->lane;
+
+		for ( b = 0; b < sp->batches; b++ ) {
+			const float *in[FFT_LANES];
+			for ( l = 0; l < FFT_LANES; l++ ) {
+				const int c = b * FFT_LANES + l;
+				in[l] = ( c < d->channels ) ? bus->sig[c] + s : NULL;
+			}
+			FFT_Forward( sp->plan, in, x + b * batchFloats, x + b * batchFloats + count, bus->work );
+		}
+		if ( !out[0] && !out[1] ) {
+			bus->slot = ( bus->slot + 1 ) % sp->parts;
+			continue;
+		}
+
+		for ( e = 0; e < 2; e++ ) {
+			if ( out[e] )
+				Com_Memset( bus->acc + e * batchFloats, 0, batchFloats * sizeof( float ) );
+		}
+		for ( j = 0; j < sp->parts; j++ ) {
+			const float *xj = bus->ring + ( ( bus->slot - j + sp->parts ) % sp->parts ) * slotFloats;
+			for ( b = 0; b < sp->batches; b++ ) {
+				const float *xb = xj + b * batchFloats;
+				for ( e = 0; e < 2; e++ ) {
+					const float *h = sp->h + ( b * 2 + e ) * earFloats + j * batchFloats;
+					float *y = bus->acc + e * batchFloats;
+					if ( out[e] )
+						FFT_MulAdd( sp->plan, xb, xb + count, h, h + count, y, y + count );
+				}
+			}
+		}
+		bus->slot = ( bus->slot + 1 ) % sp->parts;
+
+		if ( out[0] && out[1] ) {
+			for ( k = 0; k < 2 * count; k += FFT_LANES ) {		// re, then im
+				const float l0 = accL[k] + accL[k + 2], l1 = accL[k + 1] + accL[k + 3];
+				const float r0 = accR[k] + accR[k + 2], r1 = accR[k + 1] + accR[k + 3];
+				accL[k] = l0;
+				accL[k + 1] = l1;
+				accL[k + 2] = r0;
+				accL[k + 3] = r1;
+			}
+			FFT_Inverse( sp->plan, accL, accL + count, lane, P, bus->work );
+			for ( i = 0; i < P; i++ ) {
+				out[0][s + i] = lane[0][i] + lane[1][i];
+				out[1][s + i] = lane[2][i] + lane[3][i];
+			}
+		} else {
+			const int ear = out[0] ? 0 : 1;
+			const float *y = bus->acc + ear * batchFloats;
+			FFT_Inverse( sp->plan, y, y + count, lane, P, bus->work );
+			for ( i = 0; i < P; i++ )
+				out[ear][s + i] = ( lane[0][i] + lane[1][i] ) + ( lane[2][i] + lane[3][i] );
+		}
+	}
+}
+
+
+void AMB_Decode( ambBus_t *bus, float *outL, float *outR ) {
+	const ambDecoder_t *d = bus->dec;
+	const int n = bus->block, hist = bus->hist;
+	float *out[2];
+	int c, e;
+
+	out[0] = outL;
+	out[1] = outR;
+	for ( e = 0; e < 2; e++ ) {
+		if ( out[e] )
+			Com_Memset( out[e], 0, n * sizeof( float ) );
+	}
+	if ( !bus->fed && bus->ringing <= 0 ) {
+		// every channel's history and block are silent; the FFT decode's
+		// ring is emptied once, as silence's spectra are zero
+		if ( bus->spec && !bus->clear ) {
+			Com_Memset( bus->ring, 0, sizeof( float ) * bus->spec->parts * bus->spec->batches * 2 * bus->spec->partition * FFT_LANES );
+			for ( c = 0; c < d->channels; c++ )
+				Com_Memset( bus->sig[c], 0, hist * sizeof( float ) );
+			bus->clear = qtrue;
+		}
+		return;
+	}
+
+	if ( bus->spec )
+		AMB_DecodeFFT( bus, out );
+	else
+		AMB_DecodeFIR( bus, out );
+	for ( c = 0; c < d->channels; c++ ) {
 		memmove( bus->sig[c], bus->sig[c] + n, hist * sizeof( float ) );
 		Com_Memset( bus->sig[c] + hist, 0, n * sizeof( float ) );
 	}
-	bus->ringing = bus->fed ? hist : bus->ringing - n;
+	bus->ringing = bus->fed ? d->taps - 1 : bus->ringing - n;
+	bus->clear = qfalse;
 	bus->fed = qfalse;
 }
 
