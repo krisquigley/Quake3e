@@ -46,6 +46,10 @@ typedef struct {
 	int		face[IS_MAX_ORDER];			// the level's reflector faces: the path's identity
 	float	plane[IS_MAX_ORDER][4];		// normal, dist
 	float	gain[SND_BANDS];			// pressure the reflections leave, per band
+	// a reflection off a mover's face (#229): its inline model (0 for the
+	// world's faces) and the plane in the model's frame, for IS_PathPlace
+	int		model[IS_MAX_ORDER];
+	float	local[IS_MAX_ORDER][4];
 } isPath_t;
 
 // the level as the image sources see it: the faces that reflect, and what
@@ -54,13 +58,32 @@ typedef struct isLevel_s isLevel_t;
 
 // minArea: square units below which a face doesn't reflect. Every triangle
 // of geom (patches too) goes into a bounding volume hierarchy for the legs.
+// The faces of geom's inline models (#229) reflect too, and their triangles
+// block the legs, once IS_PlaceMovers has placed them.
 isLevel_t	*IS_BuildLevel( const spGeometry_t *geom, float minArea );
 void		IS_FreeLevel( isLevel_t **level );
 int			IS_NumReflectors( const isLevel_t *level );
 const char	*IS_DescribeLevel( const isLevel_t *level );
 
+// what IS_PlaceMovers did
+typedef struct {
+	int		movers;				// models placed that have faces or triangles
+	int		faces;				// their faces that reflect
+	int		tris;				// their triangles, in the hierarchy of the legs
+	qboolean	moved;			// a pose changed: the faces were placed and the hierarchy built anew
+} isPlaced_t;
+
+// the movers' faces and triangles where poses put them (the models not in
+// poses are left out: no paths off them, nothing blocked by them). Builds a
+// hierarchy of their triangles when a pose has changed, so not on the
+// render side; validity's thread, or the caller's for the tests. placed may be NULL.
+void		IS_PlaceMovers( isLevel_t *level, const spPoseSet_t *poses, isPlaced_t *placed );
+
 // the source mirrored across the path's planes in turn
 void		IS_PathImage( const isPath_t *path, const vec3_t source, vec3_t image );
+// the planes of the path's reflections off movers placed anew: byModel[m],
+// the pose of inline model m, or NULL to keep where it was. Render side
+void		IS_PathPlace( isPath_t *path, const spPose_t *const *byModel );
 // Steam Audio's default distance law (IPL_DISTANCEATTENUATIONTYPE_DEFAULT):
 // 1 / distance in metres, and 1 within a metre
 float		IS_DistanceGain( float units );
@@ -79,7 +102,7 @@ qboolean	IS_TracePath( const isLevel_t *level, const int *faces, int order, cons
 // -----------------------------------------------------------------------
 
 typedef struct {
-	int			order;				// highest order of the paths (1 for now)
+	int			order;				// highest order of the paths, 1 or 2 (IS_MAX_ORDER)
 	float		window;				// units: a path may be at most this much longer than the direct path...
 	qboolean	fromEmission;		// ...or, with this, at most this long
 	float		edge;				// units: a path turns valid inside its faces shrunk by this, and invalid outside them grown by it
@@ -97,10 +120,12 @@ typedef struct {
 typedef struct {
 	int			sources;
 	int			candidates;			// faces through the pruning
+	int			pairs;				// order 2: pairs of faces through each one's pruning
 	int			inside;				// whose reflection points lie inside them
 	int			legs;				// legs tested
 	int			valid;				// paths kept
 	int			dropped;			// valid, but past maxPaths
+	int			moverPaths;			// of those kept, the ones off a mover's face (#229)
 } isCounts_t;
 
 // one listener position's view of the level, for the sources of an update
@@ -109,17 +134,30 @@ typedef struct {
 	int			cluster;
 	byte		*seen;				// per reflector: in a cluster the listener's may see
 	int			numSeen;
+	// order 2: the faces a path's last reflection may be off (the listener
+	// in front, seen), with the listener mirrored across each; and scratch
+	// for a source's first faces
+	int			*last;
+	vec3_t		*lastImage;
+	int			numLast;
+	int			*first;
+	vec3_t		*firstImage;
 } isQuery_t;
 
 void		IS_BeginQuery( const isLevel_t *level, isQuery_t *query, const vec3_t listener, qboolean vis );
 void		IS_FreeQuery( isQuery_t *query );
-// the source's valid paths now, from its previous ones (hysteresis); counts may be NULL
+// the source's valid paths now, from its previous ones (hysteresis); counts may be NULL.
+// search: look for paths of order 2 anew; otherwise only those valid at the
+// last update can stay (the search costs far more than the rest)
 void		IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, const vec3_t source,
-				isValid_t *valid, isCounts_t *counts );
+				qboolean search, isValid_t *valid, isCounts_t *counts );
 
 // s_imageSourceTest box: a shoebox room built in code, its paths of orders 1
 // and 2 against the image positions of Allen and Berkley (1979); prints the
 // result. size: the room's extent from the origin; source and listener inside
 qboolean	IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listener, int rate );
+// s_imageSourceTest mover: the faces of an inline model placed by a pose,
+// against the same faces built in place (#229); prints the result
+qboolean	IS_MoverTest( void );
 
 #endif

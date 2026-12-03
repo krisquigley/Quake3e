@@ -282,6 +282,25 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - Memory: the scene takes 0.5–2.4 MB and a field 4.7 kB per source (order 1).
     - **For step 4:** the fields match, but the tracer is about 5× slower per update than Steam Audio at the live settings (about 2.5× per thread) and about 8× at high ones. Vectorised traversal or ray packets, and more threads, would have to close that.
     - Not yet: movers refitting the hierarchy; feeding the live tail (a worker shared with the room estimate, #186); the `darwin-aarch64` golden (q3e-coord #15).
+  - **The tracer's speed (#198, PR #215): a 4-wide SIMD hierarchy and worker threads.**
+    - **The hierarchy** (`snd_sp_bvh.c`): the binary SAH tree is collapsed into a 4-wide one, the largest box opened first. A segment tests a node's four boxes at once and goes on into the nearest, skipping any box it enters beyond the nearest crossing so far. A leaf's triangles are packed four to a packet and tested at once (Moeller and Trumbore).
+      - SSE2 on x86, NEON on arm64, plain C elsewhere or with `BVH_SCALAR`. Each lane does the binary tree's operations in its order, with no fused multiply-add, so all three give the answers main's binary tree gave: the tracer's field hashes the same bit for bit, and the image sources' 16 repeatable renders hash the same.
+      - Nodes are 128 bytes on cache lines; shadow rays take boxes in any order. With the specular lobe's power by squaring, a trace on one thread is 2.4–2.9× faster than main's for 1 source.
+    - **Threads** (`snd_tracer.c`): the rays go to workers in chunks of 32. Each chunk fills a field of its own, and the chunks' fields are added in chunk order, so the field is the same on any number of threads. The default is half the logical processors (`TR_DefaultThreads`; 16 on the Ryzen AI Max+ 395). The workers start with each trace (`Snd_TaskStart`); a pool would save about 0.2 ms a trace.
+    - **Cost** (`--only field`, Linux x86-64, Ryzen AI Max+ 395, the mean over each map's 3 places, ms for 1 / 4 / 32 sources). Steam Audio is its simulation alone (`SimulatorRunReflections`, Embree), now timed for the same counts.
+
+      | Map | Tracer before, 1 thread | Tracer, 1 thread | Tracer, 2 threads | Tracer, 16 threads | Steam Audio, 2 threads (live) | Steam Audio, 16 threads |
+      |---|---|---|---|---|---|---|
+      | q3dm1 | 14.6 / 23.1 / 86.5 | 6.0 / 9.9 / 38.9 | 3.2 / 5.1 / 19.8 | 0.8 / 1.2 / 3.9 | 2.5 / 4.8 / 31.3 | 1.1 / 3.0 / 22.5 |
+      | q3dm6 | 15.3 / 22.0 / 79.1 | 6.2 / 9.7 / 33.0 | 3.0 / 4.7 / 16.3 | 0.7 / 1.3 / 3.9 | 2.4 / 5.1 / 31.0 | 1.1 / 2.8 / 22.4 |
+      | q3dm7 | 21.7 / 29.2 / 106.1 | 7.5 / 11.7 / 42.2 | 3.9 / 5.9 / 21.5 | 0.8 / 1.2 / 5.0 | 2.5 / 4.8 / 30.4 | 1.0 / 2.6 / 22.3 |
+      | q3dm17 | 1.7 / 2.1 / 6.6 | 0.6 / 0.9 / 3.6 | 0.4 / 0.6 / 2.3 | 0.4 / 0.5 / 1.9 | 0.8 / 2.6 / 21.9 | 0.7 / 2.2 / 20.7 |
+      | q3tourney2 | 16.5 / 24.4 / 97.1 | 6.3 / 10.4 / 40.7 | 3.4 / 5.3 / 20.7 | 0.8 / 1.3 / 4.6 | 2.4 / 4.9 / 30.7 | 1.0 / 3.0 / 22.2 |
+
+      - At 4 sources on q3dm7 the tracer takes 11.3, 5.9, 3.2, 1.8, 1.1 and 0.9 ms on 1, 2, 4, 8, 16 and 32 threads.
+      - Steam Audio's time grows by about 0.6 ms a source on every map, q3dm17's small scene included, so most of its 32-source time is work per source beyond the rays, most likely its responses (the tracer stops at the field).
+      - At 8,192 rays and 32 bounces (4 sources): the tracer 71–114 ms on one thread (175–287 before), 6.7–10.0 ms on 16; Steam Audio 22–27 ms on 2 threads, 5.6–6.2 ms on 16. Per thread Steam Audio's rays are about twice as fast there.
+    - **For step 4:** on cost, the tracer can replace Steam Audio's simulation. On the machine's workers, on the four large maps, it is 3–4× faster per update than Steam Audio as the engine runs it (2 threads) for 1 and 4 sources, and 6–8× for 32. On 2 threads each it is 1.3–1.6× slower for 1 source, within 0.9–1.2× for 4 and 1.4–1.9× faster for 32. Still to count: the tail from the fields (steps 2–3), since Steam Audio builds each source's response in the same call and its time most likely includes that; the CPU the workers take from the game; arm64 and Windows (built in CI, not timed).
   - **Near field in the renderers (#13 part 2): `s_nearField` (off by default) and `s_nearFieldMaxBoost` (9 dB).**
     - **The pose:** `srPose_t` gains the distance in metres, where 0 means far. The mixer sets it with `s_nearField`. The glide doesn't blend across 0, since 0 means far, not nearest.
     - **The renderers:** voice shelves each ear's output (`NF_Begin`, `NF_Process`). hoa5 sends a near voice's shelved copy for each ear to a bus of that ear's own, decoded for that ear only; the ear buses cost nothing while no near voice feeds them. A voice that starts near starts with its shelves; one that comes near while playing glides in from flat.
@@ -318,7 +337,48 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
       - Device underruns under pull with reflections-high: four 960 → 0; bots 832 → 0.
       - The lane at 512 uses 10–28% of its block on average. At 256 it costs about twice as much.
     - **Follow-ups:** waking the lane instead of polling it, an exact `cut`, and the extra delay by ear.
-- Next: doors and platforms in reflections (they're only in occlusion so far).
+  - **The voices' occlusion against the device period (#196, #148 row 5).**
+    - **Cause:** the 30 Hz retrace schedule read the render clock, which moves in whole blocks. A voice came due on the first frame after the clock had moved 1,600 frames: about 27 Hz at 256-frame blocks and 29 Hz at 128. With SDL's dummy driver the clock also ran about 20% fast at 128 (Linux). The cost of each trace didn't change with the period. Neither did the snapshot, and no lock was involved.
+    - **Fix:** live voices go by the game's clock (`cls.realtime`, 33 ms). The test commands keep the render clock.
+    - **Spikes:** voices that start together also fall due together. A frame now retraces at most twice its share of the voices' rate, and at most 2,000 a second over all voices (16 a frame at 125 fps), the most overdue first. A voice's first trace is outside the budget.
+    - **Goldens:** unchanged. Capture's 20 ms frames trace every second frame under both clocks, and the budget covers every due voice there. A cap of 1,200 a second did change the demo goldens.
+    - **Linux, 125 fps, per voice:** 0.243–0.255 traces per voice per frame at 128 against 0.175–0.205 at 256 before; 0.202–0.205 at both after. The most retraces in one frame fell from 13–57 to 16–27.
+    - **Wall-clock maxima:** the longest frames, 1–6 ms of wall time, are mostly the thread being descheduled. One 744 µs trace used 21 µs of CPU. The longest frame's trace CPU stays at 0.5–0.95 ms, since one trace through many walls can take 190 µs.
+    - **Not checked:** macOS. Its 72 µs at 256 against 101–138 µs at 128 in #148 compared Steam Audio's run with the HRTF and engine-only runs. On Linux, Steam Audio doesn't change the game side's cost (85 µs against 86 µs on `four`).
+  - **Image sources' per-block spikes (#190, PR #202): `s_imageSourceMaxTaps` (default 128).**
+    - **What a spike was:** compute. A block costs about as much as the taps it renders, and on `four` the busiest blocks had all 64 image voices and 260 to 306 taps: 1.7 to 2.5 ms of CPU, 105% of a 128-frame period at worst. Validity updates and new taps played no part; about 10% of taps read the silence of sounds that had stopped.
+    - **The fix:** the loudest taps render, at most `s_imageSourceMaxTaps` a block; a tap over the cap fades out over a block. A tap whose sound has stopped stops once its echo has passed. The band split and the order-5 encode vectorise, with the same arithmetic (a tap's split 3,231 cycles → 978).
+    - **Cost, Linux x86-64, engine only, pull:** the image stage's worst block on `four` is 673 µs of CPU at 128 frames (was 2,477) and 370 µs at 64 (was 1,447), against periods of 2,667 and 1,333 µs; p99.9 479 and 256 µs. Callback mean at 64 frames: `four` 12.3%, `cpma65` 16.1%, `bots` 8.5% of the period, no underruns. The cap held taps back in 3.3% of `four`'s blocks and never on `cpma65` or `bots`.
+  - **Second-order image sources (#154, PR #204): `s_imageSourceOrder 2`, off by default.**
+    - **Search, on the worker:** pairs of faces whose two reflection points both lie within the faces' bounds are traced and their three legs tested; a source's pairs are searched every third update (at once for a new sound) and its paths of order 2 checked again in between.
+    - **Cost, Linux x86-64, 64 frames:** a validation of all sources on `four` takes 2.0 ms on average and 8.6 ms at worst (0.26 and 1.0 ms at order 1), with 62 paths against 31; before the second point's test and the spread it took 9.2 and 34 ms. The callback stays within #190's bound (image stage 46 µs mean, 443 µs longest; no underruns).
+    - **Sound, `s_reflectionTest` at six places on q3dm1 and q3dm6 against Steam Audio's order-1 reflections:** the image sources' first 100 ms rise by up to 2.4 dB and their early decay comes closer to Steam Audio's; in the first 20 ms, before the engine's tail, by up to 5.6 dB. With the tail the 100 ms change by 0.2 dB at most. The image sources' first 20 ms stay 15 to 26 dB under Steam Audio's diffuse early energy at either order.
+    - Still to do: by ear; the default.
+  - **A new sound's attack (#212, PR #219).**
+    - **What was wrong:** the image sources faded each new sound's reflections in over 20 ms, plus its first block. Live, they also waited up to `s_imageSourceInterval` for the worker. An impulse's image sources were silent.
+    - **The fix:** taps start whole while what they read is still the silence before the sound, and the worker finds a new sound's paths within about a millisecond.
+    - **Result:** on `four`, a new sound's first paths come 1.4 ms after its first send on average, against 19 ms before. With a click, the first 10 ms against Steam Audio went from −36..−48 dB to −5.6..−11.8 dB.
+  - **The early fill (#212): `s_reflectionFill`, on by default with the engine's tail and the image sources.**
+    - **What it plays:** the tracer's field (#188) over the first `s_reflectionEarlyTime`, less the image sources' specular paths. It is traced on a thread of its own every `s_reflectionInterval` (4 threads, 3.5 ms mean on `four`).
+    - **How:** about 140 velvet-noise taps per slot from all round, at order 1, into the tail's field, with no added latency. The level per band is calibrated against Steam Audio's render (+25.0, +24.3, +32.0 dB over the field's energy).
+    - **The tail (item 6):** it starts at the early part's end (an 80 ms pre-delay) and is lowered per band by its own decay over that delay. After 150 ms it is unchanged (±0.2 dB); 100–150 ms is +0.7 dB, the network's first pass.
+    - **Sound, click, six places on q3dm1 and q3dm6, against Steam Audio's order-1 response:**
+      - first 10 ms: −4.5 to −0.2 dB (−11.8 to −5.6 without the fill);
+      - first 100 ms: −5.3 to −0.1 dB (−7.9 to +0.2).
+      - `s_reflectionFill 2`, the whole field with the image sources' share counted twice: first 10 ms +1.4 to +5.3, first 100 ms −1.1 to +2.0.
+      - 10–20 ms stays 9 to 12 dB low at three places in either mode. Cause (#229): Steam Audio's reconstructor (`Linear`) ramps each bin's amplitude in from the bin before, so the bin after a strong one carries part of it: +8.9 and +8.2 dB at the two places checked, of the 12. The fill plays the field's bins where they arrive, and stays so.
+    - **Cost, Linux x86-64, `four`, engine only, pull:** 15–16 µs a block at 64 frames and 35 µs at 128, under `s_reflectionFillMaxTaps` (1,024). The callback mean is 12–28 µs and 33–52 µs higher; no underruns.
+    - **For #17 step 4:** the engine's own early part (image sources, fill, tail) now comes within a few dB of Steam Audio's over the first 100 ms with no Steam Audio at all. Still to do: by ear, 1 against 2 (q3e-coord #7).
+  - **The image-voice pool by loudness (#212 item 8).**
+    - **Rule:** with all 64 in use, a sound 6 dB louder (send level over distance) than the quietest takes that one. The quiet one fades out over `s_imageSourceFade`, and the voice is held 50 ms for the loud one.
+    - **No chains:** a sound whose image voice a louder one took takes only free ones for a second. Without this, an 8-voice test pool gave about 90,000 steals for 1,850 sounds; with it, 889.
+    - **In play:** the full pool of #16's measurement (12% of blocks) no longer happens after #202 and the idle release: no refusals on `four` or `cpma65`.
+    - **8-voice stress test on `four`:** in the blocks where a sound found none free, the sounds with image voices carried 54% of the sends' loudness, against 28% without the rule.
+  - **Doors and platforms in the image sources and the fill (#229 item 2).**
+    - **How:** each inline model is read in its own frame, with faces of its own. Its pose (from the snapshot, at `cl.serverTime`) reaches the render side with the snapshot and the workers with their requests. The image sources' worker places the movers' faces at each check and builds a hierarchy of their triangles for the legs only when a pose has changed. The fill's tracer traces them as a second scene. A tap's path off a mover's face is placed anew every block.
+    - **Checks:** `s_imageSourceTest mover` (no retail data, in CI): a panel placed as a mover by four poses gives the paths of the same panel built in place, to 7e-5 units. At q3dm2's door, it gives a path to a listener in front of it, and the paths and the fill through its doorway go.
+    - **Cost, `cpma65` (q3dm7, two doors), pull, Linux x86-64:** the worker's check 155–157 µs → 166–169 µs; placing the movers anew 26 µs, in 35 of 2,200 checks. Callback mean at 64 frames 166 → 163 µs; at 128, over three runs each, 401 → 422 µs (main's own runs spread 379–429), image render 22.4 → 24.5 µs a block, fill render unchanged; no underruns.
+    - **Not covered:** a mover out of the snapshot (out of the client's PVS) has no faces. Steam Audio's scene and the tracer's field test (`SP_FieldTest`) stay world-only.
 
 ## Core principles
 

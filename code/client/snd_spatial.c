@@ -51,6 +51,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_noise.h"
 #include "snd_sinc.h"
 #include "snd_sp_image.h"
+#include "snd_sp_fill.h"
 #include "snd_sp_lane.h"
 
 // ---- read-only while sound runs: set at init, cleared at shutdown ----
@@ -155,6 +156,10 @@ static cvar_t		*s_reflectionEarly;
 static cvar_t		*s_imageSourceMaxPaths;
 static cvar_t		*s_imageSourceEdge;
 static cvar_t		*s_imageSourceFade;
+static cvar_t		*s_imageSourceMaxTaps;
+static cvar_t		*s_reflectionFill;
+static cvar_t		*s_reflectionFillMaxTaps;
+static cvar_t		*s_imageSourceOrder;
 static cvar_t		*s_imageSourceMinArea;
 static cvar_t		*s_imageSourceInterval;
 static cvar_t		*s_imageSourceHandOver;
@@ -689,6 +694,7 @@ static void SP_ReflUpdateLevel( const char *override ) {
 
 	if ( !images && sp_imageMap[0] ) {
 		SP_ImageSetLevel( NULL, 0.0f );
+		SP_FillSetLevel( NULL );
 		sp_imageMap[0] = '\0';
 	}
 	if ( !newRefl && !newImages )
@@ -697,6 +703,7 @@ static void SP_ReflUpdateLevel( const char *override ) {
 	if ( newImages ) {
 		// the image sources build their faces and hierarchy from it now (#16)
 		SP_ImageSetLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE );
+		SP_FillSetLevel( geom );		// and the early fill its tracer's scene (#212)
 		Q_strncpyz( sp_imageMap, want, sizeof( sp_imageMap ) );
 	}
 	if ( !newRefl ) {
@@ -1022,6 +1029,13 @@ static void SP_SyncSettings( void ) {
 		isSettings_t is;
 		s.imageDest = SP_ImageDest( &why );
 		s.imageFade = s_imageSourceFade->value;
+		s.imageMaxTaps = s_imageSourceMaxTaps->integer;
+		// the early fill (#212): over the engine's tail, with the image sources
+		s.fill = s_reflectionFill->integer && s.reflTail && s.imageDest && SP_FillActive();
+		s.fillMaxTaps = s_reflectionFillMaxTaps->integer;
+		// 1 leaves out the specular paths the image sources play; 2 plays the whole field
+		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionInterval->integer,
+			s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer );
 		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
 			if ( why )
@@ -1030,7 +1044,7 @@ static void SP_SyncSettings( void ) {
 		}
 		// the worker's
 		Com_Memset( &is, 0, sizeof( is ) );
-		is.order = 1;
+		is.order = s_imageSourceOrder->integer;
 		is.window = SP_ImageWindow() * SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE;
 		is.fromEmission = qfalse;		// Steam Audio's responses start at the direct sound (measured, #16)
 		is.edge = s_imageSourceEdge->value;
@@ -1219,7 +1233,7 @@ static void SP_StartSound( const vec3_t origin, int entityNum, int entchannel, s
 
 	ch = &sp_gameChannels[chosen];
 	occl = ch->occl;
-	SP_OcclUpdate( &occl, qtrue, cmd.u.start.headLocked, sp_gameListener.origin, cmd.u.start.origin );
+	SP_OcclUpdate( &occl, qtrue, cmd.u.start.headLocked, sp_gameListener.origin, cmd.u.start.origin, cls.realtime, 1000 );
 	cmd.u.start.occl = occl.occl;
 	if ( !SP_Push( &cmd ) )
 		return;
@@ -1367,6 +1381,88 @@ static void S_Spatial_UpdateEntityPosition( int entityNum, const vec3_t origin )
 
 /*
 ================
+The voices' timed retraces (#196)
+
+Each live voice is traced again 1/SP_OCCL_RATE s after its last trace, by
+the game's clock, so the traces don't follow the device period. A frame's
+retraces are bounded, the most overdue first, and the rest wait a frame or
+two:
+- by twice the frame's share of the voices' rate (SP_OCCL_BUDGET): voices
+  that started together fall due together, so one frame could trace them
+  all and the next none. Each is next due a period after its own trace, so
+  once spread they stay spread;
+- by SP_OCCL_MAX_RATE retraces a second over all voices: in a busy fight
+  each voice is traced less often instead of each frame tracing more.
+A voice's first trace (a sound that starts, a loop the render side doesn't
+play yet) is outside the budget, and a frame may always retrace
+SP_OCCL_BUDGET_MIN. After a long frame (a hitch, a load) the budget covers
+the time it took, so every voice due may be traced at once.
+At 125 fps that is at most 16 a frame. With 20 ms frames (video capture at
+50 fps) the share covers every voice, and the rate 40 a frame, more than
+the four demo ever has due at once (1,200 a second changed its goldens),
+so nothing waits there.
+================
+*/
+#define SP_OCCL_BUDGET		2			// a frame's retraces: at most this many times its share of the voices' rate
+#define SP_OCCL_MAX_RATE	2000		// and at most this many a second over all voices
+#define SP_OCCL_BUDGET_MIN	2			// but at least this many a frame
+
+typedef struct {
+	spOcclState_t	*os;
+	const float		*source;
+	spOccl_t		*out;			// where the snapshot takes it from
+	int				age;
+	int				order;
+} spOcclDue_t;
+
+static spOcclDue_t	sp_occlDue[MAX_CHANNELS + MAX_GENTITIES];
+
+// a voice on the schedule: listed if it is due
+static int SP_OcclAddDue( int n, spOcclState_t *os, const float *source, spOccl_t *out ) {
+	const int age = SP_OcclDue( os, cls.realtime, 1000 );
+	if ( age >= 0 ) {
+		spOcclDue_t *d = &sp_occlDue[n];
+		d->os = os;
+		d->source = source;
+		d->out = out;
+		d->age = age;
+		d->order = n;
+		return n + 1;
+	}
+	return n;
+}
+
+// the most overdue first, then in listing order
+static int QDECL SP_OcclDueCompare( const void *a, const void *b ) {
+	const spOcclDue_t *x = a, *y = b;
+	if ( x->age != y->age )
+		return y->age - x->age;
+	return x->order - y->order;
+}
+
+// due: voices listed; voices: those with occlusion, including loops traced
+// fresh this frame; ms: since the last frame
+static void SP_OcclRetrace( int due, int voices, int ms ) {
+	int budget = SP_OCCL_BUDGET_MIN, i;
+	if ( ms > 0 ) {
+		const int share = ( SP_OCCL_BUDGET * voices * MIN( ms, 1000 ) * SP_OCCL_RATE + 999 ) / 1000;
+		const int most = ( SP_OCCL_MAX_RATE * MIN( ms, 1000 ) + 999 ) / 1000;
+		budget = MAX( budget, MIN( share, most ) );
+	}
+	if ( due > budget ) {
+		qsort( sp_occlDue, due, sizeof( sp_occlDue[0] ), SP_OcclDueCompare );
+		due = budget;
+	}
+	for ( i = 0; i < due; i++ ) {
+		spOcclDue_t *d = &sp_occlDue[i];
+		SP_OcclTrace( d->os, sp_gameListener.origin, d->source, cls.realtime );
+		*d->out = d->os->occl;
+	}
+}
+
+
+/*
+================
 S_Spatial_Respatialize
 
 The listener's pose, where every playing sound is and what occludes it, as
@@ -1376,7 +1472,7 @@ one snapshot for the render side, which places the voices from it.
 static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axis[3], int inwater ) {
 	spSnapshot_t *b = &sp_snapBuild;
 	spCmd_t cmd;
-	int i;
+	int i, ms, timed = 0, due = 0;
 
 	if ( !sp_started || sp_muted )
 		return;
@@ -1391,12 +1487,10 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	// each update's targets are reached over the time since the previous
 	// update (cls.realtime steps by the fixed frame time during capture, so
 	// demo renders stay repeatable); after a longer gap, over one block
-	{
-		const int ms = cls.realtime - sp_respatializeTime;
-		sp_respatializeTime = cls.realtime;
-		sp_glideSpanNext = ( s_spatialGlide->integer && ms > 0 && ms <= SP_GLIDE_SNAP_MS ) ? ms * dma.speed / 1000 : 0;
-		b->updateSpan = ( ms > 0 && ms <= 1000 ) ? ms * dma.speed / 1000 : 0;
-	}
+	ms = cls.realtime - sp_respatializeTime;
+	sp_respatializeTime = cls.realtime;
+	sp_glideSpanNext = ( s_spatialGlide->integer && ms > 0 && ms <= SP_GLIDE_SNAP_MS ) ? ms * dma.speed / 1000 : 0;
+	b->updateSpan = ( ms > 0 && ms <= 1000 ) ? ms * dma.speed / 1000 : 0;
 
 	sp_gameListener.entnum = entityNum;
 	VectorCopy( head, sp_gameListener.origin );
@@ -1407,6 +1501,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	b->respatSeq = ++sp_respatSeq;
 	b->listener = sp_gameListener;
 	b->glideSpan = sp_glideSpanNext;
+	SP_MoverPoses( &b->movers );
 
 	for ( i = 0; i < MAX_CHANNELS; i++ ) {
 		spGameChannel_t *ch = &sp_gameChannels[i];
@@ -1418,7 +1513,10 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		in->seq = ch->seq;
 		VectorCopy( ch->fixedOrigin ? ch->origin : sp_gameEntities[ch->entnum].origin, in->origin );
 		in->headLocked = ch->local || ch->entnum == entityNum;
-		SP_OcclUpdate( &ch->occl, qfalse, in->headLocked, sp_gameListener.origin, in->origin );
+		if ( !SP_OcclOff( &ch->occl, in->headLocked ) ) {
+			timed++;
+			due = SP_OcclAddDue( due, &ch->occl, in->origin, &in->occl );
+		}
 		in->occl = ch->occl.occl;
 	}
 
@@ -1434,11 +1532,18 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 		in->mapSpeaker = !ent->kill || SP_MatchSpeaker( ent );
 		in->voice = ent->voice;
 		VectorCopy( ent->origin, in->origin );
-		// the render side starts a loop afresh unless it plays this sound already
-		SP_OcclUpdate( &ent->occl, Snd_AtomicGet( &sp_loopPlaying[i] ) != 1 + (int)( ent->sfx - sp_sfx ),
-			qfalse, sp_gameListener.origin, ent->origin );
+		// the render side starts a loop afresh unless it plays this sound
+		// already: traced now; otherwise on the schedule
+		if ( !SP_OcclOff( &ent->occl, qfalse ) ) {
+			timed++;
+			if ( Snd_AtomicGet( &sp_loopPlaying[i] ) != 1 + (int)( ent->sfx - sp_sfx ) )
+				SP_OcclTrace( &ent->occl, sp_gameListener.origin, ent->origin, cls.realtime );
+			else
+				due = SP_OcclAddDue( due, &ent->occl, ent->origin, &in->occl );
+		}
 		in->occl = ent->occl.occl;
 	}
+	SP_OcclRetrace( due, timed, ms );
 
 	SP_PublishSnapshot();
 	cmd.type = SPC_RESPATIALIZE;
@@ -1806,6 +1911,10 @@ static void S_Spatial_SoundInfo( void ) {
 				: why ? va( "Steam Audio's (image sources asked for: %s)", why ) : "Steam Audio's" );
 			SP_ImageDescribe( st );
 		}
+		if ( SP_FillActive() ) {
+			Com_Printf( "early fill: %s\n", sp_rs.fill ? "on, the tail starting after it" : "off (s_reflectionFill 0, or no image sources)" );
+			SP_FillDescribe( st );
+		}
 		if ( sp_reflActive )
 			Com_Printf( "reflections decoded by: %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer && !Q_stricmp( s_reflectionDecoder->string, "magls" ) )
 				? va( "MagLS, order %i, %i taps", sp_reflDecoder.order, sp_reflDecoder.taps ) : "Steam Audio" );
@@ -1885,6 +1994,7 @@ static void S_Spatial_Shutdown( void ) {
 
 	SP_StopThread();
 	SP_ImageShutdown();
+	SP_FillShutdown();
 
 	SNDDMA_Shutdown();
 	{
@@ -1931,6 +2041,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_occlusionTest" );
 	Cmd_RemoveCommand( "s_reflectionTest" );
 	Cmd_RemoveCommand( "s_reflectionOrderTest" );
+	Cmd_RemoveCommand( "s_reflectionBorrowTest" );
 	Cmd_RemoveCommand( "s_localSoundTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
 	Cmd_RemoveCommand( "s_imageSourceTest" );
@@ -1965,7 +2076,7 @@ static int SP_TestBegin( void ) {
 // radius: the source's size, 0 for a point source (#88)
 static void SP_TestSpatialize( spSpatial_t *sp, spOcclState_t *os, const spListener_t *listener, const vec3_t origin, float masterVol,
 	float radius ) {
-	SP_OcclUpdate( os, !sp->primed, qfalse, listener->origin, origin );
+	SP_OcclUpdate( os, !sp->primed, qfalse, listener->origin, origin, SP_MixTimeNow(), dma.speed );
 	SP_Spatialize( sp, listener, origin, masterVol, radius, qfalse, &os->occl );
 }
 
@@ -2677,6 +2788,10 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	const int64_t tapsBefore = sp_stats.imageTaps;
 	const int blocksBefore = sp_stats.imageBlocks;
 	qboolean hadImages;
+	float fillEnergy[SND_BANDS][SP_FILL_MAX_BINS];
+	int fillBins = 0;
+	qboolean fill = qfalse;
+	static spPoseSet_t poses;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
@@ -2739,9 +2854,36 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		geom = map[0] ? SP_LoadMapGeometry( map ) : NULL;
 		images = geom ? IS_BuildLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE ) : NULL;
 		SP_FreeGeometry( geom );
-		if ( images )
+		// the movers where they are now (#229), for the paths and the fill;
+		// the render side's taps place their faces by the same poses
+		SP_UpdateMovers();
+		SP_MoverPoses( &poses );
+		SP_SetMoverPoses( &poses );
+		if ( images ) {
+			isPlaced_t placed;
+			isCounts_t counts;
+			int numPaths;
+			IS_PlaceMovers( images, &poses, &placed );
 			Com_Printf( "reflectiontest: image sources, %s, %s\n", sp_rs.imageDest == SP_IMAGE_HOA5 ? "order 5 on hoa5's bus" : "order 3 early part",
 				IS_DescribeLevel( images ) );
+			numPaths = SP_ImageTestPaths( images, listener.origin, source, &counts );
+			Com_Printf( "reflectiontest: image sources: %i movers placed with %i faces that reflect and %i triangles; %i paths, %i of them off movers\n",
+				placed.movers, placed.faces, placed.tris, numPaths, counts.moverPaths );
+		}
+		// the early fill (#212): its field at this place, now
+		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, &poses, fillEnergy, &fillBins ) ) {
+			int b, k;
+			fill = qtrue;
+			for ( b = 0; b < SND_BANDS; b++ ) {
+				char line[1024];
+				int len = 0;
+				line[0] = '\0';
+				for ( k = 0; k < fillBins; k++ )
+					len += Com_sprintf( line + len, sizeof( line ) - len, " %.1f", fillEnergy[b][k] > 1e-30f ? 10.0f * log10f( fillEnergy[b][k] ) : -300.0f );
+				Com_Printf( "reflectiontest: early fill band %i (dB per 10 ms):%s\n", b, line );
+			}
+			Com_Printf( "reflectiontest: early fill, the tail starting %.0f ms later\n", SP_FillTailDelay() * 1000.0f );
+		}
 	}
 
 	segment = ( ( sfx->frames + (int)( 2.0f * dma.speed ) + sp_block - 1 ) / sp_block ) * sp_block;
@@ -2766,6 +2908,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		if ( tail ) {
 			RVB_Reset( tail );
 			RVB_Set( tail, &tuned );
+			if ( fill )
+				SP_FillTestSet( slot, (const float (*)[SP_FILL_MAX_BINS])fillEnergy, fillBins );
 		} else {
 			SPH_ReflectionsReset( slot );
 			SPH_ReflectionsSimulate();		// also picks up the level if it is new
@@ -2816,12 +2960,19 @@ static void S_Spatial_ReflectionTest_f( void ) {
 						Com_Memset( field[i], 0, sp_block * sizeof( float ) );
 						fieldp[i] = field[i];
 					}
-					RVB_Process( tail, n > 0 ? mono : NULL, sp_block, fieldp );
+					if ( fill ) {
+						SP_FillSend( slot, qtrue, n > 0 ? mono : NULL );
+						RVB_Process( tail, SP_FillTailIn( slot, n > 0 ? mono : NULL ), sp_block, fieldp );
+					} else {
+						RVB_Process( tail, n > 0 ? mono : NULL, sp_block, fieldp );
+					}
 					for ( i = 0; i < RVB_OUTPUTS; i++ ) {
 						int k;
 						for ( k = 0; k < sp_block; k++ )
 							field[i][k] *= coupling;
 					}
+					if ( fill )
+						SP_FillMix( fieldp );
 					SP_TailsOut( &refl, fieldp, l, r );
 					if ( sp_imageSend )
 						SP_TailImagesOut( &refl, listener.axis, l, r );
@@ -2872,6 +3023,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	}
 	sp_imageSend = qfalse;
 	sp_listener = liveListener;
+	if ( fill )
+		SP_FillIdle();		// the live slots' lines start afresh
 
 	for ( i = 0; i < total * 2; i++ ) {
 		float v = buf[i];
@@ -2893,7 +3046,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 			sp_stats.imageBlocks - blocksBefore );
 	Com_Printf( "reflectiontest: wrote %s (%s, %s%s%s)\n", Cmd_Argv( 2 ),
 		( sp_renderer && s_spatialHRTF->integer ) ? "HRTF" : "stereo pan", tail ? "the engine's late tail" : SPH_ReflectionsDescribe(),
-		hadImages ? ", the image sources' early part" : "",
+		hadImages ? ( fill ? ", the image sources' early part, the early fill" : ", the image sources' early part" ) : "",
 		!tail && sp_lane ? va( ", in a lane of %i-frame blocks %i frames late", SPH_ReflectionsFrame(), SP_LaneDelay( sp_lane ) ) : "" );
 
 	free( pcm );
@@ -2989,6 +3142,150 @@ static void S_Spatial_ReflectionOrderTest_f( void ) {
 
 /*
 ================
+S_Spatial_ReflectionBorrowTest_f
+
+s_reflectionBorrowTest <lx> <ly> <lz> <sx> <sy> <sz> [rounds]
+
+Needs a loaded map and Steam Audio's reflections (#105). A response from
+the simulation reaches only the first effect that runs with it: Steam
+Audio's convolution effect swaps it in, and effects that run with it later
+see nothing new. Slot A plays at s, heard from l (facing +x), and slot B
+SP_BORROW_DIST units further along x. Each round, one simulation gives both
+a new response; then B starts a new sound (SPH_ReflectionsReset), whose
+position isn't simulated yet, and runs a block before A; then A's effect is
+probed with an impulse. A received the round's response if its impulse
+response changed. Then B starts a short sound (one block) at a new place,
+followed by silence for longer than a response, and then its simulation: B
+must be kept all along, so that the next sounds there can join it (Kris's
+review). Prints how many rounds' responses A received, and whether B was
+kept. Simulates synchronously. Runs the effects directly, in the mixer's
+blocks, so it needs s_reflectionBlock 0 (no reflection lane, #14).
+================
+*/
+#define SP_BORROW_DIST		64.0f		// units between the two slots
+#define SP_BORROW_BLOCKS	4			// blocks of the impulse response compared
+#define SP_BORROW_MAX		32			// rounds
+
+// the reflections' response to an impulse into slot, after its history has rung out
+static void SP_BorrowProbe( int slot, spReflDecode_t *refl, vec3_t axis[3], int flush, float *sig ) {
+	float in[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
+	int b, i;
+
+	for ( b = 0; b < flush; b++ ) {
+		SPH_ReflectionsProcess( slot, NULL, NULL );
+		SP_ReflectionsOut( refl, axis, l, r, qfalse );
+	}
+	for ( b = 0; b < SP_BORROW_BLOCKS; b++ ) {
+		Com_Memset( in, 0, sizeof( in ) );
+		in[0] = ( b == 0 ) ? 1.0f : 0.0f;
+		SPH_ReflectionsProcess( slot, in, NULL );
+		SP_ReflectionsOut( refl, axis, l, r, qfalse );
+		for ( i = 0; i < sp_block; i++ ) {
+			sig[( b * sp_block + i ) * 2] = l[i];
+			sig[( b * sp_block + i ) * 2 + 1] = r[i];
+		}
+	}
+}
+
+
+static void S_Spatial_ReflectionBorrowTest_f( void ) {
+	const int a = SP_REFL_SLOTS - 1, b = SP_REFL_SLOTS - 2;
+	spListener_t listener;
+	vec3_t origins[SP_REFL_SLOTS];
+	qboolean active[SP_REFL_SLOTS];
+	spReflDecode_t refl;
+	float in[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK], *prev, *cur, *swap;
+	qboolean kept;
+	int rounds, received = 0, flush, size, k, i;
+
+	if ( Cmd_Argc() < 7 ) {
+		Com_Printf( "usage: s_reflectionBorrowTest <lx> <ly> <lz> <sx> <sy> <sz> [rounds]\n" );
+		return;
+	}
+	if ( !sp_started || !sp_reflActive ) {
+		Com_Printf( "s_reflectionBorrowTest: Steam Audio's reflections not active\n" );
+		return;
+	}
+	if ( SPH_ReflectionsFrame() != sp_block ) {
+		Com_Printf( "s_reflectionBorrowTest: the reflections run in %i-frame blocks and the mixer in %i: needs s_reflectionBlock 0\n",
+			SPH_ReflectionsFrame(), sp_block );
+		return;
+	}
+	// the client may not have the map yet when run straight after +map
+	SP_ReflUpdateLevel( cl.mapname[0] ? cl.mapname
+		: Cvar_VariableString( "mapname" )[0] ? va( "maps/%s.bsp", Cvar_VariableString( "mapname" ) ) : NULL );
+	if ( !sp_reflMap[0] ) {
+		Com_Printf( "s_reflectionBorrowTest: no map loaded\n" );
+		return;
+	}
+	rounds = ( Cmd_Argc() > 7 ) ? atoi( Cmd_Argv( 7 ) ) : 4;
+	rounds = MAX( 1, MIN( SP_BORROW_MAX, rounds ) );
+
+	Com_Memset( &listener, 0, sizeof( listener ) );
+	listener.entnum = ENTITYNUM_NONE;
+	listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
+	Com_Memset( active, 0, sizeof( active ) );
+	Com_Memset( origins, 0, sizeof( origins ) );
+	for ( i = 0; i < 3; i++ ) {
+		listener.origin[i] = atof( Cmd_Argv( 1 + i ) );
+		origins[a][i] = origins[b][i] = atof( Cmd_Argv( 4 + i ) );
+	}
+	origins[b][0] += SP_BORROW_DIST;
+	active[a] = active[b] = qtrue;
+	// the response rings for s_reflectionDuration, the diffusion a little longer
+	flush = (int)( ( s_reflectionDuration->value + 0.5f ) * dma.speed / sp_block ) + 2;
+	size = SP_BORROW_BLOCKS * sp_block * 2;
+
+	SP_TestBegin();
+	SPH_ReflectionsSetSync( qtrue );
+	SPH_ReflectionsUpdate( listener.origin, listener.axis, (const vec3_t *)origins, active );
+	SPH_ReflectionsReset( a );
+	SPH_ReflectionsReset( b );
+	SP_NewReflDecode( &refl );
+	prev = calloc( size, sizeof( float ) );
+	cur = calloc( size, sizeof( float ) );
+
+	SPH_ReflectionsSimulate();
+	SP_BorrowProbe( a, &refl, listener.axis, flush, prev );
+	for ( k = 0; k < rounds; k++ ) {
+		SPH_ReflectionsSimulate();		// new responses for both, waiting for their effects
+		SPH_ReflectionsReset( b );		// a new sound at B: its position isn't simulated yet
+		Com_Memset( in, 0, sizeof( in ) );
+		in[0] = 1.0f;
+		SPH_ReflectionsProcess( b, in, NULL );
+		SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
+		SP_BorrowProbe( a, &refl, listener.axis, flush, cur );
+		if ( memcmp( cur, prev, size * sizeof( float ) ) )
+			received++;
+		swap = prev;
+		prev = cur;
+		cur = swap;
+	}
+	// a short sound at a new place at B, then silence until its simulation: B is kept
+	SPH_ReflectionsReset( b );
+	Com_Memset( in, 0, sizeof( in ) );
+	in[0] = 1.0f;
+	kept = SPH_ReflectionsProcess( b, in, NULL );
+	SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
+	for ( k = 0; k < flush && kept; k++ ) {
+		kept = SPH_ReflectionsProcess( b, NULL, NULL );
+		SP_ReflectionsOut( &refl, listener.axis, l, r, qfalse );
+	}
+	SPH_ReflectionsSimulate();
+
+	SPH_ReflectionsReset( a );
+	SPH_ReflectionsReset( b );
+	SP_FreeReflDecode( &refl );
+	free( prev );
+	free( cur );
+	Com_Printf( "borrowtest: slot A received %i of %i responses while slot B started new sounds beside it; "
+		"B, a short sound at a new place, kept through %i silent blocks until its simulation: %s (%s)\n",
+		received, rounds, flush, kept ? "yes" : "no", SPH_ReflectionsDescribe() );
+}
+
+
+/*
+================
 S_Spatial_LocalSoundTest_f
 
 s_localSoundTest <sound>: starts <sound> through the game side as the
@@ -3066,6 +3363,11 @@ s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>
 The image sources (#16) in a shoebox room [0, x] x [0, y] x [0, z] built in
 code, with the source at s and the listener at l: the paths of orders 1
 and 2 against Allen and Berkley's images (IS_BoxTest). Needs no level.
+
+s_imageSourceTest mover
+
+A panel as an inline model, placed by poses, against the same panel built
+in place (IS_MoverTest, #229). Needs no level.
 ================
 */
 static void S_Spatial_ImageSourceTest_f( void ) {
@@ -3078,7 +3380,11 @@ static void S_Spatial_ImageSourceTest_f( void ) {
 		IS_BoxTest( v[0], v[1], v[2], dma.speed );
 		return;
 	}
-	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n" );
+	if ( Cmd_Argc() == 2 && !Q_stricmp( Cmd_Argv( 1 ), "mover" ) ) {
+		IS_MoverTest();
+		return;
+	}
+	Com_Printf( "usage: s_imageSourceTest box <x> <y> <z> <sx> <sy> <sz> <lx> <ly> <lz>\n       s_imageSourceTest mover\n" );
 }
 
 /*
@@ -3783,13 +4089,33 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_imageSourceEdge, "Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at a face's edges: a reflection starts when it lands this far inside the face and stops when it lands this far outside, so it doesn't flicker on the edge." );
 	s_imageSourceFade = Cvar_Get( "s_imageSourceFade", "20", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceFade, "1", "500", CV_FLOAT );
-	Cvar_SetDescription( s_imageSourceFade, "Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears." );
+	Cvar_SetDescription( s_imageSourceFade, "Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears. A new sound's reflections don't fade in: they start with it, as its direct sound does (#212)." );
+	s_imageSourceMaxTaps = Cvar_Get( "s_imageSourceMaxTaps", "128", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_imageSourceMaxTaps, "0", "2048", CV_INTEGER );
+	Cvar_SetDescription( s_imageSourceMaxTaps, "Spatial backend: with s_reflectionEarly imagesource, the most reflections rendered in a mix block, over all sounds; 0 for no limit. "
+		"A block's cost goes with them, so this bounds it. The loudest play; one over the limit fades out over s_imageSourceFade, and a new one starts only when one has finished. Takes effect at once." );
+	s_imageSourceOrder = Cvar_Get( "s_imageSourceOrder", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_imageSourceOrder, "1", va( "%i", IS_MAX_ORDER ), CV_INTEGER );
+	Cvar_SetDescription( s_imageSourceOrder, "Spatial backend: with s_reflectionEarly imagesource, the most reflections in a path: 1, off one face, or 2, off two in turn (#154). "
+		"The strongest s_imageSourceMaxPaths of either order play. Order 2 costs the checks of the paths (on their own thread) more; the rendering stays within s_imageSourceMaxTaps. Takes effect at the next check." );
 	s_imageSourceMinArea = Cvar_Get( "s_imageSourceMinArea", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceMinArea, "0", "100", CV_FLOAT );
 	Cvar_SetDescription( s_imageSourceMinArea, "Spatial backend: with s_reflectionEarly imagesource, square metres a flat face needs to reflect (1 m is 32 game units). Applies from the next level." );
+	s_reflectionFill = Cvar_Get( "s_reflectionFill", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionFill, "0", "2", CV_INTEGER );
+	Cvar_SetDescription( s_reflectionFill, "Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesource, the early fill (#212): "
+		"the energy of the first s_reflectionEarlyTime that the image sources' specular paths leave out (higher orders and the walls' diffuse share), "
+		"from the engine's tracer (traced every s_reflectionInterval ms on a thread of its own) and played as sparse noise from all round, "
+		"with no added latency; the engine's tail then starts at the early part's end. 0: the image sources and the tail alone; "
+		"2: the whole field, the image sources' specular share too. Takes effect at the next trace." );
+	s_reflectionFillMaxTaps = Cvar_Get( "s_reflectionFillMaxTaps", "1024", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionFillMaxTaps, "0", "8192", CV_INTEGER );
+	Cvar_SetDescription( s_reflectionFillMaxTaps, "Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions "
+		"(each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. "
+		"The engine's tail starts after the early part for every position, its fill playing or not, so a position over the limit has the image sources alone until then. Takes effect at once." );
 	s_imageSourceInterval = Cvar_Get( "s_imageSourceInterval", "33", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceInterval, "5", "500", CV_INTEGER );
-	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block." );
+	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block, and a new sound's paths are found within a few ms rather than at the next check (#212)." );
 	s_imageSourceHandOver = Cvar_Get( "s_imageSourceHandOver", "keep", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_imageSourceHandOver, "Spatial backend: with s_reflectionEarly imagesource over Steam Audio's reflections, what Steam Audio keeps. "
 		"keep: its whole response at order 1, with the image sources' paths sharp at the higher orders on top; "
@@ -4032,6 +4358,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	// Steam Audio's reflections or the engine's tail)
 	if ( dma.channels == 2 && ( sp_renderer == &sr_hoa5 || sp_reflEarlyDecoder.h ) )
 		SP_ImageInit( dma.speed, s_reflectionEarlyTime->value );
+	// the early fill (#212), over the engine's tail
+	if ( sp_tailActive && SP_ImageActive() )
+		SP_FillInit( dma.speed, s_reflectionEarlyTime->value );
 	s_reflectionEarly->modified = qtrue;
 	sp_reflMap[0] = '\0';
 	sp_imageMap[0] = '\0';
@@ -4057,6 +4386,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
 	Cmd_AddCommand( "s_reflectionTest", S_Spatial_ReflectionTest_f );
 	Cmd_AddCommand( "s_reflectionOrderTest", S_Spatial_ReflectionOrderTest_f );
+	Cmd_AddCommand( "s_reflectionBorrowTest", S_Spatial_ReflectionBorrowTest_f );
 	Cmd_AddCommand( "s_localSoundTest", S_Spatial_LocalSoundTest_f );
 	Cmd_AddCommand( "s_pathingTest", S_Spatial_PathingTest_f );
 	Cmd_AddCommand( "s_imageSourceTest", S_Spatial_ImageSourceTest_f );

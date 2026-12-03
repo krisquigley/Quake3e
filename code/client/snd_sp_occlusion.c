@@ -93,6 +93,7 @@ void SP_UpdateMovers( void ) {
 		if ( es->solid != SOLID_BMODEL || es->modelindex <= 0 || es->modelindex >= numModels )
 			continue;
 		m = &sp_movers[sp_numMovers];
+		m->index = es->modelindex;
 		m->model = CM_InlineModel( es->modelindex );
 		SP_EvaluateTrajectory( &es->pos, cl.serverTime, m->origin );
 		SP_EvaluateTrajectory( &es->apos, cl.serverTime, m->angles );
@@ -105,6 +106,22 @@ void SP_UpdateMovers( void ) {
 		VectorAdd( m->origin, mins, m->absmin );
 		VectorAdd( m->origin, maxs, m->absmax );
 		sp_numMovers++;
+	}
+}
+
+
+// the movers' poses, for the image sources and the early fill (#229)
+void SP_MoverPoses( spPoseSet_t *out ) {
+	int i;
+	out->numModels = CM_NumInlineModels();
+	out->num = 0;
+	if ( sp_numMovers && ( sp_moversMap != out->numModels || cls.state != CA_ACTIVE ) )
+		return;		// of the level before (see SP_Occlusion)
+	for ( i = 0; i < sp_numMovers && out->num < SP_MAX_POSES; i++ ) {
+		spPose_t *p = &out->pose[out->num++];
+		p->model = sp_movers[i].index;
+		VectorCopy( sp_movers[i].origin, p->origin );
+		AnglesToAxis( sp_movers[i].angles, p->axis );
 	}
 }
 
@@ -348,20 +365,43 @@ float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OC
 
 /*
 ================
-SP_OcclUpdate
+The game side's occlusion schedule
 
-The game side's occlusion schedule: a voice is traced when it starts
-(fresh), then again once 1/SP_OCCL_RATE s of the render clock has passed,
-since tracing is the expensive part.
+A voice is traced when it starts (fresh), then again once 1/SP_OCCL_RATE s
+has passed, since tracing is the expensive part. The clock is the caller's,
+in perSecond units: live voices go by the game's clock (cls.realtime, #196),
+so the traces don't follow the device period, and the test commands, which
+render many blocks within one frame, by the render clock.
 ================
 */
-void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, const vec3_t listener, const vec3_t source ) {
-	const int now = SP_MixTimeNow();
-	if ( headLocked || !s_occlusion->integer ) {
-		os->occl.amount = 0.0f;
-		VectorClear( os->occl.loss );
-	} else if ( fresh || now - os->time >= dma.speed / SP_OCCL_RATE || now - os->time < 0 ) {
-		os->occl.amount = SP_Occlusion( listener, source, os->occl.loss );
-		os->time = now;
-	}
+
+// a voice whose occlusion is off: head-locked, or s_occlusion 0
+qboolean SP_OcclOff( spOcclState_t *os, qboolean headLocked ) {
+	if ( !headLocked && s_occlusion->integer )
+		return qfalse;
+	os->occl.amount = 0.0f;
+	VectorClear( os->occl.loss );
+	return qtrue;
+}
+
+// the time since the voice's last trace when it is due another, else -1
+int SP_OcclDue( const spOcclState_t *os, int now, int perSecond ) {
+	// whole units, rounded down: 33 ms keeps 60 fps at every second frame
+	const int age = now - os->time;
+	if ( age < 0 || age >= perSecond / SP_OCCL_RATE )
+		return age < 0 ? perSecond : age;		// a clock that went back: due now
+	return -1;
+}
+
+void SP_OcclTrace( spOcclState_t *os, const vec3_t listener, const vec3_t source, int now ) {
+	os->occl.amount = SP_Occlusion( listener, source, os->occl.loss );
+	os->time = now;
+}
+
+void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, const vec3_t listener, const vec3_t source,
+	int now, int perSecond ) {
+	if ( SP_OcclOff( os, headLocked ) )
+		return;
+	if ( fresh || SP_OcclDue( os, now, perSecond ) >= 0 )
+		SP_OcclTrace( os, listener, source, now );
 }

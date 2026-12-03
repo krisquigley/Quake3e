@@ -112,6 +112,7 @@ typedef struct {
 	int				glideSpan;
 	int				updateSpan;		// frames of game time since the previous S_Respatialize; 0: none, or over a second (#15)
 	spChanInput_t	chans[MAX_CHANNELS];
+	spPoseSet_t		movers;			// the doors' and platforms' poses (#229)
 	int				numLoops;		// loops and live below: entities past it have no loop
 	spLoopInput_t	loops[MAX_GENTITIES];
 	spLoopLive_t	live[MAX_GENTITIES];
@@ -155,6 +156,22 @@ typedef struct {
 	int				imageAsked;		// voices that asked for an image voice, since the start
 	int				imageRefused;	// of those, the ones that found none free
 	int				imageFull;		// blocks with every image voice in use
+	int				imageStolen;	// image voices given up for a louder sound (#212)
+	float			imageLoudShare;	// of the sends' loudness, the share of the sounds with an image voice (#212)
+	int				imageTapsMax;	// most taps in a block
+	int				imageCapped;	// blocks in which s_imageSourceMaxTaps held taps back
+	int64_t			imageMuted;		// taps fading out for the limit, summed over the blocks
+	int64_t			imageSilent;	// taps not rendered as their read was silent, summed over the blocks
+	int				imageFirst;		// image voices whose first paths have come (#212)
+	int64_t			imageFirstFrames;	// summed: frames from a voice's first send to its first paths
+	int				imageFirstMax;	// the longest of those
+	// the early fill (#212): SP_FillMix
+	int64_t			fillUs;
+	int				fillUsMax;		// longest block
+	int				fillBlocks;
+	int64_t			fillSlots;		// slots filled, summed over the blocks
+	int64_t			fillTaps;
+	int				fillTapsMax;	// most taps in a block
 } spStats_t;
 
 // the reflection slots as the render side last left them, for the game
