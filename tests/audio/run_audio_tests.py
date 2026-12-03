@@ -331,16 +331,22 @@ IS_AB_EARLY = 0.1                    # s_reflectionEarlyTime's default: the earl
 IS_AB_LATE_FROM = 0.2                # s: the late part's energy is compared from here
 IS_AB_KEEP_DB = 1.5                  # s_imageSourceHandOver keep: the early part's level against Steam Audio's alone (rays randomised)
 # Steam Audio's late part with and without the image sources: two separate
-# simulations, whose rays are randomised (#233). Each row's dB, over 20 runs
-# of --only imagesource on linux-x86_64 (160 rows): at most 1.37 (cut, spawn
-# 0, both cases); keep at most 0.81; the rows' sd 0.3-0.4, cut's at spawn 0
-# centred near -0.5. darwin-aarch64, 10 runs (Matt, #233; 80 rows): at most
-# 1.10 (cut, order 3 bus, spawn 0). One linux run in #231 gave -1.95. So a
-# row is allowed 2.5 dB, and a level change is caught by the mean of a
-# case's two spawns, which reaches 0.86 dB (linux 0.86, darwin 0.84): 1.3.
-# Shifting every recorded row by 2 dB, that mean fails 239 of 240 (case,
-# run, tag) groups over both builds' 30 runs, and 1.5 dB 222; unshifted, none
-# fail. A row alone at 2.5 would catch 2 dB in 39 of 168.
+# simulations, whose rays are randomised (#233). A row's dB against Steam
+# Audio's alone, keep and cut, at both spawns of both cases:
+#   linux-x86_64, 20 runs (160 rows): -1.37 to +0.70, sd 0.39; cut at
+#     spawn 0 is centred near -0.5, the others near 0
+#   linux-x86_64, 9 more runs with every core busy (72 rows): -1.75 to +0.55
+#   darwin-aarch64, 10 runs (Matt, #233; 80 rows): -1.10 to +0.90
+#   one linux run during #231: -1.95, which failed the old 1.5
+# So a row is allowed 2.5 dB: room past -1.95. That alone would catch a 2 dB
+# change in only 52 of 312 rows (-2 dB) or 20 (+2 dB). So a level change is
+# caught by the mean of a case's two spawns, for keep and for cut: over the
+# 39 runs it reaches 0.86 dB (linux -0.86 .. +0.38, darwin -0.52 .. +0.49),
+# allowed 1.3.
+# Every recorded row shifted by -2 dB fails that mean in 156 of 156 groups,
+# +2 dB in 153, -1.5 dB 138, +1.5 dB 96; unshifted, none. With the engine's
+# Steam Audio response scaled by +-2 dB under the image sources (keep and
+# cut), all 16 means failed over four runs.
 IS_AB_LATE_DB = 2.5                  # each row
 IS_AB_LATE_MEAN_DB = 1.3             # the mean of a case's two spawns, for keep and for cut
 IS_AB_ADDED_DB = -30.0               # over the engine's tail, what the image sources add to the early part, against the tail's there, at least
