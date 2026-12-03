@@ -12,8 +12,14 @@ Groups (--only <group>):
                fewer.
   interest     q3dm7 with two bots and sv_relevance interest (#170), budget
                4: relevance_test's interest checks pass (the budget holds,
-               every ranked entity is sent within some frames, save, run,
-               restore, run gives the same state), and the budget cuts.
+               every ranked entity is updated within some frames with a
+               snapshot every frame, 2nd or 3rd, save, run, restore, run
+               gives the same state), and the budget cuts.
+  client       a real client (headless, SDL_VIDEODRIVER=offscreen) on the
+               loopback network, 20 s on q3dm17 with four bots, sv_relevance
+               interest and budget 1, so most entities keep old states: it
+               enters the game, gets its snapshots, and neither side reports
+               a bad delta. Skipped without a client build.
   fallback     an unknown sv_relevance warns and uses bsp.
   determinism  tests/determinism/run_determinism.py --snapshots (frames,
                snapshots and R lines) with each provider, on q3dm14, where
@@ -22,7 +28,7 @@ Groups (--only <group>):
                without this change. And interest with a budget above any
                snapshot sends what bsp does: its snapshots match bsp's.
 
-    make release BUILD_CLIENT=0
+    make release
     tests/relevance/run_relevance.py [--basepath ~/Downloads/q3a] [--against <main build>/quake3e.ded.x64]
 
 Needs retail baseq3 (pak0.pk3). Exit status 0 pass, 1 fail, 2 setup missing.
@@ -33,9 +39,11 @@ import glob
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
@@ -107,6 +115,58 @@ def check_interest(args, work):
     report(cut, "interest/cuts", "the budget left some out" if cut else "every client ranked no more than the budget")
 
 
+def check_client(args, work):
+    client = os.path.join(os.path.dirname(args.engine), os.path.basename(args.engine).replace(".ded", ""))
+    if not os.path.isfile(client):
+        print(f"skip client: no client build beside {args.engine}")
+        return
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    shome, chome = os.path.join(work, "client-server"), os.path.join(work, "client-client")
+    os.makedirs(shome, exist_ok=True)
+    os.makedirs(chome, exist_ok=True)
+    scmd = engine_command(args.engine, args.basepath, shome) + [
+        "+set", "sv_pure", "0", "+set", "dedicated", "1", "+set", "net_ip", "127.0.0.1", "+set", "net_port", str(port),
+        "+set", "developer", "1", "+set", "sv_relevance", "interest", "+set", "sv_interestBudget", "1",
+        "+map", "q3dm17", "+addbot", "sarge", "3", "+addbot", "doom", "3", "+addbot", "major", "3", "+addbot", "keel", "3"]
+    slog_path = os.path.join(work, "client-server.log")
+    slog = open(slog_path, "w")
+    sp = subprocess.Popen(scmd, stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT)
+    try:
+        time.sleep(3)
+        ccmd = engine_command(client, args.basepath, chome) + [
+            "+set", "sv_pure", "0", "+set", "s_initsound", "0", "+set", "r_mode", "-2", "+set", "com_maxfps", "125",
+            "+set", "developer", "1", "+set", "cl_shownet", "1",
+            "+set", "activeAction", "wait 2500; quit", "+connect", f"127.0.0.1:{port}"]
+        try:
+            r = subprocess.run(ccmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                               timeout=90, env=dict(os.environ, SDL_VIDEODRIVER="offscreen"))
+            out = r.stdout + r.stderr
+        except subprocess.TimeoutExpired:
+            out = "TIMEOUT"
+    finally:
+        sp.terminate()
+        try:
+            sp.wait(10)
+        except subprocess.TimeoutExpired:
+            sp.kill()
+        slog.close()
+    with open(slog_path, errors="replace") as f:
+        sout = f.read()
+    entered = out.find("entered the game")
+    packets = 0
+    for line in out[entered:].splitlines() if entered >= 0 else []:
+        m = re.match(r"^((?:\d+ )+)", line)  # cl_shownet 1: message sizes
+        if m:
+            packets += len(m.group(1).split())
+    bad = [l for l in (out + sout).splitlines()
+           if re.search(r"delta|out of date|ERROR", l, re.I) and "GL_" not in l]
+    report(entered >= 0 and packets >= 100 and not bad, "client",
+           f"entered {'yes' if entered >= 0 else 'NO'}, {packets} messages, "
+           + (f"bad: {bad[:3]}" if bad else "no delta errors"))
+
+
 def check_fallback(args, work):
     out = engine_run(args, work, "fallback", ["+set", "sv_relevance", "nonesuch", "+map", "q3dm17",
                                               "+addbot", "sarge", "4", "+wait", "20", "+relevance_test"])
@@ -132,7 +192,8 @@ def check_determinism(args, work):
         report(r.returncode == 0, f"determinism/{name}", "; ".join(lines) or r.stdout[-300:])
 
 
-GROUPS = {"portals": check_portals, "views": check_views, "interest": check_interest, "fallback": check_fallback,
+GROUPS = {"portals": check_portals, "views": check_views, "interest": check_interest, "client": check_client,
+          "fallback": check_fallback,
           "determinism": check_determinism}
 
 

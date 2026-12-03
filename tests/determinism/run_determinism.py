@@ -20,7 +20,8 @@ By default a final run with a different seed checks that the hashes do change
 (otherwise the test would pass even if nothing were hashed).
 
 --snapshots (sv_snapshotHashDetail 2) also hashes each client's snapshot: the
-entity numbers and area bits network relevance chose to send it.
+entity numbers and area bits network relevance chose to send it (S lines),
+and the entity states it holds (U lines; older builds write none).
 --against <binary> runs the same seed on a second build, which must give the
 same frames (and snapshots): a refactor that claims no behaviour change is
 checked against a build without it. --snapshots also compares the relevance
@@ -65,10 +66,10 @@ def find_server():
     return None
 
 
-DETAIL_KINDS = {"E": "entity", "C": "client", "S": "snapshot"}
+DETAIL_KINDS = {"E": "entity", "C": "client", "S": "snapshot", "U": "update"}
 # written with sv_snapshotHashDetail 2 by builds that have them: left out of a
 # comparison when a run lacks them
-OPTIONAL_KINDS = ("snapshot", "relevance")
+OPTIONAL_KINDS = ("snapshot", "update", "relevance")
 
 
 def read_frames(path):

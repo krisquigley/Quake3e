@@ -29,7 +29,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *           bit-identical.
  * everyone: every linked entity in every snapshot, and every area: what
  *           rollback needs, since every peer simulates everything.
- * interest: bsp's set, cut to a budget per client by priority (below).
+ * interest: bsp's set, with new states for a budget of them per client
+ *           and frame, by priority, and the rest as last sent (below).
  *
  * sv_relevance chooses one at map load. SV_SaveRelevanceState saves the
  * area portal state (doors) with the provider's own, for rollback (#49).
@@ -222,93 +223,133 @@ static const svRelevance_t sv_relevanceEveryone = {
 };
 
 
+static const svRelevance_t sv_relevanceInterest;
+
 /*
 ===============================================================================
 
 interest: interest management (#170)
 
-The entities BSP would send a client, cut to sv_interestBudget of them per
-snapshot by priority, with a priority accumulator per (client, entity), as
-Tribes and Halo do. Decisions on #170: priority is distance x type, only
-the PVS set is ranked (the anti-wallhack cull stays), players and anything
-near the client are always sent, the budget is a cvar (64).
+Every entity bsp would send a client is still in its snapshot: Q3 reads an
+entity missing from a snapshot as removed, so leaving one out would make it
+blink, restart its loop sound and lose its events. What the budget limits
+is how many of them get a new state: the rest go out with the state the
+client was last sent, which delta-compresses to nothing. Decisions on #170:
+priority is distance x type, only the PVS set is ranked (the anti-wallhack
+cull stays), players and anything near the client are always updated, and
+the budget is a cvar (64).
 
-Once per game frame (Frame), for each active client:
-  - candidates: linked entities that pass BSP's test from the client's
+Once per game frame (Frame), for each active client, with a priority
+accumulator per (client, entity), as Tribes and Halo do:
+  - candidates: linked entities that pass bsp's test from the client's
     view and the snapshot's own filters (SVF_NOCLIENT, SVF_SINGLECLIENT,
-    SVF_NOTSINGLECLIENT, SVF_CLIENTMASK); the client's own entity and
-    SVF_BROADCAST ones are left to the snapshot code;
-  - always sent: players (entity numbers below sv_maxclients), portals
-    (SVF_PORTAL, whose camera views depend on them), and anything within
+    SVF_NOTSINGLECLIENT, SVF_CLIENTMASK, for the player whose view it is);
+    the client's own entity and SVF_BROADCAST ones are left out, and so
+    always updated;
+  - always updated: players (entity numbers below sv_maxclients), portals
+    (SVF_PORTAL), entities with an event (s.event, or an eType from
+    sv_interestEvents up: temporary event entities), and anything within
     sv_interestNear units;
   - the rest grow their accumulator by their priority, the type weight
     of their eType (sv_interestWeights) times a distance weight (8 within
     1024 units, 4 within 2048, 2 within 4096, else 1); the budget's worth
     with the highest accumulators are selected, ties to the lower number,
     and a selected entity's accumulator goes back to 0. Every candidate is
-    eventually sent: none starves.
-Snapshots only read the selection: EntityRelevant passes an entity if BSP
-does and it is always sent, selected, or wasn't a candidate this frame
-(seen through a portal camera, or linked since).
+    eventually selected: none starves.
+That state is game state: integer arithmetic on positions already in it,
+the same on every machine, hashed (R lines) and saved for rollback.
 
-Everything is integer arithmetic on game state, apart from squared
-distances in float from positions already in it: the same on every
-machine, and the same whenever the snapshots are built.
+The snapshots (SV_InterestSnapshotStates) depend on when they are built,
+as they always have. An entity selected or always updated on any frame
+since the client's last snapshot is due, and gets its current state;
+another one that was in the client's last snapshot keeps the state it went
+out with. That state is a pointer into the shared snapshot storage, which
+is reused: the client frame's frameNum is lowered to the oldest storage it
+points into, so the frame stops being a delta base (sv_snapshot.c, "out of
+date frame") before that storage is. A kept state is refreshed once it is
+half the storage's life old.
 
 ===============================================================================
 */
 #define INT_MAX_ACCUM		0x40000000
 #define INT_MAX_TYPES		32
+#define INT_KEEP_FRAMES		( NUM_SNAPSHOT_FRAMES / 2 )
 
 typedef struct {
 	int		accum[MAX_CLIENTS][MAX_GENTITIES];		// priority accumulators
 	byte	candidate[MAX_CLIENTS][MAX_GENTITIES / 8];	// ranked this frame
-	byte	pass[MAX_CLIENTS][MAX_GENTITIES / 8];		// always sent, or selected
+	byte	pass[MAX_CLIENTS][MAX_GENTITIES / 8];		// updated this frame: always, or selected
 	byte	active[MAX_CLIENTS];						// has a selection
 	short	numAlways[MAX_CLIENTS];						// this frame's counts
 	short	numRanked[MAX_CLIENTS];
 	short	numSelected[MAX_CLIENTS];
 } interestState_t;
 
+// what each client was last sent: network history, not game state, so
+// neither hashed nor saved
+typedef struct {
+	const entityState_t	*state;		// in svs.snapshotEntities
+	int					frameNum;	// the snapshot storage frame it is in
+	int					build;		// the client's snapshot it was last in
+} interestSent_t;
+
 static interestState_t	sv_int;
+static interestSent_t	sv_intSent[MAX_CLIENTS][MAX_GENTITIES];
+static int				sv_intBuild[MAX_CLIENTS];					// snapshots built, from 1
+static byte				sv_intDue[MAX_CLIENTS][MAX_GENTITIES / 8];	// updated since the last snapshot
 static int				sv_intBudget;
+static int				sv_intEvents;
 static float			sv_intNearSq;
 static int				sv_intWeights[INT_MAX_TYPES];
 
 static cvar_t	*sv_interestBudget;
 static cvar_t	*sv_interestNear;
 static cvar_t	*sv_interestWeights;
+static cvar_t	*sv_interestEvents;
 
 #define INT_BIT( set, n )		( ( set )[ ( n ) >> 3 ] & ( 1 << ( ( n ) & 7 ) ) )
 #define INT_SET( set, n )		( ( set )[ ( n ) >> 3 ] |= ( 1 << ( ( n ) & 7 ) ) )
 
 /*
 sv_interestWeights: the type weight for each eType from 0 up, the last for
-every eType from there on. The default follows baseq3's eTypes: general 2,
-player 16, item 2, missile 8, mover 4, beam 4, portal 4, speaker 1, push
-and teleport triggers 1, invisible 1, grapple 8, team 1, and events (13
-and up) 16, since an event entity lives only a few frames.
+every eType from there on, at least 1. The default follows baseq3's eTypes:
+general 2, player 16, item 2, missile 8, mover 4, beam 4, portal 4, speaker
+1, push and teleport triggers 1, invisible 1, grapple 8, team 1. Events
+(sv_interestEvents, baseq3's ET_EVENTS, 13) are always updated.
 */
-#define INT_DEFAULT_WEIGHTS	"2 16 2 8 4 4 4 1 1 1 1 8 1 16"
+#define INT_DEFAULT_WEIGHTS	"2 16 2 8 4 4 4 1 1 1 1 8 1"
+
+static void SV_Interest_ForgetClient( int c ) {
+	Com_Memset( sv_intSent[c], 0, sizeof( sv_intSent[c] ) );
+	Com_Memset( sv_intDue[c], 0, sizeof( sv_intDue[c] ) );
+	sv_intBuild[c] = 1;		// a forgotten entry (build 0) is never the last snapshot
+}
 
 static void SV_Interest_Clear( void ) {
 	const char *s;
 	int i, n, last = 1;
 
 	Com_Memset( &sv_int, 0, sizeof( sv_int ) );
+	for ( i = 0; i < MAX_CLIENTS; i++ ) {
+		SV_Interest_ForgetClient( i );
+	}
 
 	// read at map load and map_restart only, so a change mid-game can't make
 	// two runs differ
 	sv_interestBudget = Cvar_Get( "sv_interestBudget", "64", 0 );
-	Cvar_CheckRange( sv_interestBudget, "1", va( "%i", MAX_SNAPSHOT_ENTITIES ), CV_INTEGER );
-	Cvar_SetDescription( sv_interestBudget, "With sv_relevance interest: how many entities each snapshot may carry besides players, portals and those within sv_interestNear. Read at map load." );
+	Cvar_CheckRange( sv_interestBudget, "1", va( "%i", MAX_GENTITIES ), CV_INTEGER );
+	Cvar_SetDescription( sv_interestBudget, "With sv_relevance interest: how many entities each game frame may update per client, besides players, portals, events and those within sv_interestNear. The rest keep the state the client last got. Read at map load." );
 	sv_interestNear = Cvar_Get( "sv_interestNear", "512", 0 );
 	Cvar_CheckRange( sv_interestNear, "0", "8192", CV_INTEGER );
-	Cvar_SetDescription( sv_interestNear, "With sv_relevance interest: entities this close to a client (and in its PVS) are always sent. Read at map load." );
+	Cvar_SetDescription( sv_interestNear, "With sv_relevance interest: entities this close to a client (and in its PVS) are always updated. Read at map load." );
 	sv_interestWeights = Cvar_Get( "sv_interestWeights", INT_DEFAULT_WEIGHTS, 0 );
-	Cvar_SetDescription( sv_interestWeights, "With sv_relevance interest: the priority weight of each entity type (eType) from 0 up; the last applies to every type from there on. Read at map load." );
+	Cvar_SetDescription( sv_interestWeights, "With sv_relevance interest: the priority weight (1 to 1000) of each entity type (eType) from 0 up; the last applies to every type from there on. Read at map load." );
+	sv_interestEvents = Cvar_Get( "sv_interestEvents", "13", 0 );
+	Cvar_CheckRange( sv_interestEvents, "0", "1024", CV_INTEGER );
+	Cvar_SetDescription( sv_interestEvents, "With sv_relevance interest: the first event eType (the game's ET_EVENTS): entities of this type and up, and any with an event, are always updated. Read at map load." );
 
 	sv_intBudget = sv_interestBudget->integer;
+	sv_intEvents = sv_interestEvents->integer;
 	sv_intNearSq = (float)sv_interestNear->integer * (float)sv_interestNear->integer;
 
 	s = sv_interestWeights->string;
@@ -316,7 +357,8 @@ static void SV_Interest_Clear( void ) {
 		const char *tok = COM_ParseExt( &s, qfalse );
 		if ( tok[0] ) {
 			n = atoi( tok );
-			last = n < 0 ? 0 : ( n > 1000 ? 1000 : n );
+			// 0 would never grow, and ties would starve the higher numbers
+			last = n < 1 ? 1 : ( n > 1000 ? 1000 : n );
 		}
 		sv_intWeights[i] = last;	// past the list: the last one given
 	}
@@ -335,51 +377,44 @@ static int SV_Interest_DistanceWeight( float distSq ) {
 	return 1;
 }
 
-// the snapshot's own per-client filters (sv_snapshot.c)
-static qboolean SV_Interest_ClientMay( const sharedEntity_t *ent, int clientNum ) {
+// the snapshot's own per-client filters (sv_snapshot.c), for the player
+// whose view the snapshot shows: a spectator's followed player
+static qboolean SV_Interest_ClientMay( const sharedEntity_t *ent, int viewNum ) {
 	if ( ent->r.svFlags & SVF_NOCLIENT ) {
 		return qfalse;
 	}
-	if ( ( ent->r.svFlags & SVF_SINGLECLIENT ) && ent->r.singleClient != clientNum ) {
+	if ( ( ent->r.svFlags & SVF_SINGLECLIENT ) && ent->r.singleClient != viewNum ) {
 		return qfalse;
 	}
-	if ( ( ent->r.svFlags & SVF_NOTSINGLECLIENT ) && ent->r.singleClient == clientNum ) {
+	if ( ( ent->r.svFlags & SVF_NOTSINGLECLIENT ) && ent->r.singleClient == viewNum ) {
 		return qfalse;
 	}
-	if ( ( ent->r.svFlags & SVF_CLIENTMASK ) && ( clientNum >= 32 || ( ~ent->r.singleClient & ( 1 << clientNum ) ) ) ) {
+	if ( ( ent->r.svFlags & SVF_CLIENTMASK ) && ( viewNum >= 32 || ( ~ent->r.singleClient & ( 1 << viewNum ) ) ) ) {
 		return qfalse;
 	}
 	return qtrue;
 }
 
-static void SV_Interest_SetView( svRelView_t *view, int clientNum, const vec3_t origin, byte *areabits, int *areabytes ) {
-	SV_BSP_SetView( view, clientNum, origin, areabits, areabytes );
-	view->interest.clientNum = clientNum;
-}
+// the selection's order: higher accumulator first, then lower number
+static const int *sv_intSortAccum;
 
-static qboolean SV_Interest_EntityRelevant( const svRelView_t *view, const svEntity_t *svEnt ) {
-	const int c = view->interest.clientNum;
-	const int e = svEnt - sv.svEntities;
-
-	if ( !SV_BSP_EntityRelevant( view, svEnt ) ) {
-		return qfalse;
+static int SV_Interest_Compare( const void *a, const void *b ) {
+	const int ea = *(const int *)a, eb = *(const int *)b;
+	if ( sv_intSortAccum[ea] != sv_intSortAccum[eb] ) {
+		return sv_intSortAccum[ea] > sv_intSortAccum[eb] ? -1 : 1;
 	}
-	if ( c < 0 || c >= MAX_CLIENTS || !sv_int.active[c] || !INT_BIT( sv_int.candidate[c], e ) ) {
-		return qtrue;	// not ranked this frame
-	}
-	return INT_BIT( sv_int.pass[c], e ) ? qtrue : qfalse;
+	return ea - eb;
 }
 
 static void SV_Interest_Frame( int time ) {
 	static int ranked[MAX_GENTITIES];
-	int c, e, i, j, n;
+	int c, e, i, n;
 
 	for ( c = 0; c < sv.maxclients && c < MAX_CLIENTS; c++ ) {
 		const client_t *cl = &svs.clients[c];
 		const playerState_t *ps;
 		svRelView_t view;
-		byte areabits[MAX_MAP_AREA_BYTES];
-		int areabytes, *accum = sv_int.accum[c];
+		int leafnum, *accum = sv_int.accum[c];
 		vec3_t origin;
 
 		Com_Memset( sv_int.candidate[c], 0, sizeof( sv_int.candidate[c] ) );
@@ -388,16 +423,21 @@ static void SV_Interest_Frame( int time ) {
 		sv_int.numAlways[c] = sv_int.numRanked[c] = sv_int.numSelected[c] = 0;
 		if ( cl->state != CS_ACTIVE ) {
 			Com_Memset( accum, 0, sizeof( sv_int.accum[c] ) );
+			if ( sv_intBuild[c] != 1 ) {
+				SV_Interest_ForgetClient( c );
+			}
 			continue;
 		}
 		sv_int.active[c] = 1;
 
-		// the view the snapshot code uses (SV_BuildClientSnapshot)
+		// the view the snapshot code uses (SV_BuildClientSnapshot), as
+		// SV_BSP_SetView without the area bits
 		ps = SV_GameClientNum( c );
 		VectorCopy( ps->origin, origin );
 		origin[2] += ps->viewheight;
-		Com_Memset( areabits, 0, sizeof( areabits ) );
-		SV_BSP_SetView( &view, c, origin, areabits, &areabytes );
+		leafnum = CM_PointLeafnum( origin );
+		view.bsp.area = CM_LeafArea( leafnum );
+		view.bsp.pvs = CM_ClusterPVS( CM_LeafCluster( leafnum ) );
 
 		n = 0;
 		for ( e = 0; e < sv.num_entities; e++ ) {
@@ -407,7 +447,7 @@ static void SV_Interest_Frame( int time ) {
 			float distSq;
 
 			if ( !ent->r.linked || e == ps->clientNum || ( ent->r.svFlags & SVF_BROADCAST )
-				|| !SV_Interest_ClientMay( ent, c ) || !SV_BSP_EntityRelevant( &view, svEnt ) ) {
+				|| !SV_Interest_ClientMay( ent, ps->clientNum ) || !SV_BSP_EntityRelevant( &view, svEnt ) ) {
 				accum[e] = 0;
 				continue;
 			}
@@ -418,8 +458,9 @@ static void SV_Interest_Frame( int time ) {
 			VectorSubtract( centre, origin, centre );
 			distSq = DotProduct( centre, centre );
 
-			if ( e < sv.maxclients || ( ent->r.svFlags & SVF_PORTAL ) || distSq < sv_intNearSq ) {
-				INT_SET( sv_int.pass[c], e );	// always sent
+			if ( e < sv.maxclients || ( ent->r.svFlags & SVF_PORTAL ) || ent->s.event
+				|| ent->s.eType >= sv_intEvents || distSq < sv_intNearSq ) {
+				INT_SET( sv_int.pass[c], e );	// always updated
 				accum[e] = 0;
 				sv_int.numAlways[c]++;
 				continue;
@@ -434,77 +475,154 @@ static void SV_Interest_Frame( int time ) {
 		}
 
 		// the budget's worth with the highest accumulators, ties to the lower
-		// number: a partial selection sort, n is at most a few hundred
+		// number: a total order, so any sort gives the same selection
+		if ( n > sv_intBudget ) {
+			sv_intSortAccum = accum;
+			qsort( ranked, n, sizeof( ranked[0] ), SV_Interest_Compare );
+		}
 		for ( i = 0; i < n && i < sv_intBudget; i++ ) {
-			int best = i;
-			for ( j = i + 1; j < n; j++ ) {
-				if ( accum[ ranked[j] ] > accum[ ranked[best] ]
-					|| ( accum[ ranked[j] ] == accum[ ranked[best] ] && ranked[j] < ranked[best] ) ) {
-					best = j;
-				}
-			}
-			e = ranked[best];
-			ranked[best] = ranked[i];
-			ranked[i] = e;
-			INT_SET( sv_int.pass[c], e );
-			accum[e] = 0;
+			INT_SET( sv_int.pass[c], ranked[i] );
+			accum[ ranked[i] ] = 0;
 		}
 		sv_int.numRanked[c] = n;
 		sv_int.numSelected[c] = i;
+
+		// due until the client's next snapshot
+		for ( i = 0; i < MAX_GENTITIES / 8; i++ ) {
+			sv_intDue[c][i] |= sv_int.pass[c][i];
+		}
 	}
 }
 
 
 /*
+===============
+SV_InterestSnapshotStates
+
+For SV_BuildClientSnapshot, once a client's frame has its entities and
+their current states: with sv_relevance interest, an entity that isn't due
+keeps the state the client was last sent (see above).
+===============
+*/
+void SV_InterestSnapshotStates( int clientNum, clientSnapshot_t *frame ) {
+	const int c = clientNum;
+	int i, build;
+
+	if ( sv_relevance != &sv_relevanceInterest || c < 0 || c >= MAX_CLIENTS || !svs.currFrame ) {
+		return;
+	}
+	build = ++sv_intBuild[c];
+	for ( i = 0; i < frame->num_entities; i++ ) {
+		const int e = frame->ents[i]->number;
+		interestSent_t *sent;
+
+		if ( e < 0 || e >= MAX_GENTITIES ) {
+			continue;
+		}
+		sent = &sv_intSent[c][e];
+		if ( sv_int.active[c] && INT_BIT( sv_int.candidate[c], e ) && !INT_BIT( sv_intDue[c], e )
+			&& sent->build == build - 1 && sent->state && sent->state->number == e
+			&& sent->frameNum - svs.lastValidFrame >= 0
+			&& svs.currFrame->frameNum - sent->frameNum < INT_KEEP_FRAMES ) {
+			// keep what the client has
+			frame->ents[i] = (entityState_t *)sent->state;
+			if ( sent->frameNum - frame->frameNum < 0 ) {
+				frame->frameNum = sent->frameNum;
+			}
+		} else {
+			sent->state = frame->ents[i];
+			sent->frameNum = svs.currFrame->frameNum;
+		}
+		sent->build = build;
+	}
+	Com_Memset( sv_intDue[c], 0, sizeof( sv_intDue[c] ) );
+}
+
+static int SV_Interest_StateSize( void ) {
+	return sizeof( sv_int );
+}
+
+static void SV_Interest_SaveState( void *buf ) {
+	Com_Memcpy( buf, &sv_int, sizeof( sv_int ) );
+}
+
+static void SV_Interest_RestoreState( const void *buf ) {
+	Com_Memcpy( &sv_int, buf, sizeof( sv_int ) );
+}
+
+
+/*
 relevance_test's interest checks, on the live state, which is put back
-after: the budget holds every frame; every ranked entity is sent within
-some number of frames (none starves); and save, 16 frames, restore, 16
-frames gives the same state byte for byte.
+after: the budget holds every frame; every ranked entity is updated within
+some number of frames (none starves) when the client gets a snapshot every
+frame, every 2nd and every 3rd; and save, 16 frames, restore, 16 frames
+gives the same state byte for byte.
 */
 #define INT_TEST_MAX_FRAMES		4096
 
 static void SV_Interest_Test( void ) {
 	interestState_t *saved = Z_Malloc( sizeof( *saved ) );
 	interestState_t *after = Z_Malloc( sizeof( *after ) );
-	static byte sent[MAX_CLIENTS][MAX_GENTITIES / 8];
-	int c, e, f, worst[MAX_CLIENTS], overBudget = 0;
+	static byte sent[MAX_CLIENTS][MAX_GENTITIES / 8], due[MAX_CLIENTS][MAX_GENTITIES / 8];
+	static byte savedDue[MAX_CLIENTS][MAX_GENTITIES / 8];
+	int c, e, f, every, worst[MAX_CLIENTS], within[MAX_CLIENTS], overBudget = 0;
 	qboolean same;
 
 	*saved = sv_int;
-	Com_Memset( sent, 0, sizeof( sent ) );
+	Com_Memcpy( savedDue, sv_intDue, sizeof( savedDue ) );
 	for ( c = 0; c < MAX_CLIENTS; c++ ) {
-		worst[c] = -1;
+		worst[c] = 0;
 	}
 
-	// none starves: frames until every ranked entity was sent at least once
-	for ( f = 1; f <= INT_TEST_MAX_FRAMES; f++ ) {
-		qboolean all = qtrue;
-		SV_Interest_Frame( sv.time );
+	// none starves: frames until every ranked entity was updated at least
+	// once, with a snapshot every `every` frames
+	for ( every = 1; every <= 3; every++ ) {
+		sv_int = *saved;
+		Com_Memset( sent, 0, sizeof( sent ) );
+		Com_Memset( due, 0, sizeof( due ) );
 		for ( c = 0; c < MAX_CLIENTS; c++ ) {
-			if ( !sv_int.active[c] ) {
-				continue;
-			}
-			if ( sv_int.numSelected[c] > sv_intBudget ) {
-				overBudget++;
-			}
-			for ( e = 0; e < MAX_GENTITIES / 8; e++ ) {
-				sent[c][e] |= sv_int.pass[c][e];
-			}
-			if ( worst[c] < 0 ) {
-				for ( e = 0; e < MAX_GENTITIES; e++ ) {
-					if ( INT_BIT( sv_int.candidate[c], e ) && !INT_BIT( sent[c], e ) ) {
-						break;
+			within[c] = -1;
+		}
+		for ( f = 1; f <= INT_TEST_MAX_FRAMES; f++ ) {
+			qboolean all = qtrue;
+			SV_Interest_Frame( sv.time );
+			for ( c = 0; c < MAX_CLIENTS; c++ ) {
+				if ( !sv_int.active[c] ) {
+					continue;
+				}
+				if ( sv_int.numSelected[c] > sv_intBudget ) {
+					overBudget++;
+				}
+				for ( e = 0; e < MAX_GENTITIES / 8; e++ ) {
+					due[c][e] |= sv_int.pass[c][e];
+					if ( f % every == 0 ) {
+						sent[c][e] |= due[c][e];
+						due[c][e] = 0;
 					}
 				}
-				if ( e == MAX_GENTITIES ) {
-					worst[c] = f;
-				} else {
-					all = qfalse;
+				if ( within[c] < 0 ) {
+					for ( e = 0; e < MAX_GENTITIES; e++ ) {
+						if ( INT_BIT( sv_int.candidate[c], e ) && !INT_BIT( sent[c], e ) ) {
+							break;
+						}
+					}
+					if ( e == MAX_GENTITIES ) {
+						within[c] = f;
+					} else {
+						all = qfalse;
+					}
 				}
 			}
+			if ( all ) {
+				break;
+			}
 		}
-		if ( all ) {
-			break;
+		for ( c = 0; c < MAX_CLIENTS; c++ ) {
+			if ( within[c] < 0 || worst[c] < 0 ) {
+				worst[c] = -1;
+			} else if ( within[c] > worst[c] ) {
+				worst[c] = within[c];
+			}
 		}
 	}
 
@@ -520,6 +638,7 @@ static void SV_Interest_Test( void ) {
 	}
 	same = !memcmp( after, &sv_int, sizeof( sv_int ) );
 	sv_int = *saved;
+	Com_Memcpy( sv_intDue, savedDue, sizeof( savedDue ) );
 
 	for ( c = 0; c < MAX_CLIENTS; c++ ) {
 		if ( !saved->active[c] ) {
@@ -533,24 +652,12 @@ static void SV_Interest_Test( void ) {
 	Z_Free( saved );
 }
 
-static int SV_Interest_StateSize( void ) {
-	return sizeof( sv_int );
-}
-
-static void SV_Interest_SaveState( void *buf ) {
-	Com_Memcpy( buf, &sv_int, sizeof( sv_int ) );
-}
-
-static void SV_Interest_RestoreState( const void *buf ) {
-	Com_Memcpy( &sv_int, buf, sizeof( sv_int ) );
-}
-
 static const svRelevance_t sv_relevanceInterest = {
 	"interest",
 	RELEVANCE_API_VERSION,
 	SV_LinkEntityBSP,
-	SV_Interest_SetView,
-	SV_Interest_EntityRelevant,
+	SV_BSP_SetView,			// every entity bsp sends: only states are cut
+	SV_BSP_EntityRelevant,
 	SV_Interest_Clear,
 	SV_Interest_Frame,
 	SV_Interest_StateSize,
