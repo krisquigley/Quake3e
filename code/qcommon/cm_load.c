@@ -307,7 +307,8 @@ A capsule traced against a brush meets it with rounded edges and corners,
 which needs the brush's corners, edges and faces; id's planes alone give
 square ones. They are built here once, at load, from the planes, in double
 precision (no fused multiply-add: the build disables contraction), so every
-machine gets the same hulls:
+machine gets the same hulls, and the corners kept in single precision, as the
+map's planes are:
 
   - the corners are the points where three planes meet and that lie inside
     all of them, welded within HULL_EPSILON;
@@ -477,7 +478,9 @@ static qboolean CM_BuildHull( const cbrush_t *b ) {
 			j = ( i + 1 ) % count;
 			area += pa[i] * pb[j] - pb[i] * pa[j];
 		}
-		if ( area < 1e-3 ) {
+		// u and w aren't unit vectors (len is their squared length), so
+		// that is twice the area times len
+		if ( area < 1e-3 * len ) {
 			continue;	// a bevel through an edge, its corners in a line
 		}
 		if ( hull_numFaces == (int)ARRAY_LEN( hull_faces ) ) {
