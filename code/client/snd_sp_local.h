@@ -402,6 +402,9 @@ extern const spRoomModel_t	sp_roomField;		// snd_sp_roomfield.c
 struct trScene_s;		// snd_tracer.h
 // the scene's tracer's scene, for a model that traces it
 const struct trScene_s *SP_RoomSceneTracer( const spRoomScene_t *scene );
+// the movers' scene where the job's poses put them, NULL for none (#273):
+// TR_TraceOver's second scene
+const struct trScene_s *SP_RoomSceneMovers( const spRoomScene_t *scene );
 
 // a room as the tail takes it (SPC_ROOM; SP_TailRoom makes the tail's
 // parameters): the model's decay and level, with the model's own
@@ -417,7 +420,8 @@ void SP_RoomShutdown( void );
 qboolean SP_RoomSetModel( const char *key, const spRoomSettings_t *settings );
 void SP_RoomSetLevel( const spGeometry_t *geom, const char *key );	// key: SP_LevelKey's, by which the rooms tell levels apart
 const char *SP_RoomLevel( void );		// the key of the scene's level
-float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p );
+float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, spRoomParams_t *p,
+	spRoomParams_t *alone, float *aloneHeard );
 void SP_RoomUpdate( const char *level, const vec3_t listener );
 void SP_RoomClear( void );
 void SP_RoomInfo( void );
@@ -428,6 +432,20 @@ void SP_RoomInfo( void );
 
 // the tracer's scene of a level's geometry, with the materials' acoustics
 struct trScene_s *SP_TracerScene( const spGeometry_t *geom );
+// the inline models (#229) as the tracer's second scene (TR_TraceOver),
+// where a pose set puts them (#273). One thread at a time places and traces
+typedef struct {
+	spGeometry_t		*models;	// SP_CopyModels'; NULL: the level has none
+	spGeometry_t		geom;		// their triangles placed, for SP_TracerScene
+	struct trScene_s	*scene;		// NULL: none placed
+	spPoseSet_t			poses;		// where they were placed
+	qboolean			placed;
+	int					moved;		// times placed anew
+	int64_t				us;			// placing them
+} spMoverScene_t;
+void SP_MoverSceneSet( spMoverScene_t *ms, const spGeometry_t *geom );		// geom's inline models; NULL: none
+void SP_MoverSceneFree( spMoverScene_t *ms );
+qboolean SP_MoverScenePlace( spMoverScene_t *ms, const spPoseSet_t *poses );	// qtrue: placed anew
 void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const vec3_t source,
 	int rays, int bounces, float duration, int order );
 
