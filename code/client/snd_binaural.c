@@ -34,7 +34,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   blended minimum-phase HRIR. When the HRIR changed over the block, the
  *   outputs of the start and end HRIRs are crossfaded, which equals moving
  *   the coefficients linearly across the block; otherwise it is filtered
- *   once.
+ *   once;
+ * - a voice nearer than the set's measurement distance (#13) has each ear
+ *   shelved for its distance (snd_nearfield.c).
  * Needs no other library. The delay kernel's half-width (SB_DELAY_HALF
  * samples) adds to the tables' delays, whose smallest is 0.
  *
@@ -45,6 +47,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_renderer.h"
 #include "snd_hrtfdata.h"
+#include "snd_nearfield.h"
 #include "snd_fir.h"
 #include "snd_sinc.h"
 #include "../qcommon/qcommon.h"
@@ -63,6 +66,8 @@ typedef struct {
 	int			tri;			// last triangle, where the next walk starts; -1 none
 	qboolean	primed;			// h, d and dir hold the last block's end
 	vec3_t		dir;
+	float		distance;		// the pose's, at the last block's end (#13)
+	nfVoice_t	near;			// its ears' shelves (#13)
 	float		d[2];			// per-ear delay at dir, in samples
 	float		*h;				// [2][taps] HRIRs at dir
 	float		*next;			// [2][taps] HRIRs at the end of the block being rendered
@@ -76,6 +81,7 @@ static struct {
 	int			rate, block;
 	int			numDirs, taps, numTris;
 	int			hist;			// input history a voice keeps, in frames
+	nfTable_t	nf;				// the near-field shelves; none if the tables have none
 	float		*hrir;			// [numDirs][2][taps]
 	float		*delay;			// [numDirs][2]
 	int			*tris, *nbr;	// [numTris][3]
@@ -316,8 +322,8 @@ static void SB_Process( void *voice, const float *mono, const srPose_t *start, c
 	const int n = sb.block, taps = sb.taps;
 	float *in = v->mono + sb.hist;
 	float *out[2];
-	float w[3], dEnd[2];
-	qboolean moves;
+	float w[3], dEnd[2], coef[2][3];
+	qboolean moves, near;
 	int e, i;
 
 	out[0] = outL;
@@ -338,6 +344,7 @@ static void SB_Process( void *voice, const float *mono, const srPose_t *start, c
 		dEnd[1] = v->d[1];
 	}
 
+	near = NF_Begin( &sb.nf, &v->near, dirEnd, end->distance, coef );
 	for ( e = 0; e < 2; e++ ) {
 		float *x = v->ear[e] + taps - 1;
 		SB_DelayRead( in, v->d[e], dEnd[e], n, x );
@@ -349,6 +356,8 @@ static void SB_Process( void *voice, const float *mono, const srPose_t *start, c
 			for ( i = 0; i < n; i++ )
 				out[e][i] += ( v->fade[i] - out[e][i] ) * ( step * ( i + 1 ) );
 		}
+		if ( near )
+			NF_Process( &v->near.ear[e], coef[e], out[e], n );
 		memmove( v->ear[e], v->ear[e] + n, ( taps - 1 ) * sizeof( float ) );
 	}
 	memmove( v->mono, v->mono + n, sb.hist * sizeof( float ) );
@@ -361,6 +370,7 @@ static void SB_Process( void *voice, const float *mono, const srPose_t *start, c
 		v->d[1] = dEnd[1];
 	}
 	VectorCopy( dirEnd, v->dir );
+	v->distance = end->distance;
 	v->primed = qtrue;
 	v->tailLeft = taps - 1 + sb.hist;
 }
@@ -378,6 +388,7 @@ static qboolean SB_Tail( void *voice, float *outL, float *outR ) {
 	left = v->tailLeft - sb.block;
 	VectorCopy( v->dir, pose.dir );
 	pose.width = 0.0f;
+	pose.distance = v->distance;
 	SB_Process( voice, sb_zero, &pose, &pose, outL, outR );
 	v->tailLeft = left;
 	return left > 0;
@@ -396,6 +407,8 @@ static void SB_ResetVoice( void *voice ) {
 	v->tri = -1;
 	v->primed = qfalse;
 	v->tailLeft = 0;
+	v->distance = 0.0f;
+	Com_Memset( &v->near, 0, sizeof( v->near ) );
 }
 
 
@@ -428,6 +441,7 @@ static void SB_ReleaseVoice( void **voice ) {
 
 static void SB_Shutdown( void ) {
 	free( sb.mem );
+	NF_Free( &sb.nf );
 	Com_Memset( &sb, 0, sizeof( sb ) );
 }
 
@@ -456,6 +470,9 @@ static qboolean SB_Init( int rate, int frameSize ) {
 	sb.block = frameSize;
 	sb.hist = (int)ceilf( sb.maxDelay ) + 2 * SB_DELAY_HALF + 2;
 	sb.kernel = SND_FracDelayKernel();
+	error = NF_Load( &sb.nf, path, rate );
+	if ( error )
+		Com_Printf( "HRTF renderer voice: no near field (s_nearField): %s\n", error );
 	Com_sprintf( sb.desc, sizeof( sb.desc ), "voice renderer, %s: %i directions, %i taps, delays up to %.0f us, %i Hz, %i-frame blocks",
 		COM_SkipPath( (char *)path ), sb.numDirs, sb.taps, sb.maxDelay * 1e6f / rate, rate, frameSize );
 	Com_Printf( "%s\n", sb.desc );
