@@ -28,6 +28,7 @@ Collision filtering uses Jolt's group/mask object layers (16 + 16 bits).
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/PhysicsMaterial.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 
@@ -168,6 +169,46 @@ public:
 	}
 };
 
+/*
+A hull's own surface material (Phys_AddCompoundMaterials). These are the
+only materials the module puts on shapes, so any material other than
+PhysicsMaterial::sDefault is one of them. Jolt keeps materials with the
+shapes, not in saved states: they are fixed when the body is added.
+*/
+class SurfaceMaterial final : public PhysicsMaterial
+{
+public:
+	SurfaceMaterial( float f, float r ) : friction( f ), restitution( r ) { }
+
+	float		friction;
+	float		restitution;
+};
+
+static inline const SurfaceMaterial *HullMaterial( const Body &body, const SubShapeID &id )
+{
+	const PhysicsMaterial *m = body.GetShape()->GetMaterial( id );
+	return m != PhysicsMaterial::sDefault ? static_cast<const SurfaceMaterial *>( m ) : nullptr;
+}
+
+/*
+Jolt's default combine (ContactConstraintManager: the geometric mean of the
+two frictions, the larger restitution), with a hull's material in place of
+its body's values. Pure functions of the two sides, so contacts combine the
+same on every machine and after any rollback; without materials they give
+exactly Jolt's default.
+*/
+static float CombineFriction( const Body &b1, const SubShapeID &s1, const Body &b2, const SubShapeID &s2 )
+{
+	const SurfaceMaterial *m1 = HullMaterial( b1, s1 ), *m2 = HullMaterial( b2, s2 );
+	return Sqrt( ( m1 ? m1->friction : b1.GetFriction() ) * ( m2 ? m2->friction : b2.GetFriction() ) );
+}
+
+static float CombineRestitution( const Body &b1, const SubShapeID &s1, const Body &b2, const SubShapeID &s2 )
+{
+	const SurfaceMaterial *m1 = HullMaterial( b1, s1 ), *m2 = HullMaterial( b2, s2 );
+	return max( m1 ? m1->restitution : b1.GetRestitution(), m2 ? m2->restitution : b2.GetRestitution() );
+}
+
 class MaskLayerFilter final : public ObjectLayerFilter
 {
 public:
@@ -201,6 +242,7 @@ struct physWorld_s
 	mutable ByteRecorder				recorder;
 	int									numBodies = 0;
 	bool								needOptimize = false;
+	uint64								layoutKey = 0;		// Phys_AddLayoutKey; 0 for none
 };
 
 static inline Vec3 ToMeters( const physWorld_t *w, const float v[3] )
@@ -298,6 +340,8 @@ physWorld_t *Phys_CreateWorld( const physWorldDesc_t *desc )
 	w->contactRecorder.toUnits = w->toUnits;
 	w->contactRecorder.contacts.reserve( (size_t)d.maxContacts );
 	w->system.SetContactListener( &w->contactRecorder );
+	w->system.SetCombineFriction( CombineFriction );
+	w->system.SetCombineRestitution( CombineRestitution );
 
 	return w;
 }
@@ -474,12 +518,30 @@ physBody_t Phys_AddBody( physWorld_t *world, const physBodyDesc_t *desc )
 physBody_t Phys_AddCompound( physWorld_t *world, const physBodyDesc_t *desc, int index,
 	const float *points, const int *hullCounts, int numHulls, int *numSkipped )
 {
+	return Phys_AddCompoundMaterials( world, desc, index, points, hullCounts, numHulls, nullptr, 0, nullptr, numSkipped );
+}
+
+physBody_t Phys_AddCompoundMaterials( physWorld_t *world, const physBodyDesc_t *desc, int index,
+	const float *points, const int *hullCounts, int numHulls,
+	const physMaterial_t *materials, int numMaterials, const int *hullMaterials, int *numSkipped )
+{
 	int skipped = 0, used = 0, offset = 0;
 
 	if ( numSkipped )
 		*numSkipped = 0;
 	if ( !world || !desc || !points || !hullCounts || numHulls <= 0 || !ValidIndex( world, index ) )
 		return PHYS_INVALID_BODY;
+	if ( numMaterials < 0 || ( numMaterials && !materials ) )
+		return PHYS_INVALID_BODY;
+
+	// one Jolt material per table entry, shared by the hulls that use it
+	Array<RefConst<PhysicsMaterial>> joltMaterials;
+	for ( int i = 0; i < numMaterials; i++ ) {
+		const float f = materials[i].friction, r = materials[i].restitution;
+		// NaN and negatives 0; friction at most 1000 (an infinite one would make NaN)
+		joltMaterials.push_back( new SurfaceMaterial( f > 0.0f ? ( f < 1000.0f ? f : 1000.0f ) : 0.0f,
+			r > 0.0f ? ( r < 1.0f ? r : 1.0f ) : 0.0f ) );
+	}
 
 	// each hull on its own first, so one degenerate brush can't sink the rest
 	StaticCompoundShapeSettings compound;
@@ -499,7 +561,10 @@ physBody_t Phys_AddCompound( physWorld_t *world, const physBodyDesc_t *desc, int
 		}
 		// no convex radius: level geometry keeps its exact corners and edges,
 		// so neighbouring brushes meet flush instead of with rounded seams
-		ShapeSettings::ShapeResult r = ConvexHullShapeSettings( hull, 0.0f ).Create();
+		ConvexHullShapeSettings hullSettings( hull, 0.0f );
+		if ( hullMaterials && hullMaterials[i] >= 0 && hullMaterials[i] < numMaterials )
+			hullSettings.mMaterial = joltMaterials[ hullMaterials[i] ];
+		ShapeSettings::ShapeResult r = hullSettings.Create();
 		// Jolt accepts a flat hull; level geometry with no volume is left out
 		if ( r.HasError() || r.Get()->GetVolume() < 1.0e-8f ) {
 			skipped++;
@@ -516,7 +581,7 @@ physBody_t Phys_AddCompound( physWorld_t *world, const physBodyDesc_t *desc, int
 
 	ShapeSettings::ShapeResult result = compound.Create();
 	if ( result.HasError() ) {
-		PhysPrintf( "Phys_AddCompound: %s\n", result.GetError().c_str() );
+		PhysPrintf( "Phys_AddCompoundMaterials: %s\n", result.GetError().c_str() );
 		return PHYS_INVALID_BODY;
 	}
 
@@ -725,7 +790,7 @@ struct stateHeader_t
 	uint32	version;
 	uint32	payloadSize;
 	uint32	numBodies;
-	uint64	layoutHash;		// body IDs and motion types, in ID order
+	uint64	layoutHash;		// body IDs and motion types, in ID order, and the layout key
 	uint64	payloadHash;
 };
 
@@ -743,6 +808,25 @@ static inline uint64 Fnv1a( uint64 hash, const void *data, size_t size )
 	return hash;
 }
 
+// integers in little-endian byte order, so a hash is the same on any host
+static inline uint64 FnvU32( uint64 hash, uint32 v )
+{
+	const uint8 b[4] = { (uint8)v, (uint8)( v >> 8 ), (uint8)( v >> 16 ), (uint8)( v >> 24 ) };
+	return Fnv1a( hash, b, sizeof( b ) );
+}
+
+static inline uint64 FnvU64( uint64 hash, uint64 v )
+{
+	return FnvU32( FnvU32( hash, (uint32)v ), (uint32)( v >> 32 ) );
+}
+
+static inline uint32 FloatBits( float f )
+{
+	uint32 u;
+	memcpy( &u, &f, sizeof( u ) );
+	return u;
+}
+
 static uint64 LayoutHash( const physWorld_t *world )
 {
 	BodyIDVector ids;
@@ -755,7 +839,7 @@ static uint64 LayoutHash( const physWorld_t *world )
 		const uint32 key[2] = { id.GetIndexAndSequenceNumber(), b ? (uint32)b->GetMotionType() : 0xffu };
 		hash = Fnv1a( hash, key, sizeof( key ) );
 	}
-	return hash;
+	return world->layoutKey ? FnvU64( hash, world->layoutKey ) : hash;
 }
 
 static void SaveToRecorder( const physWorld_t *world )
@@ -829,7 +913,40 @@ unsigned long long Phys_HashState( const physWorld_t *world )
 		return 0;
 
 	SaveToRecorder( world );
-	return Fnv1a( FNV_OFFSET, world->recorder.data.data(), world->recorder.data.size() );
+	const uint64 hash = Fnv1a( FNV_OFFSET, world->recorder.data.data(), world->recorder.data.size() );
+	return world->layoutKey ? FnvU64( hash, world->layoutKey ) : hash;
+}
+
+void Phys_AddLayoutKey( physWorld_t *world, unsigned long long key )
+{
+	if ( !world || !key )
+		return;
+	world->layoutKey = world->layoutKey ? FnvU64( world->layoutKey, key ) : key;
+	if ( !world->layoutKey )
+		world->layoutKey = 1;
+}
+
+unsigned long long Phys_HashSurfaceRules( const physSurfaceRule_t *rules, int numRules )
+{
+	if ( !rules || numRules <= 0 )
+		return 0;
+
+	uint64 hash = FnvU32( FNV_OFFSET, (uint32)numRules );
+	for ( int i = 0; i < numRules; i++ ) {
+		const char *p = rules[i].pattern ? rules[i].pattern : "";
+		const uint32 len = (uint32)strlen( p );
+
+		hash = FnvU32( hash, len );
+		for ( uint32 j = 0; j < len; j++ ) {
+			const uint8 c = (uint8)p[j];
+			const uint8 lower = ( c >= 'A' && c <= 'Z' ) ? (uint8)( c + ( 'a' - 'A' ) ) : c;
+			hash = Fnv1a( hash, &lower, 1 );
+		}
+		hash = FnvU32( hash, rules[i].surfaceFlags );
+		hash = FnvU32( hash, FloatBits( rules[i].friction ) );
+		hash = FnvU32( hash, FloatBits( rules[i].restitution ) );
+	}
+	return hash ? hash : 1;
 }
 
 } // extern "C"

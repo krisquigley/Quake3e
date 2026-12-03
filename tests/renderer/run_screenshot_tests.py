@@ -52,7 +52,7 @@ import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
 DEFAULT_GOLDEN = os.path.join(os.path.expanduser("~"), ".cache", "quake3e-tests", "golden")
 RENDERERS = ("opengl", "vulkan")
 
@@ -85,13 +85,6 @@ def gpu_string(log_text):
     return gpu + (f" / {m.group(1).strip()}" if m else "")
 
 
-def engine_env(args):
-    env = dict(os.environ, SDL_AUDIODRIVER="dummy")
-    if args.video_driver:
-        env["SDL_VIDEODRIVER"] = args.video_driver
-    return env
-
-
 def run_demo(args, renderer, home, frames):
     """Plays the demo as a timedemo with screenshots at the given frames. Returns (seconds, exit code, log)."""
     base = os.path.join(home, "baseq3")
@@ -117,12 +110,15 @@ def run_demo(args, renderer, home, frames):
            "+set", "cg_lagometer", "0",
            "+set", "timedemo", "1", "+set", "nextdemo", "quit",
            "+exec", "start.cfg", "+demo", args.demo]
+    env = engine_env(SDL_AUDIODRIVER="dummy")
+    if args.video_driver:
+        env["SDL_VIDEODRIVER"] = args.video_driver
     log_path = os.path.join(home, "console.log")
     start = time.time()
     with open(log_path, "w") as log:
         try:
             rc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                env=engine_env(args), cwd=home, timeout=args.timeout).returncode
+                                env=env, cwd=home, timeout=args.timeout).returncode
         except subprocess.TimeoutExpired:
             rc = "timeout"
     with open(log_path, encoding="utf-8", errors="replace") as f:

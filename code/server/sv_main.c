@@ -1200,7 +1200,9 @@ its own line ("E <time> <num> <hash>", "C <time> <num> <hash>"), so a
 comparison can say what diverged first. sv_snapshotHashDetail 2 also writes
 one line per snapshot built for a client ("S <time> <client> <hash>"), over
 the entity numbers and area bits it holds: what network relevance chose to
-send, which the frame hash doesn't see; and one line per game frame over
+send, which the frame hash doesn't see; one per snapshot over the entity
+states it holds ("U <time> <client> <hash>"), which sv_relevance interest
+may hold back; and one line per game frame over
 the relevance state, the area portals and the provider's own
 ("R <time> <hash>"), which rollback saves and restores. Used by
 tests/determinism.
@@ -1342,6 +1344,12 @@ void SV_HashSnapshot( int clientNum, const clientSnapshot_t *frame ) {
 	h = SV_HashBytes( h, &frame->areabytes, sizeof( frame->areabytes ) );
 	h = SV_HashBytes( h, frame->areabits, sizeof( frame->areabits ) );
 	FS_Printf( sv_hashFile, "S %i %i %016llx\n", sv.time, clientNum, (unsigned long long)h );
+	// the states sent, which sv_relevance interest may hold back
+	h = SV_HashBytes( FNV64_OFFSET, &clientNum, sizeof( clientNum ) );
+	for ( i = 0; i < frame->num_entities; i++ ) {
+		h = SV_HashBytes( h, frame->ents[i], sizeof( entityState_t ) );
+	}
+	FS_Printf( sv_hashFile, "U %i %i %016llx\n", sv.time, clientNum, (unsigned long long)h );
 	FS_Flush( sv_hashFile );
 }
 

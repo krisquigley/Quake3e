@@ -42,6 +42,8 @@ typedef struct {
 	int				slotTotal;							/* sum of slotAlloc */
 	int				mapBrushes;							/* brushes added to this world by PB_ADD_MAP_MODEL and PB_ADD_MAP_GEOMETRY */
 	int				mapPieces;							/* curve pieces added by PB_ADD_MAP_GEOMETRY */
+	pbMapMaterial_t	materials[ PB_MAX_MAP_MATERIALS ];	/* PB_SET_MAP_MATERIALS */
+	int				numMaterials;
 } pbModule_t;
 
 static pbModule_t	pb_modules[ VM_COUNT ];
@@ -206,6 +208,7 @@ typedef struct {
 	float	origin[3];
 	float	friction, restitution;
 	int		group, mask, userData, index;
+	qboolean	useMaterials;		// the module's PB_SET_MAP_MATERIALS table
 } pbMapRequest_t;
 
 typedef struct {
@@ -267,10 +270,107 @@ static int PB_GatherHulls( const colProvider_t *col, const pbMapRequest_t *c,
 	return total;
 }
 
+/*
+A shader pattern against a shader name, case ignored: '*' matches any run
+of characters (backtracking to the last '*'), everything else itself.
+*/
+static qboolean PB_PatternMatch( const char *pattern, const char *name ) {
+	const char *starP = NULL, *starN = NULL;
+
+	while ( *name ) {
+		if ( *pattern == '*' ) {
+			starP = ++pattern;
+			starN = name;
+		} else if ( *pattern && locase[ (byte)*pattern ] == locase[ (byte)*name ] ) {
+			pattern++;
+			name++;
+		} else if ( starP ) {
+			pattern = starP;
+			name = ++starN;
+		} else {
+			return qfalse;
+		}
+	}
+	while ( *pattern == '*' ) {
+		pattern++;
+	}
+	return *pattern ? qfalse : qtrue;
+}
+
+/*
+The table decides how map geometry added with it simulates, but is not in
+the bodies' saved state, so it goes into the world's layout key: peers
+whose tables differ get different state hashes, and refuse each other's
+saved states, instead of silently simulating differently. The table as
+used: after PB_SET_MAP_MATERIALS has clamped it. Every table set since
+PB_RESET_WORLD counts, as bodies keep the materials they were added with;
+an empty one adds nothing, so a world that never had a table hashes as it
+did before tables.
+*/
+static void PB_HashMaterials( const pbModule_t *m, physWorld_t *world ) {
+	physSurfaceRule_t rules[ PB_MAX_MAP_MATERIALS ];
+	int i;
+	for ( i = 0; i < m->numMaterials; i++ ) {
+		rules[i].pattern = m->materials[i].shader;
+		rules[i].surfaceFlags = (unsigned int)m->materials[i].surfaceFlags;
+		rules[i].friction = m->materials[i].friction;
+		rules[i].restitution = m->materials[i].restitution;
+	}
+	Phys_AddLayoutKey( world, Phys_HashSurfaceRules( rules, m->numMaterials ) );
+}
+
+// the first of the module's materials a surface matches; -1 for none
+static int PB_SurfaceMaterial( const pbModule_t *m, const colSurface_t *s ) {
+	int i;
+	for ( i = 0; i < m->numMaterials; i++ ) {
+		const pbMapMaterial_t *mat = &m->materials[i];
+		if ( ( s->surfaceFlags & mat->surfaceFlags ) != mat->surfaceFlags ) {
+			continue;
+		}
+		if ( !mat->shader[0] || PB_PatternMatch( mat->shader, s->shader ) ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static int PB_CurvePiecesOf( const colProvider_t *col, const int *curves, int numCurves ) {
+	int i, n = 0;
+	for ( i = 0; i < numCurves; i++ ) {
+		n += col->CurvePieces( curves[i] );
+	}
+	return n;
+}
+
+// each hull's material, in PB_GatherHulls' order: brushes, then each curve's pieces
+static void PB_HullMaterials( const pbModule_t *m, const colProvider_t *col,
+		const int *brushes, int numBrushes, const int *curves, int numCurves, int *hullMaterials ) {
+	colSurface_t s;
+	int i, j, h = 0, mat;
+	const int numHulls = numBrushes + PB_CurvePiecesOf( col, curves, numCurves );
+
+	for ( i = 0; i < numBrushes; i++ ) {
+		Com_Memset( &s, 0, sizeof( s ) );
+		hullMaterials[h++] = col->SolidSurface( brushes[i], &s ) ? PB_SurfaceMaterial( m, &s ) : -1;
+	}
+	for ( i = 0; i < numCurves; i++ ) {
+		const int pieces = col->CurvePieces( curves[i] );
+		Com_Memset( &s, 0, sizeof( s ) );
+		mat = col->CurveSurface( curves[i], &s ) ? PB_SurfaceMaterial( m, &s ) : -1;
+		for ( j = 0; j < pieces; j++ ) {
+			hullMaterials[h++] = mat;
+		}
+	}
+	if ( h != numHulls ) {
+		Com_Error( ERR_DROP, "PB_HullMaterials: %i hulls, expected %i", h, numHulls );
+	}
+}
+
 static void PB_AddMapHulls( pbModule_t *m, physWorld_t *world, const pbMapRequest_t *c, pbMapResult_t *r ) {
 	const colProvider_t *col = Col_Provider();
 	physBodyDesc_t d;
-	int *brushes = NULL, *curves = NULL, *counts;
+	int *brushes = NULL, *curves = NULL, *counts, *hullMaterials = NULL;
+	physMaterial_t materials[ PB_MAX_MAP_MATERIALS ];
 	float *points;
 	int i, total, numHulls;
 
@@ -333,8 +433,21 @@ static void PB_AddMapHulls( pbModule_t *m, physWorld_t *world, const pbMapReques
 	d.mask = (unsigned int)c->mask;
 	d.userData = (unsigned int)c->userData;
 
-	r->body = (int)Phys_AddCompound( world, &d, c->index, points, counts, numHulls, &r->numSkipped );
+	if ( c->useMaterials && m->numMaterials > 0 ) {
+		hullMaterials = Z_Malloc( numHulls * sizeof( int ) );
+		PB_HullMaterials( m, col, brushes, r->numBrushes, curves, r->numCurves, hullMaterials );
+		for ( i = 0; i < m->numMaterials; i++ ) {
+			materials[i].friction = m->materials[i].friction;
+			materials[i].restitution = m->materials[i].restitution;
+		}
+	}
 
+	r->body = (int)Phys_AddCompoundMaterials( world, &d, c->index, points, counts, numHulls,
+		materials, hullMaterials ? m->numMaterials : 0, hullMaterials, &r->numSkipped );
+
+	if ( hullMaterials ) {
+		Z_Free( hullMaterials );
+	}
 	Z_Free( points );
 	Z_Free( counts );
 done:
@@ -390,6 +503,7 @@ static void PB_AddMapGeometry( pbModule_t *m, physWorld_t *world, const pbAddMap
 	q.group = c->group;
 	q.mask = c->mask;
 	q.userData = c->userData;
+	q.useMaterials = qtrue;
 	PB_AddMapHulls( m, world, &q, &mr );
 	r->body = mr.body;
 	r->numBrushes = mr.numBrushes;
@@ -529,6 +643,7 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 			}
 			m->mapBrushes = 0;
 			m->mapPieces = 0;
+			m->numMaterials = 0;
 			PB_WriteResult( results + rpos, hdr.op, need, 1 );
 			break;
 		}
@@ -719,6 +834,33 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 			r.hdr.size = need;
 			PB_AddMapGeometry( m, world, &c, &r );
 			Com_Memcpy( results + rpos, &r, sizeof( r ) );
+			break;
+		}
+
+		case PB_SET_MAP_MATERIALS: {
+			pbSetMapMaterials_t c;
+			int i;
+			if ( hdr.size < (int)sizeof( c ) ) {
+				PB_BadCommand( "wrong size for this op", hdr.op, hdr.size );
+			}
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			m->numMaterials = 0;
+			if ( c.numMaterials >= 0 && c.numMaterials <= PB_MAX_MAP_MATERIALS ) {
+				if ( hdr.size != (int)sizeof( c ) + c.numMaterials * (int)sizeof( pbMapMaterial_t ) ) {
+					PB_BadCommand( "bad material count", hdr.op, hdr.size );
+				}
+				Com_Memcpy( m->materials, cmd + sizeof( c ), c.numMaterials * sizeof( pbMapMaterial_t ) );
+				for ( i = 0; i < c.numMaterials; i++ ) {
+					pbMapMaterial_t *mat = &m->materials[i];
+					mat->shader[ PB_MATERIAL_PATTERN - 1 ] = '\0';
+					// NaN and negatives: 0; friction at most 1000, as manifests allow
+					mat->friction = mat->friction > 0.0f ? ( mat->friction < 1000.0f ? mat->friction : 1000.0f ) : 0.0f;
+					mat->restitution = mat->restitution > 0.0f ? ( mat->restitution < 1.0f ? mat->restitution : 1.0f ) : 0.0f;
+				}
+				m->numMaterials = c.numMaterials;
+				PB_HashMaterials( m, world );
+			}
+			PB_WriteResult( results + rpos, hdr.op, need, m->numMaterials );
 			break;
 		}
 
