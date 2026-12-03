@@ -1,0 +1,706 @@
+# Spatial audio
+
+A guide to the spatial sound backend (`s_backend spatial`): what each stage does, the output drivers on each platform, how to set it up, and how to test it. The cvar reference at the end is generated from the code (`tools/docs/cvar_reference.py`), and the descriptions live in the code. The work is tracked in [#2](https://github.com/krisquigley/Quake3e/issues/2), and each stage names its own issue.
+
+## Choosing a setting
+
+`s_profile <name>` sets a group of cvars. `s_profile` on its own lists the groups and marks the one in use. The launcher's "Sound profile" option does the same.
+
+| Profile | What it sets |
+|---|---|
+| `classic` | the original Quake 3 mixer (`s_backend base`) |
+| `pan` | the new mixer, with stereo panning only |
+| `hrtf` | 3D positioning with an HRTF, and occlusion; no reflections |
+| `reflections-low`, `reflections`, `reflections-high` | the same, with reflections: Steam Audio's at, in turn, more rays, more bounces, longer responses, more sound positions and more frequent updates; or the engine's, with `s_reflectionEngine engine` |
+
+The stages below are cvars on top of a profile. A latched cvar takes effect at the next `snd_restart`. `s_info` prints what is running: the renderer, the reflections, the output driver and its period, the latency below the callback where the driver reports it, and the underruns.
+
+## The stages
+
+### The direct sound
+
+Every mix block ([`s_spatialBlock`](#s_spatialblock) frames), each sound's direction from the listener is updated. Between the game's updates it glides ([`s_spatialGlide`](#s_spatialglide)). [`s_hrtfRenderer`](#s_hrtfrenderer) picks what turns it into the two ears:
+
+- **`hoa5`** (the default; #10) encodes every sound into one order-5 Ambisonics bus of 36 channels. The bus is decoded once per block by the order-5 MagLS decoder of the HRTF tables ([`s_hrtfData`](#s_hrtfdata)). Its cost per sound is the lowest, so it costs least once there are more than about 14 sounds.
+- **`voice`** (#9) gives each sound its own HRTF. It blends the three measured directions round the sound and moves each ear's delay sample by sample.
+- **`steamaudio`** is Steam Audio's binaural effect, with the SOFA file of [`s_hrtfFile`](#s_hrtffile). [`s_hrtfInterpolation`](#s_hrtfinterpolation) applies to it.
+
+If the chosen renderer can't run (`voice` and `hoa5` need the tables, `steamaudio` needs the library), another that can is used. [`s_spatialHRTF 0`](#s_spatialhrtf) pans left and right instead.
+
+Optional cues, all off by default because they change how the game sounds:
+
+- **Near field** ([`s_nearField`](#s_nearfield), #13). A sound nearer than the HRTF set's measurement distance (1.2 m for SADIE II) is shelved per ear, as near a head: the near ear louder, the far ear quieter. It works with `voice` and `hoa5`, and with tables cooked since #13.
+- **Air absorption** ([`s_airAbsorption`](#s_airabsorption), #15): highs fall with distance, by ISO 9613-1.
+- **Doppler for one-shot sounds** ([`s_dopplerOneShot`](#s_doppleroneshot), #15), with no added delay. Looping sounds keep the game's own Doppler ([`s_doppler`](#s_doppler)).
+
+### Width and the level's speakers
+
+Looping sounds that a map places (`target_speaker`) are read from the level's entities (#128), and `s_mapSpeakers` lists them. Each plays as a sphere of [`s_ambientRadius`](#s_ambientradius) units (#88, #111):
+- It fills the directions the sphere covers: wider as the listener comes closer, and all round inside it.
+- Its low end and part of its highs play as a point. The rest is spread over the covered directions by decorrelated copies (the spread bus, `snd_spread.c`).
+
+### Occlusion
+
+[`s_occlusion`](#s_occlusion) muffles sounds hidden behind the level's geometry, per band.
+- **How much:** by the mass law, thicker walls block more, and highs more than lows. [`s_occlusionStrength`](#s_occlusionstrength) scales it, up to [`s_occlusionMaxLoss`](#s_occlusionmaxloss) dB.
+- **Movers:** doors and platforms block sound as well ([`s_occlusionMovers`](#s_occlusionmovers)).
+- **Where it runs:** the traces run on the game thread, and the filters glide on the render side.
+
+### Pathing
+
+A sound blocked by walls also comes round them, and is heard from the doorway or corner it passes ([`s_pathing`](#s_pathing)). [`s_pathingEngine`](#s_pathingengine) picks what does it:
+- **`engine`** (the default, #87) uses the engine's own graph of probes ([`s_pathingSpacing`](#s_pathingspacing)). It is baked a slice per frame and saved in `spatial/`. Each path plays through the HRTF renderer from its own direction, with no Steam Audio.
+- **`steamaudio`** uses Steam Audio's pathing, played with the reflections ([`s_pathingRender`](#s_pathingrender)).
+
+### Reflections
+
+[`s_reflections`](#s_reflections) turns on the reflections and the reverb of the level. [`s_reflectionEngine`](#s_reflectionengine) picks what makes them. [`s_reflectionGain`](#s_reflectiongain) sets their level.
+
+- **Steam Audio's** (the default) trace rays over the level's triangles ([`s_reflectionRays`](#s_reflectionrays), [`s_reflectionBounces`](#s_reflectionbounces)).
+  - They do this every [`s_reflectionInterval`](#s_reflectioninterval) ms, for up to [`s_reflectionSources`](#s_reflectionsources) sound positions. Each response is [`s_reflectionDuration`](#s_reflectionduration) s long and is convolved on the render side.
+  - They use Embree where the library has it ([`s_reflectionEmbree`](#s_reflectionembree)).
+  - [`s_reflectionOrder 3`](#s_reflectionorder) renders the first [`s_reflectionEarlyTime`](#s_reflectionearlytime) s at order 3 (#12), for sharper directions.
+  - [`s_reflectionDecoder`](#s_reflectiondecoder) `magls` (the default, #11) decodes them with the tables' MagLS decoder, rotated to the listener every block.
+- **The engine's** (`engine`, #17) are a late reverb for each sound position: a feedback delay network whose room is estimated from the level's collision model. They need no Steam Audio. [`s_reflectionDecayScale`](#s_reflectiondecayscale) sets the reverb's length.
+- **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16) give the early reflections.
+  - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
+  - **Validity:** each path is checked for a clear line on a thread of its own, every [`s_imageSourceInterval`](#s_imagesourceinterval) ms.
+  - **Hand-over:** over Steam Audio's reflections, [`s_imageSourceHandOver`](#s_imagesourcehandover) sets what Steam Audio keeps. With the engine's reverb, they are its early part.
+  - **Order:** first order only for now; #154 adds the second.
+
+The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's reflections at order 1 took 22% of a core on the audio callback, and need a 256-frame period. The engine's reverb with image sources took 11%, at 128 frames ([#148](https://github.com/krisquigley/Quake3e/issues/148)).
+
+### The output
+
+[`s_limiter`](#s_limiter) turns the mix down smoothly where it would go over full scale, instead of clipping.
+
+## Output drivers
+
+[`s_driver`](#s_driver) picks the platform's output. The Makefile builds with SDL on every platform (`USE_SDL=1`), and the native drivers below come with it on macOS and Linux:
+
+| Platform | Drivers | Notes |
+|---|---|---|
+| macOS | `auto`, `coreaudio`, `sdl` | `auto` (the default) tries Core Audio, then SDL |
+| Linux | `auto`, `pipewire`, `sdl` | `pipewire` is built in when the build finds PipeWire's headers (`pkg-config libpipewire-0.3`). `auto` (the default) tries PipeWire, then SDL. PipeWire's library is loaded at run time ([`s_pipewireLib`](#s_pipewirelib)), so the engine runs without it. A build without SDL has one driver of its own: ALSA (`linux_snd.c`) |
+| Windows | `sdl`; or `wasapi`, `dsound` in a build without SDL (the MSVC projects, or MinGW with `USE_SDL=0`) | The Makefile's build has only SDL. A build without SDL has no `auto`: the default is WASAPI on Windows 7 and later, else DirectSound, which also plays when WASAPI doesn't start. WASAPI's shared mode runs at the audio engine's smallest period on Windows 10 and later ([`s_wasapiLowLatency`](#s_wasapilowlatency)), and [`s_wasapiExclusive`](#s_wasapiexclusive) takes the device for itself. WASAPI renders in the device's callback only with `s_spatialDriver pull`, and that hasn't yet run on Windows |
+
+`auto` uses SDL when the `SDL_AUDIODRIVER` environment variable names a driver other than the native one.
+
+[`s_spatialDriver`](#s_spatialdriver) picks how the mix reaches the device:
+- **In the device's callback.** `auto` renders there with SDL, PipeWire and Core Audio. [`s_spatialPeriod`](#s_spatialperiod) 0 picks the period: 128 frames (2.7 ms at 48 kHz), or 256 with Steam Audio's reflections. The mix block is made no larger than the period.
+- **Pushed ahead.** Otherwise the mix is pushed into the device's buffer ahead of playback ([`s_spatialMixAhead`](#s_spatialmixahead)), on a thread of its own ([`s_spatialThread`](#s_spatialthread)) or on the main thread. `auto` also falls back to push when Steam Audio's reflections are heavier than the `reflections` profile (the engine's never are), or after the callback has run late repeatedly.
+
+`s_info` prints the driver, the period and the latency below the callback. For example: Core Audio on a MacBook's speakers, 926 frames (19.3 ms) at a 128-frame period. To measure from key press to sound with a microphone, use `s_latencyTest`; [`tools/audio/README.md`](../tools/audio/README.md#measuring-key-to-sound-latency-s_latencytest-7) has the procedure.
+
+## Setting it up
+
+**The engine's own renderers need only HRTF tables.** These are the default `hoa5`, `voice`, the image sources and the engine's reverb.
+- `tools/audio/hrtf_cook.py` cooks the tables from a SOFA file. Python needs numpy, scipy and h5py; see [`tools/audio/README.md`](../tools/audio/README.md#hrtf_cookpy).
+- The set we use is SADIE II KU100 `D1_48K_24bit_256tap_FIR_SOFA.sofa` (University of York, Apache 2.0, https://zenodo.org/records/12092466).
+- Point [`s_hrtfData`](#s_hrtfdata) at the cooked `.hrtf` file.
+- With these and no Steam Audio, the `hrtf` profile plays HRTF and occlusion. For reflections, add `s_reflections 1`, `s_reflectionEngine engine` and `s_reflectionEarly imagesource`.
+
+**Steam Audio is optional.** It plays the `steamaudio` renderer, its own reflections and its own pathing.
+- **Library:** it is in the Steam Audio 4.8.1 SDK (`steamaudio_4.8.1.zip`, see [`code/steamaudio/README.md`](../code/steamaudio/README.md)), and is loaded at run time from [`s_steamAudioLib`](#s_steamaudiolib). Without it the engine still runs. The SDK has no library for Linux arm64 or Windows arm64.
+- **HRTF:** it takes its HRTF from a SOFA file ([`s_hrtfFile`](#s_hrtffile)). Leave that empty for its built-in HRTF, which has no data below about 45° down. The cooker also writes a `.sofa` copy for it, with smoothed spectra and no onset delay (1.70 ms less latency with SADIE II D1).
+
+**The launcher** (`python3 launch.py`; see [the README](../README.md#launcher)) has an option for each of these. It cooks the tables and the SOFA copy before launching, whenever they are missing or out of date ("Smooth the HRTF file"). By default it looks for the Steam Audio library under `~/workspace/steamaudio-4.8.1/steamaudio/lib/<platform>/`, and for the SOFA file at `~/workspace/hrtf-sadie2/D1_HRIR_SOFA/D1_48K_24bit_256tap_FIR_SOFA.sofa`. Its options are listed in `tools/launcher/features.json`.
+
+## Testing
+
+`tests/audio/run_audio_tests.py` runs the engine and checks what it renders, by group:
+
+```
+python3 tests/audio/run_audio_tests.py --only positional \
+    --basepath <q3a> --hrtf-data <D1.hrtf> --steamaudio <libphonon> --hrtf-file <D1.sofa>
+```
+
+- **Groups:** `positional`, `motion`, `distance`, `occlusion`, `reflection`, `imagesource`, `pathing`, `width`, `speakers`, `cost`, `demo`, `pull`, `latency` and `lead`. The docstring at the top of the script says what each checks.
+- **Inputs:** it needs the retail `pak0.pk3` to `pak8.pk3` (`--basepath` or `Q3_BASEPATH`). Each other input adds variants: Steam Audio (`--steamaudio`), a SOFA file (`--hrtf-file`) and the cooked tables (`--hrtf-data`).
+- **Goldens:** hashes of the renders that are repeatable, kept per build in `tests/audio/golden.json` (`linux-x86_64` and `darwin-aarch64`). `--update-golden` records them. A change that alters them is re-recorded on each build. [`CLAUDE.md`](../CLAUDE.md#tests) says who records which.
+
+`s_spatialTest`, `s_spatialSweepTest`, `s_occlusionTest`, `s_reflectionTest`, `s_imageSourceTest` and the other `s_*Test` commands render the cases the harness checks, and can be run from the console.
+
+## Cvar reference
+
+<!-- BEGIN cvar reference: generated by tools/docs/cvar_reference.py; edit the descriptions in the code -->
+Generated from the code; each description is its cvar's `Cvar_SetDescription`. A section lists every cvar its file can register, and some exist only in some builds: `win_snd.c`'s only on Windows without SDL, `linux_snd.c`'s and `snd_dma.c`'s `s_device` only without SDL. Flags:
+
+- **archived**: saved in q3config.cfg
+- **latched**: a change takes effect at the next `snd_restart` (or the next start)
+- **cheat**: set only with `sv_cheats 1`
+- **developer**: set only with `developer 1`
+- **protected**: can't be set by a game module or a server
+- **command line only**: set only on the command line
+- **read only**: set by the engine
+
+### `code/client/snd_dma.c`
+
+#### `s_device`
+
+Default `default`; archived, latched.
+
+Set ALSA output device
+
+- Use "default", "sysdefault", "front", etc.
+- Enter aplay -L in your shell to see all options.
+- Please note that only mono/stereo devices are acceptable.
+
+#### `s_khz`
+
+Default `22`; archived, latched; 0 to 48, integer.
+
+Specifies the sound sampling rate, (8, 11, 22, 44, 48) in kHz. Default value is 22.
+
+#### `s_mixAhead`
+
+Default `0.2`; archived; 0.001 to 0.5, number.
+
+Amount of time to pre-mix sound data to avoid potential skips/stuttering in case of unstable framerate. Higher values add more CPU usage.
+
+#### `s_mixOffset`
+
+Default `0`; archived, developer; 0 to 0.5, number.
+
+No description in the code.
+
+#### `s_show`
+
+Default `0`; cheat.
+
+Debugging output (used sound files).
+
+#### `s_testsound`
+
+Default `0`; cheat.
+
+Debugging tool that plays a simple sine wave tone to test the sound system.
+
+### `code/client/snd_hrtfdata.c`
+
+#### `s_hrtfData`
+
+Default (empty); archived, latched.
+
+Spatial backend: HRTF tables for s_hrtfRenderer voice and hoa5, written by tools/audio/hrtf_cook.py from a SOFA file (&lt;in.sofa> &lt;out.hrtf>): a full path, or a path in the game's file system. Requires snd_restart.
+
+### `code/client/snd_main.c`
+
+#### `s_backend`
+
+Default `base`; archived, latched.
+
+Sound backend:
+
+- `base`: classic Quake 3 mixer
+- `spatial`: new mixer that 3D sound processing is being built on (headphones)
+
+Requires snd_restart.
+
+#### `s_doppler`
+
+Default `1`; archived; 0 to 1, integer.
+
+Enables doppler effect on moving projectiles.
+
+#### `s_initsound`
+
+Default `1`.
+
+Whether or not to startup the sound system.
+
+#### `s_musicVolume`
+
+Default `0.25`; archived; 0 to 1, number.
+
+Sets volume for in-game music only.
+
+#### `s_muteWhenMinimized`
+
+Default `1`; archived; 0 to 1, integer.
+
+Mutes all audio while game is minimized.
+
+#### `s_muteWhenUnfocused`
+
+Default `1`; archived; 0 to 1, integer.
+
+Mutes all audio while game window is unfocused.
+
+#### `s_volume`
+
+Default `0.8`; archived; 0 to 1, number.
+
+Sets master volume for all game audio.
+
+### `code/client/snd_mem.c`
+
+#### `com_soundMegs`
+
+Default `8`; archived, latched; 1 to 512, integer.
+
+Amount of memory (RAM) assigned to the sound buffer (in MB).
+
+### `code/client/snd_spatial.c`
+
+#### `s_airAbsorption`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: sounds lose their highs with distance as the air takes them, by ISO 9613-1 at 20 C and 50% humidity: at 1,000 units (31 m) 3.3 dB at 8 kHz and 0.9 dB at 4 kHz. Takes effect at once.
+
+#### `s_ambientRadius`
+
+Default `192`; archived; 0 to 1024, number.
+
+Spatial backend: size, in game units, of the looping sounds that maps place (target_speaker): they fill the directions such a sphere covers, wider as the listener comes closer and all round inside it. Below 500 Hz, and for the share ((1 + cos w) / 2)^2 of the power above, a wide sound plays as a point at its direction; the rest is decorrelated over the directions its width w covers (snd_spread.c). Needs the HRTF tables (s_hrtfData); without them, and at 0, the sounds play as point sources. Takes effect at once.
+
+#### `s_dopplerOneShot`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: Doppler shift for one-shot sounds. A sound that starts with this on plays higher while its distance falls and lower while it grows, by the speed at which the distance changes over the speed of sound (a player running past at 320 units/s: 3%, half a semitone). Adds no delay. Looping sounds keep the game's own Doppler (s_doppler).
+
+#### `s_hrtfFile`
+
+Default (empty); archived, latched.
+
+Spatial backend: path to an HRTF in SOFA format (SimpleFreeFieldHRIR), e.g. a full-sphere dataset such as SADIE II. Empty uses Steam Audio's built-in HRTF, which has no data below about 45 degrees down. Requires snd_restart.
+
+#### `s_hrtfInterpolation`
+
+Default `nearest`; archived.
+
+Spatial backend: how the HRTF is taken between measured directions.
+
+- `nearest`: the nearest measured direction; keeps the time difference between the ears and steps between directions (small steps with dense sets such as SADIE II; tools/audio/hrtf_cook.py smooths their spectra)
+- `bilinear`: blend of the four nearest; Steam Audio 4.8.1 then keeps little of the time difference between the ears
+
+Takes effect at once.
+
+#### `s_hrtfRenderer`
+
+Default `hoa5`; archived, latched.
+
+Spatial backend: what renders the direct sound's HRTF (`SR_Names()`).
+
+- `steamaudio`: Steam Audio's binaural effect with the SOFA file of s_hrtfFile (s_steamAudioLib)
+- `voice`: the engine's own, with the tables of s_hrtfData (tools/audio/hrtf_cook.py): blends the three measured directions around each sound and moves each ear's delay per sample
+- `hoa5`: the engine's order-5 Ambisonics: every sound into one 36-channel bus, decoded once per block by the order-5 decoder of s_hrtfData; costs less per sound than voice
+
+If the one chosen can't run (voice and hoa5 need s_hrtfData), another that can is used. Requires snd_restart.
+
+#### `s_imageSourceEdge`
+
+Default `8`; archived; 0 to 64, number.
+
+Spatial backend: with s_reflectionEarly imagesource, game units of hysteresis at a face's edges: a reflection starts when it lands this far inside the face and stops when it lands this far outside, so it doesn't flicker on the edge.
+
+#### `s_imageSourceFade`
+
+Default `20`; archived; 1 to 500, number.
+
+Spatial backend: with s_reflectionEarly imagesource, milliseconds over which a reflection fades in or out when it appears or disappears.
+
+#### `s_imageSourceHandOver`
+
+Default `keep`; archived.
+
+Spatial backend: with s_reflectionEarly imagesource over Steam Audio's reflections, what Steam Audio keeps. keep: its whole response at order 1, with the image sources' paths sharp at the higher orders on top; cut: only its response after s_reflectionEarlyTime, the image sources alone before it (first-order paths only, so a sparser, quieter early part; for every sound, so one with no image sources, beyond the 64 at once or with s_imageSourceMaxPaths 0, has no early reflections). Takes effect at once.
+
+#### `s_imageSourceInterval`
+
+Default `33`; archived; 5 to 500, integer.
+
+Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block.
+
+#### `s_imageSourceMaxPaths`
+
+Default `8`; archived; 0 to 16, integer.
+
+Spatial backend: with s_reflectionEarly imagesource, the most reflection paths each sound plays; the strongest are kept.
+
+#### `s_imageSourceMinArea`
+
+Default `1`; archived; 0 to 100, number.
+
+Spatial backend: with s_reflectionEarly imagesource, square metres a flat face needs to reflect (1 m is 32 game units). Applies from the next level.
+
+#### `s_khz`
+
+Default `22`; archived, latched; 0 to 48, integer.
+
+Specifies the sound sampling rate, (8, 11, 22, 44, 48) in kHz. Default value is 22. The spatial backend always uses at least 44 kHz.
+
+#### `s_limiter`
+
+Default `1`; archived; 0 to 1, integer.
+
+Spatial backend: turn the output down smoothly when it would go over full scale, instead of clipping (which is heard as pops).
+
+#### `s_nearField`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: a sound nearer than the HRTF set's measurement distance (1.2 m, 38 units, for SADIE II) changes each ear as it does near a head: the near ear louder, most at low frequencies, and the far ear quieter, most at high ones. With the engine's renderers (s_hrtfRenderer voice and hoa5) and tables cooked since #13. Takes effect at once.
+
+#### `s_nearFieldMaxBoost`
+
+Default `9`; archived; 0 to 24, number.
+
+Spatial backend, with s_nearField 1: the most the near field may raise an ear, in dB. With SADIE II the near ear gains at most 6.3 dB, for a sound 0.2 m away or nearer. Takes effect at once.
+
+#### `s_occlusion`
+
+Default `1`; archived; 0 to 1, integer.
+
+Spatial backend: muffle sounds hidden behind world geometry.
+
+#### `s_occlusionMaxLoss`
+
+Default `30`; archived; 0 to 100, number.
+
+Spatial backend: most a sound can lose through walls, in dB (highest band; lower bands are scaled down with it), so sounds behind thick walls stay audible.
+
+#### `s_occlusionMovers`
+
+Default `1`; archived; 0 to 1, integer.
+
+Spatial backend: doors, platforms and other moving brushes block sound too.
+
+#### `s_occlusionStrength`
+
+Default `1`; archived; 0 to 3, number.
+
+Spatial backend: scales how much sound walls block (1 = mass law: thicker walls block more, highs more than lows).
+
+#### `s_pathing`
+
+Default `1`; archived; 0 to 1, integer.
+
+Spatial backend: sound blocked by walls finds its way round them and is heard from the doorway or corner it comes through (s_pathingEngine; Steam Audio's needs its reflections, s_reflections). Each level is baked once (saved in spatial/).
+
+#### `s_pathingEngine`
+
+Default `engine`; archived.
+
+Spatial backend, with pathing: what finds the way round obstacles and plays it.
+
+- `steamaudio`: Steam Audio's pathing, played with the reflections (s_pathingRender)
+- `engine`: the engine's own graph of the probes (baked a slice per frame, saved in spatial/), its paths played through the HRTF renderer, each from its own direction; needs no Steam Audio (default)
+
+Takes effect at once.
+
+#### `s_pathingGain`
+
+Default `1`; archived; 0 to 4, number.
+
+Spatial backend: level of sound that comes round obstacles (pathing).
+
+#### `s_pathingRender`
+
+Default `ambisonic`; archived.
+
+Spatial backend, with pathing: "ambisonic" renders sound that comes round obstacles at order 1 with the reflections; "source" renders it through the HRTF from the direction it arrives from (needs s_spatialHRTF 1).
+
+#### `s_pathingSpacing`
+
+Default `96`; archived; 48 to 256, number.
+
+Spatial backend: distance between pathing probes in game units. Smaller is more precise but bakes for longer. Applies from the next level.
+
+#### `s_reflectionBounces`
+
+Default `8`; archived; 1 to 64, integer.
+
+Spatial backend: bounces per ray (more = longer, more accurate reverb tails, slower).
+
+#### `s_reflectionDecayScale`
+
+Default `0.2`; archived; 0.05 to 2, number.
+
+Spatial backend, with s_reflectionEngine engine: the reverb's decay times over those the room's surfaces would give; 1 is the room's own. The reverb keeps its energy, so a shorter one starts louder. 0.2 (the default) is about as long as Steam Audio's. Takes effect at once.
+
+#### `s_reflectionDecoder`
+
+Default `magls`; archived.
+
+Spatial backend: what turns the reflections (Ambisonics) into the two ears.
+
+- `steamaudio`: Steam Audio's decoder, with the HRTF of s_hrtfFile
+- `magls`: the engine's MagLS decoder from s_hrtfData (tools/audio/hrtf_cook.py), rotated to the listener every block; Steam Audio's if the tables have none (default)
+
+Takes effect at once.
+
+#### `s_reflectionDuration`
+
+Default `1.0`; archived, latched; 0.2 to 3, number.
+
+Spatial backend: seconds of each reflection response simulated. Requires snd_restart.
+
+#### `s_reflectionEarly`
+
+Default `steamaudio`; archived.
+
+Spatial backend: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).
+
+- `steamaudio`: Steam Audio's reflections, convolved in blocks (default)
+- `imagesource`: the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 through the MagLS decoder (with Steam Audio's reflections, s_reflectionOrder 3 and s_reflectionDecoder magls). On top of Steam Audio's reflections as s_imageSourceHandOver says, or of the engine's tail (s_reflectionEngine engine). The level's faces are read only while this is set
+
+Takes effect at once.
+
+#### `s_reflectionEarlyTime`
+
+Default `0.1`; archived, latched; 0 to 3, number.
+
+Spatial backend: with s_reflectionOrder 3, seconds of each reflection response rendered at order 3, rounded up to the mix block; 0 renders it all at order 1. At s_reflectionDuration or more it is all at order 3 from one simulation, whose responses take about 8 times the memory of order 1's (1224 MB against 509 MB after loading q3dm6 with the reflections profile). Requires snd_restart.
+
+#### `s_reflectionEmbree`
+
+Default `1`; archived, latched; 0 to 1, integer.
+
+Spatial backend: trace reflections with Intel Embree (faster) instead of Steam Audio's own ray tracer. Requires snd_restart.
+
+#### `s_reflectionEngine`
+
+Default `steamaudio`; archived, latched.
+
+Spatial backend, with s_reflections: what makes the reflections and reverb.
+
+- `steamaudio`: Steam Audio's ray tracing and convolution (needs s_steamAudioLib) (default)
+- `engine`: the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, estimated from the level's collision model; needs no Steam Audio; its early reflections come from the image sources (s_reflectionEarly imagesource)
+
+Requires snd_restart.
+
+#### `s_reflectionGain`
+
+Default `0.5`; archived; 0 to 4, number.
+
+Spatial backend: level of reflections and reverb. 1 is physically based relative to a sound 1 m away; the default is quieter so nearby sounds stay clear.
+
+#### `s_reflectionInterval`
+
+Default `100`; archived; 10 to 1000, integer.
+
+Spatial backend: milliseconds between reflection simulations (lower = follows movement faster, more CPU).
+
+#### `s_reflectionOrder`
+
+Default `1`; archived, latched; 1 to 3, integer.
+
+Spatial backend: Ambisonics order of the early reflections, 1 or 3 (2 counts as 1). At 3, the first s_reflectionEarlyTime seconds of each response are rendered at order 3 (sharper directions) and the rest at order 1, from a second, short simulation at order 3. On the bots demo with the reflections profile it took the reflections' mixing from 16% to 28% of a core and each simulation step from 12 to 20 ms; memory after loading q3dm6 with the reflections profile was 509 MB at order 1 and 612 MB at order 3 (1224 MB with s_reflectionEarlyTime covering the whole response). Needs s_reflectionType convolution. Requires snd_restart.
+
+#### `s_reflectionRays`
+
+Default `2048`; archived, latched; 256 to 16384, integer.
+
+Spatial backend: rays traced per reflection simulation (more = smoother, slower). Requires snd_restart.
+
+#### `s_reflections`
+
+Default `1`; archived, latched; 0 to 1, integer.
+
+Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine). Requires snd_restart.
+
+#### `s_reflectionSources`
+
+Default `12`; archived; 1 to 32, integer.
+
+Spatial backend: most sound positions with their own reflections (each costs CPU); further sounds share the nearest one.
+
+#### `s_reflectionType`
+
+Default `convolution`; archived, latched.
+
+Spatial backend: "convolution" convolves each whole reflection response; "hybrid" convolves the first 0.2 s and models the rest (usually slower with few positions). Requires snd_restart.
+
+#### `s_show`
+
+Default `0`; cheat.
+
+Debugging output (used sound files).
+
+#### `s_spatialBlock`
+
+Default `256`; archived, latched.
+
+Spatial backend: frames per mix block, 64, 128 or 256. Smaller blocks follow movement and reach the device sooner, at more cost per frame. Requires snd_restart.
+
+#### `s_spatialDriver`
+
+Default `auto`; archived, latched.
+
+Spatial backend: how audio reaches the device.
+
+- `auto`: rendered in the device's callback where that is measured to work (SDL, PipeWire, Core Audio), otherwise push; push also with reflections heavier than s_profile reflections, or after the callback runs late repeatedly (until snd_restart)
+- `pull`: rendered in the device's callback with any driver that can (SDL; WASAPI, experimental: not yet tested on Windows)
+- `push`: mixed ahead into the device's buffer, on the mixer thread (s_spatialThread) or the main thread
+
+Requires snd_restart.
+
+#### `s_spatialGlide`
+
+Default `2`; archived; 0 to 2, integer.
+
+Spatial backend: how a sound's direction and gains move between the game's updates.
+
+- `0`: each update's values over the next mix block
+- `1`: over the time to the next update, reaching each update's values one update later
+- `2`: as 1, with the direction aimed where it will be at the next update if it keeps turning
+
+Gaps over 100 ms are not glided across.
+
+#### `s_spatialHRTF`
+
+Default `1`; archived; 0 to 1, integer.
+
+Spatial backend: 1 = 3D sound with HRTF (headphones, needs Steam Audio), 0 = classic left/right panning.
+
+#### `s_spatialMixAhead`
+
+Default `0`; archived; 0 to 0.25, number.
+
+Spatial backend: seconds of audio mixed ahead of the playback position. 0 picks 0.02 with the mixer thread (s_spatialThread) and 0.04 without it, or when s_spatialDriver auto mixes ahead because the device callback would be late. Lower values cut latency; if crackling is heard, raise it and check s_info for underruns.
+
+#### `s_spatialPeriod`
+
+Default `0`; archived, latched.
+
+Spatial backend: the device period in frames when rendering in the device's callback (s_spatialDriver), 64 to 1024, a power of two; 0 picks 128, or 256 with Steam Audio's reflections (s_reflections). The mix block is made no larger. Requires snd_restart.
+
+#### `s_spatialShow`
+
+Default `0`.
+
+Spatial backend: print underruns as they happen.
+
+#### `s_spatialTestLateCallback`
+
+Default `0`; cheat.
+
+Spatial backend, tests only: microseconds each device callback busy-waits, to make it run late.
+
+#### `s_spatialThread`
+
+Default `1`; archived, latched; 0 to 1, integer.
+
+Spatial backend: with s_spatialDriver push, mix on a thread of its own (SDL sound driver only), so frame hitches don't cause crackles. Needs snd_restart.
+
+#### `s_steamAudioLib`
+
+Default `SP_STEAMAUDIO_LIB` (set in the code); archived, latched.
+
+Spatial backend: Steam Audio library to load for HRTF, a file name (searched by the system and next to the executable) or a full path. Requires snd_restart.
+
+#### `s_testsound`
+
+Default `0`; cheat.
+
+Debugging tool that plays a simple sine wave tone to test the sound system.
+
+### `code/sdl/sdl_snd.c`
+
+#### `s_driver`
+
+Default `auto` or `sdl`, by build; archived, latched.
+
+Sound output driver:
+
+- `auto`: the native driver below where it runs, otherwise SDL; SDL when the SDL_AUDIODRIVER environment variable names another driver
+- `pipewire`: a PipeWire stream (libpipewire-0.3, s_pipewireLib), on Linux; SDL if it doesn't start
+- `coreaudio`: Core Audio's output unit on the default output device, on macOS; SDL if it doesn't start
+- `sdl`: SDL2's audio (every platform)
+
+#### `s_sdlBits`
+
+Default `16`; archived, latched; 8 to 16, integer.
+
+Bits per-sample to request for SDL audio output (possible options: 8 or 16). When set to 0 it uses 16.
+
+#### `s_sdlCapture`
+
+Default `1`; archived, latched.
+
+Set to 1 to enable SDL audio capture.
+
+#### `s_sdlChannels`
+
+Default `2`; archived, latched; 1 to 2, integer.
+
+Number of audio channels to request for SDL audio output. The Quake 3 audio mixer only supports mono and stereo. Additional channels are silent.
+
+#### `s_sdlDevSamps`
+
+Default `0`; archived, latched.
+
+Number of audio samples to provide to the SDL audio output device. When set to 0 it picks a value based on s_sdlSpeed.
+
+#### `s_sdlMixSamps`
+
+Default `0`; archived, latched.
+
+Number of audio samples for Quake 3's audio mixer when using SDL audio output.
+
+### `code/unix/pipewire_snd.c`
+
+#### `s_pipewireLib`
+
+Default `libpipewire-0.3.so.0`; archived, latched, protected.
+
+PipeWire's client library, loaded when s_driver is auto or pipewire. Read once, when it first loads: a change takes effect when the game restarts.
+
+### `code/unix/linux_snd.c`
+
+#### `s_driver`
+
+Default `alsa` or `oss`; archived, latched.
+
+Sound output driver of a build without SDL, which has one: alsa on Linux, oss on other systems.
+
+#### `sndbits`
+
+Default `16`; archived, latched.
+
+Bit resolution.
+
+#### `sndchannels`
+
+Default `2`; archived, latched.
+
+Number of channels.
+
+#### `snddevice`
+
+Default `/dev/dsp`; archived, latched.
+
+No description in the code.
+
+#### `sndspeed`
+
+Default `0`; archived, latched.
+
+No description in the code.
+
+### `code/win32/win_snd.c`
+
+#### `s_driver`
+
+Default `defdrv` (set in the code); archived, latched.
+
+Sound output driver of a Windows build without SDL (MSVC, or MinGW with USE_SDL=0):
+
+- `wasapi`: WASAPI, the default on Windows 7 and later; with s_spatialDriver pull it renders in the device's callback (experimental: not yet run on Windows)
+- `dsound`: DirectSound, the default before Windows 7, and what plays when WASAPI doesn't start
+
+#### `s_wasapiExclusive`
+
+Default `0`; archived, latched; 0 to 1, integer.
+
+WASAPI: open the device in exclusive mode, at its smallest period. Other applications are silent meanwhile; falls back to shared mode if the device refuses.
+
+#### `s_wasapiLowLatency`
+
+Default `1`; archived, latched; 0 to 1, integer.
+
+WASAPI shared mode: run at the audio engine's smallest period (Windows 10+, IAudioClient3) when the sound runs at the engine's own rate. 0 uses the engine's default period (usually 10 ms).
+<!-- END cvar reference -->
