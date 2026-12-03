@@ -211,6 +211,9 @@
     <ClCompile Include="..\..\client\snd_sp_drive.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\client\snd_sp_lane.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\client\snd_sp_speakers.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -382,6 +385,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\client\snd_sp_mixer.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\client\snd_sp_lane.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\client\snd_sp_speakers.h">

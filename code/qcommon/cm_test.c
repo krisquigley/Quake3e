@@ -411,6 +411,33 @@ void	CM_AdjustAreaPortalState( int area1, int area2, qboolean open ) {
 
 /*
 ====================
+CM_AreaPortalStateSize, CM_SaveAreaPortalState, CM_RestoreAreaPortalState
+
+The area portal reference counts, which doors change during play
+(CM_AdjustAreaPortalState), as bytes for rollback (#49). The flood numbers
+CM_AreasConnected reads are worked out from them again on restore.
+====================
+*/
+int CM_AreaPortalStateSize( void ) {
+	return cm.numAreas * cm.numAreas * sizeof( cm.areaPortals[0] );
+}
+
+void CM_SaveAreaPortalState( void *buf ) {
+	if ( cm.numAreas > 0 ) {
+		Com_Memcpy( buf, cm.areaPortals, CM_AreaPortalStateSize() );
+	}
+}
+
+void CM_RestoreAreaPortalState( const void *buf ) {
+	if ( cm.numAreas > 0 ) {
+		Com_Memcpy( cm.areaPortals, buf, CM_AreaPortalStateSize() );
+		CM_FloodAreaConnections();
+	}
+}
+
+
+/*
+====================
 CM_AreasConnected
 
 ====================

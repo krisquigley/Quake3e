@@ -554,6 +554,9 @@ void SV_SpawnServer( const char *mapname, qboolean killBots ) {
 	// clear physics interaction links
 	SV_ClearWorld();
 
+	// the relevance provider for this map, before anything links
+	SV_InitRelevance();
+
 	// media configstring setting should be done during
 	// the loading stage, so connected clients don't have
 	// to load during actual gameplay
@@ -575,6 +578,7 @@ void SV_SpawnServer( const char *mapname, qboolean killBots ) {
 		Cbuf_Wait();
 		sv.time += 100;
 		VM_Call( gvm, 1, GAME_RUN_FRAME, sv.time );
+		SV_RelevanceFrame();
 		SV_BotFrame( sv.time );
 	}
 
@@ -621,6 +625,7 @@ void SV_SpawnServer( const char *mapname, qboolean killBots ) {
 	Cbuf_Wait();
 	sv.time += 100;
 	VM_Call( gvm, 1, GAME_RUN_FRAME, sv.time );
+	SV_RelevanceFrame();
 	SV_BotFrame( sv.time );
 	svs.time += 100;
 
@@ -788,6 +793,8 @@ void SV_Init( void )
 	Cvar_SetDescription( sv_privatePassword, "Set password for private clients to login with." );
 	sv_snapshotHash = Cvar_Get( "sv_snapshotHash", "", CVAR_TEMP );
 	Cvar_SetDescription( sv_snapshotHash, "Writes a hash of every game frame (entities and player states) to this file in the home folder's game directory, for determinism tests. Empty is off." );
+	sv_relevanceName = Cvar_Get( "sv_relevance", "bsp", CVAR_LATCH );
+	Cvar_SetDescription( sv_relevanceName, "Network relevance: which entities each client's snapshot carries. bsp (the PVS and area portals, as always) or everyone (every entity, every area). Takes effect at the next map." );
 	sv_snapshotHashDetail = Cvar_Get( "sv_snapshotHashDetail", "0", CVAR_TEMP );
 	Cvar_CheckRange( sv_snapshotHashDetail, "0", "2", CV_INTEGER );
 	Cvar_SetDescription( sv_snapshotHashDetail, "With sv_snapshotHash: 1 also writes a hash per entity and per client, to find what diverged first; 2 also a hash of each snapshot's entity list and area bits, per client." );

@@ -40,7 +40,8 @@ typedef struct {
 	int				slotSize[ PB_MAX_SAVE_SLOTS ];		/* bytes saved */
 	int				slotAlloc[ PB_MAX_SAVE_SLOTS ];		/* bytes allocated */
 	int				slotTotal;							/* sum of slotAlloc */
-	int				mapBrushes;							/* brushes added by PB_ADD_MAP_MODEL to this world */
+	int				mapBrushes;							/* brushes added to this world by PB_ADD_MAP_MODEL and PB_ADD_MAP_GEOMETRY */
+	int				mapPieces;							/* curve pieces added by PB_ADD_MAP_GEOMETRY */
 } pbModule_t;
 
 static pbModule_t	pb_modules[ VM_COUNT ];
@@ -187,62 +188,141 @@ static int PB_SaveSlot( pbModule_t *m, int slot ) {
 
 
 /*
-A map model's solids (BSP brushes) as one compound body (PB_ADD_MAP_MODEL),
-read through the collision provider (col_public.h). The BSP provider gives
-brush corners from the collision map in double precision, so every machine
-builds the same shape.
+A map model's solids (BSP brushes), and for PB_ADD_MAP_GEOMETRY its curved
+surfaces as slabs, as one compound body, read through the collision
+provider (col_public.h). The BSP provider gives brush corners from the
+collision map in double precision, and a curve piece's from the winding
+the collision map's own bevels are built from; both with no fused
+multiply-add, so every machine builds the same shape.
 */
-#define PB_MAX_BRUSH_VERTS	1024	// stock and Team Arena maps reach 108
+#define PB_MAX_BRUSH_VERTS		1024	// stock and Team Arena maps reach 108
+#define PB_CURVE_THICKNESS		8.0f
+#define PB_MIN_CURVE_THICKNESS	1.0f
+#define PB_MAX_CURVE_THICKNESS	64.0f
 
-static void PB_AddMapModel( pbModule_t *m, physWorld_t *world, const pbAddMapModel_t *c, pbMapModelResult_t *r ) {
-	const colProvider_t *col = Col_Provider();
+typedef struct {
+	int		model, motion, contents, parts;
+	float	curveThickness;
+	float	origin[3];
+	float	friction, restitution;
+	int		group, mask, userData, index;
+} pbMapRequest_t;
+
+typedef struct {
+	int		body;
+	int		numBrushes, numCurves, numPieces, numSkipped;
+} pbMapResult_t;
+
+// how many curve pieces the whole map has, for the per-world budget
+static int PB_MapCurvePieces( const colProvider_t *col ) {
+	int model, total = 0;
+	for ( model = 0; model < col->NumInlineModels(); model++ ) {
+		int n = col->ModelCurves( model, -1, NULL, 0 ), *curves, i;
+		if ( n <= 0 ) {
+			continue;
+		}
+		curves = Z_Malloc( n * sizeof( int ) );
+		col->ModelCurves( model, -1, curves, n );
+		for ( i = 0; i < n; i++ ) {
+			total += col->CurvePieces( curves[i] );
+		}
+		Z_Free( curves );
+	}
+	return total;
+}
+
+/*
+The corners of every hull in order, brushes then curve pieces. With points
+NULL it fills counts (a hull with too many corners gets 0, which
+Phys_AddCompound skips and counts); otherwise it copies the corners of the
+hulls counts says to use. Returns the number of corners.
+*/
+static int PB_GatherHulls( const colProvider_t *col, const pbMapRequest_t *c,
+		const int *brushes, int numBrushes, const int *curves, int numCurves, int *counts, float *points ) {
 	static vec3_t verts[ PB_MAX_BRUSH_VERTS ];
-	physBodyDesc_t d;
-	int *brushes, *counts;
-	float *points;
-	int i, n, total, numBrushes, contents;
+	int i, j, n, h = 0, total = 0;
 
+	for ( i = 0; i < numBrushes + numCurves; i++ ) {
+		const int pieces = i < numBrushes ? 1 : col->CurvePieces( curves[ i - numBrushes ] );
+		for ( j = 0; j < pieces; j++, h++ ) {
+			if ( points && !counts[h] ) {
+				continue;
+			}
+			if ( i < numBrushes ) {
+				n = col->SolidVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
+			} else {
+				n = col->CurvePieceVertices( curves[ i - numBrushes ], j, c->curveThickness, verts, PB_MAX_BRUSH_VERTS );
+			}
+			if ( n < 0 ) {
+				n = 0;	// too many corners: skipped, and counted as skipped
+			}
+			if ( points ) {
+				Com_Memcpy( points + total * 3, verts, n * sizeof( vec3_t ) );
+			} else {
+				counts[h] = n;
+			}
+			total += n;
+		}
+	}
+	return total;
+}
+
+static void PB_AddMapHulls( pbModule_t *m, physWorld_t *world, const pbMapRequest_t *c, pbMapResult_t *r ) {
+	const colProvider_t *col = Col_Provider();
+	physBodyDesc_t d;
+	int *brushes = NULL, *curves = NULL, *counts;
+	float *points;
+	int i, total, numHulls;
+
+	Com_Memset( r, 0, sizeof( *r ) );
 	r->body = PB_INVALID_BODY;
-	r->numBrushes = r->numSkipped = 0;
 
 	if ( c->model < 0 || c->model >= col->NumInlineModels() ) {
 		return;
 	}
-	contents = c->contents ? c->contents : CONTENTS_SOLID;
-	numBrushes = col->ModelSolids( c->model, contents, NULL, 0 );
-	r->numBrushes = numBrushes;
-	if ( numBrushes <= 0 ) {
-		return;
+	if ( c->parts & PB_MAP_BRUSHES ) {
+		r->numBrushes = col->ModelSolids( c->model, c->contents, NULL, 0 );
 	}
-	// each add builds new shapes: allow the whole map about twice per world,
-	// so a module can't take unbounded memory by adding it in a loop
-	if ( m->mapBrushes + numBrushes > 2 * col->NumSolids() + 64 ) {
-		Com_DPrintf( "PB_ADD_MAP_MODEL: brush budget for this world used up\n" );
-		return;
+	if ( c->parts & PB_MAP_CURVES ) {
+		r->numCurves = col->ModelCurves( c->model, c->contents, NULL, 0 );
 	}
-	m->mapBrushes += numBrushes;
+	if ( r->numBrushes > 0 ) {
+		brushes = Z_Malloc( r->numBrushes * sizeof( int ) );
+		col->ModelSolids( c->model, c->contents, brushes, r->numBrushes );
+	} else {
+		r->numBrushes = 0;
+	}
+	if ( r->numCurves > 0 ) {
+		curves = Z_Malloc( r->numCurves * sizeof( int ) );
+		col->ModelCurves( c->model, c->contents, curves, r->numCurves );
+		for ( i = 0; i < r->numCurves; i++ ) {
+			r->numPieces += col->CurvePieces( curves[i] );
+		}
+	} else {
+		r->numCurves = 0;
+	}
+	numHulls = r->numBrushes + r->numPieces;
+	if ( numHulls <= 0 ) {
+		goto done;
+	}
 
-	brushes = Z_Malloc( numBrushes * sizeof( int ) );
-	counts = Z_Malloc( numBrushes * sizeof( int ) );
-	col->ModelSolids( c->model, contents, brushes, numBrushes );
+	// each add builds new shapes: allow the whole map's brushes, and its curve
+	// pieces, about twice per world, so a module can't take unbounded memory
+	// by adding them in a loop
+	if ( m->mapBrushes + r->numBrushes > 2 * col->NumSolids() + 64 ||
+		( r->numPieces && m->mapPieces + r->numPieces > 2 * PB_MapCurvePieces( col ) + 64 ) ) {
+		Com_DPrintf( "%s: map geometry budget for this world used up\n",
+			( c->parts & PB_MAP_CURVES ) ? "PB_ADD_MAP_GEOMETRY" : "PB_ADD_MAP_MODEL" );
+		goto done;
+	}
+	m->mapBrushes += r->numBrushes;
+	m->mapPieces += r->numPieces;
 
 	// count the corners, then fill them in
-	for ( i = 0, total = 0; i < numBrushes; i++ ) {
-		counts[i] = col->SolidVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
-		if ( counts[i] < 0 ) {
-			counts[i] = 0;	// too many corners: skipped, and counted as skipped
-		}
-		total += counts[i];
-	}
+	counts = Z_Malloc( numHulls * sizeof( int ) );
+	total = PB_GatherHulls( col, c, brushes, r->numBrushes, curves, r->numCurves, counts, NULL );
 	points = Z_Malloc( ( total ? total : 1 ) * 3 * sizeof( float ) );
-	for ( i = 0, total = 0; i < numBrushes; i++ ) {
-		if ( !counts[i] ) {
-			continue;
-		}
-		n = col->SolidVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
-		Com_Memcpy( points + total * 3, verts, n * sizeof( vec3_t ) );
-		total += n;
-	}
+	PB_GatherHulls( col, c, brushes, r->numBrushes, curves, r->numCurves, counts, points );
 
 	Com_Memset( &d, 0, sizeof( d ) );
 	d.motion = c->motion == PB_MOTION_KINEMATIC ? PHYS_MOTION_KINEMATIC : PHYS_MOTION_STATIC;
@@ -253,11 +333,69 @@ static void PB_AddMapModel( pbModule_t *m, physWorld_t *world, const pbAddMapMod
 	d.mask = (unsigned int)c->mask;
 	d.userData = (unsigned int)c->userData;
 
-	r->body = (int)Phys_AddCompound( world, &d, c->index, points, counts, numBrushes, &r->numSkipped );
+	r->body = (int)Phys_AddCompound( world, &d, c->index, points, counts, numHulls, &r->numSkipped );
 
 	Z_Free( points );
 	Z_Free( counts );
-	Z_Free( brushes );
+done:
+	if ( brushes ) {
+		Z_Free( brushes );
+	}
+	if ( curves ) {
+		Z_Free( curves );
+	}
+}
+
+static void PB_AddMapModel( pbModule_t *m, physWorld_t *world, const pbAddMapModel_t *c, pbMapModelResult_t *r ) {
+	pbMapRequest_t q;
+	pbMapResult_t mr;
+
+	Com_Memset( &q, 0, sizeof( q ) );
+	q.index = c->index;
+	q.model = c->model;
+	q.motion = c->motion;
+	q.contents = c->contents ? c->contents : CONTENTS_SOLID;
+	q.parts = PB_MAP_BRUSHES;
+	VectorCopy( c->origin, q.origin );
+	q.friction = c->friction;
+	q.restitution = c->restitution;
+	q.group = c->group;
+	q.mask = c->mask;
+	q.userData = c->userData;
+	PB_AddMapHulls( m, world, &q, &mr );
+	r->body = mr.body;
+	r->numBrushes = mr.numBrushes;
+	r->numSkipped = mr.numSkipped;
+}
+
+static void PB_AddMapGeometry( pbModule_t *m, physWorld_t *world, const pbAddMapGeometry_t *c, pbMapGeometryResult_t *r ) {
+	pbMapRequest_t q;
+	pbMapResult_t mr;
+
+	Com_Memset( &q, 0, sizeof( q ) );
+	q.index = c->index;
+	q.model = c->model;
+	q.motion = c->motion;
+	q.contents = c->contents ? c->contents : CONTENTS_SOLID;
+	q.parts = c->parts ? ( c->parts & ( PB_MAP_BRUSHES | PB_MAP_CURVES ) ) : PB_MAP_BRUSHES | PB_MAP_CURVES;
+	q.curveThickness = c->curveThickness > 0.0f ? c->curveThickness : PB_CURVE_THICKNESS;
+	if ( q.curveThickness > PB_MAX_CURVE_THICKNESS ) {	// NaN took the default above
+		q.curveThickness = PB_MAX_CURVE_THICKNESS;
+	} else if ( q.curveThickness < PB_MIN_CURVE_THICKNESS ) {
+		q.curveThickness = PB_MIN_CURVE_THICKNESS;	// thinner slabs have no volume to Jolt
+	}
+	VectorCopy( c->origin, q.origin );
+	q.friction = c->friction;
+	q.restitution = c->restitution;
+	q.group = c->group;
+	q.mask = c->mask;
+	q.userData = c->userData;
+	PB_AddMapHulls( m, world, &q, &mr );
+	r->body = mr.body;
+	r->numBrushes = mr.numBrushes;
+	r->numCurves = mr.numCurves;
+	r->numPieces = mr.numPieces;
+	r->numSkipped = mr.numSkipped;
 }
 
 
@@ -356,6 +494,9 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 		case PB_ADD_MAP_MODEL:
 			need = sizeof( pbMapModelResult_t );
 			break;
+		case PB_ADD_MAP_GEOMETRY:
+			need = sizeof( pbMapGeometryResult_t );
+			break;
 		default:
 			break;
 		}
@@ -387,6 +528,7 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 				m->slotSize[i] = 0;
 			}
 			m->mapBrushes = 0;
+			m->mapPieces = 0;
 			PB_WriteResult( results + rpos, hdr.op, need, 1 );
 			break;
 		}
@@ -563,6 +705,19 @@ intptr_t PhysVM_Batch( vm_t *vm, intptr_t cmdAddr, int cmdBytes, intptr_t result
 			r.hdr.op = hdr.op;
 			r.hdr.size = need;
 			PB_AddMapModel( m, world, &c, &r );
+			Com_Memcpy( results + rpos, &r, sizeof( r ) );
+			break;
+		}
+
+		case PB_ADD_MAP_GEOMETRY: {
+			pbAddMapGeometry_t c;
+			pbMapGeometryResult_t r;
+			PB_CheckSize( &hdr, sizeof( c ) );
+			Com_Memcpy( &c, cmd, sizeof( c ) );
+			Com_Memset( &r, 0, sizeof( r ) );
+			r.hdr.op = hdr.op;
+			r.hdr.size = need;
+			PB_AddMapGeometry( m, world, &c, &r );
 			Com_Memcpy( results + rpos, &r, sizeof( r ) );
 			break;
 		}

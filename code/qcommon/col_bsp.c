@@ -11,6 +11,16 @@ the provider runs the same code as a legacy call and gives the same answer.
 #include "cm_public.h"
 #include "col_public.h"
 
+static qboolean ColBSP_SolidSurface( int solid, colSurface_t *out ) {
+	Com_Memset( out, 0, sizeof( *out ) );
+	return CM_BrushSurface( solid, out->shader, sizeof( out->shader ), &out->surfaceFlags, &out->contents );
+}
+
+static qboolean ColBSP_CurveSurface( int curve, colSurface_t *out ) {
+	Com_Memset( out, 0, sizeof( *out ) );
+	return CM_PatchSurface( curve, out->shader, sizeof( out->shader ), &out->surfaceFlags, &out->contents );
+}
+
 static const colProvider_t col_bsp = {
 	"bsp",
 	COL_PROVIDER_API_VERSION,
@@ -27,7 +37,12 @@ static const colProvider_t col_bsp = {
 
 	CM_NumBrushes,
 	CM_ModelBrushes,
-	CM_BrushVertices
+	CM_BrushVertices,
+	ColBSP_SolidSurface,
+	CM_ModelPatches,
+	CM_PatchFacets,
+	CM_PatchFacetVertices,
+	ColBSP_CurveSurface
 };
 
 

@@ -86,6 +86,7 @@ typedef struct {
 extern const sndRenderer_t	sr_steamAudio;	// snd_steamaudio.c
 extern const sndRenderer_t	sr_voice;		// snd_binaural.c
 extern const sndRenderer_t	sr_hoa5;		// snd_hoa.c
+void *HOA_FarBus( void *bus );				// an sr_hoa5 bus's ambBus_t at order 5 (snd_ambisonics.h)
 
 // the provider named name, or NULL
 const sndRenderer_t	*SR_Find( const char *name );

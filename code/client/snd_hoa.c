@@ -200,6 +200,13 @@ static void *HOA_CreateBus( void ) {
 }
 
 
+// the ambBus_t every far voice adds to, for others that feed the bus at
+// order 5 in the listener's frame (the image sources, snd_sp_image.c)
+void *HOA_FarBus( void *bus ) {
+	return bus ? ( (hoaBus_t *)bus )->all : NULL;
+}
+
+
 // the ears' buses cost nothing while no near voice has fed them (AMB_Decode)
 static void HOA_MixBus( void *bus, float *outL, float *outR ) {
 	hoaBus_t *b = bus;

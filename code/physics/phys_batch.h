@@ -69,6 +69,7 @@ typedef enum {
 	PB_RESTORE_STATE,		/* pbSlot_t -> pbResult_t (value 1, 0 if refused or slot empty) */
 	PB_HASH_STATE,			/* pbHeader_t -> pbHashResult_t */
 	PB_ADD_MAP_MODEL,		/* pbAddMapModel_t -> pbMapModelResult_t */
+	PB_ADD_MAP_GEOMETRY,	/* pbAddMapGeometry_t -> pbMapGeometryResult_t */
 	PB_NUM_OPS
 } pbOp_t;
 
@@ -181,7 +182,8 @@ The loaded map's brushes as one body: each brush whose contents match
 becomes a convex hull, all of them in one compound shape. Model 0 is the
 world; 1 and up are the inline models (doors, platforms: "*1", "*2", ...),
 best added as kinematic bodies and moved with PB_MOVE_KINEMATIC to the
-entity's origin. Curved surfaces (patches) are not included yet.
+entity's origin. Curved surfaces (patches) are not included: see
+PB_ADD_MAP_GEOMETRY.
 */
 typedef struct {
 	pbHeader_t	hdr;
@@ -196,6 +198,33 @@ typedef struct {
 	int			mask;
 	int			userData;
 } pbAddMapModel_t;
+
+/*
+PB_ADD_MAP_GEOMETRY: PB_ADD_MAP_MODEL with curved surfaces. A map model's
+brushes and, as flat pieces, its curved surfaces (patches) as one body, all
+read through the collision provider. A patch has no volume in the collision
+map, which blocks it from the front only; each of its pieces becomes a slab
+curveThickness units deep behind its face. Patches whose contents match are
+included, as brushes are.
+*/
+#define PB_MAP_BRUSHES			0x0001
+#define PB_MAP_CURVES			0x0002
+
+typedef struct {
+	pbHeader_t	hdr;
+	int			index;				/* -1 = any; else a fixed handle */
+	int			model;
+	int			motion;				/* PB_MOTION_STATIC or PB_MOTION_KINEMATIC */
+	int			contents;			/* contents to include; 0 = CONTENTS_SOLID */
+	int			parts;				/* PB_MAP_BRUSHES | PB_MAP_CURVES; 0 = both */
+	float		curveThickness;		/* 0 = 8; 1 to 64 */
+	float		origin[3];
+	float		friction;
+	float		restitution;
+	int			group;
+	int			mask;
+	int			userData;
+} pbAddMapGeometry_t;
 
 /* ---- results, one per command, in command order ---- */
 
@@ -255,5 +284,14 @@ typedef struct {
 	int			numBrushes;			/* brushes that matched */
 	int			numSkipped;			/* of those, degenerate ones left out */
 } pbMapModelResult_t;
+
+typedef struct {
+	pbHeader_t	hdr;
+	int			body;				/* PB_INVALID_BODY if no solid could be used */
+	int			numBrushes;			/* brushes that matched */
+	int			numCurves;			/* curved surfaces that matched */
+	int			numPieces;			/* their pieces */
+	int			numSkipped;			/* brushes and pieces left out: degenerate, or too many corners */
+} pbMapGeometryResult_t;
 
 #endif /* PHYS_BATCH_H */
