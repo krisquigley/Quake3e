@@ -53,8 +53,11 @@ void		SP_ImageSync( const isLevel_t *level, const isSettings_t *settings );
 extern float	sp_imageEarly[SND_SH_CHANNELS( 3 )][SP_MAX_BLOCK];	// the taps, for SP_ReflectionsOut
 extern qboolean	sp_imageEarlyFed;
 extern qboolean	sp_imageSend;		// voices may take image voices; off while a test renders
-// level: the send's gain at the block's end, gliding from the last block's
-void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level );
+// level: the send's gain at the block's end, gliding from the last block's.
+// fresh: src is the sound's first block (it starts at its beginning), so
+// nothing comes before it: an image voice taken for it starts at its level,
+// and its taps at theirs while what they read is still the line's silence
+void		SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean fresh );
 void		SP_ImageRelease( spSpatial_t *sp );
 void		SP_MixImages( void *hoaBus );
 // s_imageSourceTest air (#218): one tap's render with air absorption off and on, frames samples of each

@@ -91,6 +91,8 @@ typedef struct {
 	float	air[SND_BANDS];	// per m: the energy left after a path L m longer than the direct one is exp( -air * L ); 0 for none
 	unsigned seed;			// of the bounces' random choices
 	int		threads;		// workers, the calling thread included (1 to TR_MAX_THREADS); the field is the same for any number
+	int		specularFrom;	// the specular lobe counts from this hit on (0: every hit); 1 leaves out the first-order
+							// specular paths, which the image sources play (#212)
 } trSettings_t;
 
 typedef struct {
