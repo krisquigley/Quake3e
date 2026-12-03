@@ -23,9 +23,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 /*
  * snd_sp_worker.c -- one worker thread for the game side's slow sound jobs
  * (see snd_sp_worker.h). The idle worker sleeps on a wake signal
- * (snd_thread.h, #181) that each posted job and each ask for a kept job
- * sets, so a job starts at once and an idle worker costs nothing. A post
- * isn't lost (a semaphore counts, an event stays set), so the wait's
+ * (snd_thread.h, #181) that each posted job and each first ask for a kept
+ * job sets, so a job starts at once and an idle worker costs nothing. A
+ * post isn't lost (a semaphore counts, an event stays set), so the wait's
  * timeout is only for seeing the quit flag, and stopping posts too.
  */
 
@@ -43,6 +43,7 @@ static struct {
 	spJob_t		*head, *tail;
 	spJob_t		*kept;			// the kept jobs, in the order kept
 	qboolean	keptLast;		// the worker's: the job it ran last was a kept one
+	sndAtomic_t	asked;			// the jobs asked for and not yet taken (SP_WorkerSetAsk): SP_WorkerAsked's, with no lock
 
 	// under the lock, for s_spatialProfile: since the last SP_WorkerDescribe
 	int			runs;
@@ -59,16 +60,39 @@ void SP_WorkerRun( spJob_t *job ) {
 }
 
 
+// a job's ask is set and taken only through these two, which keep
+// sp_worker.asked as the count of asks set and not yet taken, so that
+// SP_WorkerAsked needs no lock. Each is qtrue when it changed the ask.
+// Lock-free and allocation-free, so the render side may set one
+static qboolean SP_WorkerSetAsk( spJob_t *job ) {
+	if ( Snd_AtomicExchange( &job->asked, 1 ) )
+		return qfalse;
+	Snd_AtomicAdd( &sp_worker.asked, 1 );
+	return qtrue;
+}
+
+static qboolean SP_WorkerTakeAsk( spJob_t *job ) {
+	if ( !Snd_AtomicExchange( &job->asked, 0 ) )
+		return qfalse;
+	Snd_AtomicAdd( &sp_worker.asked, -1 );
+	return qtrue;
+}
+
+
 // the next job, under the lock: a kept job that was asked for, before the
 // queue's first, but not twice running while the queue waits, so that
 // neither starves the other when the kept job is asked for faster than it
-// runs. Taking a kept job clears its ask, so an ask from then on runs it again
+// runs. Taking a kept job clears its ask, so an ask from then on runs it again.
+// The kept jobs are looked at first-come-first-served, from the first kept,
+// so one that is always asked for would starve those kept after it. With
+// one kept job (the early fill's, #253) that can't happen; a second would
+// need its turn
 static spJob_t *SP_WorkerNext( qboolean *kept ) {
 	spJob_t *job;
 	*kept = qtrue;
 	if ( !sp_worker.keptLast || !sp_worker.head ) {
 		for ( job = sp_worker.kept; job; job = job->next ) {
-			if ( Snd_AtomicExchange( &job->asked, 0 ) ) {
+			if ( SP_WorkerTakeAsk( job ) ) {
 				Snd_AtomicSet( &job->done, 0 );		// running: SP_WorkerRelease waits for it
 				sp_worker.keptLast = qtrue;
 				return job;
@@ -185,7 +209,7 @@ qboolean SP_WorkerDone( spJob_t *job ) {
 void SP_WorkerKeep( spJob_t *job ) {
 	spJob_t **p;
 	Snd_AtomicSet( &job->done, 1 );
-	Snd_AtomicSet( &job->asked, 0 );
+	SP_WorkerTakeAsk( job );
 	job->next = NULL;
 	job->kept = sp_worker.running;
 	if ( !job->kept )
@@ -200,6 +224,7 @@ void SP_WorkerKeep( spJob_t *job ) {
 
 void SP_WorkerRelease( spJob_t *job ) {
 	spJob_t **p;
+	SP_WorkerTakeAsk( job );		// an ask not yet taken won't run: out of the count (SP_WorkerAsked)
 	if ( !job->kept )
 		return;
 	job->kept = qfalse;
@@ -219,29 +244,26 @@ void SP_WorkerRelease( spJob_t *job ) {
 }
 
 
+// only the ask that sets the flag posts. While it is set the worker hasn't
+// taken it, so the wake posted with it is still to come, or the worker's
+// next look finds it (it looks at every kept job each time round); another
+// post would only cost the worker an idle loop
 void SP_WorkerAsk( spJob_t *job ) {
-	Snd_AtomicSet( &job->asked, 1 );
-	if ( sp_worker.running )		// set and cleared only while the render side is stopped
+	if ( SP_WorkerSetAsk( job ) && sp_worker.running )		// running: set and cleared only while the render side is stopped
 		Snd_SignalPost( &sp_worker.wake );		// callback-safe: no lock, no allocation
 }
 
 
 void SP_WorkerRunAsked( spJob_t *job ) {
-	if ( !job->kept && Snd_AtomicExchange( &job->asked, 0 ) )
+	if ( !job->kept && SP_WorkerTakeAsk( job ) )
 		SP_WorkerRun( job );
 }
 
 
+// lock-free, so that a long job can check it often: the asks not yet taken,
+// which while the worker runs are its kept jobs'
 qboolean SP_WorkerAsked( void ) {
-	spJob_t *job;
-	qboolean asked = qfalse;
-	if ( !sp_worker.running )
-		return qfalse;
-	Snd_Lock( &sp_worker.lock );
-	for ( job = sp_worker.kept; job && !asked; job = job->next )
-		asked = Snd_AtomicGet( &job->asked ) != 0;
-	Snd_Unlock( &sp_worker.lock );
-	return asked;
+	return sp_worker.running && Snd_AtomicGet( &sp_worker.asked ) > 0;
 }
 
 

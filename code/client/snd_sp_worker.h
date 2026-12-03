@@ -34,10 +34,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * each time it is asked for. Asking takes no lock and allocates nothing,
  * so the render side may ask. A kept job that has been asked for runs
  * before the queued jobs, though not twice in a row while one waits, so
- * neither starves the other. Asks that come before it starts run it once;
- * an ask that comes while it runs runs it again afterwards. A long job can
- * check SP_WorkerAsked between its parts and stop early, leaving the rest
- * for its next run, so that a kept job waits for one part at most.
+ * neither starves the other. Kept jobs are served first-come-first-served,
+ * in the order kept, so one that is always asked for would starve those kept
+ * after it; there is one so far, the early fill's. Asks that come before a
+ * kept job starts run it once; an ask that comes while it runs runs it
+ * again afterwards. A long job can check SP_WorkerAsked, which takes no lock,
+ * between its parts and stop early, leaving the rest for its next run, so
+ * that a kept job waits for one part at most.
  * Without a worker, the game side runs a kept job that was asked for at
  * its next SP_WorkerRunAsked. A kept job isn't also posted.
  *
@@ -70,7 +73,7 @@ void		SP_WorkerKeep( spJob_t *job );		// game side: run on the worker when asked
 void		SP_WorkerRelease( spJob_t *job );	// game side: no more runs, and the one in progress finished
 void		SP_WorkerAsk( spJob_t *job );		// any thread, the device callback too: no lock, no allocation
 void		SP_WorkerRunAsked( spJob_t *job );	// game side, each frame: without a worker, the job here if it was asked for
-qboolean	SP_WorkerAsked( void );				// on the worker: a kept job has been asked for and waits
+qboolean	SP_WorkerAsked( void );				// on the worker: a kept job has been asked for and waits; no lock
 
 void		SP_WorkerDescribe( void );			// s_spatialProfile: the worker's runs and busy time since the last call
 
