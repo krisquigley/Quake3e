@@ -310,6 +310,7 @@
     <ClCompile Include="..\..\client\snd_pathing.c" />
     <ClCompile Include="..\..\client\snd_imagesource.c" />
     <ClCompile Include="..\..\client\snd_sp_bvh.c" />
+    <ClCompile Include="..\..\client\snd_sp_fill.c" />
     <ClCompile Include="..\..\client\snd_sp_image.c" />
     <ClCompile Include="..\..\client\snd_pathvoice.c" />
     <ClCompile Include="..\..\client\snd_reverb.c" />
@@ -437,6 +438,7 @@
     <ClInclude Include="..\..\client\snd_imagesource.h" />
     <ClInclude Include="..\..\client\snd_sp_bvh.h" />
     <ClInclude Include="..\..\client\snd_sp_worker.h" />
+    <ClInclude Include="..\..\client\snd_sp_fill.h" />
     <ClInclude Include="..\..\client\snd_sp_image.h" />
     <ClInclude Include="..\..\client\snd_pathvoice.h" />
     <ClInclude Include="..\..\client\snd_reverb.h" />

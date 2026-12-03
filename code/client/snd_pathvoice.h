@@ -48,14 +48,14 @@ typedef struct {
 
 typedef struct {
 	const sndRenderer_t	*renderer;		// NULL: stereo panning
-	void				*bus;			// the renderer's bus for this mix, if it has buses
+	srBus_t				*bus;			// the renderer's bus for this mix, if it has buses
 	pthSplit_t			split;
 	float				rate;
 	pthVoice_t			v[PTH_MAX_PATHS];
 } pthVoices_t;
 
 // renderer may be NULL (panned); bus is the mix's bus for renderers with buses
-void	PTHV_Init( pthVoices_t *pv, const sndRenderer_t *renderer, void *bus, float rate );
+void	PTHV_Init( pthVoices_t *pv, const sndRenderer_t *renderer, srBus_t *bus, float rate );
 // the renderer's voices for every path, made up front so that nothing is
 // allocated while mixing: call it on the game side with the render side
 // stopped (see the thread roles in snd_steamaudio.c); a voice that fails is

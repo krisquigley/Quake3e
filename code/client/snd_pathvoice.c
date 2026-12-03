@@ -38,7 +38,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define PTH_MAX_BLOCK		1024
 
 
-void PTHV_Init( pthVoices_t *pv, const sndRenderer_t *renderer, void *bus, float rate ) {
+void PTHV_Init( pthVoices_t *pv, const sndRenderer_t *renderer, srBus_t *bus, float rate ) {
 	Com_Memset( pv, 0, sizeof( *pv ) );
 	pv->renderer = renderer;
 	pv->bus = bus;

@@ -46,6 +46,8 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO, "tests", "common"))
+from engine_launch import engine_command  # noqa: E402  (tests/common: every harness starts the engine through it)
 DEFAULT_BASELINES = os.path.join(os.path.expanduser("~"), ".cache", "quake3e-tests", "benchmarks")
 RENDERERS = ("opengl", "vulkan")
 FPS_LINE = re.compile(r"^(\d+) frames, ([\d.]+) seconds: ([\d.]+) fps", re.M)
@@ -85,9 +87,8 @@ def run_timedemo(args, renderer, home):
         for i in range(1, plays + 1):
             after = f"vstr bench{i + 1}" if i < plays else "quit"
             f.write(f'set bench{i} "set nextdemo {after}; demo {args.demo}"\n')
-    cmd = [args.engine, "+safe",  # skip q3config.cfg/autoexec.cfg, also the ones in the game data folder
-           "+set", "fs_basepath", args.basepath,
-           "+set", "fs_homepath", home,
+    cmd = engine_command(args.engine, args.basepath, home) + [
+           "+safe",  # skip q3config.cfg/autoexec.cfg, also the ones in the game data folder
            "+set", "cl_renderer", renderer,
            "+set", "r_mode", "-1", "+set", "r_customwidth", str(args.width), "+set", "r_customheight", str(args.height),
            "+set", "r_fullscreen", "0", "+set", "r_swapInterval", "0", "+set", "in_nograb", "1",

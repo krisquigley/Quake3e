@@ -331,7 +331,42 @@ typedef struct {
 	byte	*vis;				// [numClusters][clusterBytes]; NULL: every cluster sees every other
 } spVis_t;
 
+// an inline model (a door, platform or other brush entity, #229) placed in
+// the world: a point p of the model is at origin + p[0] axis[0] + p[1]
+// axis[1] + p[2] axis[2], as the collision code places it (AnglesToAxis)
+#define SP_MAX_MODELS		256			// inline models of a level, the world's included (MAX_SUBMODELS)
+#define SP_MAX_POSES		128			// placed at once
 typedef struct {
+	int		model;				// 1 .. SP_MAX_MODELS - 1
+	vec3_t	origin;
+	vec3_t	axis[3];
+} spPose_t;
+
+typedef struct {
+	int			numModels;		// the level's inline models, the world's included: poses of another level are not used
+	int			num;
+	spPose_t	pose[SP_MAX_POSES];
+} spPoseSet_t;
+
+// the bytes of set that hold its poses
+#define SP_POSESET_BYTES( set )	( (size_t)( (byte *)&(set)->pose[(set)->num] - (byte *)(set) ) )
+
+// a direction of the model in the world
+static ID_INLINE void SP_PoseDir( const spPose_t *p, const vec3_t in, vec3_t out ) {
+	vec3_t t;
+	t[0] = in[0] * p->axis[0][0] + in[1] * p->axis[1][0] + in[2] * p->axis[2][0];
+	t[1] = in[0] * p->axis[0][1] + in[1] * p->axis[1][1] + in[2] * p->axis[2][1];
+	t[2] = in[0] * p->axis[0][2] + in[1] * p->axis[1][2] + in[2] * p->axis[2][2];
+	VectorCopy( t, out );
+}
+
+// a point of the model in the world
+static ID_INLINE void SP_PosePoint( const spPose_t *p, const vec3_t in, vec3_t out ) {
+	SP_PoseDir( p, in, out );
+	VectorAdd( out, p->origin, out );
+}
+
+typedef struct spGeometry_s {
 	char	name[MAX_QPATH];
 	vec3_t	*verts;
 	int		numVerts;
@@ -355,6 +390,11 @@ typedef struct {
 	float	probeSpacing;		// game units between neighbouring probes
 	byte	*pathCache;			// an earlier bake of these probes, as saved to disk, or NULL
 	int		pathCacheSize;
+	// the inline models (#229), each a geometry of its own in its own frame,
+	// with faces and no visibility; models[0] (the world) and a model with no
+	// solid surfaces are NULL. Only the image sources and the early fill read them
+	int		numModels;
+	struct spGeometry_s	**models;
 } spGeometry_t;
 
 spGeometry_t	*SP_LoadMapGeometry( const char *bspName );
@@ -367,6 +407,14 @@ qboolean		SP_ClusterSees( const spVis_t *vis, int from, int to );
 // the faces of geom's triangles (geom->faces and the arrays they index), with
 // no clusters; for geometry made in code (SP_LoadMapGeometry makes a map's)
 void			SP_BuildFaces( spGeometry_t *geom );
+// the inline models' triangles and vertices, all of them
+int				SP_ModelTris( const spGeometry_t *geom, int *numVerts );
+// a copy of geom's inline models: their triangles and materials, no faces; NULL for none
+spGeometry_t	*SP_CopyModels( const spGeometry_t *geom );
+// the triangles of the models placed by poses, into verts, tris and
+// materials (NULL for none), which must hold SP_ModelTris' counts; returns
+// how many triangles
+int				SP_PlaceModels( const spGeometry_t *geom, const spPoseSet_t *poses, vec3_t *verts, int (*tris)[3], int *materials );
 
 // reflections through Steam Audio (snd_steamaudio.c). Each slot is one
 // sound position; the mixer feeds each slot's mono input per block and
@@ -461,6 +509,11 @@ typedef struct {
 	float	roundTripRms, roundTripMax;	// dB: the fit's round trip on a known field
 	int64_t	simUs;						// its simulation's time
 	int		sources, threads;			// the simulation's
+	// the simulation alone timed for 1, 4 and 32 sources, on the live
+	// simulator's threads and on TR_DefaultThreads (#198)
+#define SPH_TIMED_COUNTS	3
+	int64_t	timedUs[2][SPH_TIMED_COUNTS];	// 0 where it couldn't run
+	int		timedThreads[2];
 	int		rays, bounces, order;
 	float	duration;
 } sphEnergyTest_t;

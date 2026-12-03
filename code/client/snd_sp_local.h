@@ -179,9 +179,13 @@ typedef struct {
 	int			glide;				// s_spatialGlide
 	int			imageDest;			// s_reflectionEarly imagesource: where the taps go (SP_IMAGE_*), 0 = off
 	float		imageFade;			// s_imageSourceFade, ms
+	int			imageMaxTaps;		// s_imageSourceMaxTaps: the most taps rendered in a block, 0 = no limit
 	int			imageHandOver;		// s_imageSourceHandOver: SPH_IMAGES_CUT or SPH_IMAGES_KEEP
+	qboolean	fill;				// s_reflectionFill: the early fill over the engine's tail (#212), and the tail starts after it
+	int			fillMaxTaps;		// s_reflectionFillMaxTaps: the most fill taps in a block, 0 = no limit
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
+	qboolean	profile;			// s_spatialProfile: time each stage (#148)
 	qboolean	airAbsorption;		// s_airAbsorption (#15)
 	qboolean	dopplerOneShot;		// s_dopplerOneShot (#15), for one-shot sounds that start after it is set
 	qboolean	nearField;			// s_nearField (#13)
@@ -249,6 +253,8 @@ typedef struct {
 	spSfx_t		*sfx;				// NULL: the slot is free
 	int			seq;				// the START that put it there
 	float		masterVol;			// 0..255 before spatialization
+	qboolean	ambient;			// one of the map's one-shot speakers (#159): s_ambientRadius's width
+	float		ambientSize;		// its own size with s_ambientSizes (#159 item 3); 0: s_ambientRadius
 	double		pos;				// next frame to play; between frames with one-shot Doppler (#15)
 	spSpatial_t	spatial;
 } spChannel_t;
@@ -268,7 +274,7 @@ typedef struct {
 // starts, then at most SP_OCCL_RATE times a second
 typedef struct {
 	spOccl_t	occl;
-	int			time;				// render clock (sp_mixtime) of the last trace
+	int			time;				// when it was last traced: cls.realtime for a live voice, sp_mixtime in the tests
 } spOcclState_t;
 
 // a channel slot as the game side sees it
@@ -297,12 +303,20 @@ typedef struct {
 	const spSfx_t	*matchSfx;
 	vec3_t		matchOrigin;
 	int			matchGeneration;
+	float		matchSize;			// the matched speaker's own size (spkSpeaker_t), 0 for none
 	qboolean	doppler;
 	float		dopplerScale;
 	void		*voice;				// its loop's renderer voice, made at its first loop
 	spOcclState_t	occl;
 } spGameEntity_t;
 
+
+// s_spatialProfile (#148): adds the time since t to *acc, and returns now
+static ID_INLINE int64_t SP_Lap( int64_t *acc, int64_t t ) {
+	const int64_t now = Sys_Microseconds();
+	*acc += now - t;
+	return now;
+}
 
 // =======================================================================
 // snd_spatial.c
@@ -312,7 +326,7 @@ extern int			sp_block;
 extern float		sp_hrtfGain;
 extern float		sp_saGain;
 extern const sndRenderer_t	*sp_renderer;
-extern void			*sp_bus;
+extern srBus_t		*sp_bus;
 extern sprBus_t		*sp_spread;
 extern qboolean		sp_reflActive;
 extern spSfx_t		sp_sfx[SP_MAX_SFX];
@@ -327,6 +341,7 @@ extern cvar_t		*s_occlusionMovers;
 
 // doors, platforms and other brush entities, traced for occlusion
 typedef struct {
+	int				index;				// the inline model's number
 	clipHandle_t	model;
 	vec3_t			origin;
 	vec3_t			angles;
@@ -336,8 +351,13 @@ typedef struct {
 extern spMover_t	sp_movers[SP_MAX_MOVERS];
 extern int			sp_numMovers;
 void SP_UpdateMovers( void );
+void SP_MoverPoses( spPoseSet_t *out );
 float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OCCL_BANDS] );
-void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, const vec3_t listener, const vec3_t source );
+qboolean SP_OcclOff( spOcclState_t *os, qboolean headLocked );
+int SP_OcclDue( const spOcclState_t *os, int now, int perSecond );
+void SP_OcclTrace( spOcclState_t *os, const vec3_t listener, const vec3_t source, int now );
+void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, const vec3_t listener, const vec3_t source,
+	int now, int perSecond );
 
 // =======================================================================
 // snd_sp_room.c (game side)
