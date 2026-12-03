@@ -381,6 +381,8 @@ qboolean SP_FillInit( int rate, float window ) {
 	// the field's own count of bins, so the energies copied from it are all set
 	sp_fill.bins = MIN( sp_fill.fields[0].bins, SP_FILL_MAX_BINS );
 	SP_FillMakeTaps();
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		sp_fill.s[i].quiet = sp_fill.s[i].quietBefore = sp_fill.lineLen;		// calloc'd: silent
 	for ( i = 0; i < SND_BANDS * 4; i++ )
 		PTH_InitSplit( &sp_fill.split[0][0] + i, (float)rate );
 	SP_TripleInit( &sp_fill.reqLink, &sp_fill.reqBufs[0], &sp_fill.reqBufs[1], &sp_fill.reqBufs[2] );
@@ -668,7 +670,7 @@ void SP_FillMix( float *const *field ) {
 	res = SP_TripleTake( &sp_fill.resLink );
 	if ( res ) {
 		for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
-			if ( !sp_fill.s[s].id || res->ids[s] != sp_fill.s[s].id )
+			if ( sp_fill.s[s].id <= 0 || res->ids[s] != sp_fill.s[s].id )		// -1: s_reflectionTest's own field
 				continue;
 			SP_FillTargets( s, res->energy[s] );
 			if ( !sp_fill.s[s].have )
@@ -730,7 +732,7 @@ void SP_FillMix( float *const *field ) {
 	// they run on after the last slot until their state has rung out
 	if ( slots )
 		sp_fill.ring = sp_fill.rate / 10;
-	else
+	else if ( sp_fill.ring > 0 )
 		sp_fill.ring -= sp_block;
 	if ( slots || sp_fill.ring > 0 ) {
 		for ( c = 0; c < 4; c++ ) {
@@ -757,7 +759,7 @@ void SP_FillMix( float *const *field ) {
 	req = SP_TripleBack( &sp_fill.reqLink );
 	VectorCopy( sp_listener.origin, req->listener );
 	for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
-		req->ids[s] = sp_fill.s[s].id;
+		req->ids[s] = MAX( sp_fill.s[s].id, 0 );		// the test's slot is not traced
 		VectorCopy( sp_refl[s].origin, req->origins[s] );
 	}
 	SP_TriplePublish( &sp_fill.reqLink );
