@@ -62,7 +62,9 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
   - They use Embree where the library has it ([`s_reflectionEmbree`](#s_reflectionembree)).
   - [`s_reflectionOrder 3`](#s_reflectionorder) renders the first [`s_reflectionEarlyTime`](#s_reflectionearlytime) s at order 3 (#12), for sharper directions.
   - [`s_reflectionDecoder`](#s_reflectiondecoder) `magls` (the default, #11) decodes them with the tables' MagLS decoder, rotated to the listener every block.
-- **The engine's** (`engine`, #17) are a late reverb for each sound position: a feedback delay network whose room is estimated from the level's collision model. They need no Steam Audio. [`s_reflectionDecayScale`](#s_reflectiondecayscale) sets the reverb's length.
+- **The engine's** (`engine`, #17) are a late reverb for each sound position: a feedback delay network playing the room round it, from the level's triangles. They need no Steam Audio.
+  - [`s_reflectionTail`](#s_reflectiontail) says where the room comes from: estimated from rays round the position (`estimate`, the default), or the engine's ray tracer's energy field there (`field`, #216).
+  - [`s_reflectionDecayScale`](#s_reflectiondecayscale) sets the estimate's reverb length.
 - **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16) give the early reflections.
   - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
   - **Validity:** each path is checked for a clear line on a thread of its own, every [`s_imageSourceInterval`](#s_imagesourceinterval) ms.
@@ -452,7 +454,7 @@ Spatial backend: bounces per ray (more = longer, more accurate reverb tails, slo
 
 Default `0.2`; archived; 0.05 to 2, number.
 
-Spatial backend, with s_reflectionEngine engine: the reverb's decay times over those the room's surfaces would give; 1 is the room's own. The reverb keeps its energy, so a shorter one starts louder. 0.2 (the default) is about as long as Steam Audio's. Takes effect at once.
+Spatial backend, with s_reflectionEngine engine and s_reflectionTail estimate: the reverb's decay times over those the room estimate gives; 1 is the estimate's own. The reverb keeps its energy, so a shorter one starts louder. 0.2 (the default) is about as long as Steam Audio's. Takes effect at once.
 
 #### `s_reflectionDecoder`
 
@@ -501,7 +503,7 @@ Default `steamaudio`; archived, latched.
 Spatial backend, with s_reflections: what makes the reflections and reverb.
 
 - `steamaudio`: Steam Audio's ray tracing and convolution (needs s_steamAudioLib) (default)
-- `engine`: the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, estimated from the level's collision model; needs no Steam Audio; its early reflections come from the image sources (s_reflectionEarly imagesource)
+- `engine`: the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, from the level's triangles (s_reflectionTail); needs no Steam Audio; its early reflections come from the image sources (s_reflectionEarly imagesource)
 
 Requires snd_restart.
 
@@ -540,6 +542,17 @@ Spatial backend: sound reflections and reverb from the level's geometry (Steam A
 Default `12`; archived; 1 to 32, integer.
 
 Spatial backend: most sound positions with their own reflections (each costs CPU); further sounds share the nearest one.
+
+#### `s_reflectionTail`
+
+Default `estimate`; archived.
+
+Spatial backend, with s_reflectionEngine engine: where the late reverb's room comes from, at each sound position (#216).
+
+- `estimate`: estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), scaled by s_reflectionDecayScale (default)
+- `field`: the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, and the level of its late part. Costs more on the sound worker
+
+Takes effect at once: each position's room is made again.
 
 #### `s_reflectionType`
 

@@ -676,6 +676,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_sp_roomfield.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_sp_worker.c"
 				>
 			</File>

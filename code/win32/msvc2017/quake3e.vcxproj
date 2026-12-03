@@ -320,6 +320,7 @@
     <ClCompile Include="..\..\client\snd_sp_mixer.c" />
     <ClCompile Include="..\..\client\snd_sp_occlusion.c" />
     <ClCompile Include="..\..\client\snd_sp_room.c" />
+    <ClCompile Include="..\..\client\snd_sp_roomfield.c" />
     <ClCompile Include="..\..\client\snd_sp_worker.c" />
     <ClCompile Include="..\..\client\snd_tracer.c" />
     <ClCompile Include="..\..\client\snd_sp_field.c" />
