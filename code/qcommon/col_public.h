@@ -65,4 +65,8 @@ typedef struct colProvider_s {
 // the provider chosen for the loaded map (always BSP for now)
 const colProvider_t	*Col_Provider( void );
 
+// registers col_hash, which hashes the loaded map's collision answers for
+// tests (col_hash.c, tests/collision)
+void				Col_Init( void );
+
 #endif // COL_PUBLIC_H

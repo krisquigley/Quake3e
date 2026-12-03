@@ -33,6 +33,9 @@
     <ClCompile Include="..\..\qcommon\col_bsp.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\qcommon\col_hash.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\qcommon\cmd.c">
       <Filter>Source Files</Filter>
     </ClCompile>
