@@ -263,6 +263,13 @@ static qboolean IS_InFace( const isLevel_t *level, const isFace_t *f, const vec3
 }
 
 
+// p within the face's bounds grown by m: IS_InFace's first test
+static ID_INLINE qboolean IS_InBox( const isFace_t *f, const vec3_t p, float m ) {
+	return p[0] >= f->mins[0] - m && p[0] <= f->maxs[0] + m && p[1] >= f->mins[1] - m && p[1] <= f->maxs[1] + m
+		&& p[2] >= f->mins[2] - m && p[2] <= f->maxs[2] + m;
+}
+
+
 qboolean IS_TracePath( const isLevel_t *level, const int *faces, int order, const vec3_t source, const vec3_t listener,
 	float margin, isPath_t *path, vec3_t *points ) {
 	vec3_t images[IS_MAX_ORDER + 1], q;
@@ -392,6 +399,36 @@ static void IS_Keep( isValid_t *out, float *strength, int maxPaths, const isPath
 }
 
 
+// the path over faces f1 then f2, if valid: into out among the strongest
+static void IS_TryPair( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, int f1, int f2,
+	const vec3_t source, float window, const isValid_t *valid, isValid_t *out, float *strength, int maxPaths, isCounts_t *c ) {
+	const int faces[2] = { f1, f2 };
+	isPath_t path;
+	vec3_t points[2], image;
+	float len;
+
+	if ( !IS_TracePath( level, faces, 2, source, query->listener, IS_WasValid( valid, faces, 2 ) ? settings->edge : -settings->edge,
+		&path, points ) )
+		return;
+	IS_PathImage( &path, source, image );
+	len = Distance( image, query->listener );
+	if ( len > window )
+		return;
+	c->inside++;
+	c->legs++;
+	if ( BVH_Blocked( level->bvh, source, points[0], IS_LEG_MARGIN ) )
+		return;
+	c->legs++;
+	if ( BVH_Blocked( level->bvh, points[0], points[1], IS_LEG_MARGIN ) )
+		return;
+	c->legs++;
+	if ( BVH_Blocked( level->bvh, points[1], query->listener, IS_LEG_MARGIN ) )
+		return;
+	c->valid++;
+	IS_Keep( out, strength, maxPaths, &path, path.gain[1] * IS_DistanceGain( len ), c );
+}
+
+
 /*
 ================
 IS_Validate
@@ -412,12 +449,16 @@ front of the last face, the second within the window, and the reflection
 point off the last face within its bounds, before the path is traced back
 and its three legs tested.
 
+The pairs cost far more than the faces, so only with search are they
+searched; without it, the paths of order 2 valid at the last update are
+checked again, and none new is found.
+
 The strongest maxPaths of either order are kept (by their mid band at
 their length).
 ================
 */
 void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, const vec3_t source,
-	isValid_t *valid, isCounts_t *counts ) {
+	qboolean search, isValid_t *valid, isCounts_t *counts ) {
 	isValid_t out;
 	float strength[IS_MAX_PATHS];
 	const float direct = Distance( source, query->listener );
@@ -477,54 +518,59 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 		IS_Keep( &out, strength, maxPaths, &path, path.gain[1] * IS_DistanceGain( len ), &c );
 	}
 
-	if ( second ) {
+	if ( second && search ) {
 		const float window2 = window * window;
 		const float m = settings->edge + 1.0f;
 		int a, b;
 		for ( b = 0; b < query->numLast; b++ ) {
 			const int j = query->last[b];
 			const isFace_t *f2 = &level->faces[j];
+			const float *listener2 = query->lastImage[b];
 			const float dl = DotProduct( f2->plane, query->listener ) - f2->plane[3];
-			if ( DistanceSquared( query->lastImage[b], source ) > window2 )
+			if ( DistanceSquared( listener2, source ) > window2 )
 				continue;
 			for ( a = 0; a < numFirst; a++ ) {
-				const int faces[2] = { query->first[a], j };
 				const float *image1 = query->firstImage[a];
 				const float di = DotProduct( f2->plane, image1 ) - f2->plane[3];
-				isPath_t path;
-				vec3_t image2, p, points[2];
-				float len2, t;
-				if ( faces[0] == j || di <= 0.0f )
-					continue;		// the first image must be in front of the last face, to be mirrored behind it
-				VectorMA( image1, -2.0f * di, f2->plane, image2 );
-				len2 = DistanceSquared( image2, query->listener );
-				if ( len2 > window2 )
+				const isFace_t *f1;
+				vec3_t p, q;
+				float t, dp;
+				// the first image in front of the last face, to be mirrored behind
+				// it, and the path (as long as the first image is far from the
+				// listener's across the last face) within the window
+				if ( di <= 0.0f || query->first[a] == j || DistanceSquared( image1, listener2 ) > window2 )
 					continue;
-				// the reflection point off the last face, back from the listener, within its bounds
+				// the reflection point off the last face, on the line from the
+				// listener's image to the first image, within its bounds
 				t = dl / ( dl + di );
-				p[0] = query->listener[0] + t * ( image2[0] - query->listener[0] );
-				p[1] = query->listener[1] + t * ( image2[1] - query->listener[1] );
-				p[2] = query->listener[2] + t * ( image2[2] - query->listener[2] );
-				if ( p[0] < f2->mins[0] - m || p[0] > f2->maxs[0] + m || p[1] < f2->mins[1] - m || p[1] > f2->maxs[1] + m
-					|| p[2] < f2->mins[2] - m || p[2] > f2->maxs[2] + m )
+				p[0] = listener2[0] + t * ( image1[0] - listener2[0] );
+				p[1] = listener2[1] + t * ( image1[1] - listener2[1] );
+				p[2] = listener2[2] + t * ( image1[2] - listener2[2] );
+				if ( !IS_InBox( f2, p, m ) )
+					continue;
+				// and the one off the first face, from there towards the first image
+				f1 = &level->faces[query->first[a]];
+				dp = DotProduct( f1->plane, p ) - f1->plane[3];
+				if ( dp <= 0.0f )
+					continue;		// the last reflection is behind the first face
+				t = dp / ( dp - ( DotProduct( f1->plane, image1 ) - f1->plane[3] ) );
+				q[0] = p[0] + t * ( image1[0] - p[0] );
+				q[1] = p[1] + t * ( image1[1] - p[1] );
+				q[2] = p[2] + t * ( image1[2] - p[2] );
+				if ( !IS_InBox( f1, q, m ) )
 					continue;
 				c.pairs++;
-				if ( !IS_TracePath( level, faces, 2, source, query->listener, IS_WasValid( valid, faces, 2 ) ? settings->edge : -settings->edge,
-					&path, points ) )
-					continue;
-				c.inside++;
-				c.legs++;
-				if ( BVH_Blocked( level->bvh, source, points[0], IS_LEG_MARGIN ) )
-					continue;
-				c.legs++;
-				if ( BVH_Blocked( level->bvh, points[0], points[1], IS_LEG_MARGIN ) )
-					continue;
-				c.legs++;
-				if ( BVH_Blocked( level->bvh, points[1], query->listener, IS_LEG_MARGIN ) )
-					continue;
-				c.valid++;
-				IS_Keep( &out, strength, maxPaths, &path, path.gain[1] * IS_DistanceGain( sqrtf( len2 ) ), &c );
+				IS_TryPair( level, query, settings, query->first[a], j, source, window, valid, &out, strength, maxPaths, &c );
 			}
+		}
+	} else if ( second ) {
+		// between searches: the paths of order 2 valid at the last update, checked again
+		for ( i = 0; i < valid->numPaths; i++ ) {
+			const isPath_t *p = &valid->paths[i];
+			if ( p->order != 2 )
+				continue;
+			c.pairs++;
+			IS_TryPair( level, query, settings, p->face[0], p->face[1], source, window, valid, &out, strength, maxPaths, &c );
 		}
 	}
 
@@ -723,7 +769,8 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 		isSettings_t settings;
 		isQuery_t query;
 		isValid_t valid;
-		int kept = 0, theirs = 0, missed = 0;
+		isValid_t again;
+		int kept = 0, theirs = 0, missed = 0, still = 0;
 		Com_Memset( &settings, 0, sizeof( settings ) );
 		settings.order = 2;
 		settings.window = 1e9f;
@@ -732,8 +779,19 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 		Com_Memset( &query, 0, sizeof( query ) );
 		Com_Memset( &valid, 0, sizeof( valid ) );
 		IS_BeginQuery( level, &query, listener, qfalse );
-		IS_Validate( level, &query, &settings, source, &valid, NULL );
+		IS_Validate( level, &query, &settings, source, qtrue, &valid, NULL );
+		// and an update without the search keeps them all
+		again = valid;
+		IS_Validate( level, &query, &settings, source, qfalse, &again, NULL );
 		IS_FreeQuery( &query );
+		for ( i = 0; i < again.numPaths; i++ ) {
+			for ( k = 0; k < valid.numPaths; k++ ) {
+				if ( again.paths[i].order == valid.paths[k].order && !memcmp( again.paths[i].face, valid.paths[k].face, again.paths[i].order * sizeof( int ) ) ) {
+					still++;
+					break;
+				}
+			}
+		}
 		for ( j = 0; j < numOurs; j++ ) {
 			qboolean in = qfalse;
 			for ( i = 0; i < valid.numPaths && !in; i++ ) {
@@ -755,9 +813,9 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 			}
 		}
 		kept = valid.numPaths;
-		ok = ok && kept == MIN( numOurs, IS_MAX_PATHS ) && theirs == kept && !missed;
-		Com_Printf( "imagesourcetest box: validation at order 2: %i paths kept of %i, %i of them the search's, %i stronger left out\n",
-			kept, numOurs, theirs, missed );
+		ok = ok && kept == MIN( numOurs, IS_MAX_PATHS ) && theirs == kept && !missed && still == kept && again.numPaths == kept;
+		Com_Printf( "imagesourcetest box: validation at order 2: %i paths kept of %i, %i of them the search's, %i stronger left out; "
+			"without the search %i kept, %i of them the same\n", kept, numOurs, theirs, missed, again.numPaths, still );
 	}
 	IS_FreeLevel( &level );
 	free( geom.faces );

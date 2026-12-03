@@ -1332,15 +1332,16 @@ def test_imagesource_box(args, work, results):
                     "largest gain difference %.3g (at most %g)" % (delay, delay_rel, IS_BOX_DELAY_REL, gain, IS_BOX_GAIN_REL))
     # the live search at order 2 (#154): its pruned pairs and legs must keep the strongest of the paths
     valid = re.findall(r"imagesourcetest box: validation at order 2: (\d+) paths kept of (\d+), (\d+) of them the search's, "
-                       r"(\d+) stronger left out", out)
+                       r"(\d+) stronger left out; without the search (\d+) kept, (\d+) of them the same", out)
     for (size, _, _), v in zip(IS_BOXES, valid + [None] * (len(IS_BOXES) - len(valid))):
         where = "image sources: shoebox %gx%gx%g: validation at order 2" % size
         if v is None:
             results.add(where, "FAIL", "missing output")
             continue
-        kept, total, theirs, missed = (int(x) for x in v)
-        results.add(where, "PASS" if kept == min(total, 16) and theirs == kept and missed == 0 else "FAIL",
-                    f"{kept} paths kept of {total} (the strongest 16), {theirs} of them the search's, {missed} stronger left out")
+        kept, total, theirs, missed, again, same = (int(x) for x in v)
+        results.add(where, "PASS" if kept == min(total, 16) and theirs == kept and missed == 0 and again == same == kept else "FAIL",
+                    f"{kept} paths kept of {total} (the strongest 16), {theirs} of them the search's, {missed} stronger left out; "
+                    f"an update without the search kept {again}, {same} of them the same")
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)

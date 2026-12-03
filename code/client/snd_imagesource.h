@@ -122,9 +122,11 @@ typedef struct {
 
 void		IS_BeginQuery( const isLevel_t *level, isQuery_t *query, const vec3_t listener, qboolean vis );
 void		IS_FreeQuery( isQuery_t *query );
-// the source's valid paths now, from its previous ones (hysteresis); counts may be NULL
+// the source's valid paths now, from its previous ones (hysteresis); counts may be NULL.
+// search: look for paths of order 2 anew; otherwise only those valid at the
+// last update can stay (the search costs far more than the rest)
 void		IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, const vec3_t source,
-				isValid_t *valid, isCounts_t *counts );
+				qboolean search, isValid_t *valid, isCounts_t *counts );
 
 // s_imageSourceTest box: a shoebox room built in code, its paths of orders 1
 // and 2 against the image positions of Allen and Berkley (1979); prints the
