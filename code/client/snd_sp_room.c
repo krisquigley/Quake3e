@@ -59,7 +59,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_ROOM_COUPLINGS		8			// couplings measured in one job, at most (RM_RAYS traces each)
 
 struct spRoomScene_s {
-	char		map[MAX_QPATH];
+	char		map[MAX_QPATH];				// its file, for the messages
+	char		key[MAX_QPATH + 16];		// the level it was built for, as SP_LevelKey tells levels apart (#159)
 	bvhTree_t	*bvh;
 	vec3_t		*normal;					// each triangle's, out of its surface
 	float		( *absorption )[SND_BANDS];	// each triangle's material's
@@ -102,7 +103,7 @@ static vec3_t		sp_roomAt[SP_REFL_SLOTS];		// where each slot's room was last est
 static qboolean		sp_roomKnown[SP_REFL_SLOTS];
 static spRoom_t		sp_roomOf[SP_REFL_SLOTS];		// each slot's room, for its couplings
 static vec3_t		sp_roomHeardFrom[SP_REFL_SLOTS];	// where the listener was at the last coupling
-static char			sp_roomMap[MAX_QPATH];			// the level the estimates are of
+static char			sp_roomLevel[MAX_QPATH + 16];	// the level the estimates are of (its key)
 static int			sp_roomEstimates;				// since the start, for s_info
 static int64_t		sp_roomUs;						// their time
 static int			sp_roomBehind;					// rays that first met a triangle from behind (main thread: added from each job)
@@ -123,7 +124,7 @@ static void SP_RoomFreeScene( spRoomScene_t **scene ) {
 }
 
 
-static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom ) {
+static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom, const char *key ) {
 	const int64_t t0 = Sys_Microseconds();
 	spRoomScene_t *s;
 	int t, b;
@@ -134,6 +135,7 @@ static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom ) {
 	if ( !s )
 		return NULL;
 	Q_strncpyz( s->map, geom->name, sizeof( s->map ) );
+	Q_strncpyz( s->key, key, sizeof( s->key ) );
 	s->numTris = geom->numTris;
 	s->bvh = BVH_Build( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->numTris );
 	s->normal = malloc( sizeof( vec3_t ) * geom->numTris );
@@ -158,9 +160,10 @@ static spRoomScene_t *SP_RoomBuildScene( const spGeometry_t *geom ) {
 }
 
 
-// the level's scene for the next jobs; NULL for none. Main thread
-void SP_RoomSetLevel( const spGeometry_t *geom ) {
-	spRoomScene_t *s = SP_RoomBuildScene( geom );
+// the level's scene for the next jobs, built for key (SP_LevelKey's); NULL
+// geometry for none. Main thread
+void SP_RoomSetLevel( const spGeometry_t *geom, const char *key ) {
+	spRoomScene_t *s = SP_RoomBuildScene( geom, key );
 	if ( s )
 		Com_Printf( "rooms: %s, %i triangles, built in %i ms\n", s->map, s->numTris, s->buildMs );
 	if ( sp_roomJobOut ) {
@@ -177,10 +180,11 @@ void SP_RoomSetLevel( const spGeometry_t *geom ) {
 }
 
 
-// the level the scene is of, or will be once the job in flight is done; "" for none
+// the key of the level the scene is of, or will be once the job in flight is
+// done; "" for none
 const char *SP_RoomLevel( void ) {
 	const spRoomScene_t *s = sp_roomPendingSet ? sp_roomPending : sp_roomScene;
-	return s ? s->map : "";
+	return s ? s->key : "";
 }
 
 
@@ -332,7 +336,7 @@ static void SP_RoomApply( void ) {
 	sp_roomEstimates += j->estimates;
 	sp_roomBehind += j->behind;
 	sp_roomUs += j->us;
-	if ( !j->scene || Q_stricmp( j->scene->map, sp_roomMap ) )
+	if ( !j->scene || Q_stricmp( j->scene->key, sp_roomLevel ) )
 		return;		// of a level gone since
 	cmd.type = SPC_ROOM;
 	for ( i = 0; i < j->count; i++ ) {
@@ -367,7 +371,7 @@ static void SP_RoomSettle( void ) {
 
 void SP_RoomClear( void ) {
 	Com_Memset( sp_roomKnown, 0, sizeof( sp_roomKnown ) );
-	sp_roomMap[0] = '\0';
+	sp_roomLevel[0] = '\0';
 }
 
 
@@ -376,15 +380,16 @@ void SP_RoomClear( void ) {
 SP_RoomUpdate
 
 Sends the rooms and couplings of the job done since the last frame, and
-posts the next. map: the level loaded ("" while none is). Main thread.
+posts the next. level: the level loaded, as SP_LevelKey tells levels apart
+(#159); "" while none is. Main thread.
 ================
 */
-void SP_RoomUpdate( const char *map, const vec3_t listener ) {
+void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 	const qboolean capture = CL_VideoRecording();
 
-	if ( Q_stricmp( map, sp_roomMap ) ) {
+	if ( Q_stricmp( level, sp_roomLevel ) ) {
 		SP_RoomClear();
-		Q_strncpyz( sp_roomMap, map, sizeof( sp_roomMap ) );
+		Q_strncpyz( sp_roomLevel, level, sizeof( sp_roomLevel ) );
 	}
 	if ( sp_roomJobOut ) {
 		if ( !capture && !SP_WorkerDone( &sp_roomJob.job ) )
@@ -392,7 +397,7 @@ void SP_RoomUpdate( const char *map, const vec3_t listener ) {
 		SP_RoomSettle();
 	}
 	SP_RoomTakePending();
-	if ( !map[0] || !sp_roomScene || Q_stricmp( sp_roomScene->map, map ) )
+	if ( !level[0] || !sp_roomScene || Q_stricmp( sp_roomScene->key, level ) )
 		return;		// no scene of this level yet
 	if ( capture ) {
 		// all of this frame's at once, here, so a capture is the same every time
@@ -411,15 +416,16 @@ void SP_RoomUpdate( const char *map, const vec3_t listener ) {
 }
 
 
-// for s_reflectionTest: the room at origin on the level loaded (map), and how
-// much of it listener hears; a level of 0 without a scene. Main thread
-float SP_RoomEstimateHeard( const char *map, const vec3_t origin, const vec3_t listener, rvbParams_t *p ) {
+// for s_reflectionTest: the room at origin on the level loaded (map, whose key
+// is level), and how much of it listener hears; a level of 0 without a scene.
+// Main thread
+float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t origin, const vec3_t listener, rvbParams_t *p ) {
 	spRoom_t room;
 	SP_RoomSettle();
 	SP_RoomTakePending();
-	if ( !sp_roomScene || Q_stricmp( sp_roomScene->map, map ) ) {
+	if ( !sp_roomScene || Q_stricmp( sp_roomScene->key, level ) ) {
 		spGeometry_t *geom = map[0] ? SP_LoadMapGeometry( map ) : NULL;
-		SP_RoomSetLevel( geom );
+		SP_RoomSetLevel( geom, level );
 		SP_FreeGeometry( geom );
 	}
 	Com_Memset( p, 0, sizeof( *p ) );

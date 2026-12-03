@@ -86,7 +86,9 @@ static qboolean		sp_settingsValid;
 static int			sp_resetsSeen;
 static qboolean		sp_pathReady;		// pathing probes are in place for this level
 static char			sp_reflMap[MAX_QPATH];
+static char			sp_reflKey[MAX_QPATH + 16];		// sp_reflMap's level key (SP_LevelKey)
 static char			sp_imageMap[MAX_QPATH];		// the level the image sources have (#16); only while they are wanted
+static char			sp_imageKey[MAX_QPATH + 16];
 static qboolean		sp_threadRunning;	// the render side runs off the main thread: the mixer thread, or the device callback
 static qboolean		sp_threadWanted;	// s_spatialThread, with a driver that allows it; cleared if the thread can't start
 static qboolean		sp_pullWanted;		// s_spatialDriver: the device callback renders (#6)
@@ -498,10 +500,50 @@ static void SP_PlaceProbes( spGeometry_t *geom ) {
 
 
 // =======================================================================
+// The level being played
+// =======================================================================
+
+static int		sp_levelSalt;				// s_levelKeyTest: as if the map's checksum changed
+
+/*
+The level being played, as every level-change path goes by it: "" until the
+client is primed, so that a level loading or left is no level.
+*/
+static const char *SP_LevelName( void ) {
+	return ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
+}
+
+/*
+What tells one level from another (#159): its name with the map's checksum,
+"" for none. A new gamestate goes from CL_ParseGamestate to CL_InitCGame in
+one frame, so the client never drops below CA_PRIMED, and another build of a
+map under the same name changes only the checksum. Every user that builds
+something for a level (the speakers, the reflections and image sources, the
+engine's pathing, the rooms) keeps the key it built for and rebuilds when it
+changes. The checksum is always the loaded collision map's: a test command
+that names another map (s_reflectionBorrowTest, s_reflectionTest) gets that
+map's name with it, which still tells the two apart by name. The returned
+string lasts until the next call.
+*/
+static const char *SP_LevelKeyOf( const char *name ) {
+	static char key[MAX_QPATH + 16];
+	if ( !name || !name[0] )
+		return "";
+	Com_sprintf( key, sizeof( key ), "%s#%08x", name, (unsigned int)( CM_Checksum() + sp_levelSalt ) );
+	return key;
+}
+
+static const char *SP_LevelKey( void ) {
+	return SP_LevelKeyOf( SP_LevelName() );
+}
+
+
+// =======================================================================
 // The engine's own pathing graph (#87, snd_pathing.c)
 // =======================================================================
 
 static char		sp_pathMap[MAX_QPATH];		// the level of the engine's graph
+static char		sp_pathKey[MAX_QPATH + 16];	// and its key (SP_LevelKey)
 
 static const char *SP_PathGraphName( const char *bspName ) {
 	char base[MAX_QPATH];
@@ -554,6 +596,7 @@ static void SP_PathSetLevel( const char *map ) {
 	int size;
 
 	Q_strncpyz( sp_pathMap, map, sizeof( sp_pathMap ) );
+	Q_strncpyz( sp_pathKey, SP_LevelKeyOf( map ), sizeof( sp_pathKey ) );
 	Com_Memset( &probes, 0, sizeof( probes ) );
 	SP_PlaceProbes( &probes );
 	size = FS_ReadFile( SP_PathGraphName( map ), &cache );
@@ -579,7 +622,7 @@ The engine's graph for the level map, baked now if it isn't saved (the test
 commands). Main thread.
 */
 static void SP_PathGraphForLevel( const char *map ) {
-	if ( Q_stricmp( map, sp_pathMap ) || !PTH_Ready() )
+	if ( Q_stricmp( SP_LevelKeyOf( map ), sp_pathKey ) || !PTH_Ready() )
 		SP_PathSetLevel( map );
 	while ( PTH_Baking() )
 		PTH_Bake( 1000 );
@@ -588,23 +631,15 @@ static void SP_PathGraphForLevel( const char *map ) {
 }
 
 /*
-The level being played, as the level-change paths go by it: "" until the
-client is primed, so that a level loading or left is no level.
-*/
-static const char *SP_LevelName( void ) {
-	return ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
-}
-
-/*
 Keeps the engine's graph on the level being played and bakes it a slice per
 frame. Main thread, without the mixer's lock (the graph is the main
 thread's).
 */
 static void SP_PathUpdateLevel( void ) {
-	const char *want = ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
+	const char *want = SP_LevelName();
 	if ( !SP_EnginePathing() || !want[0] )
 		return;
-	if ( Q_stricmp( want, sp_pathMap ) )
+	if ( Q_stricmp( SP_LevelKey(), sp_pathKey ) )
 		SP_PathSetLevel( want );
 	// video capture isn't played live, and keeps its sound repeatable: baked at once
 	if ( !PTH_Ready() && PTH_Bake( CL_VideoRecording() ? 0x7fffffff : SP_PATH_BAKE_MS ) )
@@ -624,8 +659,7 @@ static void SP_PathSearch( void ) {
 	const int mixtime = view->mixtime;
 	const int hold = dma.speed;		// a second after a slot's last pathing input
 	const int interval = s_reflectionInterval->integer * dma.speed / 1000;
-	const qboolean on = SP_EnginePathing() && PTH_Ready() && !Q_stricmp( sp_pathMap,
-		( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "" );
+	const qboolean on = SP_EnginePathing() && PTH_Ready() && !Q_stricmp( sp_pathKey, SP_LevelKey() );
 	pthPath_t paths[PTH_MAX_PATHS];
 	spCmd_t cmd;
 	int i, k, searched = 0;
@@ -732,34 +766,40 @@ is built only while they are wanted, and let go when they are not; the
 rooms' only while the engine's tail plays.
 */
 static void SP_ReflUpdateLevel( const char *override ) {
-	const char *want = override ? override : ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "";
+	const char *want = override ? override : SP_LevelName();
 	const qboolean images = SP_ImageWanted();
-	const qboolean newRefl = sp_reflActive && Q_stricmp( want, sp_reflMap );
-	const qboolean newImages = images && Q_stricmp( want, sp_imageMap );
-	const qboolean newRooms = sp_tailActive && Q_stricmp( want, SP_RoomLevel() );
+	char key[MAX_QPATH + 16];
+	qboolean newRefl, newImages, newRooms;
 	spGeometry_t *geom;
 
+	Q_strncpyz( key, SP_LevelKeyOf( want ), sizeof( key ) );
+	newRefl = sp_reflActive && Q_stricmp( key, sp_reflKey );
+	newImages = images && Q_stricmp( key, sp_imageKey );
+	newRooms = sp_tailActive && Q_stricmp( key, SP_RoomLevel() );
 	if ( !images && sp_imageMap[0] ) {
 		SP_ImageSetLevel( NULL, 0.0f );
 		SP_FillSetLevel( NULL );
 		sp_imageMap[0] = '\0';
+		sp_imageKey[0] = '\0';
 	}
 	if ( !newRefl && !newImages && !newRooms )
 		return;
 	geom = want[0] ? SP_LoadMapGeometry( want ) : NULL;
 	if ( newRooms )
-		SP_RoomSetLevel( geom );		// the engine's tail's rooms trace its triangles (#189)
+		SP_RoomSetLevel( geom, key );		// the engine's tail's rooms trace its triangles (#189)
 	if ( newImages ) {
 		// the image sources build their faces and hierarchy from it now (#16)
 		SP_ImageSetLevel( geom, s_imageSourceMinArea->value * SND_UNITS_PER_METRE * SND_UNITS_PER_METRE );
 		SP_FillSetLevel( geom );		// and the early fill its tracer's scene (#212)
 		Q_strncpyz( sp_imageMap, want, sizeof( sp_imageMap ) );
+		Q_strncpyz( sp_imageKey, key, sizeof( sp_imageKey ) );
 	}
 	if ( !newRefl ) {
 		SP_FreeGeometry( geom );
 		return;
 	}
 	Q_strncpyz( sp_reflMap, want, sizeof( sp_reflMap ) );
+	Q_strncpyz( sp_reflKey, key, sizeof( sp_reflKey ) );
 	if ( want[0] ) {
 		if ( geom && s_pathing->integer ) {
 			void *cache;
@@ -1175,7 +1215,7 @@ its level stays the classic one-shot level, SP_MASTER_VOL. Game side.
 static const spkSpeaker_t *SP_OneShotSpeaker( const vec3_t at, const spSfx_t *sfx, qboolean on ) {
 	if ( !on )
 		return NULL;
-	SPK_SetMap( SP_LevelName() );
+	SPK_SetMap( SP_LevelName(), SP_LevelKey() );
 	return SPK_Match( SPK_ONESHOT, at, sfx->name );
 }
 
@@ -1216,7 +1256,7 @@ static qboolean SP_GlobalSpeakerSound( int entityNum, int entchannel, const vec3
 		return qfalse;
 	if ( !atmosphere && Q_stricmpn( sfx->name, SP_NARRATION, (int)strlen( SP_NARRATION ) ) )
 		return qfalse;
-	SPK_SetMap( SP_LevelName() );
+	SPK_SetMap( SP_LevelName(), SP_LevelKey() );
 	return SPK_HasSound( SPK_GLOBAL, sfx->name );
 }
 
@@ -1472,7 +1512,7 @@ again when the loop's sound or origin changes, or the map's list does.
 ================
 */
 static qboolean SP_MatchSpeaker( spGameEntity_t *ent ) {
-	const int generation = SPK_SetMap( SP_LevelName() );
+	const int generation = SPK_SetMap( SP_LevelName(), SP_LevelKey() );
 	if ( ent->matchGeneration != generation || ent->matchSfx != ent->sfx || !VectorCompare( ent->matchOrigin, ent->origin ) ) {
 		const spkSpeaker_t *speaker = SPK_Match( SPK_LOOP, ent->origin, ent->sfx->name );
 		ent->matched = speaker != NULL;
@@ -1686,7 +1726,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	if ( t ) t = SP_Lap( &sp_gameNow[SPG_PATHS], t );
 	// and the rooms of the slots that are new or moved, for the engine's tail
 	if ( sp_tailActive )
-		SP_RoomUpdate( ( cls.state >= CA_PRIMED && cl.mapname[0] ) ? cl.mapname : "", sp_gameListener.origin );
+		SP_RoomUpdate( SP_LevelKey(), sp_gameListener.origin );
 	SP_Flush();
 	if ( t )
 		SP_Lap( &sp_gameNow[SPG_ROOMS], t );
@@ -1865,7 +1905,7 @@ static void S_Spatial_Update( int msec ) {
 	SP_PathUpdateLevel();
 	// the map's speakers follow the level, and are dropped between levels, so
 	// that a level of the same name (another server's build) is read anew
-	SPK_SetMap( SP_LevelName() );
+	SPK_SetMap( SP_LevelName(), SP_LevelKey() );
 	SPH_PathingSetEnabled( s_pathing->integer != 0 );
 	if ( t ) t = SP_Lap( &sp_gameNow[SPG_LEVEL], t );
 
@@ -2214,6 +2254,7 @@ static void S_Spatial_Shutdown( void ) {
 	SP_ReflDecodeShutdown();
 	PTH_Clear();
 	sp_pathMap[0] = '\0';
+	sp_pathKey[0] = '\0';
 	SPH_Shutdown();
 	sp_reflActive = qfalse;
 	SP_RoomShutdown();
@@ -2229,6 +2270,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_spatialCostTest" );
 	Cmd_RemoveCommand( "s_spatialWidthTest" );
 	Cmd_RemoveCommand( "s_mapSpeakers" );
+	Cmd_RemoveCommand( "s_levelKeyTest" );
 	Cmd_RemoveCommand( "s_spatialSweepTest" );
 	Cmd_RemoveCommand( "s_nearFieldTest" );
 	Cmd_RemoveCommand( "s_occlusionTest" );
@@ -3027,7 +3069,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		char map[MAX_QPATH];
 		tail = sp_refl[slot].tail;
 		SP_LoadedMap( map, sizeof( map ) );
-		coupling = SP_TailHeard( SP_RoomEstimateHeard( map, source, listener.origin, &room ) );
+		coupling = SP_TailHeard( SP_RoomEstimateHeard( map, SP_LevelKeyOf( map ), source, listener.origin, &room ) );
 		SP_TailRoom( &room, &tuned );
 		Com_Printf( "reflectiontest: room at the source: decay %.2f %.2f %.2f s, level %.3f %.3f %.3f; heard %.2f; "
 			"the tail's decay %.2f %.2f %.2f s, level %.3f %.3f %.3f\n",
@@ -3985,7 +4027,7 @@ static void S_Spatial_SpeakerKindsCheck( void ) {
 static void S_Spatial_MapSpeakers_f( void ) {
 	int i, n, real = 0, realMatched = 0, other = 0, otherMatched = 0;
 
-	SPK_SetMap( SP_LevelName() );
+	SPK_SetMap( SP_LevelName(), SP_LevelKey() );
 	n = SPK_NumSpeakers( SPK_LOOP );
 	Com_Printf( "mapspeakers: %s: %i looping speakers\n", SPK_MapName()[0] ? SPK_MapName() : "no map", n );
 	for ( i = 0; i < n; i++ ) {
@@ -4052,6 +4094,45 @@ static void S_Spatial_MapSpeakers_f( void ) {
 		S_Spatial_SpeakerSizesCheck();
 		S_Spatial_SpeakerKindsCheck();
 	}
+}
+
+
+/*
+================
+S_Spatial_LevelKeyTest_f
+
+s_levelKeyTest: as if a new gamestate had brought another build of the
+level's map under the same name (#159), the map's checksum seen as changed
+(sp_levelSalt), with the level-change paths run as each frame runs them.
+Every user that builds for the level must rebuild: the speaker list, the
+reflections and image sources, the engine tail's rooms, and the engine's
+pathing graph. Prints which did, n/a for those not running. The next frame rebuilds them for the real
+level. Needs a level.
+================
+*/
+static void S_Spatial_LevelKeyTest_f( void ) {
+	char before[MAX_QPATH + 16], after[MAX_QPATH + 16];
+	const char *name = SP_LevelName();
+	int gen0, gen1;
+
+	if ( !sp_started || !name[0] ) {
+		Com_Printf( "s_levelKeyTest: needs a level\n" );
+		return;
+	}
+	Q_strncpyz( before, SP_LevelKey(), sizeof( before ) );
+	gen0 = SPK_SetMap( name, before );
+	sp_levelSalt++;
+	Q_strncpyz( after, SP_LevelKey(), sizeof( after ) );
+	gen1 = SPK_SetMap( name, after );
+	SP_ReflUpdateLevel( NULL );
+	SP_PathUpdateLevel();
+	Com_Printf( "levelkeytest: %s -> %s: speakers %s, reflections %s, image sources %s, rooms %s, pathing %s\n", before, after,
+		gen1 != gen0 ? "rebuilt" : "kept",
+		!sp_reflActive ? "n/a" : Q_stricmp( sp_reflKey, after ) ? "kept" : "rebuilt",
+		!SP_ImageWanted() ? "n/a" : Q_stricmp( sp_imageKey, after ) ? "kept" : "rebuilt",
+		!sp_tailActive ? "n/a" : Q_stricmp( SP_RoomLevel(), after ) ? "kept" : "rebuilt",
+		!SP_EnginePathing() ? "n/a" : Q_stricmp( sp_pathKey, after ) ? "kept" : "rebuilt" );
+	sp_levelSalt--;
 }
 
 
@@ -4749,7 +4830,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		SP_FillInit( dma.speed, s_reflectionEarlyTime->value );
 	s_reflectionEarly->modified = qtrue;
 	sp_reflMap[0] = '\0';
+	sp_reflKey[0] = '\0';
 	sp_imageMap[0] = '\0';
+	sp_imageKey[0] = '\0';
 
 	// other drivers may restart the device or shut sound down from inside
 	// their buffer calls, which must stay on the main thread
@@ -4767,6 +4850,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_spatialCostTest", S_Spatial_CostTest_f );
 	Cmd_AddCommand( "s_spatialWidthTest", S_Spatial_WidthTest_f );
 	Cmd_AddCommand( "s_mapSpeakers", S_Spatial_MapSpeakers_f );
+	Cmd_AddCommand( "s_levelKeyTest", S_Spatial_LevelKeyTest_f );
 	Cmd_AddCommand( "s_spatialSweepTest", S_Spatial_SweepTest_f );
 	Cmd_AddCommand( "s_nearFieldTest", S_Spatial_NearFieldTest_f );
 	Cmd_AddCommand( "s_occlusionTest", S_Spatial_OcclusionTest_f );
