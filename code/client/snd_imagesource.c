@@ -263,6 +263,13 @@ static qboolean IS_InFace( const isLevel_t *level, const isFace_t *f, const vec3
 }
 
 
+// p within the face's bounds grown by m: IS_InFace's first test
+static ID_INLINE qboolean IS_InBox( const isFace_t *f, const vec3_t p, float m ) {
+	return p[0] >= f->mins[0] - m && p[0] <= f->maxs[0] + m && p[1] >= f->mins[1] - m && p[1] <= f->maxs[1] + m
+		&& p[2] >= f->mins[2] - m && p[2] <= f->maxs[2] + m;
+}
+
+
 qboolean IS_TracePath( const isLevel_t *level, const int *faces, int order, const vec3_t source, const vec3_t listener,
 	float margin, isPath_t *path, vec3_t *points ) {
 	vec3_t images[IS_MAX_ORDER + 1], q;
@@ -316,23 +323,42 @@ void IS_BeginQuery( const isLevel_t *level, isQuery_t *query, const vec3_t liste
 	int i, k;
 
 	if ( query->numSeen < level->numFaces ) {
+		const int n = MAX( level->numFaces, 1 );
 		free( query->seen );
-		query->seen = malloc( MAX( level->numFaces, 1 ) );
+		free( query->last );
+		free( query->lastImage );
+		free( query->first );
+		free( query->firstImage );
+		query->seen = malloc( n );
+		query->last = malloc( n * sizeof( query->last[0] ) );
+		query->lastImage = malloc( n * sizeof( query->lastImage[0] ) );
+		query->first = malloc( n * sizeof( query->first[0] ) );
+		query->firstImage = malloc( n * sizeof( query->firstImage[0] ) );
 		query->numSeen = level->numFaces;
 	}
 	VectorCopy( listener, query->listener );
 	query->cluster = vis ? SP_PointCluster( &level->vis, listener ) : -1;
+	query->numLast = 0;
 	for ( i = 0; i < level->numFaces; i++ ) {
 		const isFace_t *f = &level->faces[i];
 		query->seen[i] = ( query->cluster < 0 || !level->vis.vis || !f->numClusters );
 		for ( k = 0; k < f->numClusters && !query->seen[i]; k++ )
 			query->seen[i] = SP_ClusterSees( &level->vis, query->cluster, level->clusters[f->firstCluster + k] );
+		if ( query->seen[i] && DotProduct( f->plane, listener ) - f->plane[3] > 0.0f ) {
+			query->last[query->numLast] = i;
+			IS_Mirror( f->plane, listener, query->lastImage[query->numLast] );
+			query->numLast++;
+		}
 	}
 }
 
 
 void IS_FreeQuery( isQuery_t *query ) {
 	free( query->seen );
+	free( query->last );
+	free( query->lastImage );
+	free( query->first );
+	free( query->firstImage );
 	Com_Memset( query, 0, sizeof( *query ) );
 }
 
@@ -353,6 +379,68 @@ static qboolean IS_WasValid( const isValid_t *valid, const int *faces, int order
 }
 
 
+// keeps path among out's strongest maxPaths, in order (s: its strength)
+static void IS_Keep( isValid_t *out, float *strength, int maxPaths, const isPath_t *path, float s, isCounts_t *c ) {
+	int k;
+	for ( k = out->numPaths; k > 0 && strength[k - 1] < s; k-- )
+		;
+	if ( k >= maxPaths ) {
+		c->dropped++;
+		return;
+	}
+	if ( out->numPaths == maxPaths )
+		c->dropped++;
+	else
+		out->numPaths++;
+	memmove( &out->paths[k + 1], &out->paths[k], ( out->numPaths - 1 - k ) * sizeof( out->paths[0] ) );
+	memmove( &strength[k + 1], &strength[k], ( out->numPaths - 1 - k ) * sizeof( strength[0] ) );
+	out->paths[k] = *path;
+	strength[k] = s;
+}
+
+
+// whether the source's cluster (-1: no vis) may see the face
+static qboolean IS_SourceSees( const isLevel_t *level, int sourceCluster, const isFace_t *f ) {
+	int k;
+	if ( sourceCluster < 0 || !f->numClusters )
+		return qtrue;
+	for ( k = 0; k < f->numClusters; k++ )
+		if ( SP_ClusterSees( &level->vis, sourceCluster, level->clusters[f->firstCluster + k] ) )
+			return qtrue;
+	return qfalse;
+}
+
+
+// the path over faces f1 then f2, if valid: into out among the strongest
+static void IS_TryPair( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, int f1, int f2,
+	const vec3_t source, float window, const isValid_t *valid, isValid_t *out, float *strength, int maxPaths, isCounts_t *c ) {
+	const int faces[2] = { f1, f2 };
+	isPath_t path;
+	vec3_t points[2], image;
+	float len;
+
+	if ( !IS_TracePath( level, faces, 2, source, query->listener, IS_WasValid( valid, faces, 2 ) ? settings->edge : -settings->edge,
+		&path, points ) )
+		return;
+	IS_PathImage( &path, source, image );
+	len = Distance( image, query->listener );
+	if ( len > window )
+		return;
+	c->inside++;
+	c->legs++;
+	if ( BVH_Blocked( level->bvh, source, points[0], IS_LEG_MARGIN ) )
+		return;
+	c->legs++;
+	if ( BVH_Blocked( level->bvh, points[0], points[1], IS_LEG_MARGIN ) )
+		return;
+	c->legs++;
+	if ( BVH_Blocked( level->bvh, points[1], query->listener, IS_LEG_MARGIN ) )
+		return;
+	c->valid++;
+	IS_Keep( out, strength, maxPaths, &path, path.gain[1] * IS_DistanceGain( len ), c );
+}
+
+
 /*
 ================
 IS_Validate
@@ -362,18 +450,35 @@ the source and the listener in front of the face, the face in a cluster
 both of theirs may see, and the path within the window. A path is valid
 when its reflection point lies inside the face (shrunk by the edge margin,
 grown by it for a path valid at the last update) and both legs are clear.
-The strongest maxPaths are kept (by their mid band at their length).
+
+With settings->order 2, also the paths over two faces (#154), from pairs:
+a first face the source is in front of, in a cluster the source's may see,
+whose image is within the window of the listener (a path over it and any
+other is at least that long); and a last face the listener is in front of,
+seen from the listener's cluster, across which the listener's image is
+within the window of the source (likewise). The first image must be in
+front of the last face, the second within the window, and the reflection
+point off the last face within its bounds, before the path is traced back
+and its three legs tested.
+
+The pairs cost far more than the faces, so only with search are they
+searched; without it, the paths of order 2 valid at the last update are
+checked again, and none new is found.
+
+The strongest maxPaths of either order are kept (by their mid band at
+their length).
 ================
 */
 void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, const vec3_t source,
-	isValid_t *valid, isCounts_t *counts ) {
+	qboolean search, isValid_t *valid, isCounts_t *counts ) {
 	isValid_t out;
 	float strength[IS_MAX_PATHS];
 	const float direct = Distance( source, query->listener );
 	const float window = settings->window + ( settings->fromEmission ? 0.0f : direct );
 	const int maxPaths = MIN( MAX( settings->maxPaths, 0 ), IS_MAX_PATHS );
+	const qboolean second = settings->order >= 2 && query->first;
 	isCounts_t c;
-	int sourceCluster, i, k;
+	int sourceCluster, numFirst = 0, i;
 
 	Com_Memset( &c, 0, sizeof( c ) );
 	c.sources = 1;
@@ -383,24 +488,27 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 		const isFace_t *f = &level->faces[i];
 		const float ds = DotProduct( f->plane, source ) - f->plane[3];
 		const float dl = DotProduct( f->plane, query->listener ) - f->plane[3];
+		const qboolean last = dl > 0.0f && query->seen[i];
 		isPath_t path;
 		vec3_t image, point;
-		float len, s;
+		float len;
 
-		if ( ds <= 0.0f || dl <= 0.0f || !query->seen[i] )
+		if ( ds <= 0.0f || ( !last && !second ) )
 			continue;
 		// the image is 2 ds behind the face; the path is as long as it is far from the listener
 		VectorMA( source, -2.0f * ds, f->plane, image );
 		len = Distance( image, query->listener );
 		if ( len > window )
 			continue;
-		if ( sourceCluster >= 0 && f->numClusters ) {
-			for ( k = 0; k < f->numClusters; k++ )
-				if ( SP_ClusterSees( &level->vis, sourceCluster, level->clusters[f->firstCluster + k] ) )
-					break;
-			if ( k == f->numClusters )
-				continue;
+		if ( !IS_SourceSees( level, sourceCluster, f ) )
+			continue;
+		if ( second ) {
+			query->first[numFirst] = i;
+			VectorCopy( image, query->firstImage[numFirst] );
+			numFirst++;
 		}
+		if ( !last )
+			continue;
 		c.candidates++;
 
 		if ( !IS_TracePath( level, &i, 1, source, query->listener, IS_WasValid( valid, &i, 1 ) ? settings->edge : -settings->edge,
@@ -414,28 +522,76 @@ void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettin
 		if ( BVH_Blocked( level->bvh, point, query->listener, IS_LEG_MARGIN ) )
 			continue;
 		c.valid++;
-
-		// keep the strongest, in order
-		s = path.gain[1] * IS_DistanceGain( len );
-		for ( k = out.numPaths; k > 0 && strength[k - 1] < s; k-- )
-			;
-		if ( k >= maxPaths ) {
-			c.dropped++;
-			continue;
-		}
-		if ( out.numPaths == maxPaths )
-			c.dropped++;
-		else
-			out.numPaths++;
-		memmove( &out.paths[k + 1], &out.paths[k], ( out.numPaths - 1 - k ) * sizeof( out.paths[0] ) );
-		memmove( &strength[k + 1], &strength[k], ( out.numPaths - 1 - k ) * sizeof( strength[0] ) );
-		out.paths[k] = path;
-		strength[k] = s;
+		IS_Keep( &out, strength, maxPaths, &path, path.gain[1] * IS_DistanceGain( len ), &c );
 	}
+
+	if ( second && search ) {
+		const float window2 = window * window;
+		const float m = settings->edge + 1.0f;
+		int a, b;
+		for ( b = 0; b < query->numLast; b++ ) {
+			const int j = query->last[b];
+			const isFace_t *f2 = &level->faces[j];
+			const float *listener2 = query->lastImage[b];
+			const float dl = DotProduct( f2->plane, query->listener ) - f2->plane[3];
+			if ( DistanceSquared( listener2, source ) > window2 )
+				continue;
+			for ( a = 0; a < numFirst; a++ ) {
+				const float *image1 = query->firstImage[a];
+				const float di = DotProduct( f2->plane, image1 ) - f2->plane[3];
+				const isFace_t *f1;
+				vec3_t p, q;
+				float t, dp;
+				// the first image in front of the last face, to be mirrored behind
+				// it, and the path (as long as the first image is far from the
+				// listener's across the last face) within the window
+				if ( di <= 0.0f || query->first[a] == j || DistanceSquared( image1, listener2 ) > window2 )
+					continue;
+				// the reflection point off the last face, on the line from the
+				// listener's image to the first image, within its bounds
+				t = dl / ( dl + di );
+				p[0] = listener2[0] + t * ( image1[0] - listener2[0] );
+				p[1] = listener2[1] + t * ( image1[1] - listener2[1] );
+				p[2] = listener2[2] + t * ( image1[2] - listener2[2] );
+				if ( !IS_InBox( f2, p, m ) )
+					continue;
+				// and the one off the first face, from there towards the first image
+				f1 = &level->faces[query->first[a]];
+				dp = DotProduct( f1->plane, p ) - f1->plane[3];
+				if ( dp <= 0.0f )
+					continue;		// the last reflection is behind the first face
+				t = dp / ( dp - ( DotProduct( f1->plane, image1 ) - f1->plane[3] ) );
+				q[0] = p[0] + t * ( image1[0] - p[0] );
+				q[1] = p[1] + t * ( image1[1] - p[1] );
+				q[2] = p[2] + t * ( image1[2] - p[2] );
+				if ( !IS_InBox( f1, q, m ) )
+					continue;
+				c.pairs++;
+				IS_TryPair( level, query, settings, query->first[a], j, source, window, valid, &out, strength, maxPaths, &c );
+			}
+		}
+	} else if ( second ) {
+		// between searches: the paths of order 2 valid at the last update, checked again
+		for ( i = 0; i < valid->numPaths; i++ ) {
+			const isPath_t *p = &valid->paths[i];
+			const isFace_t *f2;
+			if ( p->order != 2 )
+				continue;
+			// as in the search: the last face seen from the listener, the first from the source
+			f2 = &level->faces[p->face[1]];
+			if ( DotProduct( f2->plane, query->listener ) - f2->plane[3] <= 0.0f || !query->seen[p->face[1]]
+				|| !IS_SourceSees( level, sourceCluster, &level->faces[p->face[0]] ) )
+				continue;
+			c.pairs++;
+			IS_TryPair( level, query, settings, p->face[0], p->face[1], source, window, valid, &out, strength, maxPaths, &c );
+		}
+	}
+
 	*valid = out;
 	if ( counts ) {
 		counts->sources += c.sources;
 		counts->candidates += c.candidates;
+		counts->pairs += c.pairs;
 		counts->inside += c.inside;
 		counts->legs += c.legs;
 		counts->valid += c.valid;
@@ -482,6 +638,7 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 		double		delay;
 		double		gain[SND_BANDS];
 		int			order;
+		int			face[IS_MAX_ORDER];
 		qboolean	matched;
 	} ours[64];
 	int numOurs = 0, i, j, k, b, order;
@@ -557,6 +714,8 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 			for ( b = 0; b < SND_BANDS; b++ )
 				ours[numOurs].gain[b] = path.gain[b] * IS_DistanceGain( len );
 			ours[numOurs].order = order;
+			ours[numOurs].face[0] = seq[0];
+			ours[numOurs].face[1] = order == 2 ? seq[1] : -1;
 			ours[numOurs].matched = qfalse;
 			numOurs++;
 		}
@@ -616,6 +775,64 @@ qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listen
 	Com_Printf( "imagesourcetest box: %i faces; order 1: %i paths, %i images of Allen and Berkley; order 2: %i paths, %i images; "
 		"%i unmatched; largest delay difference %.3g samples (%.3g of the path's), largest gain difference %.3g (relative)\n",
 		level->numFaces, found[1], expected[1], found[2], expected[2], unmatched, maxDelayErr, maxDelayRel, maxGainErr );
+
+	{
+		// IS_Validate at order 2, with its pruning, legs and the strongest
+		// IS_MAX_PATHS kept, must find the strongest of the paths above
+		isSettings_t settings;
+		isQuery_t query;
+		isValid_t valid;
+		isValid_t again;
+		int kept = 0, theirs = 0, missed = 0, still = 0;
+		isCounts_t counts;
+		Com_Memset( &settings, 0, sizeof( settings ) );
+		settings.order = 2;
+		settings.window = 1e9f;
+		settings.fromEmission = qtrue;
+		settings.maxPaths = IS_MAX_PATHS;
+		Com_Memset( &query, 0, sizeof( query ) );
+		Com_Memset( &valid, 0, sizeof( valid ) );
+		IS_BeginQuery( level, &query, listener, qfalse );
+		Com_Memset( &counts, 0, sizeof( counts ) );
+		IS_Validate( level, &query, &settings, source, qtrue, &valid, &counts );
+		// and an update without the search keeps them all
+		again = valid;
+		IS_Validate( level, &query, &settings, source, qfalse, &again, NULL );
+		IS_FreeQuery( &query );
+		for ( i = 0; i < again.numPaths; i++ ) {
+			for ( k = 0; k < valid.numPaths; k++ ) {
+				if ( again.paths[i].order == valid.paths[k].order && !memcmp( again.paths[i].face, valid.paths[k].face, again.paths[i].order * sizeof( int ) ) ) {
+					still++;
+					break;
+				}
+			}
+		}
+		for ( j = 0; j < numOurs; j++ ) {
+			qboolean in = qfalse;
+			for ( i = 0; i < valid.numPaths && !in; i++ ) {
+				const isPath_t *v = &valid.paths[i];
+				in = v->order == ours[j].order && v->face[0] == ours[j].face[0] && ( v->order == 1 || v->face[1] == ours[j].face[1] );
+			}
+			theirs += in;
+			// the paths left out may be no stronger than the weakest kept
+			for ( i = 0; i < numOurs && !in; i++ ) {
+				qboolean keptI = qfalse;
+				for ( k = 0; k < valid.numPaths && !keptI; k++ ) {
+					const isPath_t *v = &valid.paths[k];
+					keptI = v->order == ours[i].order && v->face[0] == ours[i].face[0] && ( v->order == 1 || v->face[1] == ours[i].face[1] );
+				}
+				if ( keptI && ours[i].gain[1] < ours[j].gain[1] * ( 1.0 - 1e-6 ) ) {
+					missed++;
+					break;
+				}
+			}
+		}
+		kept = valid.numPaths;
+		ok = ok && kept == MIN( numOurs, IS_MAX_PATHS ) && theirs == kept && !missed && still == kept && again.numPaths == kept && counts.valid == numOurs;
+		Com_Printf( "imagesourcetest box: validation at order 2: %i paths kept of %i, %i of them the search's, %i stronger left out; "
+			"without the search %i kept, %i of them the same; %i valid before the limit\n", kept, numOurs, theirs, missed, again.numPaths, still,
+			counts.valid );
+	}
 	IS_FreeLevel( &level );
 	free( geom.faces );
 	free( geom.faceTris );

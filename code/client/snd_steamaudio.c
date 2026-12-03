@@ -2129,15 +2129,13 @@ static IPLAudioEffectState SA_PathAmbisonic( int slot, const float *mono ) {
 ================
 SA_Choose
 
-What a slot plays this block: with refl, whose reflections (use: itself
-once its own position has been simulated, else the nearest slot's that has
-been, -1 for none); with paths, whether it has paths (pathed, info, its own
-only). When the simulation holds the lock, the slot's last choice.
+What a slot plays this block: with refl, whether it has reflections (use:
+itself once its own position has been simulated, else -1: no borrowing,
+#105); with paths, whether it has paths (pathed, info). When the simulation
+holds the lock, the slot's last choice.
 ================
 */
 static void SA_Choose( int slot, qboolean refl, qboolean paths, int *use, qboolean *pathed, saPathInfo_t *info ) {
-	int i;
-
 	*use = -1;
 	*pathed = qfalse;
 	Com_Memset( info, 0, sizeof( *info ) );
@@ -2152,24 +2150,8 @@ static void SA_Choose( int slot, qboolean refl, qboolean paths, int *use, qboole
 		*pathed = sar.slotPathed[slot] && sar.pathingEnabled && sar.pathEffects[slot];
 		*info = sar.pathInfo[slot];
 	}
-	if ( refl && sar.slotDoneGen[slot] == sar.slotGenRender[slot] ) {
+	if ( refl && sar.slotDoneGen[slot] == sar.slotGenRender[slot] )
 		*use = slot;
-	} else if ( refl ) {
-		float best = 1e30f;
-		for ( i = 0; i < sar.numSlots; i++ ) {
-			float dx, dy, dz, d;
-			if ( i == slot || !sar.slotActive[i] || sar.slotDoneGen[i] != sar.slotGenRender[i] )
-				continue;
-			dx = sar.origins[i].x - sar.origins[slot].x;
-			dy = sar.origins[i].y - sar.origins[slot].y;
-			dz = sar.origins[i].z - sar.origins[slot].z;
-			d = dx * dx + dy * dy + dz * dz;
-			if ( d < best ) {
-				best = d;
-				*use = i;
-			}
-		}
-	}
 	Snd_Unlock( &sar.dataLock );
 	if ( refl )
 		sar.lastUse[slot] = *use;
@@ -2224,11 +2206,15 @@ SPH_ReflectionsProcess
 Runs one block of a slot's mono input (NULL = silence, to let the reverb
 ring out) through its reflections into the shared Ambisonics mix, and
 pathMono (the part of its sound blocked on the direct path) along the paths
-around obstacles. Until the slot's own position has been simulated it
-borrows the reflections of the nearest slot that has been (but not its
-paths). Returns qfalse once a silent slot has rung out. With the lane
-(#14), the reflection side: blocks of the lane's, and no paths (pathMono
-NULL), which the render side runs with SPH_PathsProcess.
+around obstacles. Until the slot's position has been simulated it plays no
+reflections: SPH_ReflectionsReset leaves its effect with no response, and it
+doesn't borrow another slot's, as Steam Audio hands each new response to the
+first effect that runs with it, so a borrower that ran first would take it
+from its owner (#105). Returns qfalse once a silent slot has rung out; a slot
+waiting for its first simulation is kept, so that the next sounds there join
+it (SP_REFL_HOLD without input frees it). With the lane (#14), the
+reflection side: blocks of the lane's, and no paths (pathMono NULL), which
+the render side runs with SPH_PathsProcess.
 ================
 */
 qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono ) {
@@ -2249,7 +2235,7 @@ qboolean SPH_ReflectionsProcess( int slot, const float *mono, const float *pathM
 
 	SA_Choose( slot, qtrue, !sar.split, &use, &pathed, &info );
 	if ( use < 0 )
-		return !silent;		// not simulated yet: keep the slot
+		return qtrue;		// not simulated yet: kept for the next sounds there, until SP_REFL_HOLD without input frees it
 	start = SA_TimeSec();
 	sar.mixSlots++;
 

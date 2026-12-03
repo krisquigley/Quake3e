@@ -29,6 +29,10 @@ driver opens a 320x240 window for each run. Checks:
               --hrtf-data), and with the engine's own late tail and no Steam
               Audio ("spatial-refl-engine", with --hrtf-data, #17), whose
               coherence must follow the tables' diffuse field as MagLS's does.
+              Steam Audio's own decoder at order 3 ("spatial-refl3", #124)
+              must be in use and keep order 1's early level and tail
+              correlation, measured against "spatial-refl" on the same
+              machine rather than against a fixed limit (#135).
               Then s_reflectionOrderTest (#12) at order 3: the
               split (order 3 for s_reflectionEarlyTime, order 1 after) must
               equal single effects to float rounding (no early part: order 1;
@@ -38,6 +42,11 @@ driver opens a 320x240 window for each run. Checks:
               after 0.05, 0.1 and 0.2 s, and how far the early simulation's
               orders 0-1 are from the main one's, are reported. It simulates
               on simulators of its own, so it leaves the live ones alone.
+              Then s_reflectionBorrowTest (#105, with s_reflectionBlock 0):
+              a slot must receive every new response from the simulation
+              while the slot beside it starts new sounds whose positions
+              aren't simulated yet, and a slot whose short first sound is
+              followed by silence must be kept until its simulation.
               Then s_localSoundTest (#155), with no level loaded and in
               q3dm1: a sound started by S_StartLocalSound, on CHAN_ANNOUNCER
               or on CHAN_LOCAL_SOUND must feed no reflection slot, and with
@@ -209,15 +218,18 @@ OCCLUSION_MAP = "q3dm1"
 REFL_VARIANT = "spatial-refl"
 REFL_MAGLS_VARIANT = "spatial-refl-magls"     # the same, decoded by the engine's MagLS decoder (--hrtf-data)
 REFL_VARIANTS = (REFL_VARIANT, REFL_MAGLS_VARIANT)
-REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12), the reflection test only
+REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflectionOrder 3 (#12): the reflection test, and the demo test for its cost
+REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder 3: Steam Audio's own decoder at order 3 (#124), the reflection test only
 REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17), no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
 REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT, REFL_ENGINE_VARIANT)  # decoded by the tables' MagLS decoders
 REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
 PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
 PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no Steam Audio (#87, --hrtf-data)
 ENGINE_PATH_VARIANTS = (PATH_ENGINE_VARIANT, PATHS_VARIANT)
-NOT_GOLDEN = REFL_VARIANTS + (REFL3_VARIANT, PATH_ENGINE_VARIANT)  # ray tracing is randomised
+NOT_GOLDEN = REFL_VARIANTS + (REFL3_VARIANT, REFL3_SA_VARIANT, PATH_ENGINE_VARIANT)  # ray tracing is randomised
+REFLECTION_TEST_ONLY = (REFL3_SA_VARIANT,)   # not captured by the demo test
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
+REFL_BORROW_ROUNDS = 4               # s_reflectionBorrowTest's simulations (#105)
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
 REFL_T60 = (0.2, 3.0)                # seconds
 REFL_MAX_HF_CORR = 0.75              # ear correlation of the tail above 1 kHz (diffuse field)
@@ -225,6 +237,9 @@ REFL_COHERENCE_RANGE = (100.0, 8000.0)  # Hz: the tail's coherence against the t
 REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0.28 at SA_DIFFUSE_GAIN 1, 0.37-0.76 at 0.5 or less
 REFL_REPEAT_DB = 1.5                 # run-to-run tolerance (ray tracing is randomised)
 REFL_REPEAT_T60 = 0.2                # relative
+REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
+REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
+REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
 # the reflection lane (#14): s_reflectionTest with s_reflectionBlock 0 (no
 # lane) against each lane block; the reflections must come the lane's delay
 # later, at the same level and decay (separate simulations: randomised rays)
@@ -863,6 +878,11 @@ def test_reflections(args, work, results, variant):
     def ok(name, cond, detail):
         results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
 
+    if variant == REFL3_SA_VARIANT:
+        said = "order 3 for the first" in out
+        magls = "reflections: MagLS decoder" in out
+        ok("the early part at order 3, by Steam Audio's own decoder", said and not magls,
+           "the reflections' order-3 line %s; the MagLS decoder %s" % ("printed" if said else "MISSING", "IN USE" if magls else "not in use"))
     cohr = None
     if args.hrtf_data:
         import hrtf_tables
@@ -890,11 +910,77 @@ def test_reflections(args, work, results, variant):
                    detail + " (RMS at most %.2f)" % REFL_COHERENCE_RMS)
             else:
                 results.add(f"[{variant}] {where}: tail coherence against the tables' diffuse field", "INFO", detail)
-        if variant not in REFL_MAGLS_VARIANTS:
+        if variant not in REFL_MAGLS_VARIANTS + (REFL3_SA_VARIANT,):    # REFL3_SA_VARIANT's is checked against order 1's
             ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR,
                "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
         ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
            "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+
+
+def test_reflection_borrow(args, work, results):
+    """s_reflectionBorrowTest (#105) at the first reflection test place: a
+    new response from the simulation reaches only the first effect that
+    runs with it, so a slot must get every one of its own while the slot
+    beside it starts new sounds, whose positions aren't simulated yet."""
+    print("reflection borrow test")
+    x, y, z = spawn_points(args.basepath, OCCLUSION_MAP)[REFL_SPAWNS[0]]
+    home = os.path.join(work, "reflection-borrow")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    place = " ".join("%g" % v for v in (x, y, z + EYE_HEIGHT, x + 128, y, z + EYE_HEIGHT))
+    # it runs the effects directly, in the mixer's blocks: no reflection lane (#14)
+    out = run_engine(args, home, VARIANTS[REFL_VARIANT] + ["+set", "s_reflectionBlock", "0", "+map", OCCLUSION_MAP,
+                     f"+s_reflectionBorrowTest {place} {REFL_BORROW_ROUNDS}", "+quit"])
+    m = re.search(r"borrowtest: slot A received (\d+) of (\d+) responses", out)
+    if not m:
+        results.add(f"[{REFL_VARIANT}] borrowing", "FAIL", "missing s_reflectionBorrowTest output; engine log:\n" + out[-2000:])
+        return
+    got, rounds = int(m.group(1)), int(m.group(2))
+    results.add(f"[{REFL_VARIANT}] borrowing: a slot gets every response of its own while new sounds start beside it",
+                "PASS" if got == rounds else "FAIL", f"{got} of {rounds}")
+    kept = re.search(r"B, a short sound at a new place, kept through (\d+) silent blocks until its simulation: (yes|no)", out)
+    results.add(f"[{REFL_VARIANT}] borrowing: a slot waiting for its first simulation is kept through silence",
+                "PASS" if kept and kept.group(2) == "yes" else "FAIL",
+                f"{kept.group(1)} silent blocks: {kept.group(2)}" if kept else "missing output")
+
+
+def test_steam_decoder_order3(work, results):
+    """Steam Audio's own decoder at s_reflectionOrder 3 (#124), against itself
+    at order 1, from test_reflections' renders of both variants: the same
+    spawns, on the same machine, each the mean of its two runs. The first
+    REFL3_EARLY s, which order 3 decodes at order 3, keeps its level; and the
+    tail is no less diffuse. The tail's window (reflection_metrics) starts
+    0.15 s in, past REFL3_EARLY, but the footstep's own length carries some of
+    the order-3 early part into it, so a fault in that decode shows there too.
+    Relative, so a platform's own difference in Steam Audio's tail (#135,
+    macOS arm64) cancels."""
+    def measure(variant, i):
+        early, corr = [], []
+        for run in (1, 2):
+            path = os.path.join(work, f"reflection-{variant}", "baseq3", f"refl-{i}-{run}.wav")
+            env, rate = refl_envelope(path)
+            early.append(10 * np.log10(env[:int(REFL3_EARLY * rate)].sum() + 1e-30))
+            corr.append(reflection_metrics(path)[2])
+        return float(np.mean(early)), float(np.mean(corr))
+
+    def ok(name, cond, detail):
+        results.add(f"[{REFL3_SA_VARIANT}] {name}", "PASS" if cond else "FAIL", detail)
+
+    # test_reflections returns early on a setup or render failure, which it reports
+    missing = [os.path.join(f"reflection-{v}", "baseq3", f"refl-{i}-{run}.wav") for v in (REFL_VARIANT, REFL3_SA_VARIANT)
+               for i in REFL_SPAWNS for run in (1, 2)
+               if not os.path.exists(os.path.join(work, f"reflection-{v}", "baseq3", f"refl-{i}-{run}.wav"))]
+    if missing:
+        results.add(f"[{REFL3_SA_VARIANT}] against order 1", "SKIP", "renders missing (see the reflection test's rows): " + ", ".join(missing))
+        return
+
+    for i in REFL_SPAWNS:
+        (e1, c1), (e3, c3) = measure(REFL_VARIANT, i), measure(REFL3_SA_VARIANT, i)
+        ok(f"spawn {i}: the early part keeps order 1's level", abs(e3 - e1) <= REFL3_SA_EARLY_DB,
+           "first %g s of the reflections %+.2f dB against order 1 (within %.1f)" % (REFL3_EARLY, e3 - e1, REFL3_SA_EARLY_DB))
+        # one-sided: less correlated is more diffuse, which is no fault
+        ok(f"spawn {i}: the tail is as diffuse as at order 1", c3 - c1 <= REFL3_SA_CORR,
+           "ear correlation above 1 kHz %.3f, order 1 %.3f (at most %.2f above it)" % (c3, c1, REFL3_SA_CORR))
 
 
 def refl_envelope(path, seconds=0.4):
@@ -1330,6 +1416,19 @@ def test_imagesource_box(args, work, results):
         results.add(f"{where}: delays and gains", "PASS" if delay_rel <= IS_BOX_DELAY_REL and gain <= IS_BOX_GAIN_REL else "FAIL",
                     "largest delay difference %.3g samples (%.3g of the delay along the path, at most %g), "
                     "largest gain difference %.3g (at most %g)" % (delay, delay_rel, IS_BOX_DELAY_REL, gain, IS_BOX_GAIN_REL))
+    # the live search at order 2 (#154): its pruned pairs and legs must keep the strongest of the paths
+    valid = re.findall(r"imagesourcetest box: validation at order 2: (\d+) paths kept of (\d+), (\d+) of them the search's, "
+                       r"(\d+) stronger left out; without the search (\d+) kept, (\d+) of them the same; (\d+) valid before the limit", out)
+    for (size, _, _), v in zip(IS_BOXES, valid + [None] * (len(IS_BOXES) - len(valid))):
+        where = "image sources: shoebox %gx%gx%g: validation at order 2" % size
+        if v is None:
+            results.add(where, "FAIL", "missing output")
+            continue
+        kept, total, theirs, missed, again, same, found = (int(x) for x in v)
+        results.add(where, "PASS" if kept == min(total, 16) and theirs == kept and missed == 0 and again == same == kept and found == total
+                    else "FAIL",
+                    f"{kept} paths kept of {total} (the strongest 16), {theirs} of them the search's, {missed} stronger left out; "
+                    f"an update without the search kept {again}, {same} of them the same; {found} valid before the limit")
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
@@ -1730,6 +1829,13 @@ NEAR_STEP_DB = 0.25                        # the largest ILD step there, on agai
 NEAR_WIDE_RADIUS = 192                     # units (s_ambientRadius's map speakers): the same pass with a source this size...
 NEAR_WIDE_DB = 0.5                         # ...keeps the ILD from 100 to 500 Hz at closest approach within this of off's
 NEAR_BOOST = 3.0                           # s_nearFieldMaxBoost under SADIE II's 6.3 dB, so it bites
+NF_TEST_MODES = ("toggle", "on", "off", "mix", "near", "far")   # s_nearFieldTest's renders (#163)
+NF_TEST_SWITCH = 0.5                       # s between toggle's switches of s_nearField
+NF_TEST_CROSSINGS = (0.345, 1.655)         # s: mix's near voice crosses 1.2 m (38.4 units, from 8 to 96 units in 1 s)
+NF_TEST_SKIP = 0.05                        # s: the sines' onset, and after a switch before a half second is compared
+NF_TEST_HF = 2000.0                        # Hz: a step shows above this; the sines (250, 700 Hz) and their glides don't
+NF_TEST_HF_DB = -60.0                      # energy above it in any 10 ms window, re the render's power, at most
+NF_TEST_RESIDUAL_DB = -60.0                # a render against the one it must equal, re that one's power, at most
 DOPPLER_VARIANT = "spatial"                # stereo panning: an HRTF's delays between the ears change with direction, which the delay track would take for Doppler
 
 
@@ -1867,6 +1973,72 @@ def check_near_field(args, ok, wav):
        "100-500 Hz ILD at closest approach %+.1f dB, off %+.1f (within %.1f)" % (wide[1], wide[0], NEAR_WIDE_DB))
 
 
+def hf_windows_db(audio, rate, window=0.01):
+    """Each 10 ms window's power above NF_TEST_HF, both ears, in dB re the
+    whole render's power; and the windows' centres in seconds."""
+    n = int(window * rate)
+    win = np.hanning(n)
+    hi = np.fft.rfftfreq(n, 1 / rate) >= NF_TEST_HF
+    ref = np.mean(audio ** 2) + 1e-20
+    starts = np.arange(0, len(audio) - n, n // 2)
+    db = []
+    for s in starts:
+        spec = np.fft.rfft(audio[s:s + n] * win[:, None], axis=0)
+        db.append(10 * np.log10(2 * (np.abs(spec[hi]) ** 2).sum() / n / (win ** 2).sum() / 2 / ref + 1e-30))
+    return (starts + n / 2) / rate, np.array(db)
+
+
+def residual_db(a, b):
+    """a against b, in dB re b's power"""
+    return 10 * np.log10(np.mean((a - b) ** 2) / (np.mean(b ** 2) + 1e-20) + 1e-30)
+
+
+def check_near_field_cases(ok, wav):
+    """s_nearFieldTest (#163): s_nearField switched while a voice is near, and
+    a near and a far voice in one mix. Sines, so a step shows as energy above
+    NF_TEST_HF. The switches bring none, and each half second after one ends
+    as the render held at that setting does: nothing is left in a filter.
+    The mix is the near and the far voice's renders summed, while the near
+    one crosses the set's distance, and the crossings bring no step."""
+    r = {m: read_wav(wav(f"nf-{m}")) for m in NF_TEST_MODES}
+    rate = r["toggle"][1]
+    a = {m: r[m][0] for m in NF_TEST_MODES}
+
+    def worst_hf(audio, near_times):
+        t, db = hf_windows_db(audio, rate)
+        keep = t >= NF_TEST_SKIP
+        at = [float(db[keep & (np.abs(t - x) <= 0.05)].max()) for x in near_times]
+        return float(db[keep].max()), at
+
+    switches = [NF_TEST_SWITCH * k for k in (1, 2, 3)]
+    hf, at = worst_hf(a["toggle"], switches)
+    steady = max(worst_hf(a[m], switches)[0] for m in ("on", "off"))
+    ok("near field: switching s_nearField while a voice is near brings no step", hf <= NF_TEST_HF_DB,
+       "energy above %g Hz in any 10 ms window %.1f dB (at most %.0f); within 50 ms of the switches at %s s: %s dB; held on or off: %.1f dB"
+       % (NF_TEST_HF, hf, NF_TEST_HF_DB, ", ".join("%g" % x for x in switches), ", ".join("%.1f" % x for x in at), steady))
+    worst, rows = -999.0, []
+    for k in range(4):
+        held = "on" if k % 2 == 0 else "off"
+        lo, hi = int((k * NF_TEST_SWITCH + NF_TEST_SKIP) * rate), int((k + 1) * NF_TEST_SWITCH * rate)
+        d = residual_db(a["toggle"][lo:hi], a[held][lo:hi])
+        worst = max(worst, d)
+        rows.append("%g-%g s (%s) %.1f dB" % (k * NF_TEST_SWITCH + NF_TEST_SKIP, (k + 1) * NF_TEST_SWITCH, held, d))
+    ok("near field: after each switch the voice plays as with s_nearField held there", worst <= NF_TEST_RESIDUAL_DB,
+       "each half second, from %g s after its switch, against the render held on or off: %s (at most %.0f)"
+       % (NF_TEST_SKIP, "; ".join(rows), NF_TEST_RESIDUAL_DB))
+    ok("near field: switching it on changes the near voice", residual_db(a["off"], a["on"]) > -20.0,
+       "held off against held on: %.1f dB" % residual_db(a["off"], a["on"]))
+
+    lo = int(NF_TEST_SKIP * rate)
+    d = residual_db(a["mix"][lo:], (a["near"] + a["far"])[lo:])
+    ok("near field: a near and a far voice in one mix are their renders summed", d <= NF_TEST_RESIDUAL_DB,
+       "the mix against the near voice's and the far voice's renders, each alone, summed: %.1f dB (at most %.0f)" % (d, NF_TEST_RESIDUAL_DB))
+    hf, at = worst_hf(a["mix"], NF_TEST_CROSSINGS)
+    ok("near field: in the mix, the near voice crosses the set's distance with no step", hf <= NF_TEST_HF_DB,
+       "energy above %g Hz in any 10 ms window %.1f dB (at most %.0f); within 50 ms of the crossings at %s s: %s dB"
+       % (NF_TEST_HF, hf, NF_TEST_HF_DB, ", ".join("%g" % x for x in NF_TEST_CROSSINGS), ", ".join("%.1f" % x for x in at)))
+
+
 def check_near_field_without(args, work, ok, variant):
     """Tables cooked before #13, without the shelves: with s_nearField 1 the
     renderer says it has no near field, and renders as with it off."""
@@ -1886,6 +2058,16 @@ def check_near_field_without(args, work, ok, variant):
     ok("near field: tables without the shelves say so, and render as off", said and all(map(os.path.exists, files)) and md5(files[0]) == md5(files[1]),
        "the renderer's line %s; the renders %s" % ("printed" if said else "MISSING",
                                                  "match" if all(map(os.path.exists, files)) and md5(files[0]) == md5(files[1]) else "differ or are missing"))
+
+    # shelves whose angles run the wrong way (#163): NF_Locate needs them ascending
+    rate, chunks = hrtf_tables.read(args.hrtf_data)
+    chunks["NFTH"] = chunks["NFTH"][::-1].copy()
+    backwards = os.path.join(home, "angles-descending.hrtf")
+    hrtf_tables.write(backwards, rate, chunks)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_hrtfData", backwards, "+set", "s_nearField", "1"] + ["+quit"])
+    said = "no near field (s_nearField): near-field angles not ascending" in out
+    ok("near field: shelves with descending angles are refused", said,
+       "the renderer's line %s" % ("printed" if said else "MISSING; engine log:\n" + out[-1500:]))
 
 
 def test_distance(args, work, results, variant):
@@ -1913,6 +2095,7 @@ def test_distance(args, work, results, variant):
         cmds.append(f"s_spatialSweepTest nearpass{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]} 0 {NEAR_PASS[3]}")
         cmds.append(f"s_spatialSweepTest nearwide{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]} {NEAR_WIDE_RADIUS} {NEAR_PASS[3]}")
     if near:
+        cmds += [f"s_nearFieldTest nf-{m}.wav {m}" for m in NF_TEST_MODES]
         cmds += [f"set s_nearFieldMaxBoost {NEAR_BOOST}", f"s_spatialTest {POSITIONAL_SOUND} nearboost-{NEAR_DISTANCES[0]}.wav {NEAR_DISTANCES[0]}",
                  "reset s_nearFieldMaxBoost", "set s_nearField 0"]
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"] + exec_script(home, "distance", cmds) + ["+quit"])
@@ -1920,7 +2103,8 @@ def test_distance(args, work, results, variant):
     stems = ([f"air{on}-{d}" for on in (0, 1) for d in AIR_DISTANCES] + [sweep(on, r) for on in (0, 1) for r in runs]
              + [f"near{on}-{d}" for on in ((0, 1) if near else ()) for d in NEAR_DISTANCES + (NEAR_FAR,)]
              + [f"near{kind}{on}" for on in ((0, 1) if near else ()) for kind in ("pass", "wide")]
-             + ([f"nearboost-{NEAR_DISTANCES[0]}"] if near else []))
+             + ([f"nearboost-{NEAR_DISTANCES[0]}"] if near else [])
+             + [f"nf-{m}" for m in (NF_TEST_MODES if near else ())])
     if not all(os.path.exists(wav(s)) for s in stems + [sweep(1, r) + "-repeat" for r in runs[:1]]):
         results.add(f"[{variant}] distance renders", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
@@ -1952,6 +2136,7 @@ def test_distance(args, work, results, variant):
 
     if near:
         check_near_field(args, ok, wav)
+        check_near_field_cases(ok, wav)
         check_near_field_without(args, work, ok, variant)
 
     # one-shot Doppler: the pass with it against without; it is applied as the
@@ -2470,7 +2655,7 @@ def test_latency(args, work, results, golden):
 
 def test_demo(args, work, results, golden):
     captures = {}
-    for backend in VARIANTS:
+    for backend in [v for v in VARIANTS if v not in REFLECTION_TEST_ONLY]:
         print(f"demo test ({backend})")
         try:
             a1, rate, d1, (cost, bus, paths) = capture_demo(args, work, backend, 1)
@@ -2580,6 +2765,7 @@ def main():
             sofa = os.path.abspath(args.hrtf_file)
             VARIANTS["spatial-sofa"] = hrtf_variant(sofa, 0)
         VARIANTS[REFL_VARIANT] = hrtf_variant(sofa, 1)
+        VARIANTS[REFL3_SA_VARIANT] = VARIANTS[REFL_VARIANT] + ["+set", "s_reflectionDecoder", "steamaudio", "+set", "s_reflectionOrder", "3"]
         VARIANTS[PATH_ENGINE_VARIANT] = VARIANTS[REFL_VARIANT] + ["+set", "s_pathingEngine", "engine"]
         if args.hrtf_data:
             VARIANTS[REFL_MAGLS_VARIANT] = VARIANTS[REFL_VARIANT] + [
@@ -2626,10 +2812,13 @@ def main():
         test_door(args, work, results, "spatial")
     refl_variants = [v for v in REFL_VARIANTS if v in VARIANTS]
     if args.only in (None, "reflection"):
-        for variant in refl_variants + [v for v in (REFL3_VARIANT, REFL_ENGINE_VARIANT) if v in VARIANTS]:
+        for variant in refl_variants + [v for v in (REFL3_SA_VARIANT, REFL3_VARIANT, REFL_ENGINE_VARIANT) if v in VARIANTS]:
             test_reflections(args, work, results, variant)
+        if REFL_VARIANT in VARIANTS and REFL3_SA_VARIANT in VARIANTS:
+            test_steam_decoder_order3(work, results)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
+            test_reflection_borrow(args, work, results)
             test_reflection_lane(args, work, results)
         if REFL_ENGINE_VARIANT in VARIANTS or REFL_VARIANT in VARIANTS:
             test_local_sounds(args, work, results)
