@@ -9,9 +9,9 @@ Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
 | Job | What it checks |
 |---|---|
 | Linux gcc, engine tests | `make release` with gcc, with warnings annotated on the PR; `make qvm-pk3` (q3lcc); `tools/tests/run_all.sh`; `tests/audio/run_retail_free.py` |
-| Linux native tests | `tests/physics`, `tests/skeleton`, `tests/detmath`, `tests/rollback` (30 s of play per row) |
+| Linux native tests | `tests/physics`, `tests/skeleton`, `tests/detmath`, `tests/rollback` (30 s of play per row); `tests/launcher` |
 | Asset cook | `tests/assets --only cook` with q3map2 and bspc at their pinned commits, on Ubuntu (#184) |
-| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln` (client with OpenGL), the dedicated server, then the Vulkan renderer and client |
+| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln` (client with OpenGL), the dedicated server, then the Vulkan renderer and client; `tests/launcher` |
 | Windows MinGW x64 | `make release USE_SDL=0` under MSYS2 |
 | macOS arm64 clang | `make release` and `make qvm-pk3`; on pushes to main and by hand (`workflow_dispatch`) only, and not blocking: macOS runners are scarce |
 
@@ -91,6 +91,7 @@ tools/tests/run_all.sh
 tests/audio/run_retail_free.py [--hrtf-data D1.hrtf --steamaudio libphonon.so --hrtf-file D1_cooked.sofa]
 tests/physics/run_physics_tests.py && tests/skeleton/run_skeleton_tests.py && tests/detmath/run_detmath.py
 tests/rollback/run_rollback.py --seconds 30
+tests/launcher/run_launcher_tests.py
 tests/assets/run_asset_tests.py --only cook
 ```
 
