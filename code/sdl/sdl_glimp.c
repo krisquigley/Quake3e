@@ -548,6 +548,58 @@ static int GLW_SetMode( int mode, const char *modeFS, qboolean fullscreen, qbool
 }
 
 
+#if defined( USE_VULKAN_API ) && defined( __APPLE__ )
+/*
+===============
+GLW_LoadVulkanLibrary
+
+macOS has no Vulkan driver of its own: the renderer runs on MoltenVK, directly
+or through a Vulkan loader. SDL asks dyld for one by its bare name, which finds
+it only through DYLD_LIBRARY_PATH, the working directory, /usr/local/lib and
+/usr/lib. When that fails, try the engine's own folder, where the SDL library
+is, and /opt/homebrew/lib, where Homebrew installs on Apple silicon.
+
+On success the caller holds a reference to the library; it drops it with
+SDL_Vulkan_UnloadLibrary once the window holds its own.
+===============
+*/
+static qboolean GLW_LoadVulkanLibrary( void )
+{
+	static const char *const names[] = { "libvulkan.1.dylib", "libMoltenVK.dylib" };
+	const char *dirs[] = { Sys_DefaultAppPath(), "/opt/homebrew/lib" };
+	char path[ MAX_OSPATH ];
+	char error[ MAX_STRING_CHARS ];
+	int d, n;
+
+	// the library SDL_VULKAN_LIBRARY names, or else SDL's own list of names
+	if ( SDL_Vulkan_LoadLibrary( NULL ) == 0 )
+		return qtrue;
+
+	Q_strncpyz( error, SDL_GetError(), sizeof( error ) );
+
+	// when SDL_VULKAN_LIBRARY names a library, that is the only one to try
+	if ( SDL_getenv( "SDL_VULKAN_LIBRARY" ) == NULL ) {
+		for ( d = 0; d < ARRAY_LEN( dirs ); d++ ) {
+			if ( dirs[ d ][ 0 ] == '\0' )
+				continue;
+			for ( n = 0; n < ARRAY_LEN( names ); n++ ) {
+				Com_sprintf( path, sizeof( path ), "%s/%s", dirs[ d ], names[ n ] );
+				if ( SDL_Vulkan_LoadLibrary( path ) == 0 ) {
+					Com_Printf( "...loaded %s\n", path );
+					return qtrue;
+				}
+			}
+		}
+	}
+
+	Com_Printf( S_COLOR_YELLOW "WARNING: no Vulkan library found (%s)\n", error );
+	Com_Printf( "On macOS the Vulkan renderer needs MoltenVK: install it with \"brew install molten-vk\", "
+		"put libMoltenVK.dylib in %s, or set SDL_VULKAN_LIBRARY to its path.\n", dirs[ 0 ] );
+	return qfalse;
+}
+#endif
+
+
 /*
 ===============
 GLimp_StartDriverAndSetMode
@@ -580,7 +632,18 @@ static rserr_t GLimp_StartDriverAndSetMode( int mode, const char *modeFS, qboole
 		Com_Printf( "SDL using driver \"%s\"\n", driverName );
 	}
 
+#if defined( USE_VULKAN_API ) && defined( __APPLE__ )
+	if ( vulkan && !GLW_LoadVulkanLibrary() )
+		return RSERR_FATAL_ERROR;
+#endif
+
 	err = GLW_SetMode( mode, modeFS, fullscreen, vulkan );
+
+#if defined( USE_VULKAN_API ) && defined( __APPLE__ )
+	// the window, if one was made, holds its own reference to the library
+	if ( vulkan )
+		SDL_Vulkan_UnloadLibrary();
+#endif
 
 	switch ( err )
 	{
