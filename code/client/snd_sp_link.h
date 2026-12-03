@@ -49,6 +49,7 @@ typedef struct {
 	vec3_t		origin;				// where it starts (the entity's position for entity sounds)
 	float		masterVol;
 	qboolean	headLocked;
+	qboolean	local;				// a local sound (#155): head-locked, and nothing to the reflections
 	spOccl_t	occl;
 } spStartCmd_t;
 
