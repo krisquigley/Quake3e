@@ -35,7 +35,11 @@ driver opens a 320x240 window for each run. Checks:
               Steam Audio's own decoder at order 3 ("spatial-refl3", #124)
               must be in use and keep order 1's early level and tail
               correlation, measured against "spatial-refl" on the same
-              machine rather than against a fixed limit (#135).
+              machine rather than against a fixed limit (#135). With a
+              source beside the listener, on the right at one place and on
+              the left at another, its early part must lean to the source's
+              side at least as far as order 1's does, and the source on the
+              right must be heard further right than the one on the left.
               Then s_reflectionOrderTest (#12) at order 3: the
               split (order 3 for s_reflectionEarlyTime, order 1 after) must
               equal single effects to float rounding (no early part: order 1;
@@ -329,6 +333,19 @@ REFL_REPEAT_T30 = 0.6                # the T30s' ratio, larger over smaller, at 
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
 REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
+# ...and left and right: s_reflectionTest's listener faces +x, so a source
+# along -y is on the right and along +y on the left. At most of q3dm1's spawn
+# points one side is in a wall within 128 units, which leaves the reflections
+# silent; spawn 0 is open on the right and spawn 4 on the left. The early
+# part's lean toward the source's side (its ILD, positive when the right ear is
+# louder, times the side), on darwin-aarch64 at order 1 and order 3: with the
+# SOFA, 2.0 and 2.7-2.9 dB at spawn 0, 3.0-3.1 and 4.3-4.4 dB at spawn 4; with
+# Steam Audio's own HRTF, -0.9 and -0.5 dB (it leans left), 1.8 and 2.4 dB.
+# Repeat runs agreed within 0.2 dB.
+REFL3_SA_SIDES = ((0, 1), (4, -1))   # (spawn, side): 1 on the right, -1 on the left
+REFL3_SA_SIDE_UNITS = 128            # the source's distance from the listener
+REFL3_SA_LEAN_DB = 1.0               # order 3's lean toward the source's side, at least order 1's less this
+REFL3_SA_APART_DB = 0.5              # order 3: the right place's ILD over the left place's, at least
 # the reflection lane (#14): s_reflectionTest with s_reflectionBlock 0 (no
 # lane) against each lane block; the reflections must come the lane's delay
 # later, at the same level and decay (separate simulations: randomised rays)
@@ -1178,6 +1195,70 @@ def test_steam_decoder_order3(work, results):
         # one-sided: less correlated is more diffuse, which is no fault
         ok(f"spawn {i}: the tail is as diffuse as at order 1", c3 - c1 <= REFL3_SA_CORR,
            "ear correlation above 1 kHz %.3f, order 1 %.3f (at most %.2f above it)" % (c3, c1, REFL3_SA_CORR))
+
+
+def early_ild(path):
+    """The reflections-only segment's ILD over its first REFL3_EARLY s, in dB,
+    positive when the right ear is louder; None when an ear is silent."""
+    audio, rate = read_wav(path)
+    seg = len(audio) // 3
+    e = (audio[2 * seg:2 * seg + int(REFL3_EARLY * rate)].astype(np.float64) ** 2).sum(axis=0)
+    return float(10 * np.log10(e[1] / e[0])) if e.min() > 0 else None
+
+
+def test_steam_decoder_sides(args, work, results):
+    """Steam Audio's own decoder at s_reflectionOrder 3 (#124), left and right:
+    s_reflectionTest with a source beside the listener at REFL3_SA_SIDES'
+    places, at order 1 ("spatial-refl") and order 3 ("spatial-refl3"). The
+    first REFL3_EARLY s of the reflections, which order 3 decodes at order 3,
+    must lean toward the source's side at least as far as order 1's, less
+    REFL3_SA_LEAN_DB; and at order 3 the source on the right must be heard
+    further right than the one on the left. The level and diffuseness checks
+    (test_steam_decoder_order3) sum the ears or are symmetric in them, so they
+    can't see the ears swapped."""
+    print("reflection test, a source on either side (Steam Audio's decoder at order 3)")
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    ild = {}
+    for variant in (REFL_VARIANT, REFL3_SA_VARIANT):
+        home = os.path.join(work, f"reflection-sides-{variant}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        cmds = []
+        for i, side in REFL3_SA_SIDES:
+            x, y, z = spawns[i]
+            pos = (x, y, z + EYE_HEIGHT, x, y - side * REFL3_SA_SIDE_UNITS, z + EYE_HEIGHT)
+            cmds.append(f"+s_reflectionTest {POSITIONAL_SOUND} side-{i}.wav " + " ".join("%g" % v for v in pos))
+        out = run_engine(args, home, VARIANTS[variant] + ["+map", OCCLUSION_MAP] + cmds + ["+quit"])
+        if out.count("reflectiontest: wrote") != len(cmds):
+            results.add(f"[{REFL3_SA_VARIANT}] either side: {variant}'s render", "FAIL", "missing output; engine log:\n" + out[-2000:])
+            return
+        for i, _ in REFL3_SA_SIDES:
+            ild[variant, i] = early_ild(os.path.join(home, "baseq3", f"side-{i}.wav"))
+
+    def ok(name, cond, detail):
+        results.add(f"[{REFL3_SA_VARIANT}] {name}", "PASS" if cond else "FAIL", detail)
+
+    def db(v, none="silent"):
+        return none if v is None else "%+.2f dB" % v
+
+    for i, side in REFL3_SA_SIDES:
+        where = "right" if side > 0 else "left"
+        i1, i3 = ild[REFL_VARIANT, i], ild[REFL3_SA_VARIANT, i]
+        ok(f"spawn {i}, a source on the {where}: the early part leans to the {where} as far as at order 1",
+           i1 is not None and i3 is not None and side * i3 >= side * i1 - REFL3_SA_LEAN_DB,
+           "ILD of the first %g s of the reflections %s, order 1 %s (positive: the right ear louder; at most %.1f dB less to the %s)"
+           % (REFL3_EARLY, db(i3), db(i1), REFL3_SA_LEAN_DB, where))
+    right = next(i for i, side in REFL3_SA_SIDES if side > 0)
+    left = next(i for i, side in REFL3_SA_SIDES if side < 0)
+
+    def apart(variant):
+        r, l = ild[variant, right], ild[variant, left]
+        return None if r is None or l is None else r - l
+    a3 = apart(REFL3_SA_VARIANT)
+    ok("a source on the right is heard further right than one on the left", a3 is not None and a3 >= REFL3_SA_APART_DB,
+       "early ILD %s on the right (spawn %d), %s on the left (spawn %d): %s apart, order 1 %s (at least %.1f dB)"
+       % (db(ild[REFL3_SA_VARIANT, right]), right, db(ild[REFL3_SA_VARIANT, left]), left,
+          db(a3, "n/a"), db(apart(REFL_VARIANT), "n/a"), REFL3_SA_APART_DB))
 
 
 def refl_envelope(path, seconds=0.4):
@@ -3514,6 +3595,7 @@ def main():
             test_reflections(args, work, results, variant)
         if REFL_VARIANT in VARIANTS and REFL3_SA_VARIANT in VARIANTS:
             test_steam_decoder_order3(work, results)
+            test_steam_decoder_sides(args, work, results)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
             test_reflection_borrow(args, work, results)
