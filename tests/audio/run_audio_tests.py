@@ -22,7 +22,8 @@ driver opens a 320x240 window for each run. Checks:
               as direct sound, direct plus reflections, and reflections only
               ("spatial-refl" variant). Checks the reverb level, decay time,
               that the tail is diffuse (ears decorrelated above 1 kHz) and that
-              a second run measures the same. Steam Audio's ray tracing is
+              a second run measures the same (level, early decay time and
+              T30). Steam Audio's ray tracing is
               randomised, so this compares measurements, not hashes; the other
               HRTF variants run with s_reflections 0 to stay bit-exact. The
               same at s_reflectionOrder 3 ("spatial-refl3-magls", with
@@ -235,8 +236,29 @@ REFL_T60 = (0.2, 3.0)                # seconds
 REFL_MAX_HF_CORR = 0.75              # ear correlation of the tail above 1 kHz (diffuse field)
 REFL_COHERENCE_RANGE = (100.0, 8000.0)  # Hz: the tail's coherence against the tables' COHR (MagLS decoder)
 REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0.28 at SA_DIFFUSE_GAIN 1, 0.37-0.76 at 0.5 or less
-REFL_REPEAT_DB = 1.5                 # run-to-run tolerance (ray tracing is randomised)
-REFL_REPEAT_T60 = 0.2                # relative
+# Run to run, and the lane against no lane (separate simulations of
+# randomised rays; Steam Audio 4.8.1 takes no seed): the level, and the decay
+# as the early decay time (EDT, the energy decay curve's fit from 0 to -10 dB)
+# and T30 (its fit from -5 to -35 dB), both relative. Not the decay-time
+# check's T60, from where the curve crosses -5 and -25 dB: at spawn 3 the
+# curve bends between those, so a run's crossing lands either side of the
+# bend (0.93 s or 1.35 s), and on main 7 of 20 runs failed (#200): the
+# repeatable checks at 20%, or the lane's at 30%.
+# Measured on linux-x86_64 over 20 runs of the group: each variant's two runs
+# (spatial-refl, -magls, refl3, refl3-magls) and each lane block against no
+# lane, at spawns 0 and 3, the largest difference of any pair:
+#   level 0.47 dB (lane 512, spawn 0), the two runs at most 0.24 dB
+#   EDT  11.2% (lane 512, spawn 3), the two runs at most 8.4%; 90th
+#        percentiles 1.9-7.8%
+#   T30  20.5% (refl3, spawn 0), else at most 16%; 90th percentiles 5.5-12%
+#   (the crossings' T60: 47.5%, lane 256 spawn 3)
+# The limits are 1.8 times the largest EDT and 1.5 times the largest T30. The
+# EDT's fit starts where the reflections segment does, so the lane's delay adds
+# about 1% to the lane's EDT.
+# spatial-refl-engine's two runs are identical (0 in each).
+REFL_REPEAT_DB = 1.5                 # dB
+REFL_REPEAT_EDT = 0.2                # relative
+REFL_REPEAT_T30 = 0.3                # relative
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
 REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
@@ -246,10 +268,6 @@ REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1
 LANE_BLOCKS = (256, 512)
 LANE_LAG_MS = 1.5                    # the envelope's lag against no lane's, within this of the lane's delay
 LANE_LAG_RANGE = 0.05                # seconds searched
-# T60 against no lane's, relative: two separate simulations, each scattered
-# by the randomised rays (spawn 3 over 8 runs: no lane 1.13 to 1.36 s, lane
-# 512 1.09 to 1.35 s, means 1.24 and 1.28), so wider than REFL_REPEAT_T60
-LANE_T60 = 0.3
 # s_imageSourceTest box (#16): room size, source, listener
 IS_BOXES = (((320, 256, 192), (100, 80, 60), (230, 170, 120)),
             ((500, 300, 200), (37, 250, 21), (400, 41, 177)),
@@ -839,6 +857,36 @@ def reflection_metrics(path):
     return level, t60, corr, tail, rate
 
 
+def decay_times(path):
+    """The reflections-only segment's early decay time (the energy decay
+    curve's least-squares slope from 0 to -10 dB) and T30 (from -5 to -35 dB),
+    each extrapolated to 60 dB; nan where the curve doesn't reach the range."""
+    audio, rate = read_wav(path)
+    seg = len(audio) // 3
+    m = (audio[2 * seg:].astype(np.float64) ** 2).sum(axis=1)
+    sch = np.cumsum(m[::-1])[::-1]
+    if sch[0] <= 0:
+        return float("nan"), float("nan")
+    db = 10 * np.log10(sch / sch[0] + 1e-30)
+
+    def fit(hi, lo):
+        i0, i1 = int(np.argmax(db <= hi)), int(np.argmax(db < lo))
+        if i1 <= i0 + 1:
+            return float("nan")
+        slope = np.polyfit(np.arange(i0, i1) / rate, db[i0:i1], 1)[0]
+        return -60 / slope if slope < 0 else float("nan")
+    return fit(0, -10), fit(-5, -35)
+
+
+def same_decay(a, b):
+    """(within REFL_REPEAT_*, detail) for two reflection renders' level, EDT and T30."""
+    la, lb = reflection_metrics(a)[0], reflection_metrics(b)[0]
+    (ea, ta), (eb, tb) = decay_times(a), decay_times(b)
+    ok = abs(lb - la) <= REFL_REPEAT_DB and abs(eb - ea) <= REFL_REPEAT_EDT * ea and abs(tb - ta) <= REFL_REPEAT_T30 * ta
+    return ok, "%+.1f dB, EDT %.2f s, T30 %.2f s; against %+.1f dB, EDT %.2f s, T30 %.2f s (within %.1f dB, %.0f%%, %.0f%%)" % (
+        lb, eb, tb, la, ea, ta, REFL_REPEAT_DB, REFL_REPEAT_EDT * 100, REFL_REPEAT_T30 * 100)
+
+
 def band_coherence(x, rate, bands, seg=4096):
     """Interaural coherence of x (frames x 2) in each band (rows of low, high Hz):
     the real part of the cross power over the geometric mean of the ears'
@@ -890,7 +938,6 @@ def test_reflections(args, work, results, variant):
         cohr = cohr[(cohr[:, 0] >= REFL_COHERENCE_RANGE[0]) & (cohr[:, 1] <= REFL_COHERENCE_RANGE[1])]
     for i in REFL_SPAWNS:
         m1 = reflection_metrics(os.path.join(home, "baseq3", f"refl-{i}-1.wav"))
-        m2 = reflection_metrics(os.path.join(home, "baseq3", f"refl-{i}-2.wav"))
         level, t60, corr, tail, rate = m1
         where = f"spawn {i}"
         ok(f"{where}: reverb level", REFL_LEVEL_DB[0] <= level <= REFL_LEVEL_DB[1],
@@ -913,8 +960,8 @@ def test_reflections(args, work, results, variant):
         if variant not in REFL_MAGLS_VARIANTS + (REFL3_SA_VARIANT,):    # REFL3_SA_VARIANT's is checked against order 1's
             ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR,
                "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
-        ok(f"{where}: repeatable", abs(m2[0] - level) <= REFL_REPEAT_DB and abs(m2[1] - t60) <= REFL_REPEAT_T60 * t60,
-           "second run %+.1f dB, T60 %.2f s" % (m2[0], m2[1]))
+        same, detail = same_decay(*(os.path.join(home, "baseq3", f"refl-{i}-{run}.wav") for run in (1, 2)))
+        ok(f"{where}: repeatable", same, "second run " + detail)
 
 
 def test_reflection_borrow(args, work, results):
@@ -1021,12 +1068,10 @@ def test_reflection_lane(args, work, results):
     for i in REFL_SPAWNS:
         where = f"[lane] spawn {i}"
         path = lambda block: os.path.join(renders[block][0], "baseq3", f"lane-{i}.wav")
-        base = reflection_metrics(path(0))
         env0, rate = refl_envelope(path(0))
         onsets = ["no lane %.1f ms" % onset_ms(env0, rate)]
         for block in LANE_BLOCKS:
             delay_ms = renders[block][1] / rate * 1000
-            m = reflection_metrics(path(block))
             env, _ = refl_envelope(path(block))
             # the lag of the log envelope against no lane's
             a, b = np.log10(env + 1e-12), np.log10(env0 + 1e-12)
@@ -1040,10 +1085,9 @@ def test_reflection_lane(args, work, results):
             results.add(f"{where}: s_reflectionBlock {block}, the reflections come the lane's delay later",
                         "PASS" if abs(lag_ms - delay_ms) <= LANE_LAG_MS else "FAIL",
                         "envelope %+.1f ms against no lane's, the lane's delay %.1f ms (within %.1f)" % (lag_ms, delay_ms, LANE_LAG_MS))
-            results.add(f"{where}: s_reflectionBlock {block}, the same level and decay",
-                        "PASS" if abs(m[0] - base[0]) <= REFL_REPEAT_DB and abs(m[1] - base[1]) <= LANE_T60 * base[1] else "FAIL",
-                        "%+.1f dB, T60 %.2f s; no lane %+.1f dB, T60 %.2f s (within %.1f dB, %.0f%%)" % (
-                            m[0], m[1], base[0], base[1], REFL_REPEAT_DB, LANE_T60 * 100))
+            same, detail = same_decay(path(0), path(block))
+            results.add(f"{where}: s_reflectionBlock {block}, the same level and decay", "PASS" if same else "FAIL",
+                        detail.replace("; against", "; no lane"))
         results.add(f"{where}: the reflections' onset (within %.0f dB of their peak)" % IS_AB_ONSET_DB, "INFO", ", ".join(onsets))
 
 
@@ -1087,13 +1131,20 @@ FIELD_ROUND_TRIP_DB = 0.2            # dB RMS: the fit's round trip on a known f
 # place's is reported
 FIELD_EDT_RATIO = 1.3                # 1.00-1.02 seen; a mean over Steam Audio's random rays
 FIELD_RE = re.compile(
-    r"^reflectiontest: tracer: (\d+) rays, (\d+) bounces, ([\d.]+) s, order (\d+), (\d+) triangles: ([\d.]+) ms for 1 source, "
-    r"([\d.]+) ms for (\d+), ([\d.]+) ms for (\d+), on (a worker thread|the main thread) \((\d+) rays and shadow rays for 1, "
-    r"(\d+) hits\); scene (\d+) kB built in ([\d.]+) ms, field ([\d.]+) kB a source$", re.M)
+    r"^reflectiontest: tracer: (?P<rays>\d+) rays, (?P<bounces>\d+) bounces, ([\d.]+) s, order (\d+), (?P<tris>\d+) triangles: "
+    r"(?P<ms1>[\d.]+) ms for 1 source, (?P<ms4>[\d.]+) ms for (?P<n4>\d+), (?P<ms32>[\d.]+) ms for (?P<n32>\d+), "
+    r"on (?P<threads>\d+) threads from (?P<from>a worker|the main thread) "
+    r"\(on (?P<threads2>\d+): (?P<ms1_2>[\d.]+) / (?P<ms4_2>[\d.]+) / (?P<ms32_2>[\d.]+) ms; "
+    r"on (?P<threads1>\d+): (?P<ms1_1>[\d.]+) / (?P<ms4_1>[\d.]+) / (?P<ms32_1>[\d.]+) ms; the same fields on each: (?P<same>yes|no), hash (?P<hash>[0-9a-f]{8}) for 1 source\) "
+    r"\((?P<casts>\d+) rays and shadow rays for 1, (?P<hits>\d+) hits\); scene (?P<scene>\d+) kB built in ([\d.]+) ms, "
+    r"field (?P<field>[\d.]+) kB a source$", re.M)
 FIELD_DECAY_RE = r"^reflectiontest: {who} decay \(s\): EDT (\S+) (\S+) (\S+), T20 (\S+) (\S+) (\S+), T30 (\S+) (\S+) (\S+)$"
 FIELD_ENERGY_RE = r"^reflectiontest: {who} energy band (\d) \(dB per 10 ms, total (\S+) dB\):(.*)$"
 FIELD_FIT_RE = re.compile(r"^reflectiontest: steamaudio: fitted to its reconstructor's bands, ([\d.]+)% of the response's energy left; "
                           r"round trip ([\d.]+) dB RMS, ([\d.]+) dB at most$", re.M)
+FIELD_SA_TIME_RE = re.compile(
+    r"^reflectiontest: steamaudio: simulation alone: (?P<ms1>[\d.]+) / (?P<ms4>[\d.]+) / (?P<ms32>[\d.]+) ms for 1 / 4 / 32 sources "
+    r"on (?P<threads>\d+) threads, (?P<ms1_n>[\d.]+) / (?P<ms4_n>[\d.]+) / (?P<ms32_n>[\d.]+) ms on (?P<threads_n>\d+)$", re.M)
 FIELD_SA_RE = re.compile(r"^reflectiontest: steamaudio: (\d+) rays, (\d+) bounces, ([\d.]+) s, order (\d+): "
                          r"([\d.]+) ms for (\d+) sources on (\d+) threads", re.M)
 
@@ -1150,19 +1201,25 @@ def test_reflection_field(args, work, results, golden):
         lines = [f"s_reflectionTest {POSITIONAL_SOUND} field-{n}.wav " + " ".join("%g" % v for v in listener + source)
                  for n, (_, listener, source) in enumerate(places)]
         out = run_engine(args, home, VARIANTS[variant] + ["+map", mapname] + exec_script(home, "field", lines) + ["+quit"])
-        heads = FIELD_RE.findall(out)
+        heads = [m.groupdict() for m in FIELD_RE.finditer(out)]
         tracer = field_blocks(out, "tracer")
         sa = field_blocks(out, "steamaudio") if with_sa else []
         sa_heads = FIELD_SA_RE.findall(out) if with_sa else []
+        sa_times = [m.groupdict() for m in FIELD_SA_TIME_RE.finditer(out)] if with_sa else []
         fits = FIELD_FIT_RE.findall(out) if with_sa else []
         if len(heads) != len(lines) or len(tracer) != len(lines) or (
-                with_sa and (len(sa) != len(lines) or len(sa_heads) != len(lines) or len(fits) != len(lines))):
+                with_sa and (len(sa) != len(lines) or len(sa_heads) != len(lines) or len(sa_times) != len(lines)
+                             or len(fits) != len(lines))):
             results.add(f"[field] {mapname}", "FAIL", "missing output; engine log:\n" + out[-2000:])
             continue
-        ok(f"{mapname}: tracer on a worker thread", all(h[10] == "a worker thread" for h in heads),
-           ", ".join(sorted(set(h[10] for h in heads))))
-        ok(f"{mapname}: tracer repeats itself", tracer[0] == tracer[-1] and heads[0][11:13] == heads[-1][11:13],
+        ok(f"{mapname}: tracer from a worker thread", all(h["from"] == "a worker" for h in heads),
+           ", ".join(sorted(set(h["from"] for h in heads))))
+        ok(f"{mapname}: tracer repeats itself", tracer[0] == tracer[-1] and
+           (heads[0]["casts"], heads[0]["hits"]) == (heads[-1]["casts"], heads[-1]["hits"]),
            "spawn %d traced twice" % places[0][0])
+        ok(f"{mapname}: tracer gives the same fields on any number of threads", all(h["same"] == "yes" for h in heads),
+           "on %s, %s and %s threads, for 1, %s and %s sources, at every place" % (
+               heads[0]["threads"], heads[0]["threads2"], heads[0]["threads1"], heads[0]["n4"], heads[0]["n32"]))
         for line in re.findall(r"^reflectiontest: tracer (?:decay|energy).*$", out, re.M):
             digest.update(line.encode())
         for n, (spawn, _, _) in enumerate(places[:-1]):
@@ -1173,7 +1230,7 @@ def test_reflection_field(args, work, results, golden):
             row = {"map": mapname, "pair": str(spawn), "tracer": t, "cost": h}
             if with_sa:
                 s = sa[n]
-                row["sa"], row["sa_cost"] = s, sa_heads[n]
+                row["sa"], row["sa_cost"] = s, sa_times[n]
                 fit = [float(x) for x in fits[n]]
                 ok(f"{where}: Steam Audio's field recovered from its response", fit[0] <= FIELD_FIT_LEFT and fit[1] <= FIELD_ROUND_TRIP_DB,
                    "the fit leaves %.2f%% of the response (at most %g%%); round trip %.2f dB RMS (at most %g), %.2f dB at most" % (
@@ -1191,10 +1248,13 @@ def test_reflection_field(args, work, results, golden):
             rows.append(row)
         h = heads[0]
         results.add(f"[field] {mapname}: tracer cost", "INFO",
-                    "%s rays, %s bounces, %s triangles: %s ms for 1 source, %s ms for %s, %s ms for %s on one worker; "
-                    "scene %s kB, field %s kB a source%s" % (
-                        h[0], h[1], h[4], h[5], h[6], h[7], h[8], h[9], h[13], h[15],
-                        "; Steam Audio %s ms for %s sources on %s threads" % (sa_heads[0][4], sa_heads[0][5], sa_heads[0][6])
+                    "%s rays, %s bounces, %s triangles: %s ms for 1 source, %s ms for %s, %s ms for %s on %s threads "
+                    "(%s / %s / %s ms on %s, %s / %s / %s ms on %s); scene %s kB, field %s kB a source%s" % (
+                        h["rays"], h["bounces"], h["tris"], h["ms1"], h["ms4"], h["n4"], h["ms32"], h["n32"], h["threads"],
+                        h["ms1_2"], h["ms4_2"], h["ms32_2"], h["threads2"], h["ms1_1"], h["ms4_1"], h["ms32_1"], h["threads1"],
+                        h["scene"], h["field"],
+                        "; Steam Audio's simulation %s / %s / %s ms on %s threads, %s / %s / %s ms on %s" % tuple(
+                            sa_times[0][k] for k in ("ms1", "ms4", "ms32", "threads", "ms1_n", "ms4_n", "ms32_n", "threads_n"))
                         if with_sa else ""))
     if with_sa and rows:
         for k, limit in (("edt", FIELD_EDT_RATIO), ("t30", None)):
@@ -1226,27 +1286,35 @@ def print_field_table(rows, with_sa):
             t, s = r["tracer"], r["sa"]
             print(f"| {r['map']} | {r['pair']} | {f3(t['edt'])} | {f3(s['edt'])} | {f3(t['t30'])} | {f3(s['t30'])} | "
                   f"{f3(t['total'], '%.1f')} | {f3(s['total'], '%.1f')} |")
-        print("\n| Map | Triangles | Tracer, 1 / 4 / 32 sources (ms, one worker) | Steam Audio, 4 sources (ms, 2 threads) "
-              "| Scene (kB) | Field (kB a source) |")
-        print("|---|---|---|---|---|---|")
     else:
         print("| Map | Spawn | EDT (s) | T20 (s) | T30 (s) | Energy (dB) |")
         print("|---|---|---|---|---|---|")
         for r in rows:
             t = r["tracer"]
             print(f"| {r['map']} | {r['pair']} | {f3(t['edt'])} | {f3(t['t20'])} | {f3(t['t30'])} | {f3(t['total'], '%.1f')} |")
-        print("\n| Map | Triangles | Tracer, 1 / 4 / 32 sources (ms, one worker) | Scene (kB) | Field (kB a source) |")
-        print("|---|---|---|---|---|")
+    print()
+    h0 = rows[0]["cost"]
+    on = lambda key: "Tracer on %s, 1 / 4 / 32 sources (ms)" % ("%s threads" % h0[key] if h0[key] != "1" else "1 thread")
+    heads = "| Map | Triangles | %s | %s | %s |" % (on("threads"), on("threads2"), on("threads1"))
+    if with_sa:
+        s0 = rows[0]["sa_cost"]
+        print(heads + " Steam Audio on %s threads, 1 / 4 / 32 sources (ms) | Steam Audio on %s threads, 1 / 4 / 32 sources (ms) "
+              "| Scene (kB) | Field (kB a source) |" % (s0["threads_n"], s0["threads"]))
+        print("|---|---|---|---|---|---|---|---|---|")
+    else:
+        print(heads + " Scene (kB) | Field (kB a source) |")
+        print("|---|---|---|---|---|---|---|")
     for mapname in dict.fromkeys(r["map"] for r in rows):
         mine = [r for r in rows if r["map"] == mapname]
-        mean = lambda i: sum(float(r["cost"][i]) for r in mine) / len(mine)
+        mean = lambda key: sum(float(r["cost"][key]) for r in mine) / len(mine)
         h = mine[0]["cost"]
-        tracer = "%.1f / %.1f / %.1f" % (mean(5), mean(6), mean(8))
+        tracer = " | ".join("%.1f / %.1f / %.1f" % (mean("ms1" + t), mean("ms4" + t), mean("ms32" + t)) for t in ("", "_2", "_1"))
         if with_sa:
-            sa_ms = sum(float(r["sa_cost"][4]) for r in mine) / len(mine)
-            print(f"| {mapname} | {h[4]} | {tracer} | {sa_ms:.1f} | {h[13]} | {h[15]} |")
+            sa_mean = lambda key: sum(float(r["sa_cost"][key]) for r in mine) / len(mine)
+            sa_ms = " | ".join("%.1f / %.1f / %.1f" % (sa_mean("ms1" + t), sa_mean("ms4" + t), sa_mean("ms32" + t)) for t in ("_n", ""))
+            print(f"| {mapname} | {h['tris']} | {tracer} | {sa_ms} | {h['scene']} | {h['field']} |")
         else:
-            print(f"| {mapname} | {h[4]} | {tracer} | {h[13]} | {h[15]} |")
+            print(f"| {mapname} | {h['tris']} | {tracer} | {h['scene']} | {h['field']} |")
     print("\n(costs: the mean over the map's places)\n")
 
 
@@ -1416,6 +1484,19 @@ def test_imagesource_box(args, work, results):
         results.add(f"{where}: delays and gains", "PASS" if delay_rel <= IS_BOX_DELAY_REL and gain <= IS_BOX_GAIN_REL else "FAIL",
                     "largest delay difference %.3g samples (%.3g of the delay along the path, at most %g), "
                     "largest gain difference %.3g (at most %g)" % (delay, delay_rel, IS_BOX_DELAY_REL, gain, IS_BOX_GAIN_REL))
+    # the live search at order 2 (#154): its pruned pairs and legs must keep the strongest of the paths
+    valid = re.findall(r"imagesourcetest box: validation at order 2: (\d+) paths kept of (\d+), (\d+) of them the search's, "
+                       r"(\d+) stronger left out; without the search (\d+) kept, (\d+) of them the same; (\d+) valid before the limit", out)
+    for (size, _, _), v in zip(IS_BOXES, valid + [None] * (len(IS_BOXES) - len(valid))):
+        where = "image sources: shoebox %gx%gx%g: validation at order 2" % size
+        if v is None:
+            results.add(where, "FAIL", "missing output")
+            continue
+        kept, total, theirs, missed, again, same, found = (int(x) for x in v)
+        results.add(where, "PASS" if kept == min(total, 16) and theirs == kept and missed == 0 and again == same == kept and found == total
+                    else "FAIL",
+                    f"{kept} paths kept of {total} (the strongest 16), {theirs} of them the search's, {missed} stronger left out; "
+                    f"an update without the search kept {again}, {same} of them the same; {found} valid before the limit")
 
 
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)

@@ -67,7 +67,8 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
   - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
   - **Validity:** each path is checked for a clear line on a thread of its own, every [`s_imageSourceInterval`](#s_imagesourceinterval) ms.
   - **Hand-over:** over Steam Audio's reflections, [`s_imageSourceHandOver`](#s_imagesourcehandover) sets what Steam Audio keeps. With the engine's reverb, they are its early part.
-  - **Order:** first order only for now; #154 adds the second.
+  - **Cost:** each reflection is a tap, and a mix block costs about as much as the taps it renders. At most [`s_imageSourceMaxTaps`](#s_imagesourcemaxtaps) play in a block, the loudest (#190). A reflection of a sound that has stopped isn't rendered once its echo has passed.
+  - **Order:** first by default; [`s_imageSourceOrder`](#s_imagesourceorder) 2 adds reflections off two faces (#154). A pair is traced only when both reflection points lie within their faces' bounds, and a source's pairs are searched every third update (and at once for a new sound); in between, its paths off two faces are checked again. On `four` that costs the worker about 2.3 ms an update against 0.3 ms at first order. Measured with `s_reflectionTest` on six places in q3dm1 and q3dm6, the second order raises the image sources' first 100 ms by up to 2.4 dB (up to 5.6 dB in the 10 to 20 ms before the engine's tail starts) and shortens their early decay, but with the tail the whole 100 ms changes by 0.2 dB at most, so it stays off by default.
 
 The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's reflections at order 1 took 22% of a core on the audio callback, and need a 256-frame period, before the lane. On Linux, the lane brought the callback down from 37% to 9% of its period with the `reflections` profile, and from 81% to 9% with `reflections-high`. The engine's reverb with image sources took 11%, at 128 frames ([#148](https://github.com/krisquigley/Quake3e/issues/148)).
 
@@ -122,7 +123,13 @@ python3 tests/audio/run_audio_tests.py --only positional \
 
 `s_spatialTest`, `s_spatialSweepTest`, `s_occlusionTest`, `s_reflectionTest`, `s_imageSourceTest` and the other `s_*Test` commands render the cases the harness checks, and can be run from the console.
 
-`s_reflectionTest` also prints the energy fields of #17's step 1, the first step towards the engine's own reflections: the engine's diffuse tracer (`snd_tracer.c`, on a worker thread) and, when Steam Audio's reflections are on, Steam Audio's response at the same listener and source. For each, the decay times per band (EDT, T20 and T30, by Schroeder's backward integration) and the energy per band in 10 ms bins, from the direct sound's arrival, in dB over a unit source's at 1 m, with what each cost. The `field` group compares the two on five maps.
+`s_reflectionTest` also prints the energy fields of #17's step 1, the first step towards the engine's own reflections: the engine's diffuse tracer (`snd_tracer.c`) and, when Steam Audio's reflections are on, Steam Audio's response at the same listener and source. For each, the decay times per band (EDT, T20 and T30, by Schroeder's backward integration) and the energy per band in 10 ms bins, from the direct sound's arrival, in dB over a unit source's at 1 m, with what each cost. The `field` group compares the two on five maps.
+
+What each costs is timed for 1, 4 and 32 sources at the same place (#198):
+- the tracer on the machine's workers (half its logical processors, `TR_DefaultThreads`), on 2 and on 1. All three must give the same fields, and the line prints the field's hash;
+- Steam Audio's simulation alone, on its live 2 threads and on as many as the tracer.
+
+The tracer's hierarchy (`snd_sp_bvh.c`) is 4 wide and tests four boxes or four triangles at once, with SSE2 on x86, NEON on arm64, or plain C elsewhere. All three give the same answers; define `BVH_SCALAR` to build the plain C one. MinGW builds the engine with `-ffast-math`, which may reorder the sums, so there they agree only within rounding.
 
 ## Cvar reference
 
@@ -323,11 +330,23 @@ Default `8`; archived; 0 to 16, integer.
 
 Spatial backend: with s_reflectionEarly imagesource, the most reflection paths each sound plays; the strongest are kept.
 
+#### `s_imageSourceMaxTaps`
+
+Default `128`; archived; 0 to 2048, integer.
+
+Spatial backend: with s_reflectionEarly imagesource, the most reflections rendered in a mix block, over all sounds; 0 for no limit. A block's cost goes with them, so this bounds it. The loudest play; one over the limit fades out over s_imageSourceFade, and a new one starts only when one has finished. Takes effect at once.
+
 #### `s_imageSourceMinArea`
 
 Default `1`; archived; 0 to 100, number.
 
 Spatial backend: with s_reflectionEarly imagesource, square metres a flat face needs to reflect (1 m is 32 game units). Applies from the next level.
+
+#### `s_imageSourceOrder`
+
+Default `1`; archived; 1 to 2, integer.
+
+Spatial backend: with s_reflectionEarly imagesource, the most reflections in a path: 1, off one face, or 2, off two in turn (#154). The strongest s_imageSourceMaxPaths of either order play. Order 2 costs the checks of the paths (on their own thread) more; the rendering stays within s_imageSourceMaxTaps. Takes effect at the next check.
 
 #### `s_khz`
 
