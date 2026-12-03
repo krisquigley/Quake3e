@@ -189,6 +189,8 @@ static cvar_t		*s_reflectionDecoder;
 static cvar_t		*s_reflectionEngine;
 static cvar_t		*s_reflectionDecayScale;
 static cvar_t		*s_reflectionTail;
+static cvar_t		*s_reflectionTailHighDecay;
+static cvar_t		*s_reflectionTailLevel;
 static cvar_t		*s_pathingEngine;
 static cvar_t		*s_reflectionType;
 static cvar_t		*s_reflectionRays;
@@ -1107,6 +1109,8 @@ static void SP_SyncSettings( void ) {
 	s.reflMagLS = !Q_stricmp( s_reflectionDecoder->string, "magls" );
 	s.reflTail = sp_tailActive;
 	s.tailDecay = s_reflectionDecayScale->value;
+	s.tailHighDecay = s_reflectionTailHighDecay->value;
+	s.tailLevel = s_reflectionTailLevel->value;
 	s.enginePathing = SP_EnginePathing();
 	s.slotsActive = sp_reflActive || sp_tailActive || s.enginePathing;
 	s.pathing = ( s.enginePathing ? PTH_Ready() : sp_pathReady ) && s_pathing->integer;
@@ -4534,6 +4538,16 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" estimate - estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), scaled by s_reflectionDecayScale (default)\n"
 		" field    - the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, and the level of its late part. Costs more on the sound worker\n"
 		"Takes effect at once: each position's room is made again." );
+	// 1 and 0: the tail as calibrated against Steam Audio's, until a listen (#261)
+	s_reflectionTailHighDecay = Cvar_Get( "s_reflectionTailHighDecay", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionTailHighDecay, "0.1", "1", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionTailHighDecay, "Spatial backend, with s_reflectionEngine engine: the late reverb's tone (#261). Its decay time above 8 kHz as a share of the room's; "
+		"from 800 Hz to 8 kHz the share's square root, and below 800 Hz as the room gives, as air and soft surfaces take more of the highs. "
+		"Each band starts as loud and dies sooner, so lower is duller. 1 (the default) is the room's. With either s_reflectionTail; the image sources and the early fill keep their own. Takes effect at once." );
+	s_reflectionTailLevel = Cvar_Get( "s_reflectionTailLevel", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionTailLevel, "-12", "12", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionTailLevel, "Spatial backend, with s_reflectionEngine engine: the late reverb's strength (#261), its level in dB, apart from its length. "
+		"0 (the default) is as calibrated against Steam Audio's. With either s_reflectionTail; the image sources and the early fill keep their own level (s_reflectionGain sets all of them). Takes effect at once." );
 	s_reflectionType = Cvar_Get( "s_reflectionType", "convolution", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionType, "Spatial backend: \"convolution\" convolves each whole reflection response; \"hybrid\" convolves the first 0.2 s and models the rest (usually slower with few positions). Requires snd_restart." );
 	s_reflectionRays = Cvar_Get( "s_reflectionRays", "2048", CVAR_ARCHIVE_ND | CVAR_LATCH );
