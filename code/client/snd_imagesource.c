@@ -1,0 +1,625 @@
+/*
+===========================================================================
+This file is part of Quake III Arena source code.
+
+Quake III Arena source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+
+Quake III Arena source code is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Quake III Arena source code; if not, write to the Free Software
+Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+===========================================================================
+*/
+/*
+ * snd_imagesource.c -- early reflections from image sources (#16); see
+ * snd_imagesource.h
+ */
+
+#include "snd_local.h"
+#include "snd_imagesource.h"
+#include "snd_sp_bvh.h"
+
+#define IS_UNITS_PER_METRE	SND_UNITS_PER_METRE
+#define IS_SPEED			( SND_SPEED_OF_SOUND * SND_UNITS_PER_METRE )	// units per second
+
+// a face that reflects, with what the tests of a reflection point need: its
+// triangles and outline in two coordinates of its plane
+typedef struct {
+	float	plane[4];				// normal, dist
+	float	gain[SND_BANDS];		// pressure it mirrors per band (SP_MaterialReflection)
+	vec3_t	mins, maxs;
+	vec3_t	u, v;					// axes in the plane
+	int		firstTri, numTris;		// into tris
+	int		firstEdge, numEdges;	// into edges
+	int		firstCluster, numClusters;	// into clusters
+	int		geomFace;				// the face in the spGeometry_t it was built from
+} isFace_t;
+
+struct isLevel_s {
+	isFace_t	*faces;
+	int			numFaces;
+	float		(*tris)[6];			// u, v of three corners
+	float		(*edges)[4];		// u, v of two ends
+	int			*clusters;
+	spVis_t		vis;
+	bvhTree_t	*bvh;				// every triangle, for the legs
+	int			numTris;
+	int			buildMs;
+	char		desc[256];
+};
+
+
+// =======================================================================
+// The level
+// =======================================================================
+
+static void IS_CopyVis( spVis_t *to, const spVis_t *from ) {
+	Com_Memset( to, 0, sizeof( *to ) );
+	if ( !from->numNodes || !from->numLeafs )
+		return;
+	*to = *from;
+	to->planes = malloc( from->numPlanes * sizeof( *to->planes ) );
+	to->nodes = malloc( from->numNodes * sizeof( *to->nodes ) );
+	to->leafCluster = malloc( from->numLeafs * sizeof( *to->leafCluster ) );
+	Com_Memcpy( to->planes, from->planes, from->numPlanes * sizeof( *to->planes ) );
+	Com_Memcpy( to->nodes, from->nodes, from->numNodes * sizeof( *to->nodes ) );
+	Com_Memcpy( to->leafCluster, from->leafCluster, from->numLeafs * sizeof( *to->leafCluster ) );
+	if ( from->vis ) {
+		to->vis = malloc( from->numClusters * from->clusterBytes );
+		Com_Memcpy( to->vis, from->vis, from->numClusters * from->clusterBytes );
+	}
+}
+
+
+isLevel_t *IS_BuildLevel( const spGeometry_t *geom, float minArea ) {
+	isLevel_t *level;
+	int numFaces = 0, numTris = 0, numEdges = 0, numClusters = 0, i, j, k;
+
+	if ( !geom || !geom->numFaces )
+		return NULL;
+	for ( i = 0; i < geom->numFaces; i++ ) {
+		const spFace_t *f = &geom->faces[i];
+		if ( f->area < minArea )
+			continue;
+		numFaces++;
+		numTris += f->numTris;
+		numEdges += f->numEdges;
+		numClusters += f->numClusters;
+	}
+
+	level = calloc( 1, sizeof( *level ) );
+	level->faces = calloc( MAX( numFaces, 1 ), sizeof( *level->faces ) );
+	level->tris = malloc( MAX( numTris, 1 ) * sizeof( *level->tris ) );
+	level->edges = malloc( MAX( numEdges, 1 ) * sizeof( *level->edges ) );
+	level->clusters = malloc( MAX( numClusters, 1 ) * sizeof( *level->clusters ) );
+	numTris = numEdges = numClusters = 0;
+	for ( i = 0; i < geom->numFaces; i++ ) {
+		const spFace_t *f = &geom->faces[i];
+		isFace_t *o;
+		if ( f->area < minArea )
+			continue;
+		o = &level->faces[level->numFaces++];
+		VectorCopy( f->normal, o->plane );
+		o->plane[3] = f->dist;
+		for ( k = 0; k < SND_BANDS; k++ )
+			o->gain[k] = SP_MaterialReflection( f->material, k );
+		VectorCopy( f->mins, o->mins );
+		VectorCopy( f->maxs, o->maxs );
+		PerpendicularVector( o->u, f->normal );
+		CrossProduct( f->normal, o->u, o->v );
+		o->geomFace = i;
+
+		o->firstTri = numTris;
+		o->numTris = f->numTris;
+		for ( j = 0; j < f->numTris; j++ ) {
+			const int *t = geom->tris[geom->faceTris[f->firstTri + j]];
+			for ( k = 0; k < 3; k++ ) {
+				level->tris[numTris][k * 2] = DotProduct( geom->verts[t[k]], o->u );
+				level->tris[numTris][k * 2 + 1] = DotProduct( geom->verts[t[k]], o->v );
+			}
+			numTris++;
+		}
+		o->firstEdge = numEdges;
+		o->numEdges = f->numEdges;
+		for ( j = 0; j < f->numEdges; j++ ) {
+			const vec3_t *e = geom->faceEdges[f->firstEdge + j];
+			level->edges[numEdges][0] = DotProduct( e[0], o->u );
+			level->edges[numEdges][1] = DotProduct( e[0], o->v );
+			level->edges[numEdges][2] = DotProduct( e[1], o->u );
+			level->edges[numEdges][3] = DotProduct( e[1], o->v );
+			numEdges++;
+		}
+		o->firstCluster = numClusters;
+		o->numClusters = f->numClusters;
+		for ( j = 0; j < f->numClusters; j++ )
+			level->clusters[numClusters++] = geom->faceClusters[f->firstCluster + j];
+	}
+	IS_CopyVis( &level->vis, &geom->vis );
+	{
+		const int start = Sys_Milliseconds();
+		level->bvh = BVH_Build( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->numTris );
+		level->numTris = geom->numTris;
+		level->buildMs = Sys_Milliseconds() - start;
+	}
+	Com_sprintf( level->desc, sizeof( level->desc ), "%i of %i faces reflect, %i triangles in a hierarchy of %i nodes (depth %i, built in %i ms), %s",
+		level->numFaces, geom->numFaces, level->numTris, BVH_NumNodes( level->bvh ), BVH_Depth( level->bvh ), level->buildMs,
+		level->vis.vis ? va( "%i visibility clusters", level->vis.numClusters ) : "no visibility data" );
+	return level;
+}
+
+
+void IS_FreeLevel( isLevel_t **level ) {
+	isLevel_t *l = *level;
+	if ( !l )
+		return;
+	free( l->faces );
+	free( l->tris );
+	free( l->edges );
+	free( l->clusters );
+	SP_FreeVis( &l->vis );
+	BVH_Free( &l->bvh );
+	free( l );
+	*level = NULL;
+}
+
+
+int IS_NumReflectors( const isLevel_t *level ) {
+	return level ? level->numFaces : 0;
+}
+
+
+const char *IS_DescribeLevel( const isLevel_t *level ) {
+	return level ? level->desc : "no level";
+}
+
+
+// =======================================================================
+// Paths
+// =======================================================================
+
+static ID_INLINE void IS_Mirror( const float *plane, const vec3_t p, vec3_t out ) {
+	const float d = 2.0f * ( DotProduct( plane, p ) - plane[3] );
+	out[0] = p[0] - d * plane[0];
+	out[1] = p[1] - d * plane[1];
+	out[2] = p[2] - d * plane[2];
+}
+
+
+void IS_PathImage( const isPath_t *path, const vec3_t source, vec3_t image ) {
+	int k;
+	VectorCopy( source, image );
+	for ( k = 0; k < path->order; k++ )
+		IS_Mirror( path->plane[k], image, image );
+}
+
+
+float IS_DistanceGain( float units ) {
+	const float metres = units / IS_UNITS_PER_METRE;
+	return metres > 1.0f ? 1.0f / metres : 1.0f;
+}
+
+
+// square of the distance from (x, y) to the segment e
+static float IS_SegmentDistSq( const float *e, float x, float y ) {
+	const float dx = e[2] - e[0], dy = e[3] - e[1];
+	const float len = dx * dx + dy * dy;
+	float t = 0.0f, ex, ey;
+	if ( len > 0.0f ) {
+		t = ( ( x - e[0] ) * dx + ( y - e[1] ) * dy ) / len;
+		if ( t < 0.0f ) t = 0.0f;
+		else if ( t > 1.0f ) t = 1.0f;
+	}
+	ex = e[0] + t * dx - x;
+	ey = e[1] + t * dy - y;
+	return ex * ex + ey * ey;
+}
+
+
+static qboolean IS_InTriangle( const float *t, float x, float y ) {
+	const float d0 = ( t[2] - t[0] ) * ( y - t[1] ) - ( t[3] - t[1] ) * ( x - t[0] );
+	const float d1 = ( t[4] - t[2] ) * ( y - t[3] ) - ( t[5] - t[3] ) * ( x - t[2] );
+	const float d2 = ( t[0] - t[4] ) * ( y - t[5] ) - ( t[1] - t[5] ) * ( x - t[4] );
+	return ( d0 >= 0.0f && d1 >= 0.0f && d2 >= 0.0f ) || ( d0 <= 0.0f && d1 <= 0.0f && d2 <= 0.0f );
+}
+
+
+/*
+================
+IS_InFace
+
+Whether p (on the face's plane) lies inside the face grown by margin, or
+shrunk by -margin when margin is negative: inside and at least -margin from
+its outline, or inside or within margin of it.
+================
+*/
+static qboolean IS_InFace( const isLevel_t *level, const isFace_t *f, const vec3_t p, float margin ) {
+	const float m = fabsf( margin );
+	float x, y, best;
+	qboolean inside = qfalse;
+	int i;
+
+	for ( i = 0; i < 3; i++ )
+		if ( p[i] < f->mins[i] - m - 1.0f || p[i] > f->maxs[i] + m + 1.0f )
+			return qfalse;
+	x = DotProduct( p, f->u );
+	y = DotProduct( p, f->v );
+	for ( i = 0; i < f->numTris && !inside; i++ )
+		inside = IS_InTriangle( level->tris[f->firstTri + i], x, y );
+	if ( margin == 0.0f || ( margin < 0.0f && !inside ) || ( margin > 0.0f && inside ) )
+		return inside;
+	best = m * m;
+	for ( i = 0; i < f->numEdges; i++ ) {
+		if ( IS_SegmentDistSq( level->edges[f->firstEdge + i], x, y ) < best )
+			return margin > 0.0f;		// near the outline: in the grown face, not in the shrunk one
+	}
+	return margin < 0.0f;
+}
+
+
+qboolean IS_TracePath( const isLevel_t *level, const int *faces, int order, const vec3_t source, const vec3_t listener,
+	float margin, isPath_t *path, vec3_t *points ) {
+	vec3_t images[IS_MAX_ORDER + 1], q;
+	int k, b;
+
+	if ( order < 1 || order > IS_MAX_ORDER )
+		return qfalse;
+	path->order = order;
+	for ( b = 0; b < SND_BANDS; b++ )
+		path->gain[b] = 1.0f;
+	VectorCopy( source, images[0] );
+	for ( k = 0; k < order; k++ ) {
+		const isFace_t *f = &level->faces[faces[k]];
+		path->face[k] = faces[k];
+		Vector4Copy( f->plane, path->plane[k] );
+		for ( b = 0; b < SND_BANDS; b++ )
+			path->gain[b] *= f->gain[b];
+		IS_Mirror( f->plane, images[k], images[k + 1] );
+	}
+
+	// back from the listener: towards each image in turn, through its face
+	VectorCopy( listener, q );
+	for ( k = order - 1; k >= 0; k-- ) {
+		const isFace_t *f = &level->faces[faces[k]];
+		const float dq = DotProduct( f->plane, q ) - f->plane[3];
+		const float di = DotProduct( f->plane, images[k + 1] ) - f->plane[3];
+		vec3_t p;
+		float t;
+		if ( dq <= 0.0f || di >= 0.0f )
+			return qfalse;		// behind the face, or the image in front: no reflection off its front
+		t = dq / ( dq - di );
+		p[0] = q[0] + t * ( images[k + 1][0] - q[0] );
+		p[1] = q[1] + t * ( images[k + 1][1] - q[1] );
+		p[2] = q[2] + t * ( images[k + 1][2] - q[2] );
+		if ( !IS_InFace( level, f, p, margin ) )
+			return qfalse;
+		if ( points )
+			VectorCopy( p, points[k] );
+		VectorCopy( p, q );
+	}
+	// the source must be in front of the first face (its image behind it, tested above)
+	return qtrue;
+}
+
+
+// =======================================================================
+// Validity
+// =======================================================================
+
+void IS_BeginQuery( const isLevel_t *level, isQuery_t *query, const vec3_t listener, qboolean vis ) {
+	int i, k;
+
+	if ( query->numSeen < level->numFaces ) {
+		free( query->seen );
+		query->seen = malloc( MAX( level->numFaces, 1 ) );
+		query->numSeen = level->numFaces;
+	}
+	VectorCopy( listener, query->listener );
+	query->cluster = vis ? SP_PointCluster( &level->vis, listener ) : -1;
+	for ( i = 0; i < level->numFaces; i++ ) {
+		const isFace_t *f = &level->faces[i];
+		query->seen[i] = ( query->cluster < 0 || !level->vis.vis || !f->numClusters );
+		for ( k = 0; k < f->numClusters && !query->seen[i]; k++ )
+			query->seen[i] = SP_ClusterSees( &level->vis, query->cluster, level->clusters[f->firstCluster + k] );
+	}
+}
+
+
+void IS_FreeQuery( isQuery_t *query ) {
+	free( query->seen );
+	Com_Memset( query, 0, sizeof( *query ) );
+}
+
+
+// whether a path over these faces was valid at the last update
+static qboolean IS_WasValid( const isValid_t *valid, const int *faces, int order ) {
+	int i, k;
+	for ( i = 0; i < valid->numPaths; i++ ) {
+		const isPath_t *p = &valid->paths[i];
+		if ( p->order != order )
+			continue;
+		for ( k = 0; k < order && p->face[k] == faces[k]; k++ )
+			;
+		if ( k == order )
+			return qtrue;
+	}
+	return qfalse;
+}
+
+
+/*
+================
+IS_Validate
+
+The source's paths of order 1 over the reflectors that pass the pruning:
+the source and the listener in front of the face, the face in a cluster
+both of theirs may see, and the path within the window. A path is valid
+when its reflection point lies inside the face (shrunk by the edge margin,
+grown by it for a path valid at the last update) and both legs are clear.
+The strongest maxPaths are kept (by their mid band at their length).
+================
+*/
+void IS_Validate( const isLevel_t *level, const isQuery_t *query, const isSettings_t *settings, const vec3_t source,
+	isValid_t *valid, isCounts_t *counts ) {
+	isValid_t out;
+	float strength[IS_MAX_PATHS];
+	const float direct = Distance( source, query->listener );
+	const float window = settings->window + ( settings->fromEmission ? 0.0f : direct );
+	const int maxPaths = MIN( MAX( settings->maxPaths, 0 ), IS_MAX_PATHS );
+	isCounts_t c;
+	int sourceCluster, i, k;
+
+	Com_Memset( &c, 0, sizeof( c ) );
+	c.sources = 1;
+	out.numPaths = 0;
+	sourceCluster = ( settings->vis && level->vis.vis ) ? SP_PointCluster( &level->vis, source ) : -1;
+	for ( i = 0; i < level->numFaces; i++ ) {
+		const isFace_t *f = &level->faces[i];
+		const float ds = DotProduct( f->plane, source ) - f->plane[3];
+		const float dl = DotProduct( f->plane, query->listener ) - f->plane[3];
+		isPath_t path;
+		vec3_t image, point;
+		float len, s;
+
+		if ( ds <= 0.0f || dl <= 0.0f || !query->seen[i] )
+			continue;
+		// the image is 2 ds behind the face; the path is as long as it is far from the listener
+		VectorMA( source, -2.0f * ds, f->plane, image );
+		len = Distance( image, query->listener );
+		if ( len > window )
+			continue;
+		if ( sourceCluster >= 0 && f->numClusters ) {
+			for ( k = 0; k < f->numClusters; k++ )
+				if ( SP_ClusterSees( &level->vis, sourceCluster, level->clusters[f->firstCluster + k] ) )
+					break;
+			if ( k == f->numClusters )
+				continue;
+		}
+		c.candidates++;
+
+		if ( !IS_TracePath( level, &i, 1, source, query->listener, IS_WasValid( valid, &i, 1 ) ? settings->edge : -settings->edge,
+			&path, &point ) )
+			continue;
+		c.inside++;
+		c.legs++;
+		if ( BVH_Blocked( level->bvh, source, point, IS_LEG_MARGIN ) )
+			continue;
+		c.legs++;
+		if ( BVH_Blocked( level->bvh, point, query->listener, IS_LEG_MARGIN ) )
+			continue;
+		c.valid++;
+
+		// keep the strongest, in order
+		s = path.gain[1] * IS_DistanceGain( len );
+		for ( k = out.numPaths; k > 0 && strength[k - 1] < s; k-- )
+			;
+		if ( k >= maxPaths ) {
+			c.dropped++;
+			continue;
+		}
+		if ( out.numPaths == maxPaths )
+			c.dropped++;
+		else
+			out.numPaths++;
+		memmove( &out.paths[k + 1], &out.paths[k], ( out.numPaths - 1 - k ) * sizeof( out.paths[0] ) );
+		memmove( &strength[k + 1], &strength[k], ( out.numPaths - 1 - k ) * sizeof( strength[0] ) );
+		out.paths[k] = path;
+		strength[k] = s;
+	}
+	*valid = out;
+	if ( counts ) {
+		counts->sources += c.sources;
+		counts->candidates += c.candidates;
+		counts->inside += c.inside;
+		counts->legs += c.legs;
+		counts->valid += c.valid;
+		counts->dropped += c.dropped;
+	}
+}
+
+
+// =======================================================================
+// s_imageSourceTest box
+// =======================================================================
+
+/*
+================
+IS_BoxTest
+
+A room [0, size] built of 12 triangles facing in, each wall of another
+material, so every reflection's gain is checked against its wall. The
+faces must come out as the six walls. Every valid path of orders 1 and 2
+must be one of Allen and Berkley's images and every image one of the
+paths, with the same delay (path length less the direct path's, over the
+speed of sound) and gain per band (the walls' reflections times the
+distance law), computed here in double.
+================
+*/
+qboolean IS_BoxTest( const vec3_t size, const vec3_t source, const vec3_t listener, int rate ) {
+	// walls x = 0, x = size, y = 0, y = size, z = 0, z = size
+	static const int wallMaterial[6] = { SP_MAT_STONE, SP_MAT_METAL, SP_MAT_WOOD, SP_MAT_GLASS, SP_MAT_TILE, SP_MAT_FABRIC };
+	// corners: bit 0 x, bit 1 y, bit 2 z; each wall's four in order round it
+	static const int wallCorners[6][4] = {
+		{ 0, 4, 6, 2 }, { 1, 3, 7, 5 },		// x = 0, x = size
+		{ 0, 1, 5, 4 }, { 2, 6, 7, 3 },		// y
+		{ 0, 2, 3, 1 }, { 4, 5, 7, 6 },		// z
+	};
+	spGeometry_t geom;
+	vec3_t verts[8];
+	int tris[12][3], materials[12], surfaces[12];
+	isLevel_t *level;
+	isPath_t path;
+	double direct, maxDelayErr = 0.0, maxDelayRel = 0.0, maxGainErr = 0.0;
+	int found[IS_MAX_ORDER + 1], expected[IS_MAX_ORDER + 1], unmatched = 0;
+	struct {
+		vec3_t		image;
+		double		delay;
+		double		gain[SND_BANDS];
+		int			order;
+		qboolean	matched;
+	} ours[64];
+	int numOurs = 0, i, j, k, b, order;
+	qboolean ok;
+
+	for ( i = 0; i < 3; i++ ) {
+		if ( size[i] <= 0.0f || source[i] <= 0.0f || source[i] >= size[i] || listener[i] <= 0.0f || listener[i] >= size[i] ) {
+			Com_Printf( "s_imageSourceTest box: the source and listener must be inside the room\n" );
+			return qfalse;
+		}
+	}
+	for ( i = 0; i < 8; i++ )
+		VectorSet( verts[i], ( i & 1 ) ? size[0] : 0.0f, ( i & 2 ) ? size[1] : 0.0f, ( i & 4 ) ? size[2] : 0.0f );
+	for ( i = 0; i < 6; i++ ) {
+		for ( k = 0; k < 2; k++ ) {
+			tris[i * 2 + k][0] = wallCorners[i][0];
+			tris[i * 2 + k][1] = wallCorners[i][1 + k];
+			tris[i * 2 + k][2] = wallCorners[i][2 + k];
+			materials[i * 2 + k] = wallMaterial[i];
+			surfaces[i * 2 + k] = i;
+		}
+	}
+	// wound to face into the room
+	for ( i = 0; i < 12; i++ ) {
+		vec3_t e1, e2, n, in;
+		VectorSubtract( verts[tris[i][1]], verts[tris[i][0]], e1 );
+		VectorSubtract( verts[tris[i][2]], verts[tris[i][0]], e2 );
+		CrossProduct( e1, e2, n );
+		VectorScale( size, 0.5f, in );
+		VectorSubtract( in, verts[tris[i][0]], in );
+		if ( DotProduct( n, in ) < 0.0f ) {
+			k = tris[i][1];
+			tris[i][1] = tris[i][2];
+			tris[i][2] = k;
+		}
+	}
+	Com_Memset( &geom, 0, sizeof( geom ) );
+	geom.verts = verts;
+	geom.numVerts = 8;
+	geom.tris = tris;
+	geom.materials = materials;
+	geom.triSurface = surfaces;
+	geom.numTris = 12;
+	SP_BuildFaces( &geom );
+	level = IS_BuildLevel( &geom, 0.0f );
+	if ( !level ) {
+		Com_Printf( "imagesourcetest box: no faces\n" );
+		return qfalse;
+	}
+
+	// our paths, over every sequence of faces
+	direct = sqrt( (double)DistanceSquared( source, listener ) );
+	Com_Memset( found, 0, sizeof( found ) );
+	for ( order = 1; order <= IS_MAX_ORDER; order++ ) {
+		int seq[IS_MAX_ORDER];
+		const int combos = order == 1 ? level->numFaces : level->numFaces * level->numFaces;
+		for ( i = 0; i < combos; i++ ) {
+			vec3_t image;
+			float len;
+			seq[0] = i % level->numFaces;
+			seq[1] = i / level->numFaces;
+			if ( order == 2 && seq[0] == seq[1] )
+				continue;
+			if ( !IS_TracePath( level, seq, order, source, listener, 0.0f, &path, NULL ) )
+				continue;
+			found[order]++;
+			if ( numOurs == ARRAY_LEN( ours ) )
+				continue;
+			IS_PathImage( &path, source, image );
+			len = Distance( image, listener );
+			VectorCopy( image, ours[numOurs].image );
+			ours[numOurs].delay = ( len - (float)direct ) / IS_SPEED * rate;
+			for ( b = 0; b < SND_BANDS; b++ )
+				ours[numOurs].gain[b] = path.gain[b] * IS_DistanceGain( len );
+			ours[numOurs].order = order;
+			ours[numOurs].matched = qfalse;
+			numOurs++;
+		}
+	}
+
+	// Allen and Berkley: image coordinate (1 - 2 q) s + 2 n L on each axis,
+	// |2 n - q| reflections, |n - q| off the wall at 0 and |n| off the wall at L
+	Com_Memset( expected, 0, sizeof( expected ) );
+	for ( i = 0; i < 8 * 27; i++ ) {
+		const int q[3] = { i & 1, ( i >> 1 ) & 1, ( i >> 2 ) & 1 };
+		const int n[3] = { ( i >> 3 ) % 3 - 1, ( i >> 3 ) / 3 % 3 - 1, ( i >> 3 ) / 9 - 1 };
+		double image[3], gain[SND_BANDS], dist = 0.0, best = 1e30;
+		int match = -1;
+		order = 0;
+		for ( k = 0; k < 3; k++ ) {
+			order += abs( 2 * n[k] - q[k] );
+			image[k] = ( q[k] ? -(double)source[k] : (double)source[k] ) + 2.0 * n[k] * size[k];
+			dist += ( image[k] - listener[k] ) * ( image[k] - listener[k] );
+		}
+		if ( order < 1 || order > IS_MAX_ORDER )
+			continue;
+		expected[order]++;
+		dist = sqrt( dist );
+		for ( b = 0; b < SND_BANDS; b++ ) {
+			gain[b] = dist > IS_UNITS_PER_METRE ? IS_UNITS_PER_METRE / dist : 1.0;
+			for ( k = 0; k < 3; k++ ) {
+				const spAcoustics_t *m0 = &spg_acoustics[wallMaterial[k * 2]], *m1 = &spg_acoustics[wallMaterial[k * 2 + 1]];
+				const double r0 = sqrt( ( 1.0 - m0->absorption[b] ) * ( 1.0 - m0->scattering ) );
+				const double r1 = sqrt( ( 1.0 - m1->absorption[b] ) * ( 1.0 - m1->scattering ) );
+				gain[b] *= pow( r0, abs( n[k] - q[k] ) ) * pow( r1, abs( n[k] ) );
+			}
+		}
+		for ( j = 0; j < numOurs; j++ ) {
+			double d = 0.0;
+			for ( k = 0; k < 3; k++ )
+				d += ( ours[j].image[k] - image[k] ) * ( ours[j].image[k] - image[k] );
+			if ( d < best ) {
+				best = d;
+				match = j;
+			}
+		}
+		if ( match < 0 || best > 0.01 * 0.01 || ours[match].matched || ours[match].order != order ) {
+			unmatched++;
+			continue;
+		}
+		ours[match].matched = qtrue;
+		maxDelayErr = MAX( maxDelayErr, fabs( ours[match].delay - ( dist - direct ) / IS_SPEED * rate ) );
+		maxDelayRel = MAX( maxDelayRel, fabs( ours[match].delay - ( dist - direct ) / IS_SPEED * rate ) / ( dist / IS_SPEED * rate ) );
+		for ( b = 0; b < SND_BANDS; b++ )
+			maxGainErr = MAX( maxGainErr, fabs( ours[match].gain[b] - gain[b] ) / gain[b] );
+	}
+	for ( j = 0; j < numOurs; j++ )
+		if ( !ours[j].matched )
+			unmatched++;
+
+	ok = level->numFaces == 6 && !unmatched && found[1] == expected[1] && found[2] == expected[2];
+	Com_Printf( "imagesourcetest box: %i faces; order 1: %i paths, %i images of Allen and Berkley; order 2: %i paths, %i images; "
+		"%i unmatched; largest delay difference %.3g samples (%.3g of the path's), largest gain difference %.3g (relative)\n",
+		level->numFaces, found[1], expected[1], found[2], expected[2], unmatched, maxDelayErr, maxDelayRel, maxGainErr );
+	IS_FreeLevel( &level );
+	free( geom.faces );
+	free( geom.faceTris );
+	free( geom.faceEdges );
+	free( geom.faceClusters );
+	return ok;
+}

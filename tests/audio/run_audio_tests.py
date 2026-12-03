@@ -46,6 +46,18 @@ driver opens a 320x240 window for each run. Checks:
               line is blocked: the engine's own pathing (#87) against Steam
               Audio's, reported (who finds a way round, and the angle between
               the arrivals).
+  imagesource The image sources (#16). s_imageSourceTest box builds shoebox rooms
+              in code, each wall of another material: the faces must come out
+              as the six walls, and the paths of orders 1 and 2 must be Allen
+              and Berkley's images, one for one, with the same delays and
+              gains per band to float rounding. Then an A/B with
+              s_reflectionTest at the reflection test's places in q3dm1, with
+              s_reflectionEarly steamaudio and imagesource, over Steam Audio's
+              reflections at order 3 and over the engine's tail, into the
+              order-3 early bus and into hoa5's: with Steam Audio the late
+              part must stay as it was; over the engine's tail the image
+              sources must add to the early part and be repeatable. The
+              early parts' levels and the lag between them are reported.
   motion      With Steam Audio, s_spatialSweepTest renders a turning listener
               and a passing source with the timing of live play, at several
               update rates, with the game thread's and the mixer thread's
@@ -67,12 +79,32 @@ driver opens a 320x240 window for each run. Checks:
               (SP_DOPPLER_GLIDE) and behind by a lag of its updates; with
               stereo panning ("spatial") only, as an HRTF's delays between
               the ears change with direction and the track would take them
-              for Doppler.
-  width       s_spatialWidthTest: each HRTF variant's renderer with sources of
-              half-angle 0 to 180 degrees (#88). The renderers that have a
-              width (hoa5) must keep the level of point sources within
-              WIDTH_LEVEL_TOL_DB, averaged over sources all over the sphere;
-              the interaural cross-correlation of a source ahead is reported.
+              for Doppler. Near field (#13), with the engine's renderers:
+              s_spatialTest's placements at 0.25 and 0.5 m with s_nearField
+              0 and 1; each ear's change per octave must be the rigid
+              sphere's shelf for its distance and angle (nearfield.py), and
+              at 2 m nothing may change; with s_nearFieldMaxBoost 3 the
+              gains are held at it; s_spatialSweepTest's pass 10 units away
+              may gain no ILD step within 30 ms of where it crosses the
+              set's 1.2 m; the same pass with a source 192 units across
+              keeps its ILD at closest approach; and tables without the
+              shelves say so and render as off.
+  width       s_spatialWidthTest: each HRTF variant's renderer with the spread
+              bus (needs --hrtf-data, which the Steam Audio variants get here
+              too), with sources of half-angle 0 to 180 degrees (#88).
+              Averaged over sources all over the sphere, the level must stay
+              within WIDTH_LEVEL_TOL_DB of point sources, and the interaural
+              cross-correlation of a source ahead must fall by WIDTH_IACC_DROP
+              from width 0 to 180 degrees. Then s_spatialSweepTest passes a
+              source of radius WIDTH_MOTION_RADIUS 32 units from the listener,
+              into its sphere and out again, against a point source: the
+              renderer's pose may not jump between blocks, the level may not
+              step or stray from the point's, the ILD may step no more than
+              the point's, and the block boundaries may add no clicks.
+  speakers    s_mapSpeakers on q3tourney1 and q3dm7 (#92): the engine's list of
+              the map's looping target_speakers must match the map's
+              entities, every loop that baseq3's cgame adds with
+              S_AddRealLoopingSound must match a speaker, and no other loop.
   cost        s_spatialCostTest: each HRTF variant's renderer alone, with 8,
               32 and 96 voices of pink noise moving at once; the time per mix
               block and the share of a core. Reported, not checked.
@@ -147,6 +179,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "tools", "audio"))
 from erb import erb_bands  # noqa: E402  (tools/audio, shared with the HRTF cooker)
 from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine's air absorption filter)
+import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
+import hrtf_tables  # noqa: E402
 GOLDEN = os.path.join(HERE, "golden.json")
 
 POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
@@ -171,6 +205,29 @@ REFL_COHERENCE_RANGE = (100.0, 8000.0)  # Hz: the tail's coherence against the t
 REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0.28 at SA_DIFFUSE_GAIN 1, 0.37-0.76 at 0.5 or less
 REFL_REPEAT_DB = 1.5                 # run-to-run tolerance (ray tracing is randomised)
 REFL_REPEAT_T60 = 0.2                # relative
+# s_imageSourceTest box (#16): room size, source, listener
+IS_BOXES = (((320, 256, 192), (100, 80, 60), (230, 170, 120)),
+            ((500, 300, 200), (37, 250, 21), (400, 41, 177)),
+            ((1024, 96, 400), (900, 10, 390), (12, 85, 7)))
+IS_BOX_DELAY_REL = 1e-6              # delay difference relative to the path's delay (float rounding)
+IS_BOX_GAIN_REL = 1e-6               # gain difference, relative
+# s_reflectionTest with s_reflectionEarly steamaudio, then imagesource (#16):
+# name -> (base variant, extra settings); the variants need --steamaudio and --hrtf-data
+IS_AB_CASES = {
+    "Steam Audio, order 3 early bus": ("spatial-refl3-magls", []),
+    "Steam Audio, hoa5's bus": ("spatial-refl3-magls", ["+set", "s_hrtfRenderer", "hoa5"]),
+    "engine tail, hoa5's bus": ("spatial-refl-engine", []),
+    "engine tail, order 3 early bus": ("spatial-refl-engine", ["+set", "s_hrtfRenderer", "voice"]),
+}
+IS_AB_EARLY = 0.1                    # s_reflectionEarlyTime's default: the early part's end
+IS_AB_LATE_FROM = 0.2                # s: the late part's energy is compared from here
+IS_AB_KEEP_DB = 1.5                  # s_imageSourceHandOver keep: the early part's level against Steam Audio's alone (rays randomised)
+IS_AB_LATE_DB = 1.5                  # Steam Audio's late part with and without the image sources (its rays are randomised)
+IS_AB_ADDED_DB = -30.0               # over the engine's tail, what the image sources add to the early part, against the tail's there, at least
+IS_AB_AHEAD = (128, 64)              # units from the listener to the source: the A/B's, and a second for Steam Audio's time origin
+IS_AB_UNITS_PER_S = 340.0 * 32       # the speed of sound in units
+IS_AB_ONSET_DB = 20.0                # an early part's onset: its envelope within this of its peak
+IS_AB_REPEAT = 1e-4                  # the engine's tail with the image sources is repeatable: largest difference, of the peak
 AB_REFL_MIN_ENVELOPE_CORR = 0.75
 AB_REFL_MAX_LEVEL_DIFF_DB = 3.0
 EYE_HEIGHT = 26
@@ -596,8 +653,8 @@ def check_placements(args, results, variant, audio, rate, names):
                     % (got_itd / rate * 1e6, want_itd / rate * 1e6, got_ild, want_ild))
 
 
-def spawn_points(basepath, mapname):
-    """info_player_deathmatch origins from a map inside baseq3 pk3s."""
+def map_entities(basepath, mapname):
+    """The entities (key/value dicts) of a map inside baseq3 pk3s."""
     for pk3 in sorted(os.listdir(os.path.join(basepath, "baseq3")), reverse=True):
         if not pk3.endswith(".pk3"):
             continue
@@ -608,13 +665,14 @@ def spawn_points(basepath, mapname):
             d = z.read(name)
             ofs, ln = struct.unpack("<ii", d[8:16])
             ents = d[ofs:ofs + ln].decode("latin1")
-            pts = []
-            for block in re.findall(r"\{([^}]*)\}", ents):
-                kv = dict(re.findall(r'"([^"]+)" "([^"]*)"', block))
-                if kv.get("classname") == "info_player_deathmatch" and "origin" in kv:
-                    pts.append(tuple(float(v) for v in kv["origin"].split()))
-            return pts
+            return [dict(re.findall(r'"([^"]+)" "([^"]*)"', block)) for block in re.findall(r"\{([^}]*)\}", ents)]
     return []
+
+
+def spawn_points(basepath, mapname):
+    """info_player_deathmatch origins from a map inside baseq3 pk3s."""
+    return [tuple(float(v) for v in kv["origin"].split()) for kv in map_entities(basepath, mapname)
+            if kv.get("classname") == "info_player_deathmatch" and "origin" in kv]
 
 
 def band_energy(x, rate, lo, hi):
@@ -846,6 +904,132 @@ def test_reflection_order(args, work, results):
             "after %s s %s%% of it (%s%% of the energy there)" % s for s in shares[3 * n:3 * n + 3]))
 
 
+def early_late(path, early, late_from):
+    """The reflections-only segment of an s_reflectionTest file: its energy
+    before early and after late_from seconds, its broadband envelope over the
+    early part, and the segment itself."""
+    audio, rate = read_wav(path)
+    seg = len(audio) // 3
+    refl = audio[2 * seg:].astype(np.float64)
+    m = (refl ** 2).sum(axis=1)
+    e = int(early * rate)
+    return m[:e].sum(), m[int(late_from * rate):].sum(), m[:e], refl, rate
+
+
+def test_imagesource_ab(args, work, results):
+    """s_reflectionTest with s_reflectionEarly steamaudio and imagesource (#16)."""
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    for case, (base, extra) in IS_AB_CASES.items():
+        if base not in VARIANTS:
+            results.add(f"image sources A/B: {case}", "SKIP", f"needs the {base} variant (--steamaudio, --hrtf-data)")
+            continue
+        print(f"image source A/B ({case})")
+        home = os.path.join(work, "imagesource-ab-" + re.sub(r"[^a-z0-9]+", "-", case.lower()).strip("-"))
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        tail = base == "spatial-refl-engine"
+        # renders: Steam Audio's early part, then the image sources' (with
+        # Steam Audio, keeping its response, then cutting it at the early time).
+        # The second run repeats the first over the engine's tail; with Steam
+        # Audio it is at another distance, for its time origin
+        modes = [("steamaudio", "steamaudio", "keep")] + ([("imagesource", "imagesource", "keep")] if tail else
+                 [("keep", "imagesource", "keep"), ("cut", "imagesource", "cut")])
+        cmds, names = [], []
+        for tag, early, handover in modes:
+            cmds += [f"set s_reflectionEarly {early}", f"set s_imageSourceHandOver {handover}"]
+            for i in REFL_SPAWNS:
+                x, y, z = spawns[i]
+                for run, ahead in ((1, IS_AB_AHEAD[0]), (2, IS_AB_AHEAD[0] if tail else IS_AB_AHEAD[1])):
+                    if tag == "keep" and run == 2:
+                        continue
+                    pos = (x, y, z + EYE_HEIGHT, x + ahead, y, z + EYE_HEIGHT)
+                    names.append(f"ab-{tag}-{i}-{run}.wav")
+                    cmds.append(f"s_reflectionTest {POSITIONAL_SOUND} {names[-1]} " + " ".join("%g" % v for v in pos))
+        out = run_engine(args, home, VARIANTS[base] + extra + ["+set", "s_reflectionOrder", "3", "+map", OCCLUSION_MAP]
+                         + exec_script(home, "ab", cmds) + ["+quit"])
+        wrote = re.findall(r"^reflectiontest: wrote (\S+) \((.*)\)$", out, re.M)
+        images = [w for w in wrote if "the image sources' early part" in w[1]]
+        if [w[0] for w in wrote] != names or len(images) != len([n for n in names if not n.startswith("ab-steamaudio")]):
+            results.add(f"image sources A/B: {case}", "FAIL", f"{len(wrote)} files, {len(images)} with image sources; engine log:\n" + out[-2000:])
+            continue
+        db = lambda a, b: 10 * np.log10(a / b) if a > 0 and b > 0 else float("nan")
+        taps = [float(t) for t in re.findall(r"^reflectiontest: image sources: ([\d.]+) taps a block", out, re.M)]
+        results.add(f"image sources A/B: {case}: taps rendered", "PASS" if len(taps) == len(images) and min(taps) > 0 else "FAIL",
+                    "taps a block in each render with them: " + ", ".join("%.2f" % t for t in taps))
+        for i in REFL_SPAWNS:
+            where = f"image sources A/B: {case}: spawn {i}"
+            f = lambda tag, run: early_late(os.path.join(home, "baseq3", f"ab-{tag}-{i}-{run}.wav"), IS_AB_EARLY, IS_AB_LATE_FROM)
+            sa = f("steamaudio", 1)
+            if tail:
+                im = f("imagesource", 1)
+                n = int(IS_AB_EARLY * im[4])
+                added = ((im[3][:n] - sa[3][:n]) ** 2).sum()
+                results.add(f"{where}: the image sources add an early part", "PASS" if db(added, sa[0]) >= IS_AB_ADDED_DB else "FAIL",
+                            "early part (first %.0f ms) %+.1f dB with them; what they add is %+.1f dB against the tail's early part (at least %+.0f)" % (
+                                IS_AB_EARLY * 1000, db(im[0], sa[0]), db(added, sa[0]), IS_AB_ADDED_DB))
+                again = f("imagesource", 2)[3]
+                diff = np.abs(im[3] - again).max() / max(np.abs(im[3]).max(), 1e-12)
+                results.add(f"{where}: repeatable", "PASS" if diff <= IS_AB_REPEAT else "FAIL",
+                            "largest difference between two runs %.2g of the peak (at most %g)" % (diff, IS_AB_REPEAT))
+                continue
+            keep, cut = f("keep", 1), f("cut", 1)
+            results.add(f"{where}: keep, the early part's level stays", "PASS" if abs(db(keep[0], sa[0])) <= IS_AB_KEEP_DB else "FAIL",
+                        "first %.0f ms %+.2f dB with the image sources on Steam Audio's whole response (within %.1f)" % (
+                            IS_AB_EARLY * 1000, db(keep[0], sa[0]), IS_AB_KEEP_DB))
+            for tag, m in (("keep", keep), ("cut", cut)):
+                results.add(f"{where}: {tag}, the late part stays Steam Audio's", "PASS" if abs(db(m[1], sa[1])) <= IS_AB_LATE_DB else "FAIL",
+                            "after %.0f ms %+.2f dB with the image sources (within %.1f)" % (IS_AB_LATE_FROM * 1000, db(m[1], sa[1]), IS_AB_LATE_DB))
+            # Steam Audio's time origin: its early part's onset against the
+            # image sources' alone, whose taps are (L - Ld) / c after the direct sound
+            onsets = []
+            for run, ahead in ((1, IS_AB_AHEAD[0]), (2, IS_AB_AHEAD[1])):
+                o = [onset_ms(f(t, run)[2], f(t, run)[4]) for t in ("steamaudio", "cut")]
+                onsets.append("%g units (direct %.1f ms): Steam Audio's %.1f ms, the image sources' %.1f ms" % (
+                    ahead, ahead / IS_AB_UNITS_PER_S * 1000, o[0], o[1]))
+            results.add(f"{where}: cut, the image sources play the early part",
+                        "PASS" if db(cut[0], sa[0]) >= IS_AB_ADDED_DB else "FAIL",
+                        "first %.0f ms %+.1f dB with first-order image sources alone, against Steam Audio's (at least %+.0f; silent taps leave almost nothing)" % (
+                            IS_AB_EARLY * 1000, db(cut[0], sa[0]), IS_AB_ADDED_DB))
+            results.add(f"{where}: cut, onsets", "INFO", "at -%.0f dB, " % IS_AB_ONSET_DB + "; ".join(onsets))
+
+
+def onset_ms(env, rate):
+    """When a 1 ms smoothed energy envelope first comes within IS_AB_ONSET_DB of its peak."""
+    k = max(int(rate / 1000), 1)
+    sm = np.convolve(env, np.ones(k) / k, "same")
+    if sm.max() <= 0:
+        return float("nan")
+    return int(np.argmax(sm >= sm.max() * 10 ** (-IS_AB_ONSET_DB / 10))) / rate * 1000
+
+
+def test_imagesource_box(args, work, results):
+    """s_imageSourceTest box (#16): paths of orders 1 and 2 in shoebox rooms
+    built in code against Allen and Berkley's images."""
+    print("image source test: shoebox rooms")
+    home = os.path.join(work, "imagesource-box")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    cmds = ["+s_imageSourceTest box " + " ".join("%g" % v for v in size + src + lis) for size, src, lis in IS_BOXES]
+    out = run_engine(args, home, VARIANTS["spatial"] + cmds + ["+quit"])
+    got = re.findall(r"imagesourcetest box: (\d+) faces; order 1: (\d+) paths, (\d+) images of Allen and Berkley; "
+                     r"order 2: (\d+) paths, (\d+) images; (\d+) unmatched; largest delay difference (\S+) samples "
+                     r"\((\S+) of the path's\), largest gain difference (\S+) \(relative\)", out)
+    if len(got) != len(IS_BOXES):
+        results.add("image sources: shoebox", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    for (size, _, _), g in zip(IS_BOXES, got):
+        faces, p1, i1, p2, i2, unmatched = (int(v) for v in g[:6])
+        delay, delay_rel, gain = (float(v) for v in g[6:])
+        where = "image sources: shoebox %gx%gx%g" % size
+        results.add(f"{where}: faces", "PASS" if faces == 6 else "FAIL", f"{faces} (expected the 6 walls)")
+        results.add(f"{where}: paths are Allen and Berkley's images",
+                    "PASS" if p1 == i1 == 6 and p2 == i2 == 18 and unmatched == 0 else "FAIL",
+                    f"order 1: {p1} paths, {i1} images; order 2: {p2} paths, {i2} images; {unmatched} unmatched")
+        results.add(f"{where}: delays and gains", "PASS" if delay_rel <= IS_BOX_DELAY_REL and gain <= IS_BOX_GAIN_REL else "FAIL",
+                    "largest delay difference %.3g samples (%.3g of the delay along the path, at most %g), "
+                    "largest gain difference %.3g (at most %g)" % (delay, delay_rel, IS_BOX_DELAY_REL, gain, IS_BOX_GAIN_REL))
+
+
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
 PATH_COMPARE_PAIRS = 60                 # spawn pairs per map, at most
 
@@ -1066,6 +1250,14 @@ def ild_track(audio, rate):
     return np.mean(ilds, axis=0)
 
 
+def level_track(audio, rate):
+    """Level per window in dB, the power of both ears together."""
+    size, hop = int(ITD_WINDOW * rate), int(TRACK_HOP * rate)
+    win = np.hanning(size)
+    power = sum(((frames(audio[:, ch], size, hop) * win) ** 2).sum(axis=1) for ch in range(2))
+    return 10 * np.log10(power + 1e-20)
+
+
 def smooth_track(y, hop):
     """Whittaker smoother (the discrete smoothing spline): minimises
     |y - z|^2 + lam |D2 z|^2, with lam set for a half-power cutoff at
@@ -1123,6 +1315,16 @@ def track_stats(track, hop):
     t = track[trim:-trim] if len(track) > 2 * trim + 5 else track
     dev = t - smooth_track(t, hop)
     return float(np.abs(np.diff(t)).max()), float(np.sqrt((dev ** 2).mean())), dev
+
+
+def track_step(track, hop, span):
+    """The largest change between the mean of a track over span seconds before
+    a point and over span seconds after it: a step shows at its full size,
+    while the window-to-window noise of the estimate averages down."""
+    k = max(1, int(round(span / hop)))
+    c = np.concatenate([[0.0], np.cumsum(track)])
+    i = np.arange(k, len(track) - k + 1)
+    return float(np.abs((c[i + k] - 2 * c[i] + c[i - k]) / k).max())
 
 
 def track_lag(track, reference, hop):
@@ -1216,6 +1418,16 @@ DOPPLER_GLIDE = 0.025                      # SP_DOPPLER_GLIDE (snd_sp_local.h): 
 DOPPLER_MAX_LAG = 0.05                     # seconds searched for the pitch's lag, past the glide
 DOPPLER_CENTS = 1.0                        # RMS pitch error against the pass's, glided and behind by the lag, cents
 DOPPLER_LAG_MS = 40.0                      # the most that lag may be: the speed comes from the last two updates and reaches blocks mixed ahead
+NEAR_DISTANCES = (8, 16)                   # units (0.25 and 0.5 m): s_nearField's shelves against the sphere's (#13)
+NEAR_FAR = 64                              # units (2 m): past the set's distance, where nothing may change
+NEAR_BANDS = tuple(f * 2 ** -0.5 for f in (250, 500, 1000, 2000, 4000, 8000))   # lower edges of octaves
+NEAR_TOLERANCE_DB = 0.5                    # each ear's change per octave against the shelf's, weighted by the render
+NEAR_PASS = (320, 125, "frame", 10)        # s_spatialSweepTest's pass, 10 units (0.31 m) from the listener: u/s, updates/s, schedule, offset
+NEAR_CROSSING = 0.03                       # s each side of a crossing of the set's distance, where the ILD's steps are taken
+NEAR_STEP_DB = 0.25                        # the largest ILD step there, on against off
+NEAR_WIDE_RADIUS = 192                     # units (s_ambientRadius's map speakers): the same pass with a source this size...
+NEAR_WIDE_DB = 0.5                         # ...keeps the ILD from 100 to 500 Hz at closest approach within this of off's
+NEAR_BOOST = 3.0                           # s_nearFieldMaxBoost under SADIE II's 6.3 dB, so it bites
 DOPPLER_VARIANT = "spatial"                # stereo panning: an HRTF's delays between the ears change with direction, which the delay track would take for Doppler
 
 
@@ -1255,6 +1467,125 @@ def delay_track(dop, ref, rate):
     return np.array(centres), np.array(delays)
 
 
+def band_ild_db(audio, rate, t, lo=100.0, hi=500.0, half=0.02):
+    """right over left, dB, from lo to hi Hz, over t +- half seconds"""
+    a = audio[int((t - half) * rate):int((t + half) * rate)] * np.hanning(int(2 * half * rate))[:, None]
+    p = np.abs(np.fft.rfft(a, axis=0)) ** 2
+    f = np.fft.rfftfreq(len(a), 1 / rate)
+    sel = (f >= lo) & (f < hi)
+    return 10 * np.log10(p[sel, 1].sum() / p[sel, 0].sum())
+
+
+def check_near_field(args, ok, wav):
+    """s_nearField (#13): s_spatialTest's placements at NEAR_DISTANCES with it
+    on against off. Each ear's change per octave must be the rigid sphere's
+    shelf for that distance and the ear's angle (tools/audio/nearfield.py),
+    weighted by the render's spectrum; and past the set's distance nothing
+    may change."""
+    far = float(hrtf_tables.read(args.hrtf_data)[1]["NFRD"][-1])
+    names = list(PLACEMENT_DIRS)
+    worst, rows = 0.0, []
+    for d in NEAR_DISTANCES:
+        off, rate = read_wav(wav(f"near0-{d}"))
+        on, _ = read_wav(wav(f"near1-{d}"))
+        seg = len(off) // len(names)
+        f = np.fft.rfftfreq(seg, 1 / rate)
+        r = d / UNITS_PER_METRE
+        for k, name in enumerate(names):
+            v = np.array(PLACEMENT_DIRS[name], float)
+            v /= np.linalg.norm(v)
+            per_ear = []
+            for ear, side in ((0, v[1]), (1, -v[1])):
+                theta = math.degrees(math.acos(max(-1.0, min(1.0, side))))
+                shelf = 10 ** (nearfield.shelf_db(*nearfield.fit(r, far, theta), np.maximum(f, 1.0)) / 10)
+                p0 = np.abs(np.fft.rfft(off[k * seg:(k + 1) * seg, ear])) ** 2
+                p1 = np.abs(np.fft.rfft(on[k * seg:(k + 1) * seg, ear])) ** 2
+                bands = []
+                for lo in NEAR_BANDS:
+                    sel = (f >= lo) & (f < 2 * lo)
+                    got = 10 * np.log10(p1[sel].sum() / p0[sel].sum())
+                    want = 10 * np.log10((p0[sel] * shelf[sel]).sum() / p0[sel].sum())
+                    worst = max(worst, abs(got - want))
+                    bands.append((got, want))
+                per_ear.append(bands)
+            if name == "left":
+                rows.append("%.2f m, left: left ear %s; right ear %s" % (r, *(", ".join("%+.1f (%+.1f)" % per_ear[e][b] for b in (0, 2, 4))
+                                                                           for e in (0, 1))))
+    ok("near field: each ear changes by the rigid sphere's shelf for its distance and angle", worst <= NEAR_TOLERANCE_DB,
+       "largest difference %.2f dB over %d placements, octaves 250 Hz to 8 kHz (at most %.1f); measured (sphere) at 250 Hz, 1 kHz, 4 kHz: %s"
+       % (worst, len(names), NEAR_TOLERANCE_DB, "; ".join(rows)))
+    ok("near field: past the set's distance (%g m) nothing changes" % far, md5(wav(f"near0-{NEAR_FAR}")) == md5(wav(f"near1-{NEAR_FAR}")),
+       "%d units (%.1f m)" % (NEAR_FAR, NEAR_FAR / UNITS_PER_METRE))
+    # s_nearFieldMaxBoost below the set's largest gain: the gains are held at it
+    off, rate = read_wav(wav(f"near0-{NEAR_DISTANCES[0]}"))
+    capped, _ = read_wav(wav(f"nearboost-{NEAR_DISTANCES[0]}"))
+    seg = len(off) // len(names)
+    f = np.fft.rfftfreq(seg, 1 / rate)
+    r = NEAR_DISTANCES[0] / UNITS_PER_METRE
+    worst = 0.0
+    for k, name in enumerate(names):
+        v = np.array(PLACEMENT_DIRS[name], float)
+        v /= np.linalg.norm(v)
+        for ear, side in ((0, v[1]), (1, -v[1])):
+            lo, hi, corner = nearfield.fit(r, far, math.degrees(math.acos(max(-1.0, min(1.0, side)))))
+            shelf = 10 ** (nearfield.shelf_db(min(lo, NEAR_BOOST), min(hi, NEAR_BOOST), corner, np.maximum(f, 1.0)) / 10)
+            p0 = np.abs(np.fft.rfft(off[k * seg:(k + 1) * seg, ear])) ** 2
+            p1 = np.abs(np.fft.rfft(capped[k * seg:(k + 1) * seg, ear])) ** 2
+            for b in NEAR_BANDS:
+                sel = (f >= b) & (f < 2 * b)
+                worst = max(worst, abs(10 * np.log10(p1[sel].sum() / p0[sel].sum()) - 10 * np.log10((p0[sel] * shelf[sel]).sum() / p0[sel].sum())))
+    ok("near field: s_nearFieldMaxBoost %g holds each ear's gain at it" % NEAR_BOOST, worst <= NEAR_TOLERANCE_DB,
+       "largest difference %.2f dB from the shelves held at %g dB, at %.2f m (at most %.1f)" % (worst, NEAR_BOOST, r, NEAR_TOLERANCE_DB))
+
+    # a pass 10 units away crosses the set's distance into the shelves and out
+    # again: around each crossing (from the speed and the offset) no new step
+    speed, _, _, offset = NEAR_PASS
+    reach = far * UNITS_PER_METRE
+    times = [(640.0 + sign * math.sqrt(reach ** 2 - offset ** 2)) / speed for sign in (-1, 1)]
+    steps = {}
+    for on in (0, 1):
+        audio, rate = read_wav(wav(f"nearpass{on}"))
+        ild = ild_track(audio, rate)
+        centres = (np.arange(len(ild)) * int(TRACK_HOP * rate) + int(ITD_WINDOW * rate) / 2) / rate
+        steps[on] = []
+        for t in times:
+            sel = np.where(np.abs(centres - t) <= NEAR_CROSSING)[0]
+            steps[on].append(float(np.abs(np.diff(ild[sel])).max()))
+    ok("near field: a pass %g units away gains no step where it crosses %g m" % (offset, far),
+       all(a <= b + NEAR_STEP_DB for a, b in zip(steps[1], steps[0])),
+       "largest ILD step within %.0f ms of each crossing (%.3f, %.3f s): %s dB, off %s (at most %.2f more)"
+       % (NEAR_CROSSING * 1000, times[0], times[1], " / ".join("%.2f" % x for x in steps[1]), " / ".join("%.2f" % x for x in steps[0]), NEAR_STEP_DB))
+
+    # the same pass with a source NEAR_WIDE_RADIUS across: all round the
+    # listener at closest approach, so it keeps no point source's shelf
+    mid = 640.0 / speed
+    wide = {on: band_ild_db(read_wav(wav(f"nearwide{on}"))[0], rate, mid) for on in (0, 1)}
+    ok("near field: a source %g units across, all round the listener, keeps off's ILD" % NEAR_WIDE_RADIUS,
+       abs(wide[1] - wide[0]) <= NEAR_WIDE_DB,
+       "100-500 Hz ILD at closest approach %+.1f dB, off %+.1f (within %.1f)" % (wide[1], wide[0], NEAR_WIDE_DB))
+
+
+def check_near_field_without(args, work, ok, variant):
+    """Tables cooked before #13, without the shelves: with s_nearField 1 the
+    renderer says it has no near field, and renders as with it off."""
+    home = os.path.join(work, f"distance-{variant}-without")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    rate, chunks = hrtf_tables.read(args.hrtf_data)
+    for c in ("NFRD", "NFTH", "NFLD"):
+        chunks.pop(c, None)
+    tables = os.path.join(home, "no-near-field.hrtf")
+    hrtf_tables.write(tables, rate, chunks)
+    d = NEAR_DISTANCES[0]
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_hrtfData", tables, "+set", "s_occlusion", "0"] + exec_script(home, "without", [
+        f"set s_nearField {on}\ns_spatialTest {POSITIONAL_SOUND} without{on}.wav {d}" for on in (0, 1)]) + ["+quit"])
+    files = [os.path.join(home, "baseq3", f"without{on}.wav") for on in (0, 1)]
+    said = "no near field (s_nearField): no near-field shelves" in out
+    ok("near field: tables without the shelves say so, and render as off", said and all(map(os.path.exists, files)) and md5(files[0]) == md5(files[1]),
+       "the renderer's line %s; the renders %s" % ("printed" if said else "MISSING",
+                                                 "match" if all(map(os.path.exists, files)) and md5(files[0]) == md5(files[1]) else "differ or are missing"))
+
+
 def test_distance(args, work, results, variant):
     """The distance cues of #15: air absorption's loss per band against ISO
     9613-1, and one-shot Doppler's pitch through a pass against 1 - v/c."""
@@ -1273,9 +1604,21 @@ def test_distance(args, work, results, variant):
                                                   for r in runs]
     if runs:
         cmds.append(f"s_spatialSweepTest {sweep(1, runs[0])}-repeat.wav pass {runs[0][0]} {runs[0][1]} {DEVICE_FRAMES} {runs[0][2]}")
+    # the near field: the engine's own renderers, which read its shelves from the tables
+    near = variant in OWN_RENDERERS
+    for on in (0, 1) if near else ():
+        cmds += [f"set s_nearField {on}"] + [f"s_spatialTest {POSITIONAL_SOUND} near{on}-{d}.wav {d}" for d in NEAR_DISTANCES + (NEAR_FAR,)]
+        cmds.append(f"s_spatialSweepTest nearpass{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]} 0 {NEAR_PASS[3]}")
+        cmds.append(f"s_spatialSweepTest nearwide{on}.wav pass {NEAR_PASS[0]} {NEAR_PASS[1]} {DEVICE_FRAMES} {NEAR_PASS[2]} {NEAR_WIDE_RADIUS} {NEAR_PASS[3]}")
+    if near:
+        cmds += [f"set s_nearFieldMaxBoost {NEAR_BOOST}", f"s_spatialTest {POSITIONAL_SOUND} nearboost-{NEAR_DISTANCES[0]}.wav {NEAR_DISTANCES[0]}",
+                 "reset s_nearFieldMaxBoost", "set s_nearField 0"]
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "0"] + exec_script(home, "distance", cmds) + ["+quit"])
     wav = lambda stem: os.path.join(home, "baseq3", stem + ".wav")
-    stems = [f"air{on}-{d}" for on in (0, 1) for d in AIR_DISTANCES] + [sweep(on, r) for on in (0, 1) for r in runs]
+    stems = ([f"air{on}-{d}" for on in (0, 1) for d in AIR_DISTANCES] + [sweep(on, r) for on in (0, 1) for r in runs]
+             + [f"near{on}-{d}" for on in ((0, 1) if near else ()) for d in NEAR_DISTANCES + (NEAR_FAR,)]
+             + [f"near{kind}{on}" for on in ((0, 1) if near else ()) for kind in ("pass", "wide")]
+             + ([f"nearboost-{NEAR_DISTANCES[0]}"] if near else []))
     if not all(os.path.exists(wav(s)) for s in stems + [sweep(1, r) + "-repeat" for r in runs[:1]]):
         results.add(f"[{variant}] distance renders", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
@@ -1304,6 +1647,10 @@ def test_distance(args, work, results, variant):
         rows.append("%d units (%.0f m): %s" % (d, d / UNITS_PER_METRE, ", ".join(row)))
     ok("air absorption: the loss per band follows ISO 9613-1", worst <= AIR_TOLERANCE_DB,
        "largest difference %.2f dB (at most %.1f); %s" % (worst, AIR_TOLERANCE_DB, "; ".join(rows)))
+
+    if near:
+        check_near_field(args, ok, wav)
+        check_near_field_without(args, work, ok, variant)
 
     # one-shot Doppler: the pass with it against without; it is applied as the
     # sound is read (SP_Read), ahead of any renderer, so stereo panning has it alone
@@ -1353,7 +1700,18 @@ def test_distance(args, work, results, variant):
 
 WIDTH_STEP_DEG = 15                 # s_spatialWidthTest: widths from 0 to 180 degrees (#88)
 WIDTH_LEVEL_TOL_DB = 0.5            # level of a wide source against point sources
-WIDTH_RENDERERS = ("hoa5",)         # renderers that render a width
+WIDTH_MOTION = ("pass", 320, 125)   # s_spatialSweepTest: the source passes 32 units away at 320 u/s, 125 updates/s
+WIDTH_MOTION_RADIUS = 96            # game units: the pass goes into the source's sphere and out again
+WIDTH_MOTION_WIDTH_STEP_DEG = 30.0  # largest change in width between blocks: 17 at the sphere's surface, where
+                                    # asin(R/d) is steepest; a jump from 90 to 180 there measures 67
+WIDTH_MOTION_DIR_TOL_DEG = 1.0      # how much more the wide source's direction may change per block than a point's
+WIDTH_MOTION_LEVEL_SPAN = 0.025     # seconds each side of a point for the level's steps (track_step)
+WIDTH_MOTION_LEVEL_STEP_DB = 1.5    # largest step in the wide source's level less the point's
+WIDTH_MOTION_LEVEL_TOL_DB = 1.5     # the wide source's level against the point's, over 100 ms
+WIDTH_MOTION_ILD_SPAN = 0.05        # seconds each side of a point for the ILD's steps
+WIDTH_MOTION_ILD_TOL_DB = 0.5       # how much larger the wide source's ILD steps may be than the point's
+WIDTH_MOTION_FLUX_TOL_DB = 0.5      # the same for the spectral change at mix block boundaries
+WIDTH_IACC_DROP = 0.2               # diffuse share: IACC ahead at width 0 minus at 180 degrees, at least
 
 
 def test_width(args, work, results):
@@ -1363,24 +1721,136 @@ def test_width(args, work, results):
         home = os.path.join(work, f"width-{variant}")
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
-        out = run_engine(args, home, VARIANTS[variant] + exec_script(
-            home, "width", [f"s_spatialWidthTest {WIDTH_STEP_DEG}"]) + ["+quit"])
+        mode, speed, hz = WIDTH_MOTION
+        # the spread bus needs the tables, which the Steam Audio variants don't load otherwise
+        tables = ["+set", "s_hrtfData", os.path.abspath(args.hrtf_data)] if args.hrtf_data and "s_hrtfData" not in VARIANTS[variant] else []
+        out = run_engine(args, home, VARIANTS[variant] + tables + ["+set", "s_occlusion", "0"] + exec_script(
+            home, "width", [f"s_spatialWidthTest {WIDTH_STEP_DEG}"] +
+            [f"s_spatialSweepTest width-{kind}.wav {mode} {speed} {hz} {DEVICE_FRAMES} frame {radius}"
+             for kind, radius in (("point", 0), ("wide", WIDTH_MOTION_RADIUS))]) + ["+quit"])
+        test_width_motion(variant, home, out, results, report)
         rows = re.findall(r"widthtest: (\w+) renderer, width (\d+): level ([+-][\d.]+) dB, iacc ([\d.]+)", out)
-        if [int(r[1]) for r in rows] != list(range(0, 181, WIDTH_STEP_DEG)):
+        if "widthtest: no spread bus" in out:
+            results.add(f"[{variant}] width", "INFO", "no spread bus (needs --hrtf-data): wide sources play as points")
+            continue
+        table = [(int(w), float(level), float(iacc)) for _, w, level, iacc in rows]
+        if [w for w, _, _ in table] != list(range(0, 181, WIDTH_STEP_DEG)):
             results.add(f"[{variant}] width", "FAIL", "missing s_spatialWidthTest output; engine log:\n" + out[-2000:])
             continue
         renderer = rows[0][0]
-        levels = [float(r[2]) for r in rows]
-        table = ", ".join(f"{r[1]}: {float(r[2]):+.2f} dB / {float(r[3]):.3f}" for r in rows)
-        if renderer in WIDTH_RENDERERS:
-            worst = max(abs(x) for x in levels)
-            results.add(f"[{variant}] width keeps the level", "PASS" if worst <= WIDTH_LEVEL_TOL_DB else "FAIL",
-                        f"{renderer} renderer, largest change {worst:.2f} dB (limit {WIDTH_LEVEL_TOL_DB} dB)")
-        results.add(f"[{variant}] width: level and IACC ahead", "INFO", f"{renderer} renderer, width (deg): {table}")
+        worst = max(abs(level) for _, level, _ in table)
+        results.add(f"[{variant}] width: keeps the level", "PASS" if worst <= WIDTH_LEVEL_TOL_DB else "FAIL",
+                    f"{renderer} renderer, largest change {worst:.2f} dB (limit {WIDTH_LEVEL_TOL_DB} dB)")
+        drop = table[0][2] - table[-1][2]
+        results.add(f"[{variant}] width: the ears decorrelate", "PASS" if drop >= WIDTH_IACC_DROP else "FAIL",
+                    f"{renderer} renderer, IACC ahead {table[0][2]:.3f} at width 0, {table[-1][2]:.3f} at 180 "
+                    f"(drop {drop:.3f}, at least {WIDTH_IACC_DROP})")
+        text = ", ".join(f"{w}: {level:+.2f} dB / {iacc:.3f}" for w, level, iacc in table)
+        results.add(f"[{variant}] width: level and IACC ahead", "INFO", f"{renderer} renderer, width (deg): {text}")
         report.append(dict(variant=variant, renderer=renderer,
-                           widths=[dict(width_deg=int(r[1]), level_db=float(r[2]), iacc=float(r[3])) for r in rows]))
+                           widths=[dict(width_deg=w, level_db=level, iacc=iacc) for w, level, iacc in table]))
     with open(os.path.join(work, "width.json"), "w") as f:
         json.dump(report, f, indent=1)
+
+
+SPEAKER_MAPS = ("q3tourney1", "q3dm7")    # maps with looping target_speakers (#92)
+
+
+def looping_speakers(basepath, mapname):
+    """The looping target_speakers of a map as the game registers them:
+    looped on or off, not a player sound, ".wav" added to a noise without it."""
+    out = []
+    for kv in map_entities(basepath, mapname):
+        noise = kv.get("noise", "")
+        if kv.get("classname") != "target_speaker" or not int(kv.get("spawnflags", "0")) & 3:
+            continue
+        if not noise or noise.startswith("*"):
+            continue
+        out.append(noise if ".wav" in noise else noise + ".wav")
+    return out
+
+
+def test_speakers(args, work, results):
+    """#92: the engine's list of a map's looping speakers matches the map's
+    entities, and under baseq3, whose cgame adds them with
+    S_AddRealLoopingSound, every such loop is matched and no other loop is."""
+    variant = "spatial"
+    for mapname in SPEAKER_MAPS:
+        print(f"speaker test ({mapname})")
+        home = os.path.join(work, f"speakers-{mapname}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        out = run_engine(args, home, VARIANTS[variant] + [
+            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+devmap", mapname, "+wait 250", "+s_mapSpeakers", "+quit"])
+        head = re.search(r"mapspeakers: maps/(\S+)\.bsp: (\d+) looping speakers", out)
+        now = re.search(r"mapspeakers: loops now: (\d+) from S_AddRealLoopingSound, (\d+) of them matched; "
+                        r"(\d+) from S_AddLoopingSound, (\d+) of them matched", out)
+        if not head or not now:
+            results.add(f"[{mapname}] map speakers", "FAIL", "missing s_mapSpeakers output; engine log:\n" + out[-2000:])
+            continue
+        want = sorted(s.lower() for s in looping_speakers(args.basepath, mapname))
+        got = sorted(s.lower() for s in re.findall(r"^speaker \d+: \S+ \S+ \S+ looped-o(?:n|ff) (\S+)$", out, re.M))
+        real, real_matched, other, other_matched = (int(v) for v in now.groups())
+        results.add(f"[{mapname}] map speakers: the list matches the map's entities",
+                    "PASS" if got == want and len(want) > 0 else "FAIL",
+                    f"{len(got)} listed, {len(want)} in the map")
+        results.add(f"[{mapname}] map speakers: every loop of S_AddRealLoopingSound is matched",
+                    "PASS" if real > 0 and real_matched == real else "FAIL", f"{real_matched} of {real}")
+        results.add(f"[{mapname}] map speakers: no other loop is matched",
+                    "PASS" if other_matched == 0 else "FAIL", f"{other_matched} of {other}")
+
+
+def test_width_motion(variant, home, out, results, report):
+    """A source of radius WIDTH_MOTION_RADIUS passing the listener, who walks
+    into its sphere and out again (#88), against a point source on the same
+    path. The pose the renderer gets may not jump between blocks, in width or
+    direction. Both play the same noise, so the wide source's level less the
+    point's leaves what the width does: it may not step, nor stray far. The
+    wide source's ILD may step no more than the point's, and the mix block
+    boundaries may add no more spectral change."""
+    wide = re.search(r"sweeptest: wrote width-wide\.wav \(.*, radius \d+ ([^,]+), glide", out)
+    poses = {kind: tuple(float(v) for v in m) for kind, *m in re.findall(
+        r"sweeptest: width-(point|wide)\.wav: largest change per block: direction ([\d.]+) deg, width ([\d.]+) deg", out)}
+    tracks = {}
+    for kind in ("point", "wide"):
+        path = os.path.join(home, "baseq3", f"width-{kind}.wav")
+        if not os.path.exists(path) or not wide or kind not in poses:
+            results.add(f"[{variant}] width in motion", "FAIL", "missing s_spatialSweepTest output; engine log:\n" + out[-2000:])
+            return
+        audio, rate = read_wav(path)
+        tracks[kind] = (level_track(audio, rate), ild_track(audio, rate), boundary_flux_db(audio, rate))
+    (level_p, ild_p, flux_p), (level_w, ild_w, flux_w) = tracks["point"], tracks["wide"]
+    diff = level_w - level_p
+    k = int(round(0.05 / TRACK_HOP))
+    stray = float(np.abs(np.convolve(diff, np.ones(2 * k) / (2 * k), mode="valid")).max())
+    m = dict(level_step_db=track_step(diff, TRACK_HOP, WIDTH_MOTION_LEVEL_SPAN), level_stray_db=stray,
+             ild_step_wide_db=track_step(ild_w, TRACK_HOP, WIDTH_MOTION_ILD_SPAN),
+             ild_step_point_db=track_step(ild_p, TRACK_HOP, WIDTH_MOTION_ILD_SPAN),
+             flux_wide_db=flux_w, flux_point_db=flux_p)
+
+    def check(name, ok, detail):
+        results.add(f"[{variant}] width in motion: {name}", "PASS" if ok else "FAIL", detail)
+
+    m.update(width_step_deg=poses["wide"][1], dir_step_wide_deg=poses["wide"][0], dir_step_point_deg=poses["point"][0])
+    check("the width doesn't jump", poses["wide"][1] <= WIDTH_MOTION_WIDTH_STEP_DEG,
+          "largest change per block %.1f deg (limit %.0f deg)" % (poses["wide"][1], WIDTH_MOTION_WIDTH_STEP_DEG))
+    check("the direction doesn't jump", poses["wide"][0] <= poses["point"][0] + WIDTH_MOTION_DIR_TOL_DEG,
+          "largest change per block %.2f deg wide, %.2f deg point (limit point + %.0f deg)"
+          % (poses["wide"][0], poses["point"][0], WIDTH_MOTION_DIR_TOL_DEG))
+    check("the level doesn't step", m["level_step_db"] <= WIDTH_MOTION_LEVEL_STEP_DB,
+          "largest step in the level less a point's %.2f dB over %g ms (limit %.1f dB)"
+          % (m["level_step_db"], WIDTH_MOTION_LEVEL_SPAN * 1e3, WIDTH_MOTION_LEVEL_STEP_DB))
+    check("the level stays near a point's", stray <= WIDTH_MOTION_LEVEL_TOL_DB,
+          "furthest %.2f dB over 100 ms (limit %.1f dB)" % (stray, WIDTH_MOTION_LEVEL_TOL_DB))
+    check("the ILD doesn't step", m["ild_step_wide_db"] <= m["ild_step_point_db"] + WIDTH_MOTION_ILD_TOL_DB,
+          "largest step over %g ms %.2f dB wide, %.2f dB point (limit point + %.1f dB)"
+          % (WIDTH_MOTION_ILD_SPAN * 1e3, m["ild_step_wide_db"], m["ild_step_point_db"], WIDTH_MOTION_ILD_TOL_DB))
+    check("no clicks at block boundaries", flux_w <= flux_p + WIDTH_MOTION_FLUX_TOL_DB,
+          "block-boundary flux %+.2f dB wide, %+.2f dB point (limit point + %.1f dB)" % (flux_w, flux_p, WIDTH_MOTION_FLUX_TOL_DB))
+    results.add(f"[{variant}] width in motion", "INFO", "radius %d %s, passing 32 units away at %g u/s"
+                % (WIDTH_MOTION_RADIUS, wide.group(1), WIDTH_MOTION[1]))
+    report.append(dict(variant=variant, motion=dict(radius=WIDTH_MOTION_RADIUS, mode=wide.group(1), **m)))
 
 
 COST_VOICES = (8, 32, 96)   # s_spatialCostTest: voices at once (#10)
@@ -1736,7 +2206,7 @@ def main():
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", os.path.expanduser("~/Downloads/q3a")),
                     help="directory containing baseq3/ with retail pak files (env Q3_BASEPATH)")
     ap.add_argument("--workdir", help="where to put engine home dirs and captures (default: temporary)")
-    ap.add_argument("--only", choices=("positional", "motion", "distance", "occlusion", "reflection", "pathing", "width", "cost", "demo", "pull", "latency", "lead"),
+    ap.add_argument("--only", choices=("positional", "motion", "distance", "occlusion", "reflection", "imagesource", "pathing", "width", "speakers", "cost", "demo", "pull", "latency", "lead"),
                     help="run one test group")
     ap.add_argument("--repeat", action="store_true", help="capture each demo twice to check determinism")
     ap.add_argument("--update-golden", action="store_true", help="record current outputs as golden")
@@ -1830,6 +2300,9 @@ def main():
             test_reflections(args, work, results, variant)
         if REFL_VARIANT in VARIANTS:
             test_reflection_order(args, work, results)
+    if args.only in (None, "imagesource"):
+        test_imagesource_box(args, work, results)
+        test_imagesource_ab(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)
@@ -1837,6 +2310,8 @@ def main():
             test_path_compare(args, work, results)
     if args.only in (None, "width"):
         test_width(args, work, results)
+    if args.only in (None, "speakers"):
+        test_speakers(args, work, results)
     if args.only in (None, "cost"):
         test_cost(args, work, results)
     if args.only in (None, "demo"):

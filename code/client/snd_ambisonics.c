@@ -30,7 +30,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_hrtfdata.h"
 #include "snd_fir.h"
 #include "snd_renderer.h"
-#include "snd_noise.h"
 #include "../qcommon/qcommon.h"
 
 #define AMB_MAX_TAPS	1024
@@ -125,90 +124,6 @@ float AMB_FrontResponse( const ambDecoder_t *d, int block ) {
 }
 
 
-/*
-================
-AMB_DegreePower
-
-The power of a filter h for pink noise is the sum over taps j, k of
-h[j] h[k] R(j - k), with R the noise's autocorrelation, estimated here
-from the engine's pink noise (SND_PinkNoiseFill). The high degrees of a
-binaural decoder carry far less power than degree 0 (DEC5 of SADIE II D1:
-28 dB less at degree 5), so a width that moves energy between degrees
-changes the loudness unless the gains follow these powers (#88).
-================
-*/
-#define AMB_PINK_LEN	65536
-
-void AMB_DegreePower( const ambDecoder_t *d, float *power ) {
-	const int taps = d->taps;
-	sndPinkNoise_t pink;
-	double *R;
-	float *x;
-	int n, c, e, i, j, lag;
-
-	for ( n = 0; n <= d->order; n++ )
-		power[n] = 1.0f;
-	x = malloc( AMB_PINK_LEN * sizeof( float ) );
-	R = malloc( taps * sizeof( double ) );
-	if ( !x || !R ) {
-		free( x );
-		free( R );
-		return;
-	}
-	SND_PinkNoiseInit( &pink, 12345 );
-	SND_PinkNoiseFill( &pink, x, AMB_PINK_LEN );
-	for ( lag = 0; lag < taps; lag++ ) {
-		double sum = 0.0;
-		for ( i = 0; i + lag < AMB_PINK_LEN; i++ )
-			sum += (double)x[i] * x[i + lag];
-		R[lag] = sum / ( AMB_PINK_LEN - lag );
-	}
-
-	for ( n = 0; n <= d->order; n++ ) {
-		double sum = 0.0;
-		for ( c = n * n; c < ( n + 1 ) * ( n + 1 ); c++ ) {
-			for ( e = 0; e < 2; e++ ) {
-				const float *h = d->h + ( c * 2 + e ) * taps;
-				for ( j = 0; j < taps; j++ ) {
-					double cross = 0.0;
-					for ( i = j + 1; i < taps; i++ )
-						cross += h[i] * R[i - j];
-					sum += h[j] * ( h[j] * R[0] + 2.0 * cross );
-				}
-			}
-		}
-		power[n] = (float)( sum / ( 2 * n + 1 ) );
-	}
-	free( x );
-	free( R );
-}
-
-
-/*
-================
-AMB_WidthGains
-
-A source of gains g_n at direction d is the signal times g_n Y_nm(d). The
-Y_nm are orthogonal over the sphere, so averaged over directions it
-decodes to the sum over n of (2n + 1) g_n^2 power[n]; the scale makes that
-equal to a point source's, where every g_n is 1.
-================
-*/
-void AMB_WidthGains( int order, const float *power, float width, float *g ) {
-	double point = 0.0, wide = 0.0, scale;
-	int n;
-
-	SND_CapGains( order, width, g );
-	for ( n = 0; n <= order; n++ ) {
-		point += ( 2 * n + 1 ) * (double)power[n];
-		wide += ( 2 * n + 1 ) * (double)power[n] * g[n] * g[n];
-	}
-	scale = wide > 0.0 ? sqrt( point / wide ) : 1.0;
-	for ( n = 0; n <= order; n++ )
-		g[n] = (float)( g[n] * scale );
-}
-
-
 // =======================================================================
 // Buses
 // =======================================================================
@@ -252,16 +167,20 @@ void AMB_Decode( ambBus_t *bus, float *outL, float *outR ) {
 	float *out[2];
 	int c, e, i;
 
-	Com_Memset( outL, 0, n * sizeof( float ) );
-	Com_Memset( outR, 0, n * sizeof( float ) );
+	out[0] = outL;
+	out[1] = outR;
+	for ( e = 0; e < 2; e++ ) {
+		if ( out[e] )
+			Com_Memset( out[e], 0, n * sizeof( float ) );
+	}
 	if ( !bus->fed && bus->ringing <= 0 )
 		return;		// every channel's history and block are silent
 
-	out[0] = outL;
-	out[1] = outR;
 	for ( c = 0; c < d->channels; c++ ) {
 		const float *x = bus->sig[c] + hist;
 		for ( e = 0; e < 2; e++ ) {
+			if ( !out[e] )
+				continue;
 			SND_FIR( d->h + ( c * 2 + e ) * d->taps, d->taps, x, bus->tmp, n );
 			for ( i = 0; i < n; i++ )
 				out[e][i] += bus->tmp[i];

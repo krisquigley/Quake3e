@@ -29,6 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * snd_sp_occlusion.c  occlusion traces (game side)
  * snd_sp_room.c     the reflection slots' rooms, for the engine's late tail (game side)
  * snd_sp_drive.c    render output to the device; the mixer thread
+ * snd_sp_speakers.c  the map's looping speakers, from its entities (game side)
  */
 #ifndef SND_SP_LOCAL_H
 #define SND_SP_LOCAL_H
@@ -43,6 +44,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_hrtfdata.h"
 #include "snd_pathing.h"
 #include "snd_pathvoice.h"
+#include "snd_spread.h"
 #include "client.h"
 #include "snd_thread.h"
 
@@ -173,10 +175,15 @@ typedef struct {
 	qboolean	pathSource;			// s_pathingRender "source" (with s_spatialHRTF)
 	float		ambientRadius;		// s_ambientRadius: the size of the loops that maps place (#88)
 	int			glide;				// s_spatialGlide
+	int			imageDest;			// s_reflectionEarly imagesource: where the taps go (SP_IMAGE_*), 0 = off
+	float		imageFade;			// s_imageSourceFade, ms
+	int			imageHandOver;		// s_imageSourceHandOver: SPH_IMAGES_CUT or SPH_IMAGES_KEEP
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
 	qboolean	airAbsorption;		// s_airAbsorption (#15)
 	qboolean	dopplerOneShot;		// s_dopplerOneShot (#15), for one-shot sounds that start after it is set
+	qboolean	nearField;			// s_nearField (#13)
+	float		nearFieldMaxBoost;	// s_nearFieldMaxBoost, dB
 } spSettings_t;
 
 // per-voice spatial state (render side)
@@ -187,6 +194,7 @@ typedef struct {
 	float		monoCurrent;
 	vec3_t		dir;				// direction to the source in the listener frame (forward, left, up)
 	float		width;				// half-angle of the cone the source fills (srPose_t), from its radius (#88)
+	float		distance;			// metres from the head's centre (srPose_t), with s_nearField; 0: none (#13)
 	qboolean	headLocked;			// the listener's own sounds: not positioned
 	qboolean	primed;				// current values are valid
 	void		*hrtf;				// binaural state, NULL without Steam Audio
@@ -216,6 +224,11 @@ typedef struct {
 	// pathing: what occlusion takes off the direct sound goes round the obstacles
 	float		pathTarget;			// send level into the path simulation
 	float		pathCurrent;
+	// image sources (#16): the image voice it sends to (snd_sp_image.c), 1-based, and that voice's id then;
+	// -1 when it found none free
+	int			image;
+	int			imageId;
+	float		imageTarget;		// the send's level, before the paths' distance law
 	// glide (s_spatialGlide): each update's targets are reached over glideLen
 	// frames of output, from the values the voice had when the update came
 	float		from[SP_GAINS];		// gains when the update came (SP_GainCurrents order)
@@ -226,6 +239,7 @@ typedef struct {
 	srPose_t	endPose;			// pose at the end of the block being mixed
 	int			glideLen;			// frames from the update to its targets
 	int			glidePos;			// frames mixed since the update
+	sprVoice_t	split;				// crossover of the spread bus's split (#88)
 } spSpatial_t;
 
 // a one-shot sound playing in a channel slot (render side)
@@ -274,6 +288,12 @@ typedef struct {
 	spSfx_t		*sfx;
 	qboolean	active;
 	qboolean	kill;				// AddLoopingSound (cleared each frame) vs AddRealLoopingSound
+	// whether the loop is one of the map's speakers (snd_sp_speakers.c), for
+	// the sound, origin and speaker list it was last checked with
+	qboolean	matched;
+	const spSfx_t	*matchSfx;
+	vec3_t		matchOrigin;
+	int			matchGeneration;
 	qboolean	doppler;
 	float		dopplerScale;
 	void		*voice;				// its loop's renderer voice, made at its first loop
@@ -290,6 +310,7 @@ extern float		sp_hrtfGain;
 extern float		sp_saGain;
 extern const sndRenderer_t	*sp_renderer;
 extern void			*sp_bus;
+extern sprBus_t		*sp_spread;
 extern qboolean		sp_reflActive;
 extern spSfx_t		sp_sfx[SP_MAX_SFX];
 extern cvar_t		*s_occlusion;

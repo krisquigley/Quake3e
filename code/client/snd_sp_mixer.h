@@ -90,11 +90,13 @@ void SP_ReflDecodeInit( qboolean tail );
 void SP_TailsInit( void );
 void SP_TailsFree( void );
 void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r );
+void			SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );	// the image sources (#16) over it
 void SP_TailRoom( const rvbParams_t *room, rvbParams_t *tail );
 float SP_TailHeard( float share );
 void SP_TailsRetune( void );
 void SP_ReflDecodeShutdown( void );
-void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );
+// images: with the image sources' taps of the block (sp_imageEarly), when they go there
+void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images );
 float SP_Width( float radius, float dist );
 void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, float radius,
 	qboolean headLocked, const spOccl_t *occl );
@@ -102,10 +104,11 @@ void *SP_NewVoice( void *bus );
 void *SP_NewBus( void );
 void SP_FreeBus( void **bus );
 void SP_MixBus( void *bus, float *out );
+void SP_MixSpread( sprBus_t *spread, float *out );
 void SP_FreeVoice( void **voice );
 void SP_ClearVoice( void *voice );
 int SP_Read( const spSfx_t *sfx, double *phase, double rate, qboolean loop, float *left, float *right );
-int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, float *out );
+int SP_MixVoice( const spSfx_t *sfx, double *phase, double rate, qboolean loop, spSpatial_t *sp, sprBus_t *spread, float *out );
 void SP_LimiterReset( void );
 extern int			sp_clickLeft;		// frames of s_latencyClick's click still to play; 0: none
 int SP_ClickFrames( void );
