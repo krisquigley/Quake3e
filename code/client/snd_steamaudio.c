@@ -553,7 +553,7 @@ const sndRenderer_t sr_steamAudio = {
 #define SA_PATH_RANGE		( PTH_RANGE / SA_UNITS_PER_METRE )		// 64 m
 #define SA_PATH_THREADS		4
 #define SA_PATH_MAGIC		0x48545053	// "SPTH"
-#define SA_PATH_VERSION		1
+#define SA_PATH_VERSION		2		// 2: the map's checksum (#237)
 
 // the file saved for a map's pathing bake
 typedef struct {
@@ -563,6 +563,7 @@ typedef struct {
 	int				numTris;
 	unsigned int	probeChecksum;		// the probe positions, so a moved probe means a new bake
 	int				dataSize;			// Steam Audio's serialized probe batch follows
+	int				levelChecksum;		// the map's file checksum (CM_Checksum), so a rebuilt map means a new bake (#237)
 } saPathHeader_t;
 #define SA_HYBRID_TRANSITION	0.2f	// seconds of convolution before the parametric tail
 #define SA_DIFFUSE_LEN		1024		// decorrelation filter length (about 21 ms at 48 kHz)
@@ -849,6 +850,7 @@ static void SA_BuildPathing( spGeometry_t *geom ) {
 		Com_Memcpy( &h, geom->pathCache, sizeof( h ) );
 		if ( h.magic == SA_PATH_MAGIC && h.version == SA_PATH_VERSION && h.numProbes == geom->numProbes
 			&& h.numTris == geom->numTris && h.probeChecksum == SA_ProbeChecksum( geom )
+			&& h.levelChecksum == geom->levelChecksum
 			&& h.dataSize == geom->pathCacheSize - (int)sizeof( h ) ) {
 			IPLSerializedObjectSettings so;
 			IPLSerializedObject obj = NULL;
@@ -917,6 +919,7 @@ static void SA_BuildPathing( spGeometry_t *geom ) {
 				h.numTris = geom->numTris;
 				h.probeChecksum = SA_ProbeChecksum( geom );
 				h.dataSize = size;
+				h.levelChecksum = geom->levelChecksum;
 				Com_Memcpy( data, &h, sizeof( h ) );
 				Com_Memcpy( data + sizeof( h ), sa.SerializedObjectGetData( obj ), size );
 				sa.SerializedObjectRelease( &obj );

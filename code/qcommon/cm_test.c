@@ -240,11 +240,10 @@ int CM_PointContents( const vec3_t p, clipHandle_t model ) {
 	if ( model == CAPSULE_MODEL_HANDLE ) {
 		// a temporary capsule, made as CM_Trace makes it (#174)
 		vec3_t mins, maxs;
-		float hx, hz, radius, z, top, bottom;
+		float radius, z, top, bottom;
 		CM_ModelBounds( model, mins, maxs );
-		hx = ( maxs[0] - mins[0] ) * 0.5f;
-		hz = ( maxs[2] - mins[2] ) * 0.5f;
-		radius = hx < hz ? hx : hz;
+		radius = (float)CM_CapsuleRadius( ( (double)maxs[0] - mins[0] ) * 0.5, ( (double)maxs[1] - mins[1] ) * 0.5,
+			( (double)maxs[2] - mins[2] ) * 0.5 );
 		top = maxs[2] - radius;
 		bottom = mins[2] + radius;
 		z = p[2] > top ? p[2] - top : p[2] < bottom ? p[2] - bottom : 0;

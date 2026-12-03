@@ -59,9 +59,10 @@ typedef struct {
 	float	gain[PTH_BANDS];		// amplitude per band: 1 / length in metres, and the loss from the turn
 } pthPath_t;
 
-// the level's probes (copied) and an earlier bake of them (cache, may be
-// NULL); a cache of other probes is ignored and the graph baked again
-void		PTH_SetLevel( const vec3_t *probes, int numProbes, const byte *cache, int cacheSize );
+// the level's probes (copied), its map's file checksum (CM_Checksum) and an
+// earlier bake of them (cache, may be NULL); a cache of other probes or of
+// another build of the map is ignored and the graph baked again
+void		PTH_SetLevel( const vec3_t *probes, int numProbes, int levelChecksum, const byte *cache, int cacheSize );
 void		PTH_Clear( void );
 // bakes for up to budgetMs; qtrue once the graph is ready
 qboolean	PTH_Bake( int budgetMs );

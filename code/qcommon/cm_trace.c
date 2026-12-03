@@ -80,6 +80,621 @@ static void CreateRotationMatrix( const vec3_t angles, vec3_t matrix[3] ) {
 /*
 ===============================================================================
 
+CAPSULES AGAINST BRUSHES (#242)
+
+A capsule is a segment, its centre +- o, rounded by its radius r. It
+touches a brush B where its centre comes within r of B + S, the brush
+swept along the segment S = [-o, o]: a convex polyhedron whose boundary is
+made of
+
+  - each face of B, moved by whichever end of S its normal n favours
+    (s = the sign of n . o): the face's plane moved out by |n . o|;
+  - each edge e of B swept along S, a parallelogram e + S;
+  - each corner v of B swept along S, a segment v + S;
+  - the edges of B moved to either end of S, e + o and e - o.
+
+So the centre's first touch, with the epsilon, is its first entry into one
+of: a slab over each moved face, a slab over each parallelogram, a cylinder
+round each segment (an edge at either end, a corner swept), and a sphere at
+each corner at either end. This is CM_RoundedBoxEntry's test for a brush,
+and like it, it is exact and computed in double precision.
+
+id's planes, moved out by the radius, are kept first, and make it cheap:
+  - a trace that stays in front of one of them (or runs along one within the
+    epsilon, as a capsule sliding over a floor of several brushes does)
+    can't reach the brush, and is left alone, as id's code has it;
+  - the brush with its edges rounded lies inside them, so a trace that
+    leaves one before entering another misses it, and the last one it
+    enters is the soonest it can touch; when it enters that one over its
+    face, that is where it touches, and nothing more is needed;
+  - a start the epsilon in front of one is neither inside nor within the
+    epsilon.
+A brush with no hull (cm_load.c) is still id's square planes, and so are
+patches.
+
+===============================================================================
+*/
+
+#define HULL_INSIDE_EPSILON	1e-9
+
+static double CM_FirstRoot( double a, double b, double c );
+
+static ID_INLINE double CM_Dot( const double a[3], const double b[3] ) {
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static ID_INLINE void CM_HullVert( int i, double v[3] ) {
+	v[0] = cm.hullVerts[i][0];
+	v[1] = cm.hullVerts[i][1];
+	v[2] = cm.hullVerts[i][2];
+}
+
+// whether y, projected along the face's normal, lies on the face
+static qboolean CM_HullFaceContains( const cHullFace_t *f, const double n[3], const double y[3] ) {
+	double a[3], b[3], e[3], w[3];
+	int i;
+
+	CM_HullVert( cm.hullIndices[f->firstIndex + f->numIndices - 1], a );
+	for ( i = 0; i < f->numIndices; i++ ) {
+		CM_HullVert( cm.hullIndices[f->firstIndex + i], b );
+		e[0] = b[0] - a[0]; e[1] = b[1] - a[1]; e[2] = b[2] - a[2];
+		w[0] = y[0] - a[0]; w[1] = y[1] - a[1]; w[2] = y[2] - a[2];
+		// (e x w) . n: positive to the left of the side, which is inside
+		if ( ( e[1] * w[2] - e[2] * w[1] ) * n[0] + ( e[2] * w[0] - e[0] * w[2] ) * n[1]
+			+ ( e[0] * w[1] - e[1] * w[0] ) * n[2] < -HULL_INSIDE_EPSILON * CM_Dot( e, e ) ) {
+			return qfalse;
+		}
+		VectorCopy( b, a );
+	}
+	return qtrue;
+}
+
+// the point of the segment [a, b] nearest x, and its distance
+static double CM_SegmentNearest( const double x[3], const double a[3], const double b[3], double out[3] ) {
+	double ab[3], t, l;
+	int i;
+	for ( i = 0; i < 3; i++ ) {
+		ab[i] = b[i] - a[i];
+	}
+	l = CM_Dot( ab, ab );
+	t = l > 0 ? ( ( x[0] - a[0] ) * ab[0] + ( x[1] - a[1] ) * ab[1] + ( x[2] - a[2] ) * ab[2] ) / l : 0;
+	t = t < 0 ? 0 : t > 1 ? 1 : t;
+	for ( i = 0; i < 3; i++ ) {
+		out[i] = a[i] + t * ab[i];
+		ab[i] = x[i] - out[i];
+	}
+	return sqrt( CM_Dot( ab, ab ) );
+}
+
+// the unit normal m of a parallelogram along e and o: qfalse if they are parallel
+static qboolean CM_ParallelogramNormal( const double e[3], const double o[3], double m[3] ) {
+	double l;
+	m[0] = e[1] * o[2] - e[2] * o[1];
+	m[1] = e[2] * o[0] - e[0] * o[2];
+	m[2] = e[0] * o[1] - e[1] * o[0];
+	l = CM_Dot( m, m );
+	if ( l <= 1e-12 * CM_Dot( e, e ) * CM_Dot( o, o ) ) {
+		return qfalse;
+	}
+	l = sqrt( l );
+	m[0] /= l;
+	m[1] /= l;
+	m[2] /= l;
+	return qtrue;
+}
+
+// the parallelogram a + mu e + lambda o (mu in [0, 1], lambda in [-1, 1])
+// with unit normal m: x's height above its plane, and whether x is over it
+static qboolean CM_ParallelogramOver( const double x[3], const double a[3], const double e[3], const double o[3],
+	const double m[3], double *height, double *mu, double *lambda ) {
+	double z[3], ee, eo, oo, ez, oz, det;
+	int i;
+
+	for ( i = 0; i < 3; i++ ) {
+		z[i] = x[i] - a[i];
+	}
+	*height = CM_Dot( m, z );
+	ee = CM_Dot( e, e );
+	oo = CM_Dot( o, o );
+	eo = CM_Dot( e, o );
+	ez = CM_Dot( e, z );
+	oz = CM_Dot( o, z );
+	det = ee * oo - eo * eo;
+	*mu = ( oo * ez - eo * oz ) / det;
+	*lambda = ( ee * oz - eo * ez ) / det;
+	return *mu >= -HULL_INSIDE_EPSILON && *mu <= 1 + HULL_INSIDE_EPSILON
+		&& *lambda >= -1 - HULL_INSIDE_EPSILON && *lambda <= 1 + HULL_INSIDE_EPSILON;
+}
+
+/*
+================
+CM_HullDistance
+
+How far x is from the brush swept along [-o, o] (0 inside it), the nearest
+point of it (onSwept), the point of the brush that is (onBrush), and the
+side whose face it is on, or -1 for an edge or a corner
+================
+*/
+static double CM_HullDistance( const cbrush_t *b, const double x[3], const double o[3],
+	double onSwept[3], double onBrush[3], int *side ) {
+	const qboolean straight = o[0] != 0 || o[1] != 0 || o[2] != 0;
+	double lo = -1, hi = 1, best = 1e30, n[3], y[3], p[3], q[3], e[3], g, k, d, h, mu, lambda;
+	int i, j, s;
+
+	*side = -1;
+
+	// inside: some point of x + [-o, o] is behind every plane
+	for ( i = 0; i < b->numsides && lo <= hi; i++ ) {
+		const cplane_t *plane = b->sides[i].plane;
+		for ( j = 0; j < 3; j++ ) {
+			n[j] = plane->normal[j];
+		}
+		g = CM_Dot( n, x ) - plane->dist;
+		k = CM_Dot( n, o );
+		if ( k > 0 ) {
+			if ( g / k > lo ) {
+				lo = g / k;
+			}
+		} else if ( k < 0 ) {
+			if ( g / k < hi ) {
+				hi = g / k;
+			}
+		} else if ( g > 0 ) {
+			hi = -2;
+		}
+	}
+	if ( lo <= hi ) {
+		for ( j = 0; j < 3; j++ ) {
+			onSwept[j] = x[j];
+			onBrush[j] = x[j] - lo * o[j];
+		}
+		return 0;
+	}
+
+	// the faces, moved by the end of the segment their normals favour
+	for ( i = 0; i < b->numHullFaces; i++ ) {
+		const cHullFace_t *f = &cm.hullFaces[b->firstHullFace + i];
+		const cplane_t *plane = b->sides[f->side].plane;
+		for ( j = 0; j < 3; j++ ) {
+			n[j] = plane->normal[j];
+		}
+		s = CM_Dot( n, o ) >= 0 ? 1 : -1;
+		for ( j = 0; j < 3; j++ ) {
+			y[j] = x[j] - s * o[j];
+		}
+		h = CM_Dot( n, y ) - plane->dist;
+		if ( h >= 0 && h < best && CM_HullFaceContains( f, n, y ) ) {
+			best = h;
+			for ( j = 0; j < 3; j++ ) {
+				onSwept[j] = x[j] - h * n[j];
+				onBrush[j] = y[j] - h * n[j];
+			}
+			*side = f->side;
+		}
+	}
+
+	// the edges at either end of the segment, and swept along it
+	for ( i = 0; i < b->numHullEdges; i++ ) {
+		double a[3], c[3], a2[3], c2[3];
+		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][0], a );
+		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][1], c );
+		for ( s = 1; s >= -1; s -= 2 ) {
+			for ( j = 0; j < 3; j++ ) {
+				a2[j] = a[j] + s * o[j];
+				c2[j] = c[j] + s * o[j];
+			}
+			d = CM_SegmentNearest( x, a2, c2, p );
+			if ( d < best ) {
+				best = d;
+				for ( j = 0; j < 3; j++ ) {
+					onSwept[j] = p[j];
+					onBrush[j] = p[j] - s * o[j];
+				}
+				*side = -1;
+			}
+			if ( !straight ) {
+				break;
+			}
+		}
+		if ( straight ) {
+			for ( j = 0; j < 3; j++ ) {
+				e[j] = c[j] - a[j];
+			}
+			if ( CM_ParallelogramNormal( e, o, n ) && CM_ParallelogramOver( x, a, e, o, n, &h, &mu, &lambda )
+				&& fabs( h ) < best ) {
+				best = fabs( h );
+				for ( j = 0; j < 3; j++ ) {
+					onBrush[j] = a[j] + mu * e[j];
+					onSwept[j] = onBrush[j] + lambda * o[j];
+				}
+				*side = -1;
+			}
+		}
+	}
+
+	// the corners swept along the segment
+	for ( i = 0; i < b->numHullVerts; i++ ) {
+		double v[3];
+		CM_HullVert( b->firstHullVert + i, v );
+		for ( j = 0; j < 3; j++ ) {
+			p[j] = v[j] - o[j];
+			q[j] = v[j] + o[j];
+		}
+		d = CM_SegmentNearest( x, p, q, y );
+		if ( d < best ) {
+			best = d;
+			VectorCopy( y, onSwept );
+			VectorCopy( v, onBrush );
+			*side = -1;
+		}
+	}
+
+	return best;
+}
+
+// when p0 + t dir first comes within radius of the segment [a, b] through
+// its side (its ends are spheres, tested apart), or -1
+static double CM_CylinderEntry( const double p0[3], const double dir[3], const double a[3], const double b[3],
+	double radius ) {
+	double ab[3], w[3], dp[3], wp[3], l, dd, wd, t, at;
+	int i;
+
+	for ( i = 0; i < 3; i++ ) {
+		ab[i] = b[i] - a[i];
+		w[i] = p0[i] - a[i];
+	}
+	l = CM_Dot( ab, ab );
+	if ( l <= 0 ) {
+		return -1;
+	}
+	dd = CM_Dot( dir, ab ) / l;
+	wd = CM_Dot( w, ab ) / l;
+	for ( i = 0; i < 3; i++ ) {
+		dp[i] = dir[i] - dd * ab[i];
+		wp[i] = w[i] - wd * ab[i];
+	}
+	t = CM_FirstRoot( CM_Dot( dp, dp ), 2 * CM_Dot( wp, dp ), CM_Dot( wp, wp ) - radius * radius );
+	if ( t < 0 ) {
+		return -1;
+	}
+	at = wd + t * dd;
+	return at >= 0 && at <= 1 ? t : -1;
+}
+
+static double CM_SphereEntry( const double p0[3], const double dir[3], const double c[3], double radius ) {
+	double w[3];
+	w[0] = p0[0] - c[0];
+	w[1] = p0[1] - c[1];
+	w[2] = p0[2] - c[2];
+	return CM_FirstRoot( CM_Dot( dir, dir ), 2 * CM_Dot( w, dir ), CM_Dot( w, w ) - radius * radius );
+}
+
+/*
+================
+CM_HullEntry
+
+When the centre, moving from p0 to p0 + dir, first comes within radius of
+the brush swept along [-o, o]: the least t in [0, 1], or -1. p0 must be
+farther than radius from it, and the entry, if any, between from and to.
+================
+*/
+static double CM_HullEntry( const cbrush_t *b, const double p0[3], const double dir[3], const double o[3],
+	double radius, double from, double to ) {
+	const qboolean straight = o[0] != 0 || o[1] != 0 || o[2] != 0;
+	double best = 2, t, n[3], y[3], e[3], a[3], c[3], a2[3], c2[3], h0, nd, h, mu, lambda, lo[3], hi[3];
+	int i, j, s;
+
+	// the box the centre's path from from to to and its reach cover, past
+	// which no edge or corner can be met
+	for ( j = 0; j < 3; j++ ) {
+		lo[j] = p0[j] + ( dir[j] < 0 ? to : from ) * dir[j] - radius - fabs( o[j] ) - 0.01;
+		hi[j] = p0[j] + ( dir[j] < 0 ? from : to ) * dir[j] + radius + fabs( o[j] ) + 0.01;
+	}
+
+	// the slabs over the moved faces
+	for ( i = 0; i < b->numHullFaces; i++ ) {
+		const cHullFace_t *f = &cm.hullFaces[b->firstHullFace + i];
+		const cplane_t *plane = b->sides[f->side].plane;
+		for ( j = 0; j < 3; j++ ) {
+			n[j] = plane->normal[j];
+		}
+		nd = CM_Dot( n, dir );
+		if ( nd >= 0 ) {
+			continue;
+		}
+		s = CM_Dot( n, o ) >= 0 ? 1 : -1;
+		h0 = CM_Dot( n, p0 ) - s * CM_Dot( n, o ) - plane->dist;
+		t = ( radius - h0 ) / nd;
+		if ( t < 0 || t >= best ) {
+			continue;
+		}
+		for ( j = 0; j < 3; j++ ) {
+			y[j] = p0[j] + t * dir[j] - s * o[j];
+		}
+		if ( CM_HullFaceContains( f, n, y ) ) {
+			best = t;
+		}
+	}
+
+	// the edges: cylinders at either end of the segment, and the slabs over
+	// the parallelograms they sweep
+	for ( i = 0; i < b->numHullEdges; i++ ) {
+		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][0], a );
+		CM_HullVert( cm.hullEdges[b->firstHullEdge + i][1], c );
+		for ( j = 0; j < 3; j++ ) {
+			if ( ( a[j] < lo[j] && c[j] < lo[j] ) || ( a[j] > hi[j] && c[j] > hi[j] ) ) {
+				break;
+			}
+		}
+		if ( j < 3 ) {
+			continue;
+		}
+		for ( s = 1; s >= -1; s -= 2 ) {
+			for ( j = 0; j < 3; j++ ) {
+				a2[j] = a[j] + s * o[j];
+				c2[j] = c[j] + s * o[j];
+			}
+			t = CM_CylinderEntry( p0, dir, a2, c2, radius );
+			if ( t >= 0 && t < best ) {
+				best = t;
+			}
+			if ( !straight ) {
+				break;
+			}
+		}
+		if ( straight ) {
+			for ( j = 0; j < 3; j++ ) {
+				e[j] = c[j] - a[j];
+			}
+			if ( !CM_ParallelogramNormal( e, o, n ) ) {
+				continue;
+			}
+			// through one of the slab's two faces
+			h0 = CM_Dot( n, p0 ) - CM_Dot( n, a );
+			nd = CM_Dot( n, dir );
+			if ( h0 > radius && nd < 0 ) {
+				t = ( radius - h0 ) / nd;
+			} else if ( h0 < -radius && nd > 0 ) {
+				t = ( -radius - h0 ) / nd;
+			} else {
+				continue;
+			}
+			if ( t >= best ) {
+				continue;
+			}
+			for ( j = 0; j < 3; j++ ) {
+				y[j] = p0[j] + t * dir[j];
+			}
+			if ( CM_ParallelogramOver( y, a, e, o, n, &h, &mu, &lambda ) ) {
+				best = t;
+			}
+		}
+	}
+
+	// the corners: swept, a cylinder, and a sphere at each end
+	for ( i = 0; i < b->numHullVerts; i++ ) {
+		CM_HullVert( b->firstHullVert + i, a );
+		if ( a[0] < lo[0] || a[1] < lo[1] || a[2] < lo[2] || a[0] > hi[0] || a[1] > hi[1] || a[2] > hi[2] ) {
+			continue;
+		}
+		for ( j = 0; j < 3; j++ ) {
+			a2[j] = a[j] - o[j];
+			c2[j] = a[j] + o[j];
+		}
+		if ( straight ) {
+			t = CM_CylinderEntry( p0, dir, a2, c2, radius );
+			if ( t >= 0 && t < best ) {
+				best = t;
+			}
+			t = CM_SphereEntry( p0, dir, a2, radius );
+			if ( t >= 0 && t < best ) {
+				best = t;
+			}
+		}
+		t = CM_SphereEntry( p0, dir, c2, radius );
+		if ( t >= 0 && t < best ) {
+			best = t;
+		}
+	}
+
+	return best <= 1 ? best : -1;
+}
+
+/*
+================
+CM_TraceCapsuleThroughHull
+
+A capsule against a brush with a hull: exact, with the brush's edges and
+corners rounded, and id's planes first (see above). Startsolid and
+allsolid as against id's planes; a trace starting within the epsilon stops
+only if it moves in (the distance along the trace is convex). The plane is
+the side's own on a face, as id's code gives it; on an edge or a corner it
+is the normal there, through the brush's nearest point (in the model's
+frame, as the sides' planes are), with the flags of the side facing most
+the same way.
+================
+*/
+static void CM_TraceCapsuleThroughHull( traceWork_t *tw, const cbrush_t *b ) {
+	double p0[3], p1[3], dir[3], o[3], q[3], onSwept[3], onBrush[3], n[3], r, d0, t, tH, tL, len, most;
+	int i, j, side, lead;
+	qboolean far;
+
+	r = tw->sphere.radius;
+	for ( i = 0; i < 3; i++ ) {
+		p0[i] = tw->start[i];
+		p1[i] = tw->end[i];
+		dir[i] = p1[i] - p0[i];
+		o[i] = tw->sphere.offset[i];
+	}
+
+	// id's planes again, in double: those the start is at least the epsilon
+	// in front of (moved out by the radius) mean it isn't inside or within
+	// the epsilon, and the last one the centre crosses into, moved out by
+	// the epsilon too, is where the exact entry can be soonest
+	far = qfalse;
+	tH = 0;
+	tL = 1;
+	lead = -1;
+	for ( i = 0; i < b->numsides; i++ ) {
+		const cplane_t *plane = b->sides[i].plane;
+		double h0, h1, k;
+		for ( j = 0; j < 3; j++ ) {
+			n[j] = plane->normal[j];
+		}
+		k = fabs( CM_Dot( n, o ) ) + plane->dist + r;
+		h0 = CM_Dot( n, p0 ) - k;
+		h1 = CM_Dot( n, p1 ) - k;
+		if ( h0 > 0 && ( h1 >= SURFACE_CLIP_EPSILON || h1 >= h0 ) ) {
+			return;	// in front of it all the way, as id's code has it
+		}
+		if ( h0 < SURFACE_CLIP_EPSILON ) {
+			if ( h1 > SURFACE_CLIP_EPSILON ) {
+				// where it leaves them
+				t = ( SURFACE_CLIP_EPSILON - h0 ) / ( h1 - h0 );
+				if ( t < tL ) {
+					tL = t;
+				}
+			}
+			continue;
+		}
+		far = qtrue;
+		t = ( h0 - SURFACE_CLIP_EPSILON ) / ( h0 - h1 );
+		if ( t > tH ) {
+			tH = t;
+			lead = i;
+		}
+	}
+
+	if ( !far ) {
+		d0 = CM_HullDistance( b, p0, o, onSwept, onBrush, &side );
+		if ( d0 <= r ) {
+			tw->trace.startsolid = qtrue;
+			if ( CM_HullDistance( b, p1, o, onSwept, onBrush, &side ) <= r ) {
+				tw->trace.allsolid = qtrue;
+				tw->trace.fraction = 0;
+				tw->trace.contents = b->contents;
+			}
+			return;
+		}
+	} else {
+		d0 = r + SURFACE_CLIP_EPSILON;
+	}
+	if ( dir[0] == 0 && dir[1] == 0 && dir[2] == 0 ) {
+		return;
+	}
+	if ( d0 < r + SURFACE_CLIP_EPSILON ) {
+		for ( i = 0; i < 3; i++ ) {
+			n[i] = p0[i] - onSwept[i];
+		}
+		if ( CM_Dot( n, dir ) >= 0 ) {
+			return;
+		}
+		t = 0;
+		side = -1;
+	} else {
+		if ( tH > 1 || tH >= tw->trace.fraction || tH > tL ) {
+			return;	// too late, or it leaves one before it enters another
+		}
+		// entering the last plane over its face: that is the entry
+		t = -1;
+		side = -1;
+		for ( i = 0; i < b->numHullFaces && lead >= 0; i++ ) {
+			const cHullFace_t *f = &cm.hullFaces[b->firstHullFace + i];
+			if ( f->side == lead ) {
+				double s;
+				for ( j = 0; j < 3; j++ ) {
+					n[j] = b->sides[lead].plane->normal[j];
+				}
+				s = CM_Dot( n, o ) >= 0 ? 1 : -1;
+				for ( j = 0; j < 3; j++ ) {
+					q[j] = p0[j] + tH * dir[j] - s * o[j];
+				}
+				if ( CM_HullFaceContains( f, n, q ) ) {
+					t = tH;
+					side = lead;
+				}
+				break;
+			}
+		}
+		if ( t < 0 ) {
+			t = CM_HullEntry( b, p0, dir, o, r + SURFACE_CLIP_EPSILON, tH, tL );
+			if ( t < 0 ) {
+				return;
+			}
+		}
+	}
+	if ( t >= tw->trace.fraction ) {
+		return;
+	}
+
+	if ( side < 0 ) {
+		// an edge or a corner, perhaps: what it stops at
+		for ( i = 0; i < 3; i++ ) {
+			q[i] = p0[i] + t * dir[i];
+		}
+		len = CM_HullDistance( b, q, o, onSwept, onBrush, &side );
+	}
+	if ( side >= 0 ) {
+		tw->trace.plane = *b->sides[side].plane;
+		tw->trace.surfaceFlags = b->sides[side].surfaceFlags;
+	} else {
+		if ( len > 0 ) {
+			for ( i = 0; i < 3; i++ ) {
+				n[i] = ( q[i] - onSwept[i] ) / len;
+			}
+		} else {
+			// no radius, and on it: against the trace
+			len = sqrt( CM_Dot( dir, dir ) );
+			for ( i = 0; i < 3; i++ ) {
+				n[i] = -dir[i] / len;
+			}
+		}
+		for ( i = 0; i < 3; i++ ) {
+			tw->trace.plane.normal[i] = (float)n[i];
+		}
+		tw->trace.plane.dist = (float)CM_Dot( n, onBrush );
+		tw->trace.plane.type = PlaneTypeForNormal( tw->trace.plane.normal );
+		SetPlaneSignbits( &tw->trace.plane );
+		most = -2;
+		for ( i = 0; i < b->numHullFaces; i++ ) {
+			const cbrushside_t *s = &b->sides[cm.hullFaces[b->firstHullFace + i].side];
+			const double d = n[0] * s->plane->normal[0] + n[1] * s->plane->normal[1] + n[2] * s->plane->normal[2];
+			if ( d > most ) {
+				most = d;
+				tw->trace.surfaceFlags = s->surfaceFlags;
+			}
+		}
+	}
+	tw->trace.fraction = (float)t;
+	tw->trace.contents = b->contents;
+}
+
+// whether a capsule at tw->start is in a brush with a hull
+static qboolean CM_CapsuleInHull( const traceWork_t *tw, const cbrush_t *b ) {
+	double x[3], o[3], onSwept[3], onBrush[3];
+	int i, side;
+	for ( i = 0; i < 3; i++ ) {
+		x[i] = tw->start[i];
+		o[i] = tw->sphere.offset[i];
+	}
+	// in front of one of id's planes, moved out by the radius: clear
+	for ( i = 0; i < b->numsides; i++ ) {
+		const cplane_t *plane = b->sides[i].plane;
+		double n[3];
+		n[0] = plane->normal[0];
+		n[1] = plane->normal[1];
+		n[2] = plane->normal[2];
+		if ( CM_Dot( n, x ) - fabs( CM_Dot( n, o ) ) - plane->dist - tw->sphere.radius > 0 ) {
+			return qfalse;
+		}
+	}
+	return CM_HullDistance( b, x, o, onSwept, onBrush, &side ) <= tw->sphere.radius ? qtrue : qfalse;
+}
+
+
+/*
+===============================================================================
+
 POSITION TESTING
 
 ===============================================================================
@@ -120,7 +735,12 @@ static void CM_TestBoxInBrush( traceWork_t *tw, const cbrush_t *brush ) {
 		return;
 	}
 
-   if ( tw->sphere.use ) {
+	if ( tw->sphere.use && brush->numHullFaces ) {
+		// exact, with rounded edges and corners (#242)
+		if ( !CM_CapsuleInHull( tw, brush ) ) {
+			return;
+		}
+	} else if ( tw->sphere.use ) {
 		// the first six planes are the axial planes, so we only
 		// need to test the remainder
 		for ( i = 6 ; i < brush->numsides ; i++ ) {
@@ -348,6 +968,12 @@ static void CM_TraceThroughBrush( traceWork_t *tw, const cbrush_t *brush ) {
 	}
 
 	c_brush_traces++;
+
+	// a capsule: exact, with the brush's edges and corners rounded (#242)
+	if ( tw->sphere.use && brush->numHullFaces ) {
+		CM_TraceCapsuleThroughHull( tw, brush );
+		return;
+	}
 
 	getout = qfalse;
 	startout = qfalse;
@@ -601,7 +1227,9 @@ static void CM_TraceThroughLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 TEMPORARY CAPSULES, AND CAPSULES AGAINST TEMPORARY BOXES
 
 A temporary capsule (CM_TempBoxModel( mins, maxs, qtrue )) is vertical, on
-the centre of its bounds, its radius the smaller of the x and z half sizes.
+the centre of its bounds, its radius the smallest of the x, y and z half
+sizes, so it never reaches outside its bounds (#241). A moving capsule is
+made the same way (CM_CapsuleRadius).
 A box or a capsule traced against it meets it where the moving shape's
 centre reaches a box with rounded edges and corners: the capsule's straight
 part stretched by the box's half sizes (or by the moving capsule's straight
@@ -616,8 +1244,8 @@ The plane is the shape's normal where the centre stops, through the moving
 centre in world space, as id's capsule code had it; a box or point traced
 against a temporary box still gets the box's face plane, in its own frame.
 
-A capsule against the world's brushes and inline models is still id's
-sphere-against-brush code, square at the brushes' edges and corners.
+A capsule against the world's brushes and inline models is exact too, with
+the brushes' edges and corners rounded (#242, CAPSULES AGAINST BRUSHES).
 
 ===============================================================================
 */
@@ -833,16 +1461,15 @@ A box (or a point) or a capsule, moving or not, against a temporary capsule
 */
 static void CM_TraceThroughCapsule( traceWork_t *tw, clipHandle_t model ) {
 	vec3_t mins, maxs;
-	double centre[3], half[3], radius, straight, hx, hz;
+	double centre[3], half[3], radius, straight, hz;
 	int i;
 
 	CM_ModelBounds( model, mins, maxs );
 	for ( i = 0; i < 3; i++ ) {
 		centre[i] = ( (double)mins[i] + maxs[i] ) * 0.5;
 	}
-	hx = ( (double)maxs[0] - mins[0] ) * 0.5;
 	hz = ( (double)maxs[2] - mins[2] ) * 0.5;
-	radius = hx < hz ? hx : hz;
+	radius = CM_CapsuleRadius( ( (double)maxs[0] - mins[0] ) * 0.5, ( (double)maxs[1] - mins[1] ) * 0.5, hz );
 	straight = hz - radius;	// half the length of its straight part
 
 	if ( tw->sphere.use ) {
@@ -1072,7 +1699,7 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 	}
 	else {
 		tw.sphere.use = capsule;
-		tw.sphere.radius = ( tw.size[1][0] > tw.size[1][2] ) ? tw.size[1][2]: tw.size[1][0];
+		tw.sphere.radius = CM_CapsuleRadius( tw.size[1][0], tw.size[1][1], tw.size[1][2] );
 		tw.sphere.halfheight = tw.size[1][2];
 		VectorSet( tw.sphere.offset, 0, 0, tw.size[1][2] - tw.sphere.radius );
 	}
@@ -1242,7 +1869,6 @@ void CM_TransformedBoxTrace( trace_t *results, const vec3_t start, const vec3_t 
 	vec3_t		symetricSize[2];
 	vec3_t		matrix[3], transpose[3];
 	int			i;
-	float		halfwidth;
 	float		halfheight;
 	float		t;
 	sphere_t	sphere;
@@ -1278,11 +1904,10 @@ void CM_TransformedBoxTrace( trace_t *results, const vec3_t start, const vec3_t 
 		rotated = qfalse;
 	}
 
-	halfwidth = symetricSize[ 1 ][ 0 ];
 	halfheight = symetricSize[ 1 ][ 2 ];
 
 	sphere.use = capsule;
-	sphere.radius = ( halfwidth > halfheight ) ? halfheight : halfwidth;
+	sphere.radius = CM_CapsuleRadius( symetricSize[1][0], symetricSize[1][1], halfheight );
 	sphere.halfheight = halfheight;
 	t = halfheight - sphere.radius;
 
@@ -1296,9 +1921,11 @@ void CM_TransformedBoxTrace( trace_t *results, const vec3_t start, const vec3_t 
 		CreateRotationMatrix(angles, matrix);
 		RotatePoint(start_l, matrix);
 		RotatePoint(end_l, matrix);
-		// rotated sphere offset for capsule
+		// rotated sphere offset for capsule: (0 0 t) turned as the trace
+		// is. id negated its y, which put the capsule's axis on the wrong
+		// side whenever the model had roll (#242).
 		sphere.offset[0] = matrix[0][ 2 ] * t;
-		sphere.offset[1] = -matrix[1][ 2 ] * t;
+		sphere.offset[1] = matrix[1][ 2 ] * t;
 		sphere.offset[2] = matrix[2][ 2 ] * t;
 	}
 	else {
