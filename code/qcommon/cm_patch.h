@@ -114,7 +114,3 @@ typedef struct {
 
 
 struct patchCollide_s	*CM_GeneratePatchCollide( int width, int height, vec3_t *points );
-
-// capsules against a facet's polygon, exact (cm_trace.c, #247)
-void CM_TraceCapsuleThroughFacet( traceWork_t *tw, const patchCollide_t *pc, int facetNum );
-qboolean CM_CapsuleInFacet( const traceWork_t *tw, const patchCollide_t *pc, int facetNum );

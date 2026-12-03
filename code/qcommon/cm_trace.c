@@ -167,10 +167,10 @@ static void CM_BrushHull( const cbrush_t *b, cmHull_t *h ) {
 	h->sides = b->sides;
 	h->planes = NULL;
 	h->numPlanes = b->numsides;
-	h->verts = cm.hullVerts;
+	h->verts = (const vec3_t *)cm.hullVerts;
 	h->firstVert = b->firstHullVert;
 	h->numVerts = b->numHullVerts;
-	h->edges = cm.hullEdges + b->firstHullEdge;
+	h->edges = (const int (*)[2])( cm.hullEdges + b->firstHullEdge );
 	h->numEdges = b->numHullEdges;
 	h->faces = cm.hullFaces + b->firstHullFace;
 	h->numFaces = b->numHullFaces;
