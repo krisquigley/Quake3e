@@ -3,10 +3,13 @@
   "map": "kqcook1.map",
   "cook": {"models": {"scale": 64}},
   "materials": {
-    "painted_wood": {"friction": 0.6, "restitution": 0.2, "density": 600, "sound": "wood"}
+    "painted_wood": {"friction": 0.6, "restitution": 0.2, "density": 600, "sound": "wood"},
+    "slate": {"friction": 0.8, "restitution": 0.05, "density": 2700, "sound": "stone"}
   },
   "props": [
     {"id": "panel", "model": "models/kqprop.gltf", "origin": [0, 448, 0], "angles": [0, 0, 0],
-     "body": {"type": "static", "material": "painted_wood"}}
+     "body": {"type": "static", "material": "painted_wood"}},
+    {"id": "tilted", "model": "models/kqprop.gltf", "origin": [-320, -128, 48], "angles": [30, 90, 15],
+     "scale": 2, "body": {"type": "none", "material": "slate"}}
   ]
 }

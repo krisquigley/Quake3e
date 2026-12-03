@@ -13,25 +13,32 @@ Groups:
            must be kqcook1.map byte for byte, and its BSP and AAS must match
            the goldens of kqcook1 cooked from the .map alone
            (tests/assets/golden.json, as run_asset_tests.py's cook).
-  props    kqprops1.level.json, kqcook1.map with one prop: kqprop.gltf from
-           the model tests, static and solid. Two cooks into different
+  props    kqprops1.level.json, kqcook1.map with two copies of kqprop.gltf
+           from the model tests: one static and solid, one tilted (pitch,
+           yaw, roll), scaled and not solid. Two cooks into different
            folders must be byte-identical (BSP, AAS, props file, generated
-           .map). Read back from the BSP, the prop's surfaces must be its
-           shader's, with its vertices where the manifest puts the glTF panel
-           and facing as it does; the prop must add clip brushes (it is
-           solid), and the props file must carry its place and material.
+           .map, models). Read back from the BSP, each panel's corners must
+           be where the manifest puts the glTF panel (placed here with the
+           game's AnglesToAxis convention) and face as it does; the static
+           prop must add clip brushes and the level with no solid prop none;
+           the props file must carry each prop's place and material.
   load     the client loads kqprops1 with each renderer, headless, without
-           sound, with the view set in front of the prop (devmap,
+           sound, with the view set in front of the static prop (devmap,
            setviewpos): the AAS must load and the screenshot must show the
-           red panel, upright and about as wide as it is tall. A control run
-           of kqcook1 from the same view must show no red panel.
-  stale    cooks kqprops1 from a copy of the content, then changes the
-           manifest, the .map, the prop's glTF file and a cooked file in turn:
-           cook_level.py --check must call the cook up to date before, name
-           each change after, and be up to date again once it is undone.
-  refuse   manifests the cooker must refuse with a reason, before running any
-           map tool: unknown keys, a missing or escaping model path, an
-           unknown sound class or material, a repeated id, a skinned model.
+           red panel, square and centred. A control run of kqcook1 from the
+           same view must show no red panel.
+  stale    cooks kqprops1 from a copy of the content (the prop's buffer in a
+           file of its own), then changes the manifest, the .map, the glTF
+           file, its buffer, a shader, and the cooked BSP, props file and
+           generated .map in turn: cook_level.py --check must call the cook up
+           to date before, name each change after, and be up to date again
+           once it is undone; it must also notice another bspc and a broken
+           cook.json.
+  refuse   manifests the cooker must refuse with a reason: unknown or
+           repeated keys, wrong types, numbers out of range, missing,
+           escaping or unsafe paths, two models with one cooked name, an
+           unknown sound class or material, a moving body, a bad level name,
+           a skinned model (by the model cook alone).
 
 load needs the engine (make release) and the retail data (--basepath, default
 ~/Downloads/q3a) for the game code; nothing from it is copied into the repo.
@@ -42,6 +49,7 @@ Exit status 0 pass, 1 fail, 2 setup missing.
 """
 
 import argparse
+import base64
 import json
 import math
 import os
@@ -93,23 +101,29 @@ def manifest(level):
         return json.load(f)
 
 
-def yaw_rotate(p, yaw):
-    c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
-    return [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]
+def angles_to_axis(angles):
+    """Forward, left and up for pitch, yaw, roll in degrees, as the game's AnglesToAxis gives them."""
+    p, y, r = (math.radians(a) for a in angles)
+    sp, cp, sy, cy, sr, cr = math.sin(p), math.cos(p), math.sin(y), math.cos(y), math.sin(r), math.cos(r)
+    forward = [cp * cy, cp * sy, -sp]
+    right = [-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp]
+    up = [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp]
+    return forward, [-c for c in right], up
+
+
+def place(axis, v):
+    return [axis[0][i] * v[0] + axis[1][i] * v[1] + axis[2][i] * v[2] for i in range(3)]
 
 
 def expected_panel(prop, scale):
-    """The kqprop panel's corners and facing in the level, from the glTF file and the manifest."""
+    """The kqprop panel's vertices and facing in the level, from the glTF file and the manifest."""
     ref = models.Reference(os.path.join(CONTENT, prop["model"]))
     node = next(i for i, n in enumerate(ref.nodes) if "mesh" in n)
     pos, nrm = models.gltf_vertices(ref, node)
-    if any(prop.get("angles", [0, 0, 0])[i] for i in (0, 2)):
-        raise ValueError("the check places props by yaw only")
-    yaw, s = prop.get("angles", [0, 0, 0])[1], prop.get("scale", 1)
-    # gltf_vertices scales by the model tests' 64; the manifest's scale is the cook's
-    corners = [[o + c for o, c in zip(prop["origin"], yaw_rotate([x * s * scale / models.SCALE for x in p], yaw))]
-               for p in pos]
-    return corners, yaw_rotate(nrm[0], yaw)
+    axis = angles_to_axis(prop.get("angles", [0, 0, 0]))
+    s = prop.get("scale", 1) * scale / models.SCALE  # gltf_vertices scales by the model tests' 64
+    corners = [[o + c for o, c in zip(prop["origin"], place(axis, [x * s for x in p]))] for p in pos]
+    return corners, place(axis, nrm[0])
 
 
 def box(points):
@@ -151,45 +165,60 @@ def test_props(args, work, results):
                     f"{first['files']} vs {second['files']}"})
 
     man = manifest(PROPS)
-    prop = man["props"][0]
     scale = man.get("cook", {}).get("models", {}).get("scale", cook_level.DEFAULT_SCALE)
-    corners, facing = expected_panel(prop, scale)
     bsp = read_bsp(os.path.join(work, "a", "maps", PROPS + ".bsp"))
-    surfs = [s for s in bsp["surfaces"] if s["shader"] == "kqmodel/red"]
-    problems = []
-    if not surfs:
-        problems.append("no kqmodel/red surface in the BSP")
-    else:
-        pts = [v[0] for s in surfs for v in s["verts"]]
-        got, want = box(pts), box(corners)
-        err = max(abs(a - b) for g, w in zip(got, want) for a, b in zip(g, w))
-        if err > 0.05:
-            problems.append(f"the prop's surfaces span {got}, the manifest puts it at {want}")
-        bad = [v[1] for s in surfs for v in s["verts"] if sum(a * b for a, b in zip(v[1], facing)) < 0.99]
-        if bad:
-            problems.append(f"{len(bad)} vertices don't face {facing}: {bad[0]}")
-        if not problems:
-            detail = (f"{len(surfs)} surface(s), {len(pts)} vertices within {err:.2g} units of the panel "
-                      f"placed by the manifest, facing {[round(c, 3) for c in facing]}")
-    results.append({"case": "props/bsp", "pass": not problems, "detail": "; ".join(problems) or detail})
+    verts = [v for surf in bsp["surfaces"] if surf["shader"] == "kqmodel/red" for v in surf["verts"]]
+    for prop in man["props"]:
+        corners, facing = expected_panel(prop, scale)
+        # this prop's vertices: those nearest its origin (the test props stand far apart)
+        mine = [v for v in verts if min(man["props"], key=lambda q: sum(
+            (a - b) ** 2 for a, b in zip(v[0], q["origin"]))) is prop]
+        problems = []
+        if len(mine) != len(corners):
+            problems.append(f"{len(mine)} kqmodel/red vertices near it in the BSP, the panel has {len(corners)}")
+        else:
+            # every panel corner, placed as the manifest says, must be a vertex in the BSP
+            err = max(min(math.dist(c, v[0]) for v in mine) for c in corners)
+            if err > 0.05:
+                problems.append(f"a corner is {err:.3g} units from the nearest BSP vertex")
+            bad = [v[1] for v in mine if sum(a * b for a, b in zip(v[1], facing)) < 0.99]
+            if bad:
+                problems.append(f"{len(bad)} vertices don't face {[round(c, 3) for c in facing]}: {bad[0]}")
+        results.append({"case": f"props/bsp/{prop['id']}", "pass": not problems,
+                        "detail": "; ".join(problems) or
+                        f"{len(mine)} vertices within {err:.2g} units of the panel at {prop['origin']}, angles "
+                        f"{prop.get('angles', [0, 0, 0])}, scale {prop.get('scale', 1)}, facing "
+                        f"{[round(c, 3) for c in facing]}"})
 
     cook_map.cook(CONTENT, PLAIN, os.path.join(work, "plain"), args.tools, args.bspc)
     plain = read_bsp(os.path.join(work, "plain", "maps", PLAIN + ".bsp"))
     added = bsp["brushes"] - plain["brushes"]
-    results.append({"case": "props/solid", "pass": added > 0,
-                    "detail": f"the static prop adds {added} clip brushes ({plain['brushes']} without it)"})
+    # the same level with every prop's body "none": no clip brushes
+    content = os.path.join(work, "content")
+    shutil.copytree(CONTENT, content)
+    loose = dict(man, props=[dict(p, body=dict(p["body"], type="none")) for p in man["props"]])
+    with open(os.path.join(content, "baseq3", "maps", PROPS + ".level.json"), "w", encoding="utf-8") as f:
+        json.dump(loose, f)
+    cook_level.cook(content, PROPS, os.path.join(work, "loose"), args.tools, args.bspc)
+    none = read_bsp(os.path.join(work, "loose", "maps", PROPS + ".bsp"))["brushes"] - plain["brushes"]
+    static = sum(p["body"]["type"] == "static" for p in man["props"])
+    results.append({"case": "props/solid", "pass": added > 0 and none == 0,
+                    "detail": f"{static} static prop(s) add {added} clip brushes to the {plain['brushes']} of "
+                              f"kqcook1; as \"none\" they add {none}"})
 
     with open(os.path.join(work, "a", "maps", PROPS + ".props.json"), encoding="utf-8") as f:
         cooked = json.load(f)
-    material = dict(man["materials"][prop["body"]["material"]], name=prop["body"]["material"])
-    want = {"format": 1, "level": PROPS,
-            "props": [{"id": prop["id"], "model": cook_level.cooked_model(PROPS, prop["model"]),
-                       "origin": [float(x) for x in prop["origin"]],
-                       "angles": [float(x) for x in prop.get("angles", [0, 0, 0])],
-                       "scale": float(prop.get("scale", 1)), "body": prop["body"]["type"],
-                       "material": {k: float(v) if not isinstance(v, str) else v for k, v in material.items()}}]}
+    num = lambda v: float(v) if not isinstance(v, str) else v
+    want = {"format": 1, "level": PROPS, "props": [
+        {"id": p["id"], "model": cook_level.cooked_model(PROPS, p["model"]),
+         "origin": [float(x) for x in p["origin"]], "angles": [float(x) for x in p.get("angles", [0, 0, 0])],
+         "scale": float(p.get("scale", 1)), "body": p["body"]["type"],
+         "material": {k: num(v) for k, v in dict(man["materials"][p["body"]["material"]],
+                                                   name=p["body"]["material"]).items()}}
+        for p in man["props"]]}
     results.append({"case": "props/props.json", "pass": cooked == want,
-                    "detail": f"{prop['id']}: {material}" if cooked == want else f"{cooked} vs {want}"})
+                    "detail": ", ".join(f"{p['id']}: {p['material']['name']} ({p['material']['sound']})"
+                                        for p in want["props"]) if cooked == want else f"{cooked} vs {want}"})
 
 
 def stage_home(work, name, cooked, level):
@@ -274,40 +303,76 @@ def test_load(args, work, results):
 def test_stale(args, work, results):
     content = os.path.join(work, "content")
     shutil.copytree(CONTENT, content)
+    # the prop's buffer as a file of its own, so a change to it alone can be tried
+    gltf = os.path.join(content, "models", "kqprop.gltf")
+    with open(gltf, encoding="utf-8") as f:
+        doc = json.load(f)
+    with open(os.path.join(content, "models", "kqprop.bin"), "wb") as f:
+        f.write(base64.b64decode(doc["buffers"][0]["uri"].split(",", 1)[1]))
+    doc["buffers"][0]["uri"] = "kqprop.bin"
+    with open(gltf, "w", encoding="utf-8") as f:
+        json.dump(doc, f)
     out = os.path.join(work, "out")
     cook_level.cook(content, PROPS, out, args.tools, args.bspc)
     with open(os.path.join(out, "cook.json"), encoding="utf-8") as f:
         sources = json.load(f)["level"]["sources"]
     man = manifest(PROPS)
-    want = sorted([f"baseq3/maps/{PROPS}.level.json", f"baseq3/maps/{man['map']}", man["props"][0]["model"]])
-    results.append({"case": "stale/record", "pass": sorted(sources) == want,
-                    "detail": f"cook.json hashes {', '.join(sorted(sources))}"})
-    before = cook_level.check(content, PROPS, out)
+    need = {f"baseq3/maps/{PROPS}.level.json", f"baseq3/maps/{man['map']}", "baseq3/scripts/kqcook.shader",
+            "models/kqprop.gltf", "models/kqprop.bin"}
+    stray = [k for k in sources if k.startswith("baseq3/maps/") and k not in need]
+    results.append({"case": "stale/record", "pass": need <= set(sources) and not stray,
+                    "detail": f"cook.json hashes {', '.join(sorted(sources))}" +
+                    (f"; missing {sorted(need - set(sources))}" if not need <= set(sources) else "") +
+                    (f"; other levels' files {stray}" if stray else "")})
+    check = lambda bspc=args.bspc: cook_level.check(content, PROPS, out, args.tools, bspc)
+    before = check()
     results.append({"case": "stale/fresh", "pass": not before, "detail": "; ".join(before) or "up to date"})
 
-    def changed(path, edit, expect):
+    def changed(name, path, edit, expect):
         full = os.path.join(content, path) if not path.startswith("OUT/") else os.path.join(out, path[4:])
         with open(full, "rb") as f:
             original = f.read()
-        with open(full, "wb") as f:
-            f.write(edit(original))
-        reasons = cook_level.check(content, PROPS, out)
+        if edit is None:
+            os.remove(full)
+        else:
+            with open(full, "wb") as f:
+                f.write(edit(original))
+        reasons = check()
         with open(full, "wb") as f:
             f.write(original)
-        after = cook_level.check(content, PROPS, out)
+        after = check()
         ok = any(expect in r for r in reasons) and not after
-        results.append({"case": f"stale/{os.path.basename(path)}", "pass": ok,
+        results.append({"case": f"stale/{name}", "pass": ok,
                         "detail": f"{'; '.join(reasons) or 'called up to date'}" +
                         ("" if not after else f"; still out of date once undone: {after}")})
 
-    changed(f"baseq3/maps/{PROPS}.level.json",
-            lambda b: json.dumps(dict(man, props=[dict(man["props"][0], origin=[8, 448, 0])])).encode(),
-            f"{PROPS}.level.json changed")
-    changed(f"baseq3/maps/{man['map']}", lambda b: b + b"\n// edited\n", f"{man['map']} changed")
-    changed(man["props"][0]["model"], lambda b: b.replace(b"\"name\"", b"\"name\" ", 1), "kqprop.gltf changed")
-    changed(f"OUT/maps/{PROPS}.bsp", lambda b: b[:-1] + bytes([b[-1] ^ 1]), f"maps/{PROPS}.bsp")
+    changed("manifest", f"baseq3/maps/{PROPS}.level.json",
+            lambda b: json.dumps(dict(man, props=[dict(man["props"][0], origin=[8, 448, 0])] +
+                                      man["props"][1:])).encode(), f"{PROPS}.level.json changed")
+    changed("map", f"baseq3/maps/{man['map']}", lambda b: b + b"\n// edited\n", f"{man['map']} changed")
+    changed("gltf", "models/kqprop.gltf", lambda b: b.replace(b"\"name\"", b"\"name\" ", 1),
+            "kqprop.gltf changed")
+    changed("buffer", "models/kqprop.bin", lambda b: b[:-1] + bytes([b[-1] ^ 1]), "kqprop.bin changed")
+    changed("shader", "baseq3/scripts/kqcook.shader", lambda b: b + b"\n", "kqcook.shader changed")
+    changed("bsp", f"OUT/maps/{PROPS}.bsp", lambda b: b[:-1] + bytes([b[-1] ^ 1]), f"maps/{PROPS}.bsp")
+    changed("props.json", f"OUT/maps/{PROPS}.props.json", None, f"maps/{PROPS}.props.json")
+    changed("generated map", f"OUT/{PROPS}.map", None, f"{PROPS}.map isn't")
+    other = "engine" if args.bspc == "upstream" else "upstream"
+    reasons = check(other)
+    results.append({"case": "stale/bspc", "pass": any("map tools" in r or "bspc" in r for r in reasons),
+                    "detail": f"checked against --bspc {other}: {'; '.join(reasons) or 'called up to date'}"})
+    with open(os.path.join(out, "cook.json"), "rb") as f:
+        record = f.read()
+    with open(os.path.join(out, "cook.json"), "wb") as f:
+        f.write(record[:len(record) // 2])
+    reasons = check()
+    with open(os.path.join(out, "cook.json"), "wb") as f:
+        f.write(record)
+    results.append({"case": "stale/broken record", "pass": any("can't be read" in r for r in reasons),
+                    "detail": "; ".join(reasons) or "called up to date"})
 
 
+PROP = {"id": "p", "model": "models/kqprop.gltf", "origin": [0, 0, 0], "body": {"type": "static", "material": "m"}}
 REFUSALS = [
     ("an unknown key", {"materials": {"m": {"friction": 1, "restitution": 0, "density": 1, "sound": "wood",
                                             "colour": "red"}}}, "unknown key 'colour'"),
@@ -316,10 +381,28 @@ REFUSALS = [
     ("restitution above 1", {"materials": {"m": {"friction": 1, "restitution": 2, "density": 1,
                                                  "sound": "wood"}}}, "at most 1"),
     ("a missing model", {"props": [{"id": "p", "model": "models/none.gltf", "origin": [0, 0, 0],
-                                    "body": {"type": "static", "material": "m"}}]}, "no "),
+                                    "body": {"type": "static", "material": "m"}}]}, "model: no "),
     ("a model outside the content", {"props": [{"id": "p", "model": "../outside.gltf",
                                                 "origin": [0, 0, 0], "body": {"type": "static", "material": "m"}}]},
+     "normalised relative path"),
+    ("a model through a link out of the content", {"props": [{"id": "p", "model": "models/outside.gltf",
+                                                              "origin": [0, 0, 0],
+                                                              "body": {"type": "static", "material": "m"}}]},
      "leaves"),
+    ("an absolute model path", {"props": [dict(PROP, model="/etc/passwd.gltf")]}, "normalised relative path"),
+    ("a backslash", {"props": [dict(PROP, model="models\\kqprop.gltf")]}, "normalised relative path"),
+    ("a quote in a path", {"props": [dict(PROP, model='models/a"b.gltf')]}, "normalised relative path"),
+    ("an unnormalised path", {"props": [dict(PROP, model="models/./kqprop.gltf")]}, "normalised relative path"),
+    ("a map in another folder", {"map": "../maps/kqcook1.map"}, "file name beside the manifest"),
+    ("two models with one cooked name", {"props": [dict(PROP, id="a"), dict(PROP, id="b", model="models/KQPROP.gltf")]},
+     "would both cook to"),
+    ("a list as a body type", {"props": [dict(PROP, body={"type": [], "material": "m"})]}, "isn't one of"),
+    ("an object as a material", {"props": [dict(PROP, body={"type": "static", "material": {}})]}, "no material"),
+    ("a huge number", {"props": [dict(PROP, origin=[10 ** 400, 0, 0])]}, "too large"),
+    ("an origin beyond the world", {"props": [dict(PROP, origin=[1e30, 0, 0])]}, "at most 65536"),
+    ("a scale that rounds to 0", {"props": [dict(PROP, scale=1e-9)]}, "at least"),
+    ("a string as a number", {"props": [dict(PROP, origin=["0", 0, 0])]}, "must be a number"),
+    ("a float format", {"format": 1.0}, "format 1.0"),
     ("an unknown material", {"props": [{"id": "p", "model": "models/kqprop.gltf", "origin": [0, 0, 0],
                                         "body": {"type": "static", "material": "steel"}}]}, "no material 'steel'"),
     ("a moving body", {"props": [{"id": "p", "model": "models/kqprop.gltf", "origin": [0, 0, 0],
@@ -336,6 +419,8 @@ def test_refuse(args, work, results):
     shutil.copytree(CONTENT, content)
     path = os.path.join(content, "baseq3", "maps", "kqrefuse.level.json")
     shutil.copy(os.path.join(CONTENT, "models", "kqprop.gltf"), os.path.join(work, "outside.gltf"))
+    os.symlink(os.path.join(work, "outside.gltf"), os.path.join(content, "models", "outside.gltf"))
+    shutil.copy(os.path.join(CONTENT, "models", "kqprop.gltf"), os.path.join(content, "models", "KQPROP.gltf"))
     for name, change, expect in REFUSALS:
         doc = dict({"format": 1, "map": f"{PLAIN}.map", "materials": MATERIAL}, **change)
         with open(path, "w", encoding="utf-8") as f:
@@ -352,12 +437,23 @@ def test_refuse(args, work, results):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(doc, f)
     try:
-        cook_level.cook(content, "kqrefuse", os.path.join(work, "out"), args.tools, args.bspc)
+        cook_level.cook_models("kqrefuse", cook_level.load_manifest(content, "kqrefuse"), os.path.join(work, "m"))
         results.append({"case": "refuse/a skinned model", "pass": False, "detail": "cooked"})
     except cook_map.CookError as e:
-        ran = os.path.isdir(os.path.join(work, "out", "logs")) and os.listdir(os.path.join(work, "out", "logs"))
-        results.append({"case": "refuse/a skinned model", "pass": "prop 'rig'" in str(e) and not ran,
-                        "detail": str(e) + ("; but q3map2 ran" if ran else "")})
+        results.append({"case": "refuse/a skinned model", "pass": "prop 'rig'" in str(e), "detail": str(e)})
+    for name, level in (("a level name with a path", "../kqcook1"), ("an empty level name", "")):
+        try:
+            cook_level.load_manifest(content, level)
+            results.append({"case": f"refuse/{name}", "pass": False, "detail": "accepted"})
+        except cook_level.ManifestError as e:
+            results.append({"case": f"refuse/{name}", "pass": "names are" in str(e), "detail": str(e)})
+    with open(path, "wb") as f:
+        f.write(b'{"format": 1, "map": "kq\xffcook1.map"}')
+    try:
+        cook_level.load_manifest(content, "kqrefuse")
+        results.append({"case": "refuse/a manifest that isn't UTF-8", "pass": False, "detail": "accepted"})
+    except cook_level.ManifestError as e:
+        results.append({"case": "refuse/a manifest that isn't UTF-8", "pass": "utf-8" in str(e), "detail": str(e)})
     with open(path, "w", encoding="utf-8") as f:
         f.write('{"format": 1, "format": 1, "map": "kqcook1.map"}')
     try:

@@ -165,10 +165,12 @@ sound class: one of the audio's acoustic materials, `spg_acoustics` in
 with `cook_map.py`, so q3map2 bakes the props into the BSP; static props are solid,
 clipped from their triangles. It also writes `<level>.props.json` beside the BSP,
 holding each prop's place, body type and material for the game (nothing reads it
-yet). `cook.json` gains a `level` entry with the SHA-256 of the manifest, the `.map`,
-each glTF file and the cooker's scripts, and `--check` says whether a cook is out of
-date. The format is in its docstring. Moving props need game code and come later; a
-manifest asking for one is refused.
+yet). `cook.json` gains a `level` entry with the SHA-256 of what the cook read (the
+manifest, the `.map`, the shaders and the rest of the content's `baseq3`, each glTF file
+and its buffers, the cooker's scripts), and `--check` says what changed since,
+including the map tools and the cooked files. The format and its limits are in the
+script's docstring. Moving props need game code and come later (#165); a manifest
+asking for one is refused.
 
 ```sh
 python3 tools/assets/cook_level.py --content tests/assets/content --level kqprops1 --out /tmp/level
@@ -176,8 +178,9 @@ python3 tools/assets/cook_level.py --content tests/assets/content --level kqprop
 ```
 
 The test manifests are `kqcook1.level.json`, `kqcook1.map` with no props, and
-`kqprops1.level.json`, the same map with the kqprop panel standing in front of a
-spawn point.
+`kqprops1.level.json`, the same map with two copies of the kqprop panel: a static one
+standing in front of a spawn point, and one tilted (pitch, yaw and roll), scaled 2 and
+not solid.
 
 ## `run_level_tests.py`
 
@@ -188,14 +191,23 @@ python3 tests/assets/run_level_tests.py --only refuse   # no map tools, engine o
 
 - `noprops`: kqcook1's manifest generates `kqcook1.map` byte for byte, and cooks to
   the BSP and AAS goldens of the `.map` alone.
-- `props`: kqprops1 cooks to the same bytes twice. Read back from the BSP, the prop's
-  surface is where the manifest puts the glTF panel and faces the same way; the prop
-  adds clip brushes; and the props file carries its place and material.
+- `props`: kqprops1 cooks to the same bytes twice (BSP, AAS, props file, generated
+  `.map`, models). Read back from the BSP, every corner of each panel is where the
+  manifest puts it (worked out from the glTF file with the game's `AnglesToAxis`
+  convention, independently of q3map2) and faces the same way; the static prop adds
+  clip brushes and the same level with no solid props adds none; the props file
+  carries each prop's place and material. With pitch and roll swapped in the generated
+  `.map`, the tilted panel fails by 52 units.
 - `load`: the client loads kqprops1 with each renderer, with the view set in front of
-  the prop. The AAS loads, and the screenshot shows the red panel, square and
+  the static prop. The AAS loads, and the screenshot shows the red panel, square and
   centred. A control run of kqcook1 from the same view shows no red panel.
-- `stale`: after a cook, `--check` names a changed manifest, `.map`, glTF file or
-  cooked BSP, and says the cook is up to date again once the change is undone.
-- `refuse`: manifests with an unknown key, a repeated key or id, a missing model or one
-  outside the content, an unknown sound class or material, a moving body, the wrong
-  format or a skinned model are refused, with a reason, before any map tool runs.
+- `stale`: after a cook (of a copy of the content, with the prop's buffer in a file of
+  its own), `--check` names a changed manifest, `.map`, glTF file, buffer or shader, a
+  changed or missing BSP, props file or generated `.map`, another bspc, and a broken
+  `cook.json`, and says the cook is up to date again once each change is undone.
+- `refuse`: manifests with unknown or repeated keys, a repeated id, wrong value types,
+  numbers too large or out of range, a missing model or one outside the content (by
+  `..`, an absolute path or a link), unsafe or unnormalised paths, two models with one
+  cooked name, an unknown sound class or material, a moving body, the wrong format, a
+  level name with a path, a manifest that isn't UTF-8, or a skinned model, are refused
+  with a reason.

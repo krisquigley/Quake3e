@@ -193,8 +193,11 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream", prepar
     work = os.path.join(out, "work")
     logs = os.path.join(out, "logs")
     maps_out = os.path.join(out, "maps")
-    if os.path.isdir(maps_out) and not os.path.isfile(os.path.join(out, "cook.json")):
+    if os.path.isdir(maps_out) and os.listdir(maps_out) and not os.path.isfile(os.path.join(out, "cook.json")):
         raise CookError(f"{maps_out} exists and wasn't made by a cook (no cook.json beside it); not replacing it")
+    record_path = os.path.join(out, "cook.json")
+    if os.path.isfile(record_path):
+        os.remove(record_path)  # written again last: a cook that fails leaves no record of the old one
     for d in (work, logs, maps_out):
         shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(os.path.join(content, "baseq3"), os.path.join(work, "baseq3"))
@@ -226,6 +229,7 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream", prepar
     for name, data in sorted(extra_files.items()):
         with open(os.path.join(maps_out, name), "wb") as f:
             f.write(data)
+    extra_paths = [os.path.join(maps_out, name) for name in sorted(extra_files)]
 
     record = {
         "map": mapname,
@@ -234,11 +238,11 @@ def cook(content, mapname, out, tools_dir=DEFAULT_TOOLS, bspc="upstream", prepar
         "bspc_build": bspc_build,
         "q3map2_stages": Q3MAP2_STAGES,
         "bspc_args": BSPC_ARGS,
-        "files": {os.path.basename(p): sha256(p) for p in (bsp, aas)},
+        "files": {os.path.basename(p): sha256(p) for p in (bsp, aas, *extra_paths)},
     }
     record.update(extra_record)
     with open(os.path.join(out, "cook.json"), "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=2)
+        json.dump(record, f, indent=2, sort_keys=True)
         f.write("\n")
     return record
 
