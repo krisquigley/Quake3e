@@ -1,4 +1,43 @@
 {
+  "darwin-aarch64": {
+    "kqcook1": {
+      "compilers": {
+        "bspc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "q3map2": "Apple clang version 17.0.0 (clang-1700.0.13.5)"
+      },
+      "files": {
+        "kqcook1.aas": "a9a4ceb973547c115bea503fa33f50478a10af4909f84f5dca1f57d99f533251",
+        "kqcook1.bsp": "9f9ec3e9b9755eff15fa2b7f981bbee01367b916ac819d0725a8b3ea1761335e"
+      },
+      "tools": {
+        "bspc": "10d23c5ebd042ddc5d03e17de0f560f5076649dc",
+        "q3map2": "270af88f3c2471f6773bded0b5760a3115b52965"
+      }
+    },
+    "kqcook1+engine-bspc": {
+      "compilers": {
+        "bspc": "Apple clang version 17.0.0 (clang-1700.0.13.5)",
+        "q3map2": "Apple clang version 17.0.0 (clang-1700.0.13.5)"
+      },
+      "files": {
+        "kqcook1.aas": "2be3527e16f5c94633f34fedf447c5370b1d834e417bf22df940a2ea08f98ab0",
+        "kqcook1.bsp": "9f9ec3e9b9755eff15fa2b7f981bbee01367b916ac819d0725a8b3ea1761335e"
+      },
+      "tools": {
+        "bspc": "engine",
+        "q3map2": "270af88f3c2471f6773bded0b5760a3115b52965"
+      }
+    },
+    "models": {
+      "files": {
+        "kqprop.iqm": "72f891388d872d31caa897472d8e693307c3babc97729c3dcbedfdd9e46e6a12",
+        "kqprop.md3": "521f6722d3300e08792cb9c987f8b84cad765fd9dd3382e4c9deb8d828bdb36b",
+        "kqrig.iqm": "0224974237ca83b095683d5fba7bd57aef90d306f83cf6eca461717a0c73be53"
+      },
+      "fps": 30.0,
+      "scale": 64.0
+    }
+  },
   "linux-x86_64": {
     "kqcook1": {
       "compilers": {

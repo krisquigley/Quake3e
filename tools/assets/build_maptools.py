@@ -8,8 +8,9 @@ Fetches q3map2 and bspc at pinned commits and builds them (#140, step 1 of #41).
 
 Sources go to DIR/src/<tool>, binaries to DIR/bin/q3map2 and DIR/bin/bspc, each
 with a <tool>.commit stamp that tools/assets/cook_map.py checks, and a
-<tool>.compiler stamp (gcc's version), which the cook records: the output
-can change with the compiler as well as with the commit.
+<tool>.compiler stamp (gcc's version, or clang's first line), which the
+cook records: the output can change with the compiler as well as with the
+commit.
 An existing checkout is reused only when it is at the pinned commit and has no
 local changes; otherwise the build stops. The tools are GPL-2.0-or-later and
 stay outside this repository: the pipeline only runs them, it never links or
@@ -22,12 +23,19 @@ GAME_OBJS in bspc's Makefile) with the upstream optimisation flags
 its -D_FORTIFY_SOURCE=2), plus what current GCC needs: -std=gnu99 (bspc
 defines its own 'false' and 'true') and -fpermissive (implicit declarations).
 
+On macOS, gcc is Apple's clang (q3e-coord #9). Clang has no -fpermissive and,
+since version 16, makes those diagnostics errors, so they are lowered to
+warnings one by one. bspc's q_platform.h knows macOS only on ppc, i386 and
+x86_64, so on arm64 the build says what the architecture and byte order are.
+Homebrew's libjpeg comes from pkg-config, and unzip.c's zlib from the system.
+
 Needs git, gcc and pkg-config, with glib-2.0, libxml-2.0, libpng and libjpeg
-for q3map2. Exit status 0 built, 1 failed, 2 setup missing.
+for q3map2 (on macOS, Homebrew's). Exit status 0 built, 1 failed, 2 setup missing.
 """
 
 import argparse
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -85,9 +93,31 @@ def checkout(prefix, name):
     return src
 
 
+def is_clang():
+    """On macOS, gcc is Apple's clang."""
+    out = subprocess.run(["gcc", "--version"], check=True, capture_output=True, text=True).stdout
+    return "clang" in out
+
+
 def compiler_version():
+    if is_clang():
+        out = subprocess.run(["gcc", "--version"], check=True, capture_output=True, text=True).stdout
+        return out.splitlines()[0].strip()
     out = subprocess.run(["gcc", "-dumpfullversion"], check=True, capture_output=True, text=True).stdout.strip()
     return f"gcc {out}"
+
+
+def lenient():
+    """What the old C needs to build: gcc's -fpermissive. Since clang 16 the
+    same diagnostics are errors by default, and -w doesn't lower them."""
+    if is_clang():
+        return ["-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int",
+                "-Wno-error=int-conversion", "-Wno-error=incompatible-function-pointer-types"]
+    return ["-fpermissive"]
+
+
+def has_pkg(name):
+    return subprocess.run(["pkg-config", "--exists", name]).returncode == 0
 
 
 def pkg(flag, *packages):
@@ -106,13 +136,17 @@ def build_q3map2(src, out):
             if name.endswith("l_net_wins.c"):
                 name = "l_net_berkeley.c"  # what GtkRadiant's SConscript.lib does off Windows
             sources.append(os.path.join(src, folder, name))
-    libs = ("glib-2.0", "libxml-2.0", "libpng")
-    cmd = (["gcc", "-std=gnu99", "-O2", "-fno-strict-aliasing", "-fpermissive", "-w",
+    # on macOS libjpeg by pkg-config: Homebrew's isn't on the default paths
+    libs = ("glib-2.0", "libxml-2.0", "libpng") + (("libjpeg",) if sys.platform == "darwin" and has_pkg("libjpeg") else ())
+    cmd = (["gcc", "-std=gnu99", "-O2", "-fno-strict-aliasing"] + lenient() + ["-w",
             "-DQ_NO_STLPORT", "-DPOSIX", "-DXWINDOWS",
             # tools/quake3/common first: libs/ has a different cmdlib.h
             "-I" + os.path.join(src, "tools/quake3/common"), "-I" + os.path.join(src, "include"),
             "-I" + os.path.join(src, "libs")]
-           + pkg("--cflags", *libs) + sources + ["-o", out] + pkg("--libs", *libs) + ["-ljpeg", "-lm", "-lpthread"])
+           + pkg("--cflags", *libs) + sources + ["-o", out] + pkg("--libs", *libs)
+           + ([] if "libjpeg" in libs else ["-ljpeg"])
+           # unzip.c's zlib: on Linux libxml2's flags bring it, on macOS the system's
+           + (["-lz"] if sys.platform == "darwin" else []) + ["-lm", "-lpthread"])
     run(cmd)
 
 
@@ -121,7 +155,9 @@ def build_bspc(src, out):
         text = f.read()
     block = re.search(r"^GAME_OBJS\s*=(.*?)^\s*$", text, re.S | re.M).group(1)
     sources = [os.path.join(src, o[:-2] + ".c") for o in re.findall(r"[\w/]+\.o", block)]
-    cmd = (["gcc", "-std=gnu99", "-O3", "-ffast-math", "-fpermissive", "-w", "-fno-common",
+    # its q_platform.h knows macOS only on ppc, i386 and x86_64: say what arm64 is
+    apple_arm = ['-DARCH_STRING="arm64"', "-DQ3_LITTLE_ENDIAN"] if sys.platform == "darwin" and platform.machine() == "arm64" else []
+    cmd = (["gcc", "-std=gnu99", "-O3", "-ffast-math"] + lenient() + apple_arm + ["-w", "-fno-common",
             "-Dstricmp=strcasecmp", "-DCom_Memcpy=memcpy", "-DCom_Memset=memset",
             "-DMAC_STATIC=", "-DQDECL=", "-DLINUX", "-DBSPC",
             "-I" + src, "-I" + os.path.join(src, "deps")]
