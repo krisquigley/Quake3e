@@ -30,7 +30,7 @@ render twice giving the same bytes.
     make release qvm-pk3
     tests/audio/run_retail_free.py [--hrtf-data D1.hrtf] [--steamaudio libphonon.so] [--json out.json]
 
-Exit status 0 pass, 1 fail, 2 setup missing.
+Exit status 0 pass, 1 fail, 2 setup missing (or the harness stopped without results).
 """
 
 import argparse
@@ -141,8 +141,12 @@ def main():
         print(f"\n=== {group}", flush=True)
         code = subprocess.run(cmd).returncode
         if not os.path.exists(out):
-            # the harness stops with a message when its setup is missing
+            # the harness stops with a message when its setup is missing, or
+            # crashed; the rows so far are kept
             print(f"{group}: the harness stopped without results (exit {code})", file=sys.stderr)
+            if args.json:
+                with open(args.json, "w") as f:
+                    json.dump(rows, f, indent=1)
             sys.exit(2)
         with open(out) as f:
             rows += [expect(r) for r in json.load(f)]

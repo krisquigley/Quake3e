@@ -1326,7 +1326,7 @@ def early_late(path, early, late_from):
 def test_imagesource_ab(args, work, results):
     """s_reflectionTest with s_reflectionEarly steamaudio and imagesource (#16)."""
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
-    if not spawns:
+    if not spawns and BASEGAME != "baseq3":
         results.add("image sources A/B", "SKIP", f"needs {OCCLUSION_MAP}, which the game data doesn't have (retail data)")
         return
     for case, (base, extra) in IS_AB_CASES.items():
@@ -2775,8 +2775,8 @@ def main():
 
     if not os.path.exists(args.engine):
         sys.exit(f"engine not found: {args.engine} (build it with make)")
-    if args.update_golden and args.no_golden:
-        sys.exit("--update-golden and --no-golden together")
+    if args.update_golden and (args.no_golden or BASEGAME != "baseq3" or POSITIONAL_SOUND != ap.get_default("sound")):
+        sys.exit("--update-golden records the retail data's renders: not with --no-golden, --basegame or --sound")
     if BASEGAME == "baseq3":
         if not os.path.exists(os.path.join(args.basepath, "baseq3", "pak0.pk3")):
             sys.exit(f"no baseq3/pak0.pk3 under {args.basepath}")
