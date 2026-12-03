@@ -179,16 +179,22 @@ the FFT decode in frames, or 0 for the direct FIR.
 - No longer than the block, and dividing it: each block's output is then
   complete in that block, and the FFT adds no delay.
 - Otherwise the smallest power of two that holds the taps: one partition per
-  filter, the fewest operations per frame. A block shorter than the taps
-  takes partitions of the block (two for 128 taps at 64 frames).
-- The direct FIR below AMB_FFT_MIN_TAPS, where the transforms cost more
-  than they save.
+  filter. A block shorter than the taps takes partitions of the block (two
+  for 128 taps at 64 frames).
+- The direct FIR below AMB_FFT_MIN_TAPS taps or FFT_LANES channels.
+
+Measured on macOS arm64 (#194), per block of 64 to 256 frames: from 64 taps
+and 4 channels the FFT is faster everywhere, 1.3 to 4.0 times at 64 taps
+and 2.4 to 6.6 times at 128 (one ear or both). At 32 taps it was slower for
+one ear with up to 9 channels, and at 16 taps almost everywhere. Fewer
+channels than lanes would leave lanes transforming silence. The partition
+holding the taps was the fastest, or within 1% of it, at 64 to 256 taps.
 */
-#define AMB_FFT_MIN_TAPS		32
+#define AMB_FFT_MIN_TAPS		64
 
 int AMB_Partition( int taps, int channels, int block ) {
 	int p = 1;
-	if ( taps < AMB_FFT_MIN_TAPS || channels < 1 || block <= 0 )
+	if ( taps < AMB_FFT_MIN_TAPS || channels < FFT_LANES || block <= 0 )
 		return 0;
 	while ( p < taps )
 		p *= 2;

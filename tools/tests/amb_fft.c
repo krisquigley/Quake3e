@@ -247,25 +247,28 @@ int main( void ) {
 			for ( b = 0; b < (int)ARRAY_LEN( blocks ); b++ ) {
 				const int chosen = AMB_Partition( taps[t], channels[c], blocks[b] );
 				double worst = 0.0;
-				int silentOk = 1;
-				// the chosen partition, then down to a quarter of it (more parts)
-				for ( shrink = 1; shrink <= 4 && chosen / shrink * 2 >= FFT_MIN_SIZE; shrink *= 2 ) {
+				int silentOk = 1, top = 1;
+				// the chosen partition (where the rule keeps the FIR, the one
+				// that holds the taps), then down to a quarter of it (more parts)
+				while ( top < taps[t] && top < blocks[b] )
+					top *= 2;
+				if ( chosen )
+					top = chosen;
+				for ( shrink = 1; shrink <= 4 && top / shrink * 2 >= FFT_MIN_SIZE; shrink *= 2 ) {
 					for ( ears = 1; ears <= 3; ears++ ) {
 						int ok;
-						const double err = TestDecode( channels[c], taps[t], blocks[b], chosen / shrink, ears, &ok );
+						const double err = TestDecode( channels[c], taps[t], blocks[b], top / shrink, ears, &ok );
 						Check( err <= AMB_TOLERANCE, va( "decode, %i channels, %i taps, %i frames, partition %i, %s: %.2e of the peak",
-							channels[c], taps[t], blocks[b], chosen / shrink, earNames[ears], err ) );
+							channels[c], taps[t], blocks[b], top / shrink, earNames[ears], err ) );
 						Check( ok, va( "decode, %i channels, %i taps, %i frames, partition %i, %s: not silent where the FIR is",
-							channels[c], taps[t], blocks[b], chosen / shrink, earNames[ears] ) );
+							channels[c], taps[t], blocks[b], top / shrink, earNames[ears] ) );
 						worst = MAX( worst, err );
 						silentOk = silentOk && ok;
 					}
 				}
-				if ( !chosen )
-					printf( "decode: %2i channels, %3i taps, %3i frames: the direct FIR\n", channels[c], taps[t], blocks[b] );
-				else
-					printf( "decode: %2i channels, %3i taps, %3i frames: partition %3i, largest difference %.2e of the peak%s\n",
-						channels[c], taps[t], blocks[b], chosen, worst, silentOk ? "" : ", NOT SILENT" );
+				printf( "decode: %2i channels, %3i taps, %3i frames: %s %3i, largest difference %.2e of the peak%s\n",
+					channels[c], taps[t], blocks[b], chosen ? "partition" : "the direct FIR's; tested at", top, worst,
+					silentOk ? "" : ", NOT SILENT" );
 				worstAll = MAX( worstAll, worst );
 			}
 		}
