@@ -24,11 +24,21 @@ Conventions:
     (e.g. "models/props/crate"), which must be set.
   - Triangles are written in the engine's winding (the reverse of glTF's
     counter-clockwise front faces).
+  - Triangles under a mirroring transform (negative determinant) keep their
+    order, since glTF's fronts are then clockwise already.
   - IQM: one skin's joints, parents before children. Each glTF animation is
-    one IQM animation sampled at --fps frames a second from 0 to its last
-    key, named as in glTF; it loops if the animation's extras has
-    "loop": true. Weights are four bytes summing to 255.
-  - MD3: static models only, one frame; nodes named tag_* become tags.
+    one IQM animation named as in glTF, sampled at --fps frames a second from
+    0 (frame k at k / fps seconds, the last clamped to the last key, so a
+    length that isn't a whole number of frames stretches the last one). It
+    loops if the animation's extras has "loop": true; a looping animation
+    leaves out the sample at its end, which should equal its start, since
+    the engine wraps from the last frame to the first. Weights are four
+    bytes summing to 255, heaviest first.
+  - Static models cooked to IQM carry no joints, animations or tags; skinned
+    ones carry the skin's joints only (attach things to joints, not tag_*
+    nodes).
+  - MD3: static models only, one frame; nodes named tag_* become tags (they
+    must not be mirrored).
 
 The output depends only on the input and the options: two cooks are
 byte-identical.
@@ -56,8 +66,11 @@ IQM_POSITION, IQM_TEXCOORD, IQM_NORMAL, IQM_BLENDINDEXES, IQM_BLENDWEIGHTS = 0, 
 IQM_UBYTE, IQM_FLOAT = 1, 7
 IQM_LOOP = 1
 IQM_MAX_JOINTS = 128      # the renderers' limit
-MAX_SURFACE_VERTS = 1000  # SHADER_MAX_VERTEXES - 1
-MAX_SURFACE_TRIS = 2000   # (SHADER_MAX_INDEXES / 3) - 1
+MAX_SURFACE_VERTS = 999   # SHADER_MAX_VERTEXES - 1: the loaders refuse 1000
+MAX_SURFACE_TRIS = 1999   # (SHADER_MAX_INDEXES / 3) - 1
+IQM_MAX_FILE = 16 << 20   # R_LoadIQM refuses larger files
+IQM_MAX_FRAMES = 65536    # code/skeleton's limits
+IQM_MAX_ANIMS = 1024
 
 MD3_IDENT = b"IDP3"
 MD3_VERSION = 15
@@ -196,8 +209,13 @@ class Model:
                 for js, ws in zip(g.accessor(attrs["JOINTS_0"]), g.accessor(attrs["WEIGHTS_0"])):
                     if any(j >= len(self.skin_to_iqm) for j in js):
                         raise CookError(f"mesh {name}: a vertex names a joint the skin doesn't have")
+                    if any(w < 0 for w in ws):
+                        raise CookError(f"mesh {name}: a vertex has a negative joint weight")
                     q = quantise_weights(ws)
-                    blend.append((tuple(self.skin_to_iqm[j] if w else 0 for j, w in zip(js, q)), tuple(q)))
+                    # heaviest first: the renderer stops at the first zero weight
+                    pairs = sorted(((w, self.skin_to_iqm[j] if w else 0) for j, w in zip(js, q)),
+                                   key=lambda p: (-p[0], p[1]))
+                    blend.append((tuple(p[1] for p in pairs), tuple(p[0] for p in pairs)))
             n = len(pos)
             if len(nrm) != n or len(uv) != n or (blend and len(blend) != n):
                 raise CookError(f"mesh {name}: its attributes have different lengths")
@@ -205,7 +223,12 @@ class Model:
             if len(idx) % 3 or any(i >= n for i in idx):
                 raise CookError(f"mesh {name}: bad triangle indices")
             # glTF fronts are counter-clockwise; the engine's are the other way
-            tris = [(idx[k], idx[k + 2], idx[k + 1]) for k in range(0, len(idx), 3)]
+            if not idx:
+                raise CookError(f"mesh {name} has no triangles")
+            # a mirroring transform (negative determinant) turns glTF's fronts clockwise already
+            mirrored = determinant(place) < 0
+            tris = [(idx[k], idx[k + 1], idx[k + 2]) if mirrored else (idx[k], idx[k + 2], idx[k + 1])
+                    for k in range(0, len(idx), 3)]
             if n > MAX_SURFACE_VERTS or len(tris) > MAX_SURFACE_TRIS:
                 raise CookError(f"mesh {name}: {n} vertices and {len(tris)} triangles; the engine takes "
                                 f"{MAX_SURFACE_VERTS} and {MAX_SURFACE_TRIS} a surface")
@@ -219,8 +242,11 @@ class Model:
         out = []
         for a, anim in enumerate(self.g.doc.get("animations", [])):
             name = anim.get("name") or f"anim{a}"
-            count = int(round(self.g.animation_length(a) * self.fps)) + 1
-            out.append((name, count, bool((anim.get("extras") or {}).get("loop"))))
+            loop = bool((anim.get("extras") or {}).get("loop"))
+            frames = int(round(self.g.animation_length(a) * self.fps))
+            # a looping animation's last key is its first again: the loop wraps to frame 0 instead
+            count = max(1, frames) if loop else frames + 1
+            out.append((name, count, loop))
         if len({a[0] for a in out}) != len(out):
             raise CookError("two animations have the same name")
         return out
@@ -254,6 +280,11 @@ class Model:
                             acc[i] += q[i] * w / 255.0
                 pts.append(acc)
         return bounds(pts)
+
+
+def determinant(m):
+    return (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
 
 
 def bounds(pts):
@@ -325,6 +356,9 @@ def write_iqm(model):
                 frame_list.append(model.local(mats))
                 bound_list.append(model.skinned_bounds(mats))
         num_frames = len(frame_list)
+        if num_frames > IQM_MAX_FRAMES or len(anims) // 20 > IQM_MAX_ANIMS:
+            raise CookError(f"{num_frames} frames in {len(anims) // 20} animations; the engine takes "
+                            f"{IQM_MAX_FRAMES} and {IQM_MAX_ANIMS}")
         if num_frames:
             poses, frames, num_channels = encode_frames(model.parents, frame_list)
             bounds_data = b"".join(struct.pack("<8f", *mn, *mx, xy, r) for mn, mx, xy, r in bound_list)
@@ -351,6 +385,8 @@ def write_iqm(model):
     ofs_bounds = place(bounds_data)
     while len(out) % 4:
         out.append(0)
+    if len(out) > IQM_MAX_FILE:
+        raise CookError(f"the IQM would be {len(out)} bytes; the engine loads at most {IQM_MAX_FILE}")
     njoints = len(model.joints)
     struct.pack_into("<16s27I", out, 0, IQM_MAGIC, IQM_VERSION, len(out), 0,
                      len(text.data), ofs_text, len(surfaces), ofs_meshes,
@@ -389,12 +425,13 @@ def encode_frames(parents, frame_list):
 # ---------------------------------------------------------------- MD3
 
 def md3_normal(n):
+    """The renderer's encoding: high byte the angle around Z, low byte the angle from +Z, 256ths of a turn."""
     x, y, z = n
     if x == 0 and y == 0:
-        return 0 if z > 0 else 128 << 8
-    lng = int(math.atan2(y, x) * 255 / (2 * math.pi)) & 255
-    lat = int(math.acos(max(-1.0, min(1.0, z))) * 255 / (2 * math.pi)) & 255
-    return (lat << 8) | lng
+        return 0 if z > 0 else 128
+    around = int(round(math.atan2(y, x) * 256 / (2 * math.pi))) & 255
+    down = int(round(math.acos(max(-1.0, min(1.0, z))) * 256 / (2 * math.pi))) & 255
+    return (around << 8) | down
 
 
 def md3_coord(x):
@@ -414,6 +451,9 @@ def padded(s, n, what):
 def write_md3(model, name):
     if model.skin is not None:
         raise CookError("MD3 holds rigid models; this one is skinned (cook it to IQM)")
+    for tag, m in model.tags:
+        if determinant(m) < 0:
+            raise CookError(f"{tag} is mirrored; MD3 tags must be rotations")
     if len(model.surfaces) > MD3_MAX_SURFACES or len(model.tags) > MD3_MAX_TAGS:
         raise CookError(f"MD3 takes {MD3_MAX_SURFACES} surfaces and {MD3_MAX_TAGS} tags")
     pts = [v for s in model.surfaces for v in s["pos"]]
@@ -480,7 +520,7 @@ def main():
     args = ap.parse_args()
     try:
         digest = cook(args.src, args.out, args.scale, args.fps)
-    except (CookError, OSError, KeyError, IndexError, ValueError) as e:
+    except (CookError, OSError, KeyError, IndexError, ValueError, TypeError, struct.error) as e:
         print(f"cook failed: {e}", file=sys.stderr)
         return 1
     print(f"{digest}  {os.path.basename(args.out)}")

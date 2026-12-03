@@ -12,8 +12,9 @@ tests/assets/content/models/. They are our own, made here from numbers:
                under an Armature node with its own translation and rotation.
                Vertices between segments blend two joints. Two animations:
                "bend" (looping, 1 s, linear) bends mid and tip sideways and
-               back; "rise" (not looping, 0.5 s, step and linear) lifts and
-               scales the base.
+               back; "rise" (not looping, 1 s, step and linear, with a step
+               key on a frame's time) lifts and scales the base. The top
+               row's weights come after a zero weight.
 
     python3 tests/assets/make_test_models.py     # rewrites the two files
 
@@ -101,9 +102,10 @@ ARMATURE_R = quat((0, 1, 0), 10.0)     # a small turn, so the bind matrices aren
 def rig():
     b = Builder()
     pos, nrm, uv, joints, weights = [], [], [], [], []
-    # rows: base (joint 0 only), 1/3 (base 0.5, mid 0.5), 2/3 (mid 0.25, tip 0.75), top (tip)
+    # rows: base (joint 0 only), 1/3 (base 0.5, mid 0.5), 2/3 (mid 0.25, tip 0.75, the lighter first),
+    # top (tip, given in the second slot after a zero weight, which the cooker must move first)
     blend = [((0, 0, 0, 0), (1.0, 0.0, 0.0, 0.0)), ((0, 1, 0, 0), (0.5, 0.5, 0.0, 0.0)),
-             ((1, 2, 0, 0), (0.25, 0.75, 0.0, 0.0)), ((2, 0, 0, 0), (1.0, 0.0, 0.0, 0.0))]
+             ((1, 2, 0, 0), (0.25, 0.75, 0.0, 0.0)), ((0, 2, 0, 0), (0.0, 1.0, 0.0, 0.0))]
     # the strip is modelled in the armature's space: put it into the scene the way the armature is
     arm = trs(ARMATURE_T, ARMATURE_R, [1, 1, 1])
     for r, y in enumerate(RIG_ROWS):
@@ -134,7 +136,7 @@ def rig():
     bend_t = b.add("f", [(0.0,), (0.5,), (1.0,)], "SCALAR", FLOAT, minmax=True)
     bend_mid = b.add("4f", [tuple(quat((0, 0, 1), a)) for a in (0, 35, 0)], "VEC4", FLOAT)
     bend_tip = b.add("4f", [tuple(quat((0, 0, 1), a)) for a in (0, 50, 0)], "VEC4", FLOAT)
-    rise_t = b.add("f", [(0.0,), (0.25,), (0.5,)], "SCALAR", FLOAT, minmax=True)
+    rise_t = b.add("f", [(0.0,), (0.5,), (1.0,)], "SCALAR", FLOAT, minmax=True)  # 0.5 s is frame 15 at 30 fps
     rise_tr = b.add("3f", [(0.0, 0.0, 0.0), (0.0, 0.1, 0.0), (0.05, 0.2, 0.0)], "VEC3", FLOAT)
     rise_s = b.add("3f", [(1.0, 1.0, 1.0), (1.2, 1.2, 1.2), (1.0, 1.1, 1.0)], "VEC3", FLOAT)
     return b.doc(

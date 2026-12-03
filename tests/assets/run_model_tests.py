@@ -14,6 +14,14 @@ Groups:
             build's goldens in tests/assets/golden.json (key: <os>-<arch>,
             entry "models"). The MD3's tags, read back from the file, must be
             where the glTF file's tag_* nodes are.
+  readback  reads the cooked files back the way the engine reads them (this
+            script's own IQM and MD3 readers) and compares them with the glTF
+            files read by this script's own glTF reader: the prop's positions,
+            normals (the MD3's decoded as tr_surface.c does) and winding; a
+            mirrored copy of the prop keeping the engine's winding; the rig's
+            bind pose, and every frame skinned as RB_IQMSurfaceAnim does
+            (byte weights, stopping at the first zero) against glTF skinning
+            within 0.15 units, with each frame's bounds.
   skeleton  builds tests/skeleton/skel_test.c with code/skeleton/skel.c and
             loads the cooked kqrig.iqm: its joints, parents and animations
             (names, frame counts, rate, looping) must be the glTF file's, and
@@ -147,16 +155,26 @@ class Reference:
         self.buf = base64.b64decode(uri.split(",", 1)[1])
         self.nodes = self.d["nodes"]
         self.parent = {c: i for i, n in enumerate(self.nodes) for c in n.get("children", [])}
-        skin = self.d["skins"][0]
-        self.joints = skin["joints"]
+        self.joints = self.d["skins"][0]["joints"] if self.d.get("skins") else []
 
     def acc(self, i):
+        """An accessor of the test models: tightly packed float, unsigned byte or unsigned short."""
         a = self.d["accessors"][i]
         v = self.d["bufferViews"][a["bufferView"]]
-        n = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[a["type"]]
-        assert a["componentType"] == 5126 and "byteStride" not in v
+        n = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[a["type"]]
+        fmt, size = {5126: ("f", 4), 5121: ("B", 1), 5123: ("H", 2)}[a["componentType"]]
+        if "byteStride" in v:
+            raise ValueError("the reference reader doesn't take strided accessors")
         ofs = v.get("byteOffset", 0) + a.get("byteOffset", 0)
-        return [struct.unpack_from(f"<{n}f", self.buf, ofs + 4 * n * k) for k in range(a["count"])]
+        return [struct.unpack_from(f"<{n}{fmt}", self.buf, ofs + size * n * k) for k in range(a["count"])]
+
+    def world(self, node, anim=None, t=0.0):
+        """The node's glTF-space matrix, at rest or at time t of an animation."""
+        m = self.local(node, anim, t)
+        while node in self.parent:
+            node = self.parent[node]
+            m = mul(self.local(node, anim, t), m)
+        return m
 
     def length(self, anim):
         return max(self.acc(s["input"])[-1][0] for s in self.d["animations"][anim]["samplers"])
@@ -165,7 +183,7 @@ class Reference:
         n = self.nodes[node]
         trs = [list(n.get("translation", [0, 0, 0])), list(n.get("rotation", [0, 0, 0, 1])),
                list(n.get("scale", [1, 1, 1]))]
-        a = self.d["animations"][anim]
+        a = self.d["animations"][anim] if anim is not None else {"channels": []}
         for ch in a["channels"]:
             if ch["target"]["node"] != node:
                 continue
@@ -199,10 +217,7 @@ class Reference:
                 [r[2][0] * sx, r[2][1] * sy, r[2][2] * sz, tz], [0, 0, 0, 1]]
 
     def engine_matrix(self, node, anim, t):
-        m = self.local(node, anim, t)
-        while node in self.parent:
-            node = self.parent[node]
-            m = mul(self.local(node, anim, t), m)
+        m = self.world(node, anim, t)
         # engine space: (x, y, z) -> (z, x, y) * SCALE, so M' = P M P^-1 with the translation scaled
         perm = [2, 0, 1]
         return [[m[perm[i]][perm[j]] for j in range(3)] + [m[perm[i]][3] * SCALE] for i in range(3)]
@@ -210,6 +225,252 @@ class Reference:
 
 def mul(a, b):
     return [[sum(a[i][k] * b[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+
+
+def apply(m, p, w=1.0):
+    return [m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2] + m[i][3] * w for i in range(3)]
+
+
+def to_engine(p, scale=SCALE):
+    """A glTF-space point or direction in engine space: (x, y, z) -> (z, x, y) * scale."""
+    return [p[2] * scale, p[0] * scale, p[1] * scale]
+
+
+def unit(v):
+    n = math.sqrt(sum(c * c for c in v))
+    return [c / n for c in v]
+
+
+def cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def sub(a, b):
+    return [x - y for x, y in zip(a, b)]
+
+
+def dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def inv_rigid_scaled(m):
+    """Inverse of a 3x4 matrix with an invertible 3x3 part (general, by cofactors)."""
+    a = [row[:3] for row in m[:3]]
+    det = (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+           + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+    inv = [[(a[(j + 1) % 3][(i + 1) % 3] * a[(j + 2) % 3][(i + 2) % 3]
+             - a[(j + 1) % 3][(i + 2) % 3] * a[(j + 2) % 3][(i + 1) % 3]) / det for j in range(3)] for i in range(3)]
+    t = [m[0][3], m[1][3], m[2][3]]
+    return [inv[i] + [-sum(inv[i][k] * t[k] for k in range(3))] for i in range(3)] + [[0, 0, 0, 1]]
+
+
+def trs_matrix(t, q, s):
+    x, y, z, w = unit(q)
+    r = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+         [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]
+    return [[r[i][0] * s[0], r[i][1] * s[1], r[i][2] * s[2], t[i]] for i in range(3)] + [[0, 0, 0, 1]]
+
+
+# ---------------------------------------------------------------- the cooked files, read back as the engine reads them
+
+def read_iqm(path):
+    with open(path, "rb") as f:
+        d = f.read()
+    h = struct.unpack_from("<27I", d, 16)
+    (version, size, flags, n_text, o_text, n_mesh, o_mesh, n_va, n_vert, o_va, n_tri, o_tri, o_adj, n_joint, o_joint,
+     n_pose, o_pose, n_anim, o_anim, n_frame, n_chan, o_frame, o_bounds) = h[:23]
+    if d[:16] != b"INTERQUAKEMODEL\0" or version != 2 or size != len(d):
+        raise ValueError(f"{path}: bad IQM header")
+    text = lambda o: d[o_text + o:d.index(b"\0", o_text + o)].decode()
+    arrays = {}
+    for k in range(n_va):
+        kind, _, fmt, width, ofs = struct.unpack_from("<5I", d, o_va + 20 * k)
+        code = {7: "f", 1: "B"}[fmt]
+        arrays[kind] = [struct.unpack_from(f"<{width}{code}", d, ofs + (4 if code == "f" else 1) * width * v)
+                        for v in range(n_vert)]
+    meshes = [struct.unpack_from("<6I", d, o_mesh + 24 * k) for k in range(n_mesh)]
+    tris = [struct.unpack_from("<3I", d, o_tri + 12 * k) for k in range(n_tri)]
+    joints = [struct.unpack_from("<Ii10f", d, o_joint + 48 * k) for k in range(n_joint)]
+    poses = [struct.unpack_from("<iI10f10f", d, o_pose + 88 * k) for k in range(n_pose)]
+    anims = [struct.unpack_from("<3IfI", d, o_anim + 20 * k) for k in range(n_anim)]
+    frames = []
+    ofs = o_frame
+    for f in range(n_frame):
+        frame = []
+        for parent, mask, *rest in poses:
+            offs, scales = rest[:10], rest[10:]
+            vals = []
+            for c in range(10):
+                v = offs[c]
+                if mask & (1 << c):
+                    v += struct.unpack_from("<H", d, ofs)[0] * scales[c]
+                    ofs += 2
+                vals.append(v)
+            frame.append(vals)
+        frames.append(frame)
+    bounds = [struct.unpack_from("<8f", d, o_bounds + 32 * k) for k in range(n_frame)] if o_bounds else []
+    return {"arrays": arrays, "meshes": [(text(m[0]), text(m[1])) + m[2:] for m in meshes], "tris": tris,
+            "joints": [(text(j[0]), j[1], j[2:5], j[5:9], j[9:12]) for j in joints], "frames": frames,
+            "anims": [(text(a[0]),) + a[1:] for a in anims], "bounds": bounds}
+
+
+def iqm_skinned(iqm, frame):
+    """Every vertex posed at a frame, as the renderer skins it (frame None: the bind pose)."""
+    parents = [j[1] for j in iqm["joints"]]
+
+    def model(locals_):
+        out = []
+        for j, m in enumerate(locals_):
+            out.append(m if parents[j] < 0 else mul(out[parents[j]], m))
+        return out
+    bind = model([trs_matrix(t, q, s) for _, _, t, q, s in iqm["joints"]])
+    if frame is None:
+        return [list(p) for p in iqm["arrays"][0]]
+    pose = model([trs_matrix(v[0:3], v[3:7], v[7:10]) for v in iqm["frames"][frame]])
+    skin = [mul(pose[j], inv_rigid_scaled(bind[j])) for j in range(len(bind))]
+    out = []
+    for p, js, ws in zip(iqm["arrays"][0], iqm["arrays"][4], iqm["arrays"][5]):
+        acc = [0.0, 0.0, 0.0]
+        for j, w in zip(js, ws):
+            if w <= 0:
+                break  # as RB_IQMSurfaceAnim: the first zero weight ends the list
+            q = apply(skin[j], p)
+            acc = [a + c * w / 255.0 for a, c in zip(acc, q)]
+        out.append(acc)
+    return out
+
+
+def read_md3(path):
+    with open(path, "rb") as f:
+        d = f.read()
+    n_surf = struct.unpack_from("<i", d, 84)[0]
+    ofs = struct.unpack_from("<I", d, 100)[0]
+    surfaces = []
+    for _ in range(n_surf):
+        n_vert, n_tri, o_tri, o_shader, o_st, o_xyz, o_end = struct.unpack_from("<2i5I", d, ofs + 80)
+        tris = [struct.unpack_from("<3i", d, ofs + o_tri + 12 * k) for k in range(n_tri)]
+        pos, nrm = [], []
+        for v in range(n_vert):
+            x, y, z, n = struct.unpack_from("<3hH", d, ofs + o_xyz + 8 * v)
+            pos.append([x / 64.0, y / 64.0, z / 64.0])
+            # tr_surface.c: high byte the angle around Z, low byte the angle from +Z
+            a, b = (n >> 8) * 2 * math.pi / 256, (n & 255) * 2 * math.pi / 256
+            nrm.append([math.cos(a) * math.sin(b), math.sin(a) * math.sin(b), math.cos(b)])
+        surfaces.append({"pos": pos, "nrm": nrm, "tris": tris})
+        ofs += o_end
+    return surfaces
+
+
+def gltf_vertices(ref, mesh_node, anim=None, t=0.0):
+    """(positions, normals) of a mesh node's first primitive in engine space, skinned as glTF says."""
+    prim = ref.d["meshes"][ref.nodes[mesh_node]["mesh"]]["primitives"][0]
+    at = prim["attributes"]
+    pos, nrm = ref.acc(at["POSITION"]), ref.acc(at["NORMAL"])
+    if "skin" not in ref.nodes[mesh_node]:
+        m = ref.world(mesh_node, anim, t)
+        lin = inv_rigid_scaled(m)
+        return ([to_engine(apply(m, p)) for p in pos],
+                [unit(to_engine([sum(lin[k][i] * n[k] for k in range(3)) for i in range(3)], 1)) for n in nrm])
+    skin = ref.d["skins"][ref.nodes[mesh_node]["skin"]]
+    ibm = [[[v[c * 4 + r] for c in range(4)] for r in range(4)] for v in ref.acc(skin["inverseBindMatrices"])]
+    mats = [mul(ref.world(n, anim, t), ibm[k]) for k, n in enumerate(skin["joints"])]
+    out = []
+    for p, js, ws in zip(pos, ref.acc(at["JOINTS_0"]), ref.acc(at["WEIGHTS_0"])):
+        acc = [0.0, 0.0, 0.0]
+        for j, w in zip(js, ws):
+            acc = [a + c * w for a, c in zip(acc, apply(mats[j], p))]
+        out.append(to_engine(acc))
+    return out, [unit(to_engine(n, 1)) for n in nrm]
+
+
+def winding_signs(pos, nrm, tris):
+    """For each triangle, the sign of its geometric normal (in the file's order) against its vertex normal."""
+    return {1 if dot(cross(sub(pos[b], pos[a]), sub(pos[c], pos[a])), nrm[a]) > 0 else -1 for a, b, c in tris}
+
+
+# the engine's front faces: the order the load check shows drawn with one-sided shaders
+FRONT = -1
+
+
+def frame_count(ref, a):
+    """Frames the cooker should make: a looping animation leaves out its end, which is its start."""
+    n = int(round(ref.length(a) * FPS))
+    return max(1, n) if (ref.d["animations"][a].get("extras") or {}).get("loop") else n + 1
+
+
+def worst(a, b):
+    return max(abs(x - y) for p, q in zip(a, b) for x, y in zip(p, q))
+
+
+def test_readback(args, work, results):
+    """The cooked files' vertex data, read back as the engine reads it, against the glTF files."""
+    os.makedirs(work, exist_ok=True)
+    cook_all(work)
+    prop = Reference(os.path.join(MODELS, "kqprop.gltf"))
+    panel = next(i for i, n in enumerate(prop.nodes) if "mesh" in n)
+    want_pos, want_nrm = gltf_vertices(prop, panel)
+
+    iqm = read_iqm(os.path.join(work, "kqprop.iqm"))
+    pos, nrm = [list(p) for p in iqm["arrays"][0]], [list(n) for n in iqm["arrays"][2]]
+    e_pos, e_nrm, signs = worst(pos, want_pos), worst(nrm, want_nrm), winding_signs(pos, nrm, iqm["tris"])
+    ok = e_pos < 1e-4 and e_nrm < 1e-5 and signs == {FRONT}
+    results.append({"case": "readback/kqprop.iqm", "pass": ok,
+                    "detail": f"positions within {e_pos:.2g}, normals {e_nrm:.2g}, winding {signs}"})
+
+    md3 = read_md3(os.path.join(work, "kqprop.md3"))[0]
+    e_pos, e_nrm = worst(md3["pos"], want_pos), worst(md3["nrm"], want_nrm)
+    signs = winding_signs(md3["pos"], md3["nrm"], md3["tris"])
+    ok = e_pos <= 1 / 128 + 1e-6 and e_nrm < 0.03 and signs == {FRONT}
+    results.append({"case": "readback/kqprop.md3", "pass": ok,
+                    "detail": f"positions within {e_pos:.2g}, normals (decoded as tr_surface.c does) {e_nrm:.2g}, "
+                              f"winding {signs}"})
+
+    # a mirrored copy of the prop: its fronts must still be the engine's
+    with open(os.path.join(MODELS, "kqprop.gltf"), encoding="utf-8") as f:
+        doc = json.load(f)
+    doc["nodes"][panel]["scale"] = [-1.0, 1.0, 1.0]
+    mirror = os.path.join(work, "mirror.gltf")
+    with open(mirror, "w", encoding="utf-8") as f:
+        json.dump(doc, f)
+    cook_model.cook(mirror, os.path.join(work, "mirror.iqm"), SCALE, FPS)
+    m = read_iqm(os.path.join(work, "mirror.iqm"))
+    signs = winding_signs([list(p) for p in m["arrays"][0]], m["arrays"][2], m["tris"])
+    results.append({"case": "readback/mirrored", "pass": signs == {FRONT},
+                    "detail": f"a panel with scale -1 keeps the engine's winding: {signs}"})
+
+    rig = Reference(os.path.join(MODELS, "kqrig.gltf"))
+    strip = next(i for i, n in enumerate(rig.nodes) if "mesh" in n)
+    iqm = read_iqm(os.path.join(work, "kqrig.iqm"))
+    rest_pos, rest_nrm = gltf_vertices(rig, strip)
+    bind = [list(p) for p in iqm["arrays"][0]]
+    problems = []
+    if worst(bind, rest_pos) > 1e-4 or worst(iqm["arrays"][2], rest_nrm) > 1e-5:
+        problems.append("the bind-pose vertices or normals aren't the glTF file's")
+    signs = winding_signs(bind, iqm["arrays"][2], iqm["tris"])
+    if signs != {FRONT}:
+        problems.append(f"winding {signs}")
+    e_skin = e_box = 0.0
+    for a, (name, first, count, rate, loop) in enumerate(iqm["anims"]):
+        if count != frame_count(rig, a):
+            problems.append(f"{name} has {count} frames, not {frame_count(rig, a)}")
+        for k in range(count):
+            got = iqm_skinned(iqm, first + k)
+            want, _ = gltf_vertices(rig, strip, a, min(k / FPS, rig.length(a)))
+            e_skin = max(e_skin, worst(got, want))
+            b = iqm["bounds"][first + k]
+            lo = [min(p[i] for p in got) for i in range(3)]
+            hi = [max(p[i] for p in got) for i in range(3)]
+            e_box = max(e_box, worst([b[0:3], b[3:6]], [lo, hi]))
+    # weights are bytes: a vertex 60 units from its joints can move about 60 * 0.5 / 255 = 0.12
+    if e_skin > 0.15:
+        problems.append(f"skinned vertices off by {e_skin:.3g} units")
+    if e_box > 0.15:
+        problems.append(f"bounds off by {e_box:.3g} units")
+    results.append({"case": "readback/kqrig.iqm", "pass": not problems,
+                    "detail": "; ".join(problems) or
+                    f"bind pose as the glTF file; {sum(a[2] for a in iqm['anims'])} frames skinned as the renderer "
+                    f"does within {e_skin:.2g} units of glTF skinning; bounds within {e_box:.2g}; winding {signs}"})
 
 
 def build_skel_test(work):
@@ -236,7 +497,7 @@ def test_skeleton(args, work, results):
         return
     ref = Reference(os.path.join(MODELS, "kqrig.gltf"))
     anims = ref.d.get("animations", [])
-    counts = [int(round(ref.length(a) * FPS)) + 1 for a in range(len(anims))]
+    counts = [frame_count(ref, a) for a in range(len(anims))]
 
     info = subprocess.run([exe, "info", iqm], capture_output=True, text=True).stdout.split("\n")
     want = []
@@ -428,7 +689,7 @@ def test_load(args, work, results):
                         "log": os.path.join(home, "console.log")})
 
 
-GROUPS = {"cook": test_cook, "skeleton": test_skeleton, "load": test_load}
+GROUPS = {"cook": test_cook, "readback": test_readback, "skeleton": test_skeleton, "load": test_load}
 
 
 def main():
@@ -465,7 +726,7 @@ def main():
         for name in [args.only] if args.only else list(GROUPS):
             try:
                 GROUPS[name](args, os.path.join(work, name), results)
-            except (cook_model.CookError, cook_map.CookError, OSError, ValueError) as e:
+            except (cook_model.CookError, cook_map.CookError, OSError, ValueError, KeyError, struct.error) as e:
                 results.append({"case": name, "pass": False, "detail": str(e)})
     finally:
         if args.keep:

@@ -95,8 +95,8 @@ python3 tools/assets/cook_model.py --in tests/assets/content/models/kqrig.gltf -
 The test models in `content/models/` are ours, written by `make_test_models.py`:
 `kqprop.gltf`, a static one-sided panel with a `tag_top` node, and `kqrig.gltf`, a
 one-sided strip skinned to three joints under an armature node with its own
-transform, with a looping linear animation and a non-looping one with step keys and
-scale.
+transform, with a looping linear animation and a non-looping one with step keys (one
+on a frame's time) and scale; one row's weights come after a zero weight.
 
 ## `run_model_tests.py`
 
@@ -108,10 +108,17 @@ python3 tests/assets/run_model_tests.py --only skeleton # no engine or game data
 - `cook`: kqprop to IQM and MD3 and kqrig to IQM, twice; byte-identical, and equal
   to this build's goldens (`golden.json`, entry `models`).
   The MD3's tags, read back from the file, must be where the glTF file's `tag_*` nodes are.
+- `readback`: the cooked files read back the way the engine reads them (the script's
+  own IQM and MD3 readers) against the glTF files (its own glTF reader): the prop's
+  positions, normals (the MD3's decoded as `tr_surface.c` decodes them) and triangle
+  winding; a mirrored copy of the prop keeping the engine's winding; and the rig's bind
+  pose and every frame skinned as `RB_IQMSurfaceAnim` skins it (byte weights, stopping
+  at the first zero weight), within 0.15 units of glTF skinning (0.02 on Linux x86-64,
+  from the byte weights), with each frame's bounds.
 - `skeleton`: `code/skeleton` (built with `tests/skeleton/skel_test.c`) loads the
   cooked rig with the glTF file's joints, parents and animations, and poses every
-  frame of both animations as the script's own glTF reader works them out: on Linux
-  x86-64 within 9e-6 for the rotations and 0.00015 units for the positions.
+  frame of both animations as the script's own glTF reader works them out, within 1e-3
+  for the rotations and 0.02 units for the positions (9e-6 and 0.0002 on Linux x86-64).
 - `load`: the client loads `kqmodel1`, a map with the three cooked models on
   func_statics in a row in front of the spawn point, with each renderer, and a
   screenshot must show them where they belong (red IQM panel left, green IQM strip
@@ -121,6 +128,8 @@ python3 tests/assets/run_model_tests.py --only skeleton # no engine or game data
   without the models installed must show no model-sized red or green (the renderer
   draws an axis marker for a missing model).
 
-Not checked yet: the engine reading the MD3's tags (`R_LerpTag`; nothing calls it in `load`), and
-the renderer skinning a posed frame (the func_statics show frame 0; `code/skeleton`
-checks the poses themselves).
+Not checked yet: the engine reading the MD3's tags (`R_LerpTag`; nothing calls it in
+`load`), and the renderer itself skinning a posed frame (the func_statics show frame 0;
+`readback` skins every frame the renderer's way in Python). The test models are small:
+one primitive each, no textures, no `.glb`, no strided or normalised accessors. The
+readers in the script share the cooker's axis convention, which only `load` checks.

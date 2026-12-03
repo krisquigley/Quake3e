@@ -152,6 +152,7 @@ class Gltf:
         if unsupported:
             raise GltfError(f"{path}: needs extensions {sorted(unsupported)}")
         self._buffers = {}
+        self._accessors = {}
         self.nodes = self.doc.get("nodes", [])
         self.parent = {}
         for i, n in enumerate(self.nodes):
@@ -182,7 +183,7 @@ class Gltf:
             b = self.doc["buffers"][i]
             uri = b.get("uri")
             if uri is None:
-                if self.glb_bin is None:
+                if self.glb_bin is None or i != 0:
                     raise GltfError(f"{self.path}: buffer {i} has no data")
                 raw = self.glb_bin
             elif uri.startswith("data:"):
@@ -203,7 +204,12 @@ class Gltf:
         return self._buffers[i]
 
     def accessor(self, i):
-        """The accessor's elements: a list of tuples (or of 4x4 matrices for MAT4)."""
+        """The accessor's elements: a list of tuples (or of 4x4 matrices for MAT4). Cached: don't change them."""
+        if i not in self._accessors:
+            self._accessors[i] = self._read_accessor(i)
+        return self._accessors[i]
+
+    def _read_accessor(self, i):
         a = self.doc["accessors"][i]
         if "sparse" in a:
             raise GltfError(f"{self.path}: accessor {i} is sparse, which isn't supported")
@@ -266,9 +272,13 @@ class Gltf:
             roots = scenes[self.doc.get("scene", 0)].get("nodes", [])
         else:
             roots = [i for i in range(len(self.nodes)) if i not in self.parent]
-        out, stack = [], list(reversed(roots))
+        out, seen, stack = [], set(), list(reversed(roots))
         while stack:
             i = stack.pop()
+            if i in seen:
+                raise GltfError(f"{self.path}: node {i} is reached twice from the scene (a cycle, or a root "
+                                "that is also a child)")
+            seen.add(i)
             out.append(i)
             stack.extend(reversed(self.nodes[i].get("children", [])))
         return out
@@ -279,11 +289,15 @@ class Gltf:
         """{node: (t, q, s)} for the nodes the animation moves, at the given time in seconds."""
         a = self.doc["animations"][anim]
         pose = {}
+        done = set()
         for ch in a["channels"]:
             target = ch["target"]
             if "node" not in target:
                 continue
             path = target["path"]
+            if (target["node"], path) in done:
+                raise GltfError(f"{self.path}: animation {anim} animates node {target['node']}'s {path} twice")
+            done.add((target["node"], path))
             if path == "weights":
                 raise GltfError(f"{self.path}: animation {anim} animates morph weights, which aren't supported")
             sampler = a["samplers"][ch["sampler"]]
@@ -292,6 +306,9 @@ class Gltf:
                 raise GltfError(f"{self.path}: animation {anim} uses {interp} interpolation, which isn't supported")
             times = [t[0] for t in self.accessor(sampler["input"])]
             values = self.accessor(sampler["output"])
+            if len(times) != len(values) or any(b <= a for a, b in zip(times, times[1:])):
+                raise GltfError(f"{self.path}: animation {anim}: a sampler's key times aren't increasing, "
+                                "or don't match its values")
             v = sample(times, values, time, interp, path == "rotation")
             node = target["node"]
             if node not in pose:
@@ -318,7 +335,7 @@ def sample(times, values, t, interp, rotation):
         v = values[-1]
     else:
         k = 0
-        while times[k + 1] < t:
+        while times[k + 1] <= t:  # the last key at or before t
             k += 1
         if interp == "STEP" or t == times[k]:
             v = values[k]
