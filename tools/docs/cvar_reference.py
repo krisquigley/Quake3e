@@ -100,7 +100,9 @@ def call_args(src, open_paren):
 
 
 def literal(expr):
-    """The text of expr if it is only string literals (adjacent ones joined), else None."""
+    """The text of expr if it is only string literals (adjacent ones joined), else None.
+    Console colour macros between them (S_COLOR_CYAN) are dropped: they only colour the console."""
+    expr = re.sub(r"\bS_COLOR_\w+\b", "", expr)
     parts = re.findall(r'"((?:[^"\\]|\\.)*)"', expr)
     if not parts or re.sub(r'"(?:[^"\\]|\\.)*"', "", expr).strip():
         return None
@@ -196,19 +198,26 @@ def escape(s):
 
 def description(desc):
     """A description's lines: prose as paragraphs, indented option lines
-    (" name - what it does") as a list."""
-    out, para = [], []
+    (" name - what it does") as a list. A line indented deeper than the item
+    before it, and not an option itself, continues that item."""
+    out, para, indent = [], [], None
     for line in desc.split("\n"):
         if not line.strip():
             continue
-        if line[:1] in (" ", "\t"):
+        depth = len(line) - len(line.lstrip())
+        if depth:
             if para:
                 out.append(escape(" ".join(para)))
                 para = []
             m = re.match(r"\s+(\S+)\s+-\s+(.*)$", line)
+            if not m and indent is not None and depth > indent and out and out[-1].startswith("- "):
+                out[-1] += " " + escape(line.strip())
+                continue
             out.append("- `%s`: %s" % (m.group(1), escape(m.group(2))) if m else "- " + escape(line.strip()))
+            indent = depth
         else:
             para.append(line.strip())
+            indent = None
     if para:
         out.append(escape(" ".join(para)))
     # a blank line between paragraphs and lists, none inside a list

@@ -3296,7 +3296,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	}
 	s_spatialDriver = Cvar_Get( "s_spatialDriver", "auto", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_spatialDriver, "Spatial backend: how audio reaches the device.\n"
-		" auto - rendered in the device's callback where that is measured to work (SDL, PipeWire), otherwise push; push also with\n"
+		" auto - rendered in the device's callback where that is measured to work (SDL, PipeWire, Core Audio), otherwise push; push also with\n"
 		"        reflections heavier than s_profile reflections, or after the callback runs late repeatedly (until snd_restart)\n"
 		" pull - rendered in the device's callback with any driver that can (SDL; WASAPI, experimental: not yet tested on Windows)\n"
 		" push - mixed ahead into the device's buffer, on the mixer thread (s_spatialThread) or the main thread\n"
@@ -3338,7 +3338,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflections, "Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine). Requires snd_restart." );
 	s_pathing = Cvar_Get( "s_pathing", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathing, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( s_pathing, "Spatial backend, with reflections: sound blocked by walls finds its way round them and is heard from the doorway or corner it comes through. Each level is baked once (saved in spatial/)." );
+	Cvar_SetDescription( s_pathing, "Spatial backend: sound blocked by walls finds its way round them and is heard from the doorway or corner it comes through (s_pathingEngine; Steam Audio's needs its reflections, s_reflections). Each level is baked once (saved in spatial/)." );
 	s_pathingGain = Cvar_Get( "s_pathingGain", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathingGain, "0", "4", CV_FLOAT );
 	Cvar_SetDescription( s_pathingGain, "Spatial backend: level of sound that comes round obstacles (pathing)." );
@@ -3387,7 +3387,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionEngine = Cvar_Get( "s_reflectionEngine", "steamaudio", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionEngine, "Spatial backend, with s_reflections: what makes the reflections and reverb.\n"
 		" steamaudio - Steam Audio's ray tracing and convolution (needs s_steamAudioLib) (default)\n"
-		" engine     - the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, estimated from the level's collision model; needs no Steam Audio, and has no early reflections yet\n"
+		" engine     - the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, estimated from the level's collision model; needs no Steam Audio; its early reflections come from the image sources (s_reflectionEarly imagesource)\n"
 		"Requires snd_restart." );
 	// 0.2: about Steam Audio's reverb in q3dm1's halls (#17)
 	s_reflectionDecayScale = Cvar_Get( "s_reflectionDecayScale", "0.2", CVAR_ARCHIVE_ND );
