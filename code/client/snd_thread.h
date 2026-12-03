@@ -1,8 +1,8 @@
 /*
 ===========================================================================
-Threads, mutexes, atomic flags and wake signals for the sound backends
-(snd_spatial.c, snd_steamaudio.c and the tracer's workers, snd_tracer.c):
-Win32 or pthreads.
+Threads, mutexes, atomic flags, wake signals and a thread's priority for
+the sound backends (snd_spatial.c, snd_steamaudio.c and the tracer's
+workers, snd_tracer.c): Win32 or pthreads.
 
 A flag or counter that one thread writes and another reads is an
 sndAtomic_t, read and written only through Snd_AtomicGet / Snd_AtomicSet /
@@ -17,6 +17,11 @@ it neither allocates nor takes a lock (SetEvent, dispatch_semaphore_signal,
 sem_post). A post with no one waiting wakes the next wait; several posts may
 wake it more than once, so the waiter looks for work after every wake, and
 waits with a timeout so it also sees a quit flag.
+
+Snd_ThreadRaise raises the calling thread's priority as far as a process
+without privileges may: a QoS class on macOS, a thread priority on Windows,
+a niceness within RLIMIT_NICE on Linux. Where it can't, the thread runs as
+it did.
 ===========================================================================
 */
 
@@ -159,24 +164,89 @@ static ID_INLINE qboolean Snd_SignalWait( sndSignal_t *s, int ms ) {
 #include <errno.h>
 typedef sem_t				sndSignal_t;
 
+// the wait's deadline on the monotonic clock where glibc has sem_clockwait
+// (2.30), so a change of the wall clock can't stretch or cut it; else on the
+// wall clock, which sem_timedwait takes. glibc declares sem_clockwait only
+// with _GNU_SOURCE, which the engine doesn't build with: the library has it
+// either way
+#if defined( __GLIBC__ ) && ( __GLIBC__ > 2 || ( __GLIBC__ == 2 && __GLIBC_MINOR__ >= 30 ) )
+#define SND_SIGNAL_MONOTONIC
+#ifndef __USE_GNU
+extern int sem_clockwait( sem_t *sem, clockid_t clock, const struct timespec *abstime );
+#endif
+#endif
+
 static ID_INLINE qboolean Snd_SignalInit( sndSignal_t *s ) { return sem_init( s, 0, 0 ) == 0 ? qtrue : qfalse; }
 static ID_INLINE void Snd_SignalDestroy( sndSignal_t *s ) { sem_destroy( s ); }
 static ID_INLINE void Snd_SignalPost( sndSignal_t *s ) { sem_post( s ); }
 static ID_INLINE qboolean Snd_SignalWait( sndSignal_t *s, int ms ) {
 	struct timespec ts;
+#ifdef SND_SIGNAL_MONOTONIC
+	clock_gettime( CLOCK_MONOTONIC, &ts );
+#else
 	clock_gettime( CLOCK_REALTIME, &ts );
+#endif
 	ts.tv_sec += ms / 1000;
 	ts.tv_nsec += ( ms % 1000 ) * 1000000L;
 	if ( ts.tv_nsec >= 1000000000L ) {
 		ts.tv_sec++;
 		ts.tv_nsec -= 1000000000L;
 	}
+#ifdef SND_SIGNAL_MONOTONIC
+	while ( sem_clockwait( s, CLOCK_MONOTONIC, &ts ) != 0 ) {
+#else
 	while ( sem_timedwait( s, &ts ) != 0 ) {
+#endif
 		if ( errno != EINTR )
 			return qfalse;		// timed out
 	}
 	return qtrue;
 }
+#endif
+
+// a thread's priority for audio work (#181): the calling thread raised as
+// far as the platform lets a process without privileges, for a worker whose
+// late block plays silence (the reflection lane). qfalse where it stays as it
+// was, which is no error.
+#ifdef _WIN32
+static ID_INLINE qboolean Snd_ThreadRaise( void ) {
+	return SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_HIGHEST ) ? qtrue : qfalse;
+}
+#elif defined( __APPLE__ )
+#include <pthread/qos.h>
+static ID_INLINE qboolean Snd_ThreadRaise( void ) {
+	return pthread_set_qos_class_self_np( QOS_CLASS_USER_INTERACTIVE, 0 ) == 0 ? qtrue : qfalse;
+}
+#elif defined( __linux__ )
+// a lower niceness for this thread alone, as low as RLIMIT_NICE allows a
+// process without CAP_SYS_NICE (20 minus its limit; 0 where it is unset,
+// so no change from the default)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#define SND_RAISE_NICE		-10			// the lowest asked for
+static ID_INLINE qboolean Snd_ThreadRaise( void ) {
+	const id_t tid = (id_t)syscall( SYS_gettid );
+#ifdef RLIMIT_NICE
+	struct rlimit lim;
+#endif
+	int now, want;
+	errno = 0;
+	now = getpriority( PRIO_PROCESS, tid );
+	if ( errno != 0 )
+		return qfalse;
+	want = SND_RAISE_NICE;
+#ifdef RLIMIT_NICE
+	if ( getrlimit( RLIMIT_NICE, &lim ) == 0 && lim.rlim_cur != RLIM_INFINITY )
+		want = MAX( want, 20 - (int)MIN( lim.rlim_cur, 40 ) );
+#else
+	want = now;		// no limit to read: as it is
+#endif
+	if ( want >= now )
+		return qfalse;
+	return setpriority( PRIO_PROCESS, tid, want ) == 0 ? qtrue : qfalse;
+}
+#else
+static ID_INLINE qboolean Snd_ThreadRaise( void ) { return qfalse; }
 #endif
 
 #endif // SND_THREAD_H
