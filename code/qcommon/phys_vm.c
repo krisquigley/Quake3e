@@ -19,6 +19,7 @@ the call stops the module with an error.
 
 #include "../physics/phys_public.h"
 #include "../physics/phys_batch.h"
+#include "col_public.h"
 
 /* the wire values must match the C API */
 typedef char pb_check_shape[ ( PB_SHAPE_CONVEX_HULL == PHYS_SHAPE_CONVEX_HULL && PB_SHAPE_CAPSULE == PHYS_SHAPE_CAPSULE
@@ -186,13 +187,15 @@ static int PB_SaveSlot( pbModule_t *m, int slot ) {
 
 
 /*
-A map model's brushes as one compound body (PB_ADD_MAP_MODEL). Brush
-corners come from the collision map in double precision, so every machine
+A map model's solids (BSP brushes) as one compound body (PB_ADD_MAP_MODEL),
+read through the collision provider (col_public.h). The BSP provider gives
+brush corners from the collision map in double precision, so every machine
 builds the same shape.
 */
 #define PB_MAX_BRUSH_VERTS	1024	// stock and Team Arena maps reach 108
 
 static void PB_AddMapModel( pbModule_t *m, physWorld_t *world, const pbAddMapModel_t *c, pbMapModelResult_t *r ) {
+	const colProvider_t *col = Col_Provider();
 	static vec3_t verts[ PB_MAX_BRUSH_VERTS ];
 	physBodyDesc_t d;
 	int *brushes, *counts;
@@ -202,18 +205,18 @@ static void PB_AddMapModel( pbModule_t *m, physWorld_t *world, const pbAddMapMod
 	r->body = PB_INVALID_BODY;
 	r->numBrushes = r->numSkipped = 0;
 
-	if ( c->model < 0 || c->model >= CM_NumInlineModels() ) {
+	if ( c->model < 0 || c->model >= col->NumInlineModels() ) {
 		return;
 	}
 	contents = c->contents ? c->contents : CONTENTS_SOLID;
-	numBrushes = CM_ModelBrushes( c->model, contents, NULL, 0 );
+	numBrushes = col->ModelSolids( c->model, contents, NULL, 0 );
 	r->numBrushes = numBrushes;
 	if ( numBrushes <= 0 ) {
 		return;
 	}
 	// each add builds new shapes: allow the whole map about twice per world,
 	// so a module can't take unbounded memory by adding it in a loop
-	if ( m->mapBrushes + numBrushes > 2 * CM_NumBrushes() + 64 ) {
+	if ( m->mapBrushes + numBrushes > 2 * col->NumSolids() + 64 ) {
 		Com_DPrintf( "PB_ADD_MAP_MODEL: brush budget for this world used up\n" );
 		return;
 	}
@@ -221,11 +224,11 @@ static void PB_AddMapModel( pbModule_t *m, physWorld_t *world, const pbAddMapMod
 
 	brushes = Z_Malloc( numBrushes * sizeof( int ) );
 	counts = Z_Malloc( numBrushes * sizeof( int ) );
-	CM_ModelBrushes( c->model, contents, brushes, numBrushes );
+	col->ModelSolids( c->model, contents, brushes, numBrushes );
 
 	// count the corners, then fill them in
 	for ( i = 0, total = 0; i < numBrushes; i++ ) {
-		counts[i] = CM_BrushVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
+		counts[i] = col->SolidVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
 		if ( counts[i] < 0 ) {
 			counts[i] = 0;	// too many corners: skipped, and counted as skipped
 		}
@@ -236,7 +239,7 @@ static void PB_AddMapModel( pbModule_t *m, physWorld_t *world, const pbAddMapMod
 		if ( !counts[i] ) {
 			continue;
 		}
-		n = CM_BrushVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
+		n = col->SolidVertices( brushes[i], verts, PB_MAX_BRUSH_VERTS );
 		Com_Memcpy( points + total * 3, verts, n * sizeof( vec3_t ) );
 		total += n;
 	}
