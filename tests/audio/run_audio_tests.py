@@ -333,8 +333,8 @@ REFL_REPEAT_T30 = 0.6                # the T30s' ratio, larger over smaller, at 
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
 # ...and the tail's ear correlation above 1 kHz, at most this much above
-# order 1's (#258). Each value is the mean of a variant's two renders, one
-# run against the other variant's, so Steam Audio's random rays move it.
+# order 1's (#258). Each side is the mean of two renders, and order 3's are
+# separate simulations from order 1's, so Steam Audio's random rays move it.
 # Over 20 linux-x86_64 runs per HRTF, order 3 minus order 1:
 #   Steam Audio's own HRTF: spawn 0 +0.001 .. +0.030 (sd 0.008), spawn 3
 #     +0.020 .. +0.061 (sd 0.009, 3 of 20 past the old 0.05); the two
@@ -350,6 +350,7 @@ REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's l
 # run with Steam Audio's HRTF and 1 of 3 with SADIE II's (its mean +0.045:
 # SADIE's sits lower, so it has more room). The whole order-3 response
 # pulled a quarter of the way failed every row. Unaltered, none failed.
+# Linux only so far: darwin-aarch64's spread is to come on #258.
 REFL3_SA_CORR = 0.09                 # each spawn
 REFL3_SA_CORR_MEAN = 0.05            # the mean over the spawns
 # ...and left and right: s_reflectionTest's listener faces +x, so a source
@@ -1216,8 +1217,9 @@ def test_steam_decoder_order3(work, results):
         ok(f"spawn {i}: the tail is as diffuse as at order 1", c3 - c1 <= REFL3_SA_CORR,
            "ear correlation above 1 kHz %.3f, order 1 %.3f (at most %.2f above it)" % (c3, c1, REFL3_SA_CORR))
         rises.append(c3 - c1)
-    ok("the tail is as diffuse as at order 1, over the spawns", np.mean(rises) <= REFL3_SA_CORR_MEAN,
-       "ear correlation above 1 kHz %+.3f against order 1's, the mean of %d spawns (at most %.2f)" % (np.mean(rises), len(rises), REFL3_SA_CORR_MEAN))
+    rise = float(np.mean(rises))
+    ok("the tail is as diffuse as at order 1, over the spawns", rise <= REFL3_SA_CORR_MEAN,
+       "ear correlation above 1 kHz %+.3f against order 1's, the mean of %d spawns (at most %.2f)" % (rise, len(rises), REFL3_SA_CORR_MEAN))
 
 
 def early_ild(path):
