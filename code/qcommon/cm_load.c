@@ -825,11 +825,14 @@ void CM_ClearMap( void ) {
 CM_Checksum
 
 The loaded map's file checksum (CM_LoadMap's), 0 with none: tells another
-build of a map under the same name apart (the sound's levels, #159).
+build of a map under the same name apart (the sound's levels, #159, and the
+pathing bakes, #237). Not cm.name: a client of another server, or playing a
+demo, loads the map with clientload set, which leaves the name empty; cm is
+cleared with no map, so its checksum is 0 then.
 ==================
 */
 int CM_Checksum( void ) {
-	return cm.name[0] ? (int)cm.checksum : 0;
+	return (int)cm.checksum;
 }
 
 

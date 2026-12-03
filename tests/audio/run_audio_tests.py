@@ -56,7 +56,12 @@ driver opens a 320x240 window for each run. Checks:
   pathing     With Steam Audio, in q3dm1: a sound behind walls must also come
               round them (Steam Audio pathing, baked for the level on first
               use), a sound in the open must get nothing extra, and the saved
-              bake must give the same result as a fresh one. Then, on q3dm1
+              bake must give the same result as a fresh one. A saved bake
+              for another build of the map (its checksum changed, #237), or
+              from before the bakes held it, is baked again, and the
+              engine's graph baked while the demo plays (its map loaded as
+              a client of another server loads it) is loaded by a local game
+              on the same map. Then, on q3dm1
               and q3dm6, s_pathingCompare between spawn points whose straight
               line is blocked: the engine's own pathing (#87) against Steam
               Audio's, reported (who finds a way round, and the angle between
@@ -215,6 +220,7 @@ Example:
 """
 
 import argparse
+import glob
 import hashlib
 import json
 import math
@@ -1910,7 +1916,30 @@ def test_pathing(args, work, results, variant):
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     found = {}
-    for run in ("baked", "cached"):
+    # #237: the saved bakes hold the map's checksum. "stale" is a bake from
+    # another build of the map (its checksum changed), "old" one from before
+    # the field (version 1): both must be baked again, not loaded. A variant
+    # with both Steam Audio's and the engine's pathing saves a bake of each.
+    bake_glob = os.path.join(home, "baseq3", "spatial", os.path.splitext(os.path.basename(OCCLUSION_MAP))[0] + ".*")
+    saved_sum, rebaked_sum = {}, {}
+    for run in ("baked", "cached", "stale", "old"):
+        if run in ("stale", "old"):
+            bakes = sorted(p for p in glob.glob(bake_glob) if p.endswith((".graph", ".paths")))
+            if not bakes:
+                results.add(f"[{variant}] pathing: the saved bake ({run})", "FAIL", f"no bake matches {bake_glob}")
+                return
+            for bake in bakes:
+                with open(bake, "r+b") as f:
+                    data = bytearray(f.read())
+                    at = 20 if bake.endswith(".graph") else 24     # pthHeader_t's / saPathHeader_t's levelChecksum
+                    if run == "stale":
+                        saved_sum[os.path.basename(bake)] = struct.unpack_from("<i", data, at)[0]
+                        struct.pack_into("<i", data, at, saved_sum[os.path.basename(bake)] ^ 0x5a5a5a5a)
+                    else:
+                        rebaked_sum[os.path.basename(bake)] = struct.unpack_from("<i", data, at)[0]
+                        struct.pack_into("<i", data, 4, 1)
+                    f.seek(0)
+                    f.write(data)
         cmds = [f"+s_pathingTest {POSITIONAL_SOUND} path-{run}-{name}.wav " + " ".join("%g" % v for v in listener + src)
                 for name, src in cases.items()]
         out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "1", "+set", "s_pathing", "1",
@@ -1924,6 +1953,11 @@ def test_pathing(args, work, results, variant):
             results.add(f"[{variant}] pathing render ({run})", "FAIL", "missing output; engine log:\n" + out[-2000:])
             return
 
+    resaved = {}
+    for bake in sorted(p for p in glob.glob(bake_glob) if p.endswith((".graph", ".paths"))):
+        with open(bake, "rb") as f:
+            resaved[os.path.basename(bake)] = struct.unpack_from("<i", f.read(8), 4)[0]
+
     def ok(name, cond, detail):
         results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
 
@@ -1936,6 +1970,16 @@ def test_pathing(args, work, results, variant):
     ok("pathing: baked, then loaded from the saved bake",
        "baked in" in found[("baked", "blocked")][2] and "loaded in" in found[("cached", "blocked")][2],
        found[("baked", "blocked")][2].split("; ")[-1] + " / " + found[("cached", "blocked")][2].split("; ")[-1])
+    ok("pathing: a bake for another build of the map is baked again, with the map's checksum (#237)",
+       "baked in" in found[("stale", "blocked")][2] and saved_sum and rebaked_sum == saved_sum
+       and 0 not in saved_sum.values(),
+       found[("stale", "blocked")][2].split("; ")[-1] + "; " + ", ".join(
+           "%s checksum %08x, after the rebake %08x" % (k, v & 0xffffffff, rebaked_sum.get(k, 0) & 0xffffffff)
+           for k, v in sorted(saved_sum.items())))
+    ok("pathing: a bake from before the map's checksum (version 1) is baked again",
+       "baked in" in found[("old", "blocked")][2] and resaved and set(resaved.values()) == {2},
+       found[("old", "blocked")][2].split("; ")[-1] + "; saved again as version "
+       + ", ".join("%s %d" % kv for kv in sorted(resaved.items())))
     direct, both, path, a_baked = levels("baked", "blocked")
     ok("pathing: a blocked sound also comes round the walls", path > direct - 20.0 and both > direct + 0.5,
        "direct %.1f dB, with paths %.1f dB, paths alone %.1f dB" % (direct, both, path))
@@ -1967,6 +2011,34 @@ def test_pathing(args, work, results, variant):
     s_direct, _, s_path, _ = levels("source", "blocked")
     ok("pathing: as a point source, the paths keep their level", abs(s_path - path) <= 3.0 and abs(s_direct - direct) < 0.01,
        "paths alone %.1f dB (ambisonic %.1f dB)" % (s_path, path))
+
+
+def test_pathing_demo(args, work, results, variant):
+    """#237: a demo loads its map as a client of another server would
+    (clientload), and its bake must hold the map's checksum all the same:
+    the engine's graph baked while the demo plays is then loaded, not baked
+    again, by a local game on the same map."""
+    print(f"pathing bake from a demo ({variant})")
+    home = os.path.join(work, f"pathing-demo-{variant}")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    name = f"[{variant}] pathing: a demo's bake holds the map's checksum, and a local game loads it"
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_pathing", "1", "+set", "timedemo", "1"]
+                     + exec_script(home, "demoend", ['set nextdemo "quit"']) + ["+demo", DEMO])
+    bakes = glob.glob(os.path.join(home, "baseq3", "spatial", "*.graph"))
+    if len(bakes) != 1:
+        results.add(name, "FAIL", f"expected one graph from the demo, found {bakes}; engine log:\n" + out[-2000:])
+        return
+    with open(bakes[0], "rb") as f:
+        saved = struct.unpack_from("<i", f.read(24), 20)[0]
+    mapname = os.path.splitext(os.path.basename(bakes[0]))[0]
+    out = run_engine(args, home, VARIANTS[variant] + [
+        "+set", "s_pathing", "1", "+map", mapname,
+        "+s_pathingTest", POSITIONAL_SOUND, "path-demo.wav", "0", "0", "0", "64", "0", "0", "+quit"])
+    m = re.search(r"wrote path-demo\.wav \((.*)\)", out)
+    desc = m.group(1).split("; ")[-1] if m else "no pathing test line"
+    results.add(name, "PASS" if m and "loaded in" in desc and saved != 0 else "FAIL",
+                "%s: the demo's bake has checksum %08x; the local game: %s" % (mapname, saved & 0xffffffff, desc))
 
 
 def frames(x, size, hop):
@@ -3389,6 +3461,8 @@ def main():
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)
+        if PATHS_VARIANT in VARIANTS:
+            test_pathing_demo(args, work, results, PATHS_VARIANT)
         if REFL_VARIANT in VARIANTS:
             test_path_compare(args, work, results)
     if args.only in (None, "width"):

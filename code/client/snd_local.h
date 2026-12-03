@@ -388,6 +388,7 @@ typedef struct spGeometry_s {
 	vec3_t	*probes;			// probe positions, a little above walkable floors
 	int		numProbes;
 	float	probeSpacing;		// game units between neighbouring probes
+	int		levelChecksum;		// the collision map's (CM_Checksum) they were placed in: a bake for another build of the map is baked again (#237)
 	byte	*pathCache;			// an earlier bake of these probes, as saved to disk, or NULL
 	int		pathCacheSize;
 	// the inline models (#229), each a geometry of its own in its own frame,
