@@ -369,7 +369,7 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 			VectorSubtract( toSrc, dir, half );
 			VectorNormalize( half );
 			spec = DotProduct( half, normal );
-			brdf = scat * cosS / M_PI + ( spec > 0.0f ? ( 1.0f - scat ) * lobeNorm * TR_Pow100( spec ) : 0.0f );
+			brdf = scat * cosS / M_PI + ( spec > 0.0f && bounce >= set->specularFrom ? ( 1.0f - scat ) * lobeNorm * TR_Pow100( spec ) : 0.0f );
 			e = scalar * brdf / ( 4.0f * M_PI * d * d );
 			for ( b = 0; b < SND_BANDS; b++ ) {
 				const float air = set->air[b] > 0.0f ? expf( -set->air[b] * delay * SND_SPEED_OF_SOUND ) : 1.0f;

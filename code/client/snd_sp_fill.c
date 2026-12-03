@@ -1,0 +1,761 @@
+/*
+===========================================================================
+This file is part of Quake III Arena source code.
+
+Quake III Arena source code is free software; you can redistribute it
+and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation; either version 2 of the License,
+or (at your option) any later version.
+
+Quake III Arena source code is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Quake III Arena source code; if not, write to the Free Software
+Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+===========================================================================
+*/
+
+/*
+ * snd_sp_fill.c -- the diffuse early fill (#212), over the engine's tail
+ * (s_reflectionEngine engine) with the image sources (#16)
+ *
+ * The image sources play the specular paths off one or two faces. Steam
+ * Audio's response, and the tracer's field that matches it (#188), carry
+ * much more in the first tens of ms: specular paths of higher order and
+ * the diffuse share of every hit. The fill plays that energy, so the early
+ * part comes up to Steam Audio's level, and the engine's tail starts at
+ * the end of the early part (item 6).
+ *
+ * Three parts, joined as the image sources' are:
+ * - worker: every s_reflectionInterval ms (and within a few ms for a slot
+ *   that is new) it traces the tracer's field, order 0, over the early part
+ *   (s_reflectionEarlyTime), from the listener to every reflection slot, on
+ *   the level's triangles, leaving out the specular lobe at the hits the
+ *   image sources play (trSettings_t.specularFrom). It publishes each
+ *   slot's energy per band in 10 ms bins.
+ * - render side: each slot keeps a delay line of its send. Its fill is a
+ *   sparse noise (velvet noise, Karjalainen and Jarvelainen 2007): about
+ *   SP_FILL_TAPS taps at fixed random delays over the early part, denser as
+ *   t squared rises (as a room's echoes do) up to SP_FILL_DENSE. Each tap
+ *   belongs to one band, has a random sign and is a plane wave from a
+ *   random direction at order 1, so the taps add up to an isotropic diffuse
+ *   field like the tail's. A tap's gain is the square root of its bin's
+ *   energy over the taps sharing that band and bin. The taps of each band
+ *   are summed, then band-limited once for all slots (PTH_Split's filters,
+ *   Steam Audio's bands), into the tail's field. No convolution, no added
+ *   latency. At most s_reflectionFillMaxTaps taps play in a block: the
+ *   loudest slots'.
+ * - the tail: with the fill on, a slot's send reaches its tail
+ *   SP_FillTailDelay later, so the tail's first echo (its shortest line,
+ *   SP_FILL_TAIL_ONSET) comes at the end of the early part, and its level
+ *   per band is lowered by its own decay over that delay
+ *   (SP_FillTailLevel), so that from then on it is what it was before.
+ */
+
+#include "snd_sp_fill.h"
+#include "snd_tracer.h"
+#include "snd_pathing.h"
+
+#define SP_FILL_TAPS		128			// a slot's taps over the early part, aimed for
+#define SP_FILL_MAX_TAPS	256			// with the floor below
+#define SP_FILL_MIN_BIN		6			// taps a bin, at least (two a band)
+#define SP_FILL_FIRST		0.001f		// s: the first tap, after the direct sound
+#define SP_FILL_DENSE		0.05f		// s: the taps' density rises as t squared to here, then stays
+#define SP_FILL_TAIL_ONSET	0.02f		// s: the tail's shortest line (rvb_lineMs[0], snd_reverb.c)
+#define SP_FILL_LEVEL		1.0f		// the fill's energy over the field's, calibrated against Steam Audio (#212)
+#define SP_FILL_SPECULAR	1			// the specular lobe counts from this hit on: the first-order paths are the image sources'
+#define SP_FILL_THREADS		4			// the tracer's workers, at most
+#define SP_FILL_POLL_MS		2			// between traces, the worker looks for new slots this often
+#define SP_FILL_SEED		0xf111u
+
+typedef struct {
+	int		delay;				// samples after the direct sound
+	int		band;
+	int		bin;
+	float	sh[4];				// W, Y, Z, X (N3D), the sign included
+} spFillTap_t;
+
+typedef struct {
+	vec3_t	listener;
+	int		ids[SP_REFL_SLOTS];		// 0: none
+	vec3_t	origins[SP_REFL_SLOTS];
+} spFillRequest_t;
+
+typedef struct {
+	int		ids[SP_REFL_SLOTS];
+	float	energy[SP_REFL_SLOTS][SND_BANDS][SP_FILL_MAX_BINS];
+} spFillResult_t;
+
+typedef struct {
+	int		traces;
+	int		quick;				// of them, for new slots alone
+	int64_t	us;
+	int		usMax;
+	int64_t	sources;
+} spFillWorkStats_t;
+
+static struct {
+	qboolean		active;
+	int				rate;
+	float			window;			// s
+	int				bins;
+	int				lineLen;
+	int				windowSamples;
+	float			*lines;			// [SP_REFL_SLOTS][2 * lineLen]: each sample twice
+	int				numTaps;
+	spFillTap_t		taps[SP_FILL_MAX_TAPS];		// the same delays for every slot; signs and directions differ below
+	float			slotSign[SP_REFL_SLOTS][SP_FILL_MAX_TAPS];
+	int				binTaps[SND_BANDS][SP_FILL_MAX_BINS];
+
+	// render side
+	qboolean		running;		// the lines hold the sends of the blocks before
+	int				pos;
+	int				nextId;
+	struct {
+		int			id;
+		qboolean	used;
+		qboolean	have;			// a field to play
+		qboolean	on;				// rendering
+		int			quiet;			// samples since the last send
+		int			quietBefore;	// the same before this block's
+		float		level;			// the send's mean square, smoothed, for the limit
+		float		target[SP_FILL_MAX_TAPS];
+		float		gain[SP_FILL_MAX_TAPS];
+	} s[SP_REFL_SLOTS];
+	pthSplit_t		split[SND_BANDS][4];
+	float			acc[SND_BANDS][4][SP_MAX_BLOCK];
+
+	// the link
+	spFillRequest_t	reqBufs[3];
+	spTriple_t		reqLink;
+	spFillResult_t	resBufs[3];
+	spTriple_t		resLink;
+
+	// worker
+	sndThread_t		thread;
+	sndAtomic_t		quit;
+	trScene_t		*scene;
+	trField_t		fields[SP_REFL_SLOTS];
+	spFillRequest_t	req;
+	qboolean		haveReq;
+	int				doneIds[SP_REFL_SLOTS];
+	float			done[SP_REFL_SLOTS][SND_BANDS][SP_FILL_MAX_BINS];
+
+	// game side and worker, under lock
+	sndMutex_t		lock;
+	trScene_t		*pendingScene;
+	qboolean		scenePending;
+	trSettings_t	settings;
+	int				intervalMs;
+	spFillWorkStats_t	stats;
+	char			levelDesc[128];
+} sp_fill;
+
+
+// =======================================================================
+// The taps
+// =======================================================================
+
+static unsigned SP_FillRand( unsigned *r ) {
+	*r ^= *r << 13;
+	*r ^= *r >> 17;
+	*r ^= *r << 5;
+	return *r;
+}
+
+static float SP_FillUnit( unsigned *r ) {
+	return ( SP_FillRand( r ) >> 8 ) * ( 1.0f / 16777216.0f );
+}
+
+/*
+The taps' delays, bands and directions: per 10 ms bin a share of
+SP_FILL_TAPS that rises as t squared to SP_FILL_DENSE, at least
+SP_FILL_MIN_BIN, at random times within the bin, the bands in turn. Each
+slot has signs of its own, so the slots' fills don't add coherently.
+*/
+static void SP_FillMakeTaps( void ) {
+	float w[SP_FILL_MAX_BINS], sum = 0.0f;
+	unsigned r = SP_FILL_SEED;
+	int k, j, s, n = 0;
+
+	for ( k = 0; k < sp_fill.bins; k++ ) {
+		const float t = MIN( ( k + 0.5f ) * TR_BIN_SECONDS, SP_FILL_DENSE );
+		w[k] = t * t;
+		sum += w[k];
+	}
+	Com_Memset( sp_fill.binTaps, 0, sizeof( sp_fill.binTaps ) );
+	for ( k = 0; k < sp_fill.bins; k++ ) {
+		const float t0 = k ? k * TR_BIN_SECONDS : SP_FILL_FIRST, t1 = MIN( ( k + 1 ) * TR_BIN_SECONDS, sp_fill.window );
+		int count = MAX( SP_FILL_MIN_BIN, (int)( SP_FILL_TAPS * w[k] / sum + 0.5f ) );
+		count = MIN( count, SP_FILL_MAX_TAPS - n );
+		for ( j = 0; j < count; j++, n++ ) {
+			spFillTap_t *tap = &sp_fill.taps[n];
+			const float t = t0 + ( t1 - t0 ) * SP_FillUnit( &r );
+			const float z = 2.0f * SP_FillUnit( &r ) - 1.0f, phi = 2.0f * M_PI * SP_FillUnit( &r );
+			const float rad = sqrtf( MAX( 0.0f, 1.0f - z * z ) );
+			tap->delay = (int)( t * sp_fill.rate );
+			tap->band = j % SND_BANDS;
+			tap->bin = k;
+			tap->sh[0] = 1.0f;
+			tap->sh[1] = 1.7320508f * rad * sinf( phi );	// Y
+			tap->sh[2] = 1.7320508f * z;					// Z
+			tap->sh[3] = 1.7320508f * rad * cosf( phi );	// X
+			sp_fill.binTaps[tap->band][k]++;
+		}
+	}
+	sp_fill.numTaps = n;
+	for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
+		for ( j = 0; j < n; j++ )
+			sp_fill.slotSign[s][j] = ( SP_FillRand( &r ) & 1 ) ? 1.0f : -1.0f;
+	}
+}
+
+
+// a slot's tap gains for its field's energy
+static void SP_FillTargets( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS] ) {
+	int j;
+	for ( j = 0; j < sp_fill.numTaps; j++ ) {
+		const spFillTap_t *tap = &sp_fill.taps[j];
+		const float e = energy[tap->band][tap->bin];
+		sp_fill.s[slot].target[j] = e > 0.0f ? sp_fill.slotSign[slot][j] * sqrtf( SP_FILL_LEVEL * e / sp_fill.binTaps[tap->band][tap->bin] ) : 0.0f;
+	}
+}
+
+
+// =======================================================================
+// Worker
+// =======================================================================
+
+// the slots' energies from the fields (traced for ids[0..n-1] as listed in slots[])
+static void SP_FillPublish( void ) {
+	spFillResult_t *out = SP_TripleBack( &sp_fill.resLink );
+	Com_Memcpy( out->ids, sp_fill.doneIds, sizeof( out->ids ) );
+	Com_Memcpy( out->energy, sp_fill.done, sizeof( out->energy ) );
+	SP_TriplePublish( &sp_fill.resLink );
+}
+
+
+static void SP_FillTrace( qboolean onlyNew ) {
+	vec3_t sources[SP_REFL_SLOTS];
+	int slots[SP_REFL_SLOTS], n = 0, i, j, b;
+	trSettings_t set;
+	trStats_t st;
+	int64_t start;
+	int us;
+
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		if ( !sp_fill.req.ids[i] ) {
+			sp_fill.doneIds[i] = 0;
+			continue;
+		}
+		if ( onlyNew && sp_fill.doneIds[i] == sp_fill.req.ids[i] )
+			continue;
+		slots[n] = i;
+		VectorCopy( sp_fill.req.origins[i], sources[n] );
+		n++;
+	}
+	if ( !n ) {
+		SP_FillPublish();
+		return;
+	}
+	Snd_Lock( &sp_fill.lock );
+	set = sp_fill.settings;
+	Snd_Unlock( &sp_fill.lock );
+	start = Sys_Microseconds();
+	Com_Memset( &st, 0, sizeof( st ) );
+	TR_Trace( sp_fill.scene, &set, sp_fill.req.listener, (const vec3_t *)sources, n, sp_fill.fields, &st );
+	for ( j = 0; j < n; j++ ) {
+		const int s = slots[j];
+		for ( b = 0; b < SND_BANDS; b++ ) {
+			float e[SPH_ENERGY_BINS];
+			TR_FieldOmni( &sp_fill.fields[j], b, e );
+			for ( i = 0; i < sp_fill.bins; i++ )
+				sp_fill.done[s][b][i] = e[i];
+		}
+		sp_fill.doneIds[s] = sp_fill.req.ids[s];
+	}
+	SP_FillPublish();
+	us = (int)( Sys_Microseconds() - start );
+	Snd_Lock( &sp_fill.lock );
+	sp_fill.stats.traces++;
+	sp_fill.stats.quick += onlyNew;
+	sp_fill.stats.us += us;
+	sp_fill.stats.usMax = MAX( sp_fill.stats.usMax, us );
+	sp_fill.stats.sources += n;
+	Snd_Unlock( &sp_fill.lock );
+}
+
+
+static qboolean SP_FillNewSlot( void ) {
+	int i;
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		if ( sp_fill.req.ids[i] && sp_fill.doneIds[i] != sp_fill.req.ids[i] )
+			return qtrue;
+	}
+	return qfalse;
+}
+
+
+static void SP_FillThread( void ) {
+	int last = Sys_Milliseconds();
+	qboolean due = qtrue;
+	while ( !Snd_AtomicGet( &sp_fill.quit ) ) {
+		const spFillRequest_t *req;
+		trScene_t *old = NULL;
+		int interval, now;
+
+		Snd_Lock( &sp_fill.lock );
+		if ( sp_fill.scenePending ) {
+			old = sp_fill.scene;
+			sp_fill.scene = sp_fill.pendingScene;
+			sp_fill.pendingScene = NULL;
+			sp_fill.scenePending = qfalse;
+			Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
+			Com_Memset( sp_fill.done, 0, sizeof( sp_fill.done ) );
+			due = qtrue;
+		}
+		interval = sp_fill.intervalMs;
+		Snd_Unlock( &sp_fill.lock );
+		TR_FreeScene( &old );
+
+		req = SP_TripleTake( &sp_fill.reqLink );
+		if ( req ) {
+			sp_fill.req = *req;
+			sp_fill.haveReq = qtrue;
+		}
+		now = Sys_Milliseconds();
+		if ( now - last >= interval )
+			due = qtrue;
+		if ( sp_fill.haveReq && ( due || ( sp_fill.scene && SP_FillNewSlot() ) ) ) {
+			if ( due )
+				last = now;
+			if ( sp_fill.scene ) {
+				SP_FillTrace( !due );
+			} else {
+				Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
+				SP_FillPublish();		// no level: no fill
+			}
+			due = qfalse;
+		}
+		Snd_SleepMs( SP_FILL_POLL_MS );
+	}
+}
+
+
+// =======================================================================
+// Game side
+// =======================================================================
+
+qboolean SP_FillInit( int rate, float window ) {
+	int i;
+
+	SP_FillShutdown();
+	window = Com_Clamp( TR_BIN_SECONDS, SP_FILL_MAX_WINDOW, window );
+	Com_Memset( &sp_fill, 0, sizeof( sp_fill ) );
+	sp_fill.rate = rate;
+	sp_fill.window = window;
+	sp_fill.bins = (int)ceilf( window / TR_BIN_SECONDS - 1e-4f );
+	sp_fill.windowSamples = (int)ceilf( window * rate );
+	for ( sp_fill.lineLen = 1024; sp_fill.lineLen < sp_fill.windowSamples + SP_MAX_BLOCK + 4; sp_fill.lineLen *= 2 )
+		;
+	sp_fill.lines = calloc( SP_REFL_SLOTS * 2 * sp_fill.lineLen, sizeof( float ) );
+	if ( !sp_fill.lines )
+		return qfalse;
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		if ( !TR_FieldAlloc( &sp_fill.fields[i], 0, window ) ) {
+			SP_FillShutdown();
+			return qfalse;
+		}
+	}
+	SP_FillMakeTaps();
+	for ( i = 0; i < SND_BANDS * 4; i++ )
+		PTH_InitSplit( &sp_fill.split[0][0] + i, (float)rate );
+	SP_TripleInit( &sp_fill.reqLink, &sp_fill.reqBufs[0], &sp_fill.reqBufs[1], &sp_fill.reqBufs[2] );
+	SP_TripleInit( &sp_fill.resLink, &sp_fill.resBufs[0], &sp_fill.resBufs[1], &sp_fill.resBufs[2] );
+	sp_fill.settings.rays = 2048;
+	sp_fill.settings.bounces = 8;
+	sp_fill.settings.duration = window;
+	sp_fill.settings.order = 0;
+	sp_fill.settings.minDistance = 1.0f;		// Steam Audio's, as #188
+	sp_fill.settings.air[0] = TR_AIR_LOW;
+	sp_fill.settings.air[1] = TR_AIR_MID;
+	sp_fill.settings.air[2] = TR_AIR_HIGH;
+	sp_fill.settings.seed = SP_FILL_SEED;
+	sp_fill.settings.threads = MIN( TR_DefaultThreads(), SP_FILL_THREADS );
+	sp_fill.settings.specularFrom = SP_FILL_SPECULAR;
+	sp_fill.intervalMs = 100;
+	Q_strncpyz( sp_fill.levelDesc, "no level", sizeof( sp_fill.levelDesc ) );
+
+	Snd_MutexInit( &sp_fill.lock );
+	Snd_AtomicSet( &sp_fill.quit, 0 );
+	if ( !Snd_ThreadStart( &sp_fill.thread, SP_FillThread ) ) {
+		Com_Printf( S_COLOR_YELLOW "early fill: couldn't start the worker thread\n" );
+		Snd_MutexDestroy( &sp_fill.lock );
+		for ( i = 0; i < SP_REFL_SLOTS; i++ )
+			TR_FieldFree( &sp_fill.fields[i] );
+		free( sp_fill.lines );
+		sp_fill.lines = NULL;
+		return qfalse;
+	}
+	sp_fill.active = qtrue;
+	Com_Printf( "early fill: %.0f ms in %i bins, %i taps a slot\n", window * 1000.0f, sp_fill.bins, sp_fill.numTaps );
+	return qtrue;
+}
+
+
+void SP_FillShutdown( void ) {
+	int i;
+	if ( !sp_fill.active )
+		return;
+	Snd_AtomicSet( &sp_fill.quit, 1 );
+	Snd_ThreadJoin( &sp_fill.thread );
+	Snd_MutexDestroy( &sp_fill.lock );
+	TR_FreeScene( &sp_fill.scene );
+	TR_FreeScene( &sp_fill.pendingScene );
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		TR_FieldFree( &sp_fill.fields[i] );
+	free( sp_fill.lines );
+	sp_fill.lines = NULL;
+	sp_fill.active = qfalse;
+}
+
+
+qboolean SP_FillActive( void ) {
+	return sp_fill.active;
+}
+
+
+static trScene_t *SP_FillScene( const spGeometry_t *geom ) {
+	float absorption[SP_NUM_MATERIALS][SND_BANDS], scattering[SP_NUM_MATERIALS];
+	int i, b;
+	for ( i = 0; i < SP_NUM_MATERIALS; i++ ) {
+		for ( b = 0; b < SND_BANDS; b++ )
+			absorption[i][b] = spg_acoustics[i].absorption[b];
+		scattering[i] = spg_acoustics[i].scattering;
+	}
+	return TR_BuildScene( (const vec3_t *)geom->verts, (const int (*)[3])geom->tris, geom->materials, geom->numTris,
+		(const float (*)[SND_BANDS])absorption, scattering, SP_NUM_MATERIALS );
+}
+
+
+void SP_FillSetLevel( const spGeometry_t *geom ) {
+	const int64_t t0 = Sys_Microseconds();
+	trScene_t *scene;
+	if ( !sp_fill.active )
+		return;
+	scene = geom ? SP_FillScene( geom ) : NULL;
+	Snd_Lock( &sp_fill.lock );
+	TR_FreeScene( &sp_fill.pendingScene );
+	sp_fill.pendingScene = scene;
+	sp_fill.scenePending = qtrue;
+	Q_strncpyz( sp_fill.levelDesc, scene ? va( "%s: %i triangles, %.0f kB, built in %.1f ms", geom->name, TR_SceneTris( scene ),
+		TR_SceneBytes( scene ) / 1024.0, ( Sys_Microseconds() - t0 ) / 1000.0 ) : "no level", sizeof( sp_fill.levelDesc ) );
+	Snd_Unlock( &sp_fill.lock );
+}
+
+
+void SP_FillSetSettings( int rays, int bounces, int intervalMs, int specularFrom ) {
+	if ( !sp_fill.active )
+		return;
+	Snd_Lock( &sp_fill.lock );
+	sp_fill.settings.rays = MAX( rays, 1 );
+	sp_fill.settings.bounces = MAX( bounces, 1 );
+	sp_fill.settings.specularFrom = specularFrom;
+	sp_fill.intervalMs = MAX( intervalMs, 1 );
+	Snd_Unlock( &sp_fill.lock );
+}
+
+
+void SP_FillDescribe( const spStats_t *st ) {
+	spFillWorkStats_t ws;
+	trSettings_t set;
+	int interval;
+	if ( !sp_fill.active )
+		return;
+	Snd_Lock( &sp_fill.lock );
+	ws = sp_fill.stats;
+	Com_Memset( &sp_fill.stats, 0, sizeof( sp_fill.stats ) );
+	set = sp_fill.settings;
+	interval = sp_fill.intervalMs;
+	Com_Printf( "early fill: %s\n", sp_fill.levelDesc );
+	Snd_Unlock( &sp_fill.lock );
+	Com_Printf( "early fill: %.0f ms, %i taps a slot, traced every %i ms with %i rays, %i bounces, on %i threads, the specular lobe from hit %i\n",
+		sp_fill.window * 1000.0f, sp_fill.numTaps, interval, set.rays, set.bounces, set.threads, set.specularFrom + 1 );
+	if ( ws.traces )
+		Com_Printf( "early fill: since the last s_info, %i traces (%i for new slots alone), mean %.2f ms (longest %.2f ms), %.1f slots a trace\n",
+			ws.traces, ws.quick, (double)ws.us / ws.traces / 1000.0, ws.usMax / 1000.0, (double)ws.sources / ws.traces );
+	if ( st->fillBlocks )
+		Com_Printf( "early fill: render %.2f us per block (%i blocks), %.1f slots and %.0f taps a block, at most %i taps (s_reflectionFillMaxTaps %i)\n",
+			(double)st->fillUs / st->fillBlocks, st->fillBlocks, (double)st->fillSlots / st->fillBlocks,
+			(double)st->fillTaps / st->fillBlocks, st->fillTapsMax, sp_rs.fillMaxTaps );
+}
+
+
+qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t source,
+		float energy[SND_BANDS][SP_FILL_MAX_BINS], int *bins ) {
+	spGeometry_t *geom;
+	trScene_t *scene;
+	trField_t field;
+	trSettings_t set;
+	trStats_t st;
+	float e[SPH_ENERGY_BINS];
+	int b, i;
+
+	if ( !sp_fill.active || !map[0] )
+		return qfalse;
+	geom = SP_LoadMapGeometry( map );
+	scene = geom ? SP_FillScene( geom ) : NULL;
+	SP_FreeGeometry( geom );
+	if ( !scene )
+		return qfalse;
+	Snd_Lock( &sp_fill.lock );
+	set = sp_fill.settings;
+	Snd_Unlock( &sp_fill.lock );
+	Com_Memset( &field, 0, sizeof( field ) );
+	if ( !TR_FieldAlloc( &field, 0, sp_fill.window ) ) {
+		TR_FreeScene( &scene );
+		return qfalse;
+	}
+	Com_Memset( &st, 0, sizeof( st ) );
+	TR_Trace( scene, &set, listener, &source, 1, &field, &st );
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		TR_FieldOmni( &field, b, e );
+		for ( i = 0; i < sp_fill.bins; i++ )
+			energy[b][i] = e[i];
+	}
+	*bins = sp_fill.bins;
+	TR_FieldFree( &field );
+	TR_FreeScene( &scene );
+	return qtrue;
+}
+
+
+// =======================================================================
+// Render side
+// =======================================================================
+
+float SP_FillTailDelay( void ) {
+	return sp_fill.active && sp_rs.fill ? MAX( sp_fill.window - SP_FILL_TAIL_ONSET, 0.0f ) : 0.0f;
+}
+
+float SP_FillTailLevel( float decay ) {
+	const float d = SP_FillTailDelay();
+	return d > 0.0f ? expf( -13.815511f * d / MAX( decay, 0.01f ) ) : 1.0f;		// ln( 10^6 ): 60 dB of energy
+}
+
+
+static float *SP_FillLine( int slot ) {
+	return sp_fill.lines + slot * 2 * sp_fill.lineLen;
+}
+
+// what a slot's line holds, delay samples before this block, for the block
+static const float *SP_FillRead( int slot, int delay ) {
+	return SP_FillLine( slot ) + ( ( sp_fill.pos - delay ) & ( sp_fill.lineLen - 1 ) );
+}
+
+
+void SP_FillSend( int slot, qboolean used, const float *in ) {
+	float *line;
+	float ms = 0.0f;
+	int i;
+
+	if ( !sp_fill.active || slot < 0 || slot >= SP_REFL_SLOTS )
+		return;
+	if ( !sp_fill.running ) {
+		// it was off: what the lines hold is old
+		Com_Memset( sp_fill.lines, 0, SP_REFL_SLOTS * 2 * sp_fill.lineLen * sizeof( float ) );
+		for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+			sp_fill.s[i].quiet = sp_fill.s[i].quietBefore = sp_fill.lineLen;
+			sp_fill.s[i].on = qfalse;
+		}
+		sp_fill.running = qtrue;
+	}
+	if ( used && !sp_fill.s[slot].used ) {
+		// a slot opening: a new place, whose field comes with its own id
+		if ( ++sp_fill.nextId <= 0 )
+			sp_fill.nextId = 1;
+		sp_fill.s[slot].id = sp_fill.nextId;
+		sp_fill.s[slot].have = qfalse;
+	}
+	sp_fill.s[slot].used = used;
+	if ( !used )
+		sp_fill.s[slot].id = 0;
+	line = SP_FillLine( slot );
+	sp_fill.s[slot].quietBefore = sp_fill.s[slot].quiet;
+	for ( i = 0; i < sp_block; i++ ) {
+		const int k = ( sp_fill.pos + i ) & ( sp_fill.lineLen - 1 );
+		const float x = in ? in[i] : 0.0f;
+		line[k] = line[k + sp_fill.lineLen] = x;
+		ms += x * x;
+	}
+	if ( ms > 0.0f )
+		sp_fill.s[slot].quiet = 0;
+	else
+		sp_fill.s[slot].quiet = MIN( sp_fill.s[slot].quiet + sp_block, sp_fill.lineLen );
+	sp_fill.s[slot].level += 0.1f * ( ms / sp_block - sp_fill.s[slot].level );
+}
+
+
+const float *SP_FillTailIn( int slot, const float *in ) {
+	const int d = (int)( SP_FillTailDelay() * sp_fill.rate );
+	if ( d <= 0 || !sp_fill.running )
+		return in;
+	if ( sp_fill.s[slot].quiet >= d + sp_block && sp_fill.s[slot].quietBefore >= d )
+		return NULL;		// all of the delayed block is silence
+	return SP_FillRead( slot, d );
+}
+
+
+// one tap of a slot into its band's sums, its gain gliding from g0 to g1
+static void SP_FillTap( const spFillTap_t *tap, const float *in, float g0, float g1, int n ) {
+	float x[SP_MAX_BLOCK];
+	const float dg = ( g1 - g0 ) / n;
+	float *const *acc;
+	float *a0 = sp_fill.acc[tap->band][0], *a1 = sp_fill.acc[tap->band][1], *a2 = sp_fill.acc[tap->band][2], *a3 = sp_fill.acc[tap->band][3];
+	const float w = tap->sh[0], y = tap->sh[1], z = tap->sh[2], xx = tap->sh[3];
+	int i;
+	(void)acc;
+	for ( i = 0; i < n; i++ )
+		x[i] = in[i] * ( g0 + dg * (float)( i + 1 ) );
+	for ( i = 0; i < n; i++ ) {
+		a0[i] += x[i] * w;
+		a1[i] += x[i] * y;
+		a2[i] += x[i] * z;
+		a3[i] += x[i] * xx;
+	}
+}
+
+
+/*
+================
+SP_FillMix
+
+The worker's latest fields, every slot's fill into its bands' sums, the
+sums band-limited into field (the tail's W, Y, Z, X), then the slots'
+places out to the worker and the lines on a block. Render side.
+================
+*/
+void SP_FillMix( float *const *field ) {
+	const int64_t t0 = Sys_Microseconds();
+	const spFillResult_t *res;
+	spFillRequest_t *req;
+	int order[SP_REFL_SLOTS], numOrder = 0, budget, taps = 0, slots = 0;
+	int i, j, b, c, s;
+
+	if ( !sp_fill.active || !sp_fill.running )
+		return;
+	res = SP_TripleTake( &sp_fill.resLink );
+	if ( res ) {
+		for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
+			if ( !sp_fill.s[s].id || res->ids[s] != sp_fill.s[s].id )
+				continue;
+			SP_FillTargets( s, res->energy[s] );
+			if ( !sp_fill.s[s].have )
+				Com_Memcpy( sp_fill.s[s].gain, sp_fill.s[s].target, sp_fill.numTaps * sizeof( float ) );
+			sp_fill.s[s].have = qtrue;
+		}
+	}
+
+	// the slots that can be heard, loudest first, as many as the limit takes
+	for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
+		if ( sp_fill.s[s].have && sp_fill.s[s].quiet < sp_fill.windowSamples + sp_block ) {
+			for ( i = numOrder; i > 0 && sp_fill.s[order[i - 1]].level < sp_fill.s[s].level; i-- )
+				order[i] = order[i - 1];
+			order[i] = s;
+			numOrder++;
+		} else {
+			sp_fill.s[s].on = qfalse;
+		}
+	}
+	budget = sp_rs.fillMaxTaps > 0 ? sp_rs.fillMaxTaps : SP_REFL_SLOTS * SP_FILL_MAX_TAPS;
+
+	Com_Memset( sp_fill.acc, 0, sizeof( sp_fill.acc ) );
+	for ( i = 0; i < numOrder; i++ ) {
+		const int slot = order[i];
+		const qboolean wanted = taps + sp_fill.numTaps <= budget;
+		float *g = sp_fill.s[slot].gain;
+		const float *tg = sp_fill.s[slot].target;
+		if ( !wanted && !sp_fill.s[slot].on )
+			continue;
+		if ( !sp_fill.s[slot].on && sp_fill.s[slot].quietBefore >= sp_fill.windowSamples ) {
+			// starting on silence: whole at once, the sound brings it in
+			Com_Memcpy( g, tg, sp_fill.numTaps * sizeof( float ) );
+		} else if ( !sp_fill.s[slot].on ) {
+			Com_Memset( g, 0, sp_fill.numTaps * sizeof( float ) );		// fades in over the block
+		}
+		for ( j = 0; j < sp_fill.numTaps; j++ ) {
+			const float to = wanted ? tg[j] : 0.0f;
+			SP_FillTap( &sp_fill.taps[j], SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to, sp_block );
+			g[j] = to;
+		}
+		sp_fill.s[slot].on = wanted;
+		taps += sp_fill.numTaps;
+		slots++;
+	}
+
+	// each band's sums band-limited, into the field
+	if ( slots ) {
+		for ( c = 0; c < 4; c++ ) {
+			for ( b = 0; b < SND_BANDS; b++ ) {
+				pthSplit_t *sp = &sp_fill.split[b][c];
+				const float *x = sp_fill.acc[b][c];
+				float *out = field[c];
+				const float a1 = sp->a1, a2 = sp->a2;
+				float lp1 = sp->lp1, lp2 = sp->lp2;
+				for ( i = 0; i < sp_block; i++ ) {
+					float rest;
+					lp1 += a1 * ( x[i] - lp1 );
+					rest = x[i] - lp1;
+					lp2 += a2 * ( rest - lp2 );
+					out[i] += b == 0 ? lp1 : b == 1 ? lp2 : rest - lp2;
+				}
+				// flush below any sound, as SP_ImageSplit does
+				sp->lp1 = fabsf( lp1 ) < 1e-20f ? 0.0f : lp1;
+				sp->lp2 = fabsf( lp2 ) < 1e-20f ? 0.0f : lp2;
+			}
+		}
+	}
+
+	req = SP_TripleBack( &sp_fill.reqLink );
+	VectorCopy( sp_listener.origin, req->listener );
+	for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
+		req->ids[s] = sp_fill.s[s].id;
+		VectorCopy( sp_refl[s].origin, req->origins[s] );
+	}
+	SP_TriplePublish( &sp_fill.reqLink );
+	sp_fill.pos = ( sp_fill.pos + sp_block ) & ( sp_fill.lineLen - 1 );
+
+	sp_stats.fillUs += Sys_Microseconds() - t0;
+	sp_stats.fillBlocks++;
+	sp_stats.fillSlots += slots;
+	sp_stats.fillTaps += taps;
+	sp_stats.fillTapsMax = MAX( sp_stats.fillTapsMax, taps );
+}
+
+
+// the fill is off this block: its lines are let go
+void SP_FillIdle( void ) {
+	sp_fill.running = qfalse;
+}
+
+
+void SP_FillTestSet( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS], int bins ) {
+	int s;
+	(void)bins;
+	if ( !sp_fill.active )
+		return;
+	sp_fill.running = qfalse;
+	SP_FillSend( slot, qfalse, NULL );		// clears every line
+	for ( s = 0; s < SP_REFL_SLOTS; s++ )
+		sp_fill.s[s].have = sp_fill.s[s].on = qfalse;
+	sp_fill.s[slot].used = qtrue;
+	sp_fill.s[slot].id = -1;		// no worker's field replaces it
+	SP_FillTargets( slot, energy );
+	Com_Memcpy( sp_fill.s[slot].gain, sp_fill.s[slot].target, sp_fill.numTaps * sizeof( float ) );
+	sp_fill.s[slot].have = qtrue;
+	sp_fill.s[slot].quiet = sp_fill.s[slot].quietBefore = sp_fill.lineLen;
+	sp_fill.s[slot].level = 1.0f;
+}
