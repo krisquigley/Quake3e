@@ -1,3 +1,7 @@
+// s_driver's description in a build without SDL, for both drivers below:
+// static text, so that the generated cvar reference (tools/docs/cvar_reference.py) can read it
+#define S_DRIVER_HELP "Sound output driver of a build without SDL, which has one: alsa on Linux, oss on other systems."
+
 #if defined (__linux__) // ALSA sound path
 
 #include <stdio.h>
@@ -644,12 +648,12 @@ s_driver names the output driver, as on Windows (win_snd.c); this build has
 one. The latency below the driver isn't reported here (#7): -1.
 ==================
 */
-static void S_CheckDriver( const char *name )
+static void S_CheckDriver( void )
 {
-	cvar_t *s_driver = Cvar_Get( "s_driver", name, CVAR_LATCH | CVAR_ARCHIVE_ND );
-	Cvar_SetDescription( s_driver, va( "Sound output driver; this build has %s only.", name ) );
-	if ( Q_stricmp( s_driver->string, name ) )
-		Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using %s\n", s_driver->string, name );
+	cvar_t *s_driver = Cvar_Get( "s_driver", "alsa", CVAR_LATCH | CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_driver, S_DRIVER_HELP );
+	if ( Q_stricmp( s_driver->string, "alsa" ) )
+		Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using alsa\n", s_driver->string );
 }
 
 
@@ -661,7 +665,7 @@ int SNDDMA_GetOutputLatency( void )
 
 qboolean SNDDMA_Init( void )
 {
-	S_CheckDriver( "alsa" );
+	S_CheckDriver();
 	//Com_Printf( "...trying ASYNC mode\n" );
 	//if ( !setup_ALSA( SND_MODE_ASYNC ) )
 	{
@@ -1160,12 +1164,12 @@ s_driver names the output driver, as on Windows (win_snd.c); this build has
 one. The latency below the driver isn't reported here (#7): -1.
 ==================
 */
-static void S_CheckDriver( const char *name )
+static void S_CheckDriver( void )
 {
-	cvar_t *s_driver = Cvar_Get( "s_driver", name, CVAR_LATCH | CVAR_ARCHIVE_ND );
-	Cvar_SetDescription( s_driver, va( "Sound output driver; this build has %s only.", name ) );
-	if ( Q_stricmp( s_driver->string, name ) )
-		Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using %s\n", s_driver->string, name );
+	cvar_t *s_driver = Cvar_Get( "s_driver", "oss", CVAR_LATCH | CVAR_ARCHIVE_ND );
+	Cvar_SetDescription( s_driver, S_DRIVER_HELP );
+	if ( Q_stricmp( s_driver->string, "oss" ) )
+		Com_Printf( S_COLOR_YELLOW "s_driver %s: not in this build, using oss\n", s_driver->string );
 }
 
 
@@ -1188,7 +1192,7 @@ qboolean SNDDMA_Init( void )
 	int i;
 	int caps;
 
-	S_CheckDriver( "oss" );
+	S_CheckDriver();
 
 	if (snd_inited)
 		return qtrue;

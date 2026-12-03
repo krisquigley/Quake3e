@@ -1513,8 +1513,9 @@ static void SP_ApplyStart( const spStartCmd_t *c ) {
 	SP_ClearVoice( ch->spatial.hrtf );
 	ch->spatial.doppler = sp_rs.dopplerOneShot && !c->headLocked;
 
-	// reflections are shared per entity, or per channel for sounds at a fixed spot
-	ch->spatial.reflKey = 1 + ( c->fixedOrigin ? MAX_GENTITIES + c->slot : c->entnum );
+	// reflections are shared per entity, or per channel for sounds at a fixed
+	// spot; a local sound has none (#155), so it feeds no slot
+	ch->spatial.reflKey = c->local ? 0 : 1 + ( c->fixedOrigin ? MAX_GENTITIES + c->slot : c->entnum );
 
 	// spatialize now so the first block has the right gains
 	SP_Spatialize( &ch->spatial, &sp_listener, c->origin, ch->masterVol, 0.0f, c->headLocked, &c->occl );

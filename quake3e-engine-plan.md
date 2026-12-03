@@ -317,12 +317,13 @@ Rough effort: stages 1–3 a few weeks, reflections a few more (estimates).
 |---|---|---|
 | 0. Own the game code | **Done.** ioquake3's GPL game, cgame and ui, built as QVMs (`make qvm`, `make qvm-pk3`) | #31, PR #56 |
 | 1. Test harness | **Done**, run locally on retail data (no CI runner yet, #33) | #32 |
-| — deterministic test mode and snapshot hashing | `com_deterministic`, `com_seed`, `sv_snapshotHash`; `tests/determinism/run_determinism.py` | #34, #35, PR #57 |
+| — deterministic test mode and snapshot hashing | `com_deterministic`, `com_seed`, `sv_snapshotHash` (`sv_snapshotHashDetail 2` adds each client's snapshot); `tests/determinism/run_determinism.py` | #34, #35, PR #57 |
 | — screenshot tests and timedemo benchmarks | `tests/renderer/run_screenshot_tests.py`, `tests/benchmark/run_timedemo.py` | #36, #37, PR #60 |
 | — retail baseq3 and CPMA regression | `tests/compat/run_compat.py` | #38, PR #59 |
 | — deterministic maths | `DM_*` in `q_math.c`, opt-in `trap_DeterministicMath_KQ` (syscall 1000), `-ffp-contract=off`; `tests/detmath/run_detmath.py` | #45, PR #58 |
 | 2. Formalise the game API | **Done.** `docs/game-api/`: every syscall, the compatibility policy, explicit extension numbers from 1000, key suffix `_KQ`. Bugs found and fixed: #62, PR #66 | #39, PRs #61, #63 |
-| 3, 5, 6 | Phase 3 under way (the shared frontend, #40, #119); 5 and 6 not started | #40, #42 |
+| 3, 6 | Phase 3 under way (the shared frontend, #40, #119); 6 not started | #40 |
+| 5. Separate the world model | **Under way.** Design and decisions on #42. Step 1: collision (`colProvider_t`, `qcommon/col_public.h`) and network relevance (`svRelevance_t`, `server/sv_relevance.c`) behind interfaces with BSP the only provider, no behaviour change; `run_determinism.py --snapshots --against <build>` checks snapshots against another build. Next: #168 to #172 | #42, #167, PR #166 |
 | 4. Asset pipeline | **Done** (#139–#145): q3map2 and bspc pinned and built by `tools/assets/build_maptools.py`; `tools/assets/cook_map.py` cooks our test map to byte-identical BSP and AAS, and `tests/assets/run_asset_tests.py` loads it with both renderers and checks bots reach both ledges in real time; `compare_retail_aas.py` measures bspc against id's AAS. bspc is forked into `code/bspc` and built against the engine's own botlib and collision code (`--bspc engine`; byte-identical on the test map, within a few per cent on retail maps with curves). `tools/assets/cook_model.py` (MIT, our own glTF reader) cooks glTF to IQM and MD3. `tools/assets/cook_level.py` cooks a `.map` plus its `<level>.level.json` manifest (glTF props, physics materials with sound classes, cook settings) into BSP, AAS and a props file. Decisions D1–D5 in #139. Left for later, after other work: #165 (per-map audio bake, physics shapes, moving props, engine-side checks, macOS) | #41, PRs #153, #156, #158, #160, #164 |
 | Target game: rollback prototype, Jolt, animation, protocol, netcode | Not started; next on the critical path is the rollback prototype | #43, #44, #46–#49 |
 | Bots: strafe-jump physics from the mod | PR #64, into #19's branch | #52 |

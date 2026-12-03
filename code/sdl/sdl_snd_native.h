@@ -22,15 +22,16 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * PipeWire on Linux (code/unix/pipewire_snd.c), Core Audio on macOS
  * (code/unix/coreaudio_snd.c). sdl_snd.c hands every SNDDMA_ call to the
  * one s_driver picks, and plays through SDL's own audio when none is picked
- * or none starts. A driver is added with its functions and one entry in
- * sdl_snd.c's list (snd_natives).
+ * or none starts. A driver is added with its functions, one entry in
+ * sdl_snd.c's list (snd_natives), and its line in s_driver's description
+ * (SNDDMA_InitNative), which is static text so that the generated cvar
+ * reference (tools/docs/cvar_reference.py) can read it.
  */
 #ifndef SDL_SND_NATIVE_H
 #define SDL_SND_NATIVE_H
 
 typedef struct {
 	const char	*name;		// s_driver's value, and SDL_AUDIODRIVER's for the same system (s_driver auto then takes this one)
-	const char	*help;		// its line in s_driver's description
 	qboolean	(*Init)( void );	// sets dma up; qfalse, with nothing left open, when it can't play
 	void		(*Shutdown)( void );
 	int			(*GetDMAPos)( void );

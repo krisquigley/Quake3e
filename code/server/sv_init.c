@@ -789,8 +789,8 @@ void SV_Init( void )
 	sv_snapshotHash = Cvar_Get( "sv_snapshotHash", "", CVAR_TEMP );
 	Cvar_SetDescription( sv_snapshotHash, "Writes a hash of every game frame (entities and player states) to this file in the home folder's game directory, for determinism tests. Empty is off." );
 	sv_snapshotHashDetail = Cvar_Get( "sv_snapshotHashDetail", "0", CVAR_TEMP );
-	Cvar_CheckRange( sv_snapshotHashDetail, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( sv_snapshotHashDetail, "With sv_snapshotHash: also write a hash per entity and per client, to find what diverged first." );
+	Cvar_CheckRange( sv_snapshotHashDetail, "0", "2", CV_INTEGER );
+	Cvar_SetDescription( sv_snapshotHashDetail, "With sv_snapshotHash: 1 also writes a hash per entity and per client, to find what diverged first; 2 also a hash of each snapshot's entity list and area bits, per client." );
 	sv_fps = Cvar_Get ("sv_fps", "20", CVAR_TEMP );
 	Cvar_CheckRange( sv_fps, "10", "125", CV_INTEGER );
 	Cvar_SetDescription( sv_fps, "Set the max frames per second the server sends the client." );

@@ -65,7 +65,7 @@
                       "hrtf": "hrtf (3D, height)", "reflections-low": "reflections-low",
                       "reflections": "reflections", "reflections-high": "reflections-high (heavy)" },
           "probe": "reflections-high", "cmd": "s_profile {value}", "modes": ["play", "menu", "connect"],
-          "help": "Spatial sound for headphones. hrtf and above need the HRTF renderer's tables or Steam Audio; reflections need Steam Audio and cost 0.3-1.9 cores." },
+          "help": "Spatial sound for headphones. hrtf and above need the HRTF renderer's tables or Steam Audio. The reflections profiles use Steam Audio's reflections (0.3-1.9 cores), or the engine's with Reflections engine set to engine. docs/spatial-audio.md has the rest." },
         { "id": "steamaudio", "label": "Steam Audio library", "type": "path",
           "default": "~/workspace/steamaudio-4.8.1/steamaudio/lib/linux-x64/libphonon.so",
           "default_by_os": { "darwin": "~/workspace/steamaudio-4.8.1/steamaudio/lib/osx/libphonon.dylib",

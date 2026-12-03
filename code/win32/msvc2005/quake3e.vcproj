@@ -432,6 +432,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\qcommon\col_bsp.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\qcommon\cmd.c"
 				>
 			</File>
@@ -744,6 +748,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\server\sv_relevance.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\server\sv_snapshot.c"
 				>
 			</File>
@@ -858,6 +866,10 @@
 			</File>
 			<File
 				RelativePath="..\..\qcommon\cm_public.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\qcommon\col_public.h"
 				>
 			</File>
 			<File
