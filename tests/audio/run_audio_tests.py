@@ -1909,28 +1909,30 @@ def test_pathing(args, work, results, variant):
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     found = {}
-    # #237: the saved bake holds the map's checksum. "stale" is a bake from
+    # #237: the saved bakes hold the map's checksum. "stale" is a bake from
     # another build of the map (its checksum changed), "old" one from before
-    # the field (version 1): both must be baked again, not loaded.
+    # the field (version 1): both must be baked again, not loaded. A variant
+    # with both Steam Audio's and the engine's pathing saves a bake of each.
     bake_glob = os.path.join(home, "baseq3", "spatial", os.path.splitext(os.path.basename(OCCLUSION_MAP))[0] + ".*")
-    level_sum = {}
+    saved_sum, rebaked_sum = {}, {}
     for run in ("baked", "cached", "stale", "old"):
         if run in ("stale", "old"):
-            bakes = [p for p in glob.glob(bake_glob) if p.endswith((".graph", ".paths"))]
-            if len(bakes) != 1:
-                results.add(f"[{variant}] pathing: the saved bake ({run})", "FAIL", f"expected one bake, found {bakes}")
+            bakes = sorted(p for p in glob.glob(bake_glob) if p.endswith((".graph", ".paths")))
+            if not bakes:
+                results.add(f"[{variant}] pathing: the saved bake ({run})", "FAIL", f"no bake matches {bake_glob}")
                 return
-            with open(bakes[0], "r+b") as f:
-                data = bytearray(f.read())
-                at = 20 if bakes[0].endswith(".graph") else 24     # pthHeader_t / saPathHeader_t levelChecksum
-                if run == "stale":
-                    level_sum["saved"] = struct.unpack_from("<i", data, at)[0]
-                    struct.pack_into("<i", data, at, level_sum["saved"] ^ 0x5a5a5a5a)
-                else:
-                    level_sum["rebaked"] = struct.unpack_from("<i", data, at)[0]
-                    struct.pack_into("<i", data, 4, 1)
-                f.seek(0)
-                f.write(data)
+            for bake in bakes:
+                with open(bake, "r+b") as f:
+                    data = bytearray(f.read())
+                    at = 20 if bake.endswith(".graph") else 24     # pthHeader_t's / saPathHeader_t's levelChecksum
+                    if run == "stale":
+                        saved_sum[os.path.basename(bake)] = struct.unpack_from("<i", data, at)[0]
+                        struct.pack_into("<i", data, at, saved_sum[os.path.basename(bake)] ^ 0x5a5a5a5a)
+                    else:
+                        rebaked_sum[os.path.basename(bake)] = struct.unpack_from("<i", data, at)[0]
+                        struct.pack_into("<i", data, 4, 1)
+                    f.seek(0)
+                    f.write(data)
         cmds = [f"+s_pathingTest {POSITIONAL_SOUND} path-{run}-{name}.wav " + " ".join("%g" % v for v in listener + src)
                 for name, src in cases.items()]
         out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "1", "+set", "s_pathing", "1",
@@ -1957,11 +1959,11 @@ def test_pathing(args, work, results, variant):
        "baked in" in found[("baked", "blocked")][2] and "loaded in" in found[("cached", "blocked")][2],
        found[("baked", "blocked")][2].split("; ")[-1] + " / " + found[("cached", "blocked")][2].split("; ")[-1])
     ok("pathing: a bake for another build of the map is baked again, with the map's checksum (#237)",
-       "baked in" in found[("stale", "blocked")][2] and level_sum.get("rebaked") == level_sum.get("saved")
-       and level_sum.get("saved", 0) != 0,
-       "%s; checksum saved %08x, after the rebake %08x" % (found[("stale", "blocked")][2].split("; ")[-1],
-                                                           level_sum.get("saved", 0) & 0xffffffff,
-                                                           level_sum.get("rebaked", 0) & 0xffffffff))
+       "baked in" in found[("stale", "blocked")][2] and saved_sum and rebaked_sum == saved_sum
+       and 0 not in saved_sum.values(),
+       found[("stale", "blocked")][2].split("; ")[-1] + "; " + ", ".join(
+           "%s checksum %08x, after the rebake %08x" % (k, v & 0xffffffff, rebaked_sum.get(k, 0) & 0xffffffff)
+           for k, v in sorted(saved_sum.items())))
     ok("pathing: a bake from before the map's checksum (version 1) is baked again",
        "baked in" in found[("old", "blocked")][2], found[("old", "blocked")][2].split("; ")[-1])
     direct, both, path, a_baked = levels("baked", "blocked")
