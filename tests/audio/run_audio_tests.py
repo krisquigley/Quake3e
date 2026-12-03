@@ -332,7 +332,27 @@ REFL_REPEAT_EDT = 0.2                # relative
 REFL_REPEAT_T30 = 0.6                # the T30s' ratio, larger over smaller, at most 1 + this
 REFL3_EARLY = 0.1                    # s: s_reflectionEarlyTime's default, the part order 3 decodes at order 3
 REFL3_SA_EARLY_DB = REFL_REPEAT_DB   # Steam Audio's decoder: the early part's level at order 3 against order 1's
-REFL3_SA_CORR = 0.05                 # ...and the tail's ear correlation above 1 kHz, at most this much above order 1's (macOS arm64 0.01 under it, Linux 0.04 under)
+# ...and the tail's ear correlation above 1 kHz, at most this much above
+# order 1's (#258). Each side is the mean of two renders, and order 3's are
+# separate simulations from order 1's, so Steam Audio's random rays move it.
+# Over 20 linux-x86_64 runs per HRTF, order 3 minus order 1:
+#   Steam Audio's own HRTF: spawn 0 +0.001 .. +0.030 (sd 0.008), spawn 3
+#     +0.020 .. +0.061 (sd 0.009, 3 of 20 past the old 0.05); the two
+#     spawns' mean +0.019 .. +0.035 (sd 0.005)
+#   SADIE II D1: spawn 0 -0.056 .. -0.011, spawn 3 -0.005 .. +0.023; the
+#     mean -0.026 .. 0.000
+# Spawn 3 sits near +0.04 with Steam Audio's HRTF, so one row's limit has
+# little room over the noise: each spawn is allowed 0.09 (the largest, 0.061,
+# plus three sd), and the two spawns' mean 0.05 (0.035 plus three sd).
+# With order 3's early part pulled toward one plane wave from straight up
+# (a temporary build, 3 runs per HRTF and strength), the mean failed every
+# run at full and at 3/4 strength with both HRTFs, at half strength every
+# run with Steam Audio's HRTF and 1 of 3 with SADIE II's (its mean +0.045:
+# SADIE's sits lower, so it has more room). The whole order-3 response
+# pulled a quarter of the way failed every row. Unaltered, none failed.
+# Linux only so far: darwin-aarch64's spread is to come on #258.
+REFL3_SA_CORR = 0.09                 # each spawn
+REFL3_SA_CORR_MEAN = 0.05            # the mean over the spawns
 # ...and left and right: s_reflectionTest's listener faces +x, so a source
 # along -y is on the right and along +y on the left. At most of q3dm1's spawn
 # points one side is in a wall within 128 units, which leaves the reflections
@@ -1188,6 +1208,7 @@ def test_steam_decoder_order3(work, results):
         results.add(f"[{REFL3_SA_VARIANT}] against order 1", "SKIP", "renders missing (see the reflection test's rows): " + ", ".join(missing))
         return
 
+    rises = []
     for i in REFL_SPAWNS:
         (e1, c1), (e3, c3) = measure(REFL_VARIANT, i), measure(REFL3_SA_VARIANT, i)
         ok(f"spawn {i}: the early part keeps order 1's level", abs(e3 - e1) <= REFL3_SA_EARLY_DB,
@@ -1195,6 +1216,10 @@ def test_steam_decoder_order3(work, results):
         # one-sided: less correlated is more diffuse, which is no fault
         ok(f"spawn {i}: the tail is as diffuse as at order 1", c3 - c1 <= REFL3_SA_CORR,
            "ear correlation above 1 kHz %.3f, order 1 %.3f (at most %.2f above it)" % (c3, c1, REFL3_SA_CORR))
+        rises.append(c3 - c1)
+    rise = float(np.mean(rises))
+    ok("the tail is as diffuse as at order 1, over the spawns", rise <= REFL3_SA_CORR_MEAN,
+       "ear correlation above 1 kHz %+.3f against order 1's, the mean of %d spawns (at most %.2f)" % (rise, len(rises), REFL3_SA_CORR_MEAN))
 
 
 def early_ild(path):
