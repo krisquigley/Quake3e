@@ -3264,7 +3264,8 @@ def test_pull(args, work, results, golden):
             results.add(f"[pull] demo capture with pull on is the push golden ({variant})",
                         "PASS" if digest == want else "FAIL", "" if digest == want else f"{digest} != {want}")
         else:
-            results.add(f"[pull] demo capture ({variant})", "SKIP", "no golden for this build")
+            results.add(f"[pull] demo capture ({variant})", "SKIP",
+                        "not checked (--no-golden)" if isinstance(golden, NoGolden) else "no golden for this build")
     except Exception as e:  # noqa: BLE001 - report and continue
         results.add(f"[pull] demo capture ({variant})", "FAIL", str(e))
 
