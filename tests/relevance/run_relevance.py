@@ -193,13 +193,17 @@ def check_determinism(args, work):
         r = subprocess.run(base + extra, capture_output=True, text=True)
         lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "FAIL", "WARNING"))]
         report(r.returncode == 0, f"determinism/{name}", "; ".join(lines) or r.stdout[-300:])
-    # budget 4 against bsp: the snapshots must carry the same entities and differ in states
-    r = subprocess.run(base + ["--relevance", "interest", "--set", "sv_interestBudget", "4", "--against", args.engine,
-                               "--against-relevance", "bsp", "--no-seed-check"], capture_output=True, text=True)
-    diverge = [l for l in r.stdout.splitlines() if l.startswith("FAIL: against diverges")]
-    diffs = diverge[0].split(": ")[-1].split(", ") if diverge else []
-    report(bool(diffs) and all(d.startswith("update ") for d in diffs), "determinism/interest-holds",
-           diverge[0] if diverge else "interest at budget 4 sent exactly what bsp does: nothing held back")
+    # budget 4 against bsp: the snapshots carry the same entities all the way (with the
+    # states left out of the comparison), and the states do differ
+    held = base + ["--relevance", "interest", "--set", "sv_interestBudget", "4", "--against", args.engine,
+                   "--against-relevance", "bsp", "--no-seed-check"]
+    r = subprocess.run(held + ["--against-skip", "update"], capture_output=True, text=True)
+    same = "PASS: against matches" in r.stdout
+    r2 = subprocess.run(held, capture_output=True, text=True)
+    diverge = [l for l in r2.stdout.splitlines() if l.startswith("FAIL: against diverges")]
+    report(r.returncode == 0 and same and bool(diverge), "determinism/interest-holds",
+           ("the same entities as bsp for every frame; " if same else "entities DIFFER from bsp; ")
+           + (diverge[0] if diverge else "interest at budget 4 sent exactly what bsp does: nothing held back"))
 
 
 GROUPS = {"portals": check_portals, "views": check_views, "interest": check_interest, "client": check_client,

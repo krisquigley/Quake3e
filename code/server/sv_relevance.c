@@ -269,9 +269,10 @@ changed. That state is a pointer into the shared snapshot storage, which
 is reused: the client frame's frameNum is lowered to the oldest storage it
 points into, so the frame stops being a delta base (sv_snapshot.c, "out of
 date frame") before that storage is. A kept state is refreshed once it is
-half the storage's live history old, and nothing is held when that is under
-PACKET_BACKUP frames (many entities filling the storage): then interest
-sends what bsp does. The entity a client stands on is always updated, for
+half the storage's live history old, less the client's ack lag, and
+nothing is held for a client whose acks lag beyond that (see
+SV_InterestSnapshotStates): a held frame that went out of date before its
+ack would cost a full snapshot. Players and portals are never held. The entity a client stands on is always updated, for
 its prediction.
 
 active[] follows the connection (CS_ACTIVE), close to but not the same as
@@ -528,7 +529,9 @@ static unsigned int SV_Interest_Check( const entityState_t *s ) {
 }
 
 // whether the client can be left with what it has: only the same thing,
-// moving the same way, and no new event
+// with the same kinds of trajectory and no new event. A trajectory restarted
+// with the same type (a train turning a corner) can be held until the
+// entity is next due: only far entities are held, and only briefly
 static qboolean SV_Interest_CanHold( const entityState_t *held, const entityState_t *now ) {
 	return held->number == now->number && held->eType == now->eType && held->eType < sv_intEvents
 		&& held->modelindex == now->modelindex && held->pos.trType == now->pos.trType
@@ -543,13 +546,33 @@ void SV_InterestSnapshotStates( int clientNum, clientSnapshot_t *frame ) {
 		return;
 	}
 	build = ++sv_intBuild[c];
-	// how long a state may be held: half the snapshot storage's live history
-	// (shorter when many entities fill it), and none unless that leaves at
-	// least PACKET_BACKUP frames of margin, so the storage outlives the
-	// frame's ack, and a bot's reading its frame a few server frames later
-	keep = ( svs.currFrame->frameNum - svs.lastValidFrame ) / 2;
-	if ( keep < PACKET_BACKUP ) {
-		keep = 0;
+	// Reading a held state is always safe: it is held only while its storage
+	// frame is at or after lastValidFrame, storage is released oldest first,
+	// the frame is written (and a bot's read) before the next storage frame
+	// is built, and a frame stamped with old storage stops being a delta base
+	// once lastValidFrame passes it. What keep limits is cost: a held frame
+	// that goes out of date before the client acks it means a full snapshot.
+	// So hold for at most half the storage's live history (shorter when many
+	// entities fill it), less the storage frames the client's acks lag by
+	// (and a margin of 8), and not at all while its last ack is out of date.
+	{
+		const client_t *cl = &svs.clients[c];
+		const int history = svs.currFrame->frameNum - svs.lastValidFrame;
+		const clientSnapshot_t *acked = &cl->frames[ cl->messageAcknowledge & PACKET_MASK ];
+		int lag;
+
+		if ( cl->netchan.remoteAddress.type == NA_BOT ) {
+			lag = 0;	// reads its frame before the next storage frame
+		} else if ( cl->netchan.outgoingSequence - cl->messageAcknowledge >= PACKET_BACKUP - 3
+			|| acked->frameNum - svs.lastValidFrame < 0 ) {
+			lag = history;	// no delta base now: hold nothing
+		} else {
+			lag = svs.currFrame->frameNum - acked->frameNum;
+		}
+		keep = history - lag - 8;
+		if ( keep > history / 2 ) {
+			keep = history / 2;
+		}
 	}
 	for ( i = 0; i < frame->num_entities; i++ ) {
 		const int e = frame->ents[i]->number;
@@ -559,12 +582,14 @@ void SV_InterestSnapshotStates( int clientNum, clientSnapshot_t *frame ) {
 			continue;
 		}
 		sent = &sv_intSent[c][e];
-		if ( sv_int.active[c] && INT_BIT( sv_int.candidate[c], e ) && !INT_BIT( sv_intDue[c], e )
+		if ( keep > 0 && sv_int.active[c] && INT_BIT( sv_int.candidate[c], e ) && !INT_BIT( sv_intDue[c], e )
+			&& e >= sv.maxclients && !( SV_GentityNum( e )->r.svFlags & SVF_PORTAL )
 			&& sent->build == build - 1 && sent->state
 			&& sent->frameNum - svs.lastValidFrame >= 0
 			&& svs.currFrame->frameNum - sent->frameNum < keep ) {
-			if ( SV_Interest_Check( sent->state ) != sent->check ) {
-				// the storage was reused under it: never expected, and caught
+			if ( com_developer->integer && SV_Interest_Check( sent->state ) != sent->check ) {
+				// the storage was reused under it: the argument above says it
+				// can't be; developer builds check it
 				sv_intOverwritten++;
 				Com_Printf( S_COLOR_YELLOW "relevance interest: held state of entity %i overwritten (%i)\n", e, sv_intOverwritten );
 				sent->state = NULL;
@@ -580,7 +605,7 @@ void SV_InterestSnapshotStates( int clientNum, clientSnapshot_t *frame ) {
 		}
 		sent->state = frame->ents[i];
 		sent->frameNum = svs.currFrame->frameNum;
-		sent->check = SV_Interest_Check( sent->state );
+		sent->check = com_developer->integer ? SV_Interest_Check( sent->state ) : 0;
 		sent->build = build;
 	}
 	Com_Memset( sv_intDue[c], 0, sizeof( sv_intDue[c] ) );

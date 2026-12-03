@@ -191,6 +191,8 @@ def main():
     ap.add_argument("--against", help="a second server binary that must give the same frames for the same seed")
     ap.add_argument("--against-relevance", help="run --against with this sv_relevance; its relevance state "
                                                 "is then not compared")
+    ap.add_argument("--against-skip", action="append", metavar="KIND",
+                    help="with --against-relevance, also leave this kind (e.g. update) out of that comparison")
     ap.add_argument("--set", nargs=2, action="append", metavar=("NAME", "VALUE"), help="set a cvar in every run")
     ap.add_argument("--keep", action="store_true", help="keep the run folders (logs and hash files)")
     ap.add_argument("--json", help="write a JSON report here")
@@ -250,7 +252,8 @@ def main():
         print(f"FAIL: {base['label']} only reached {base['frames']} frames (see {base['home']}/console.log)")
         ok = False
     for r in runs[1:]:
-        skip = ("relevance ",) if r["label"] == "against" and args.against_relevance else ()
+        skip = (("relevance ",) + tuple(k + " " for k in args.against_skip or [])
+                if r["label"] == "against" and args.against_relevance else ())
         t, diff = first_divergence(base, r, args.frames, skip)
         entry = {"run": r["label"], "frames": r["frames"], "first_divergence": t, "differs": diff[:20]}
         report["runs"].append(entry)
