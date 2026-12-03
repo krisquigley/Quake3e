@@ -73,6 +73,13 @@ driver opens a 320x240 window for each run. Checks:
               part must stay as it was; over the engine's tail the image
               sources must add to the early part and be repeatable. The
               early parts' levels and the lag between them are reported.
+              s_imageSourceTest mover (#229) places a panel as an inline
+              model by poses (moved, turned, tilted): its paths must be those
+              of the same panel built in place, it must block a wall's path,
+              keep its paths' faces as it moves less than the edge, and go
+              with no pose. At q3dm2's door, s_reflectionTest: the closed
+              door must reflect, and block the paths and the early fill
+              through the doorway.
               A one-sample click over the engine's tail checks that a new
               sound's attack keeps its reflections (#212): its image sources'
               first 10 ms must be heard, not faded in. Then the early fill
@@ -1598,6 +1605,74 @@ def test_imagesource_box(args, work, results):
                     f"an update without the search kept {again}, {same} of them the same; {found} valid before the limit")
 
 
+def test_imagesource_mover(args, work, results):
+    """s_imageSourceTest mover (#229): a panel as an inline model placed by
+    poses, against the same panel built in place."""
+    print("image source test: a mover")
+    home = os.path.join(work, "imagesource-mover")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS["spatial"] + ["+s_imageSourceTest mover", "+quit"])
+    poses = re.findall(r"imagesourcetest mover: pose (\d+) .*?: (\d+) paths with the panel built in place, (\d+) with it placed, (\d+) matched, "
+                       r"largest image difference (\S+) units; (\d+) off the panel, (\d+) of the room's alone blocked", out)
+    total = re.search(r"imagesourcetest mover: (\d+) unmatched, .*: (ok|FAILED)$", out, re.M)
+    if not poses or not total:
+        results.add("image sources: a mover", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    for p in poses:
+        placed, built, matched = int(p[2]), int(p[1]), int(p[3])
+        results.add(f"image sources: a mover, pose {p[0]}: its paths are the panel's built in place",
+                    "PASS" if placed == built == matched and int(p[5]) > 0 else "FAIL",
+                    f"{built} paths with the panel built in place, {placed} with it placed, {matched} matched (largest image difference "
+                    f"{p[4]} units); {p[5]} off the panel, {p[6]} of the room's paths off one wall blocked by it")
+    line = total.group(0).split("imagesourcetest mover: ", 1)[1]
+    results.add("image sources: a mover: blocks, moves, and goes", "PASS" if total.group(2) == "ok" else "FAIL", line)
+
+
+IS_DOOR_FRONT = (-1950, -2680, 60, -1990, -2640, 60)  # q3dm2: listener and source both in front of the closed door
+IS_DOOR_THROUGH = DOOR_LISTENER + DOOR_SOURCE           # and the door between them
+
+
+def test_imagesource_door(args, work, results):
+    """s_reflectionTest at q3dm2's door (#229): its faces reflect, and it
+    blocks the paths and the early fill's rays through the doorway."""
+    if REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("image sources: a door", "SKIP", "needs --hrtf-data")
+        return
+    if not map_entities(args.basepath, DOOR_MAP):
+        results.add("image sources: a door", "SKIP", f"needs {DOOR_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    print("image sources: a door")
+    home = os.path.join(work, "imagesource-door")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    cmds = [f"s_reflectionTest {POSITIONAL_SOUND} {name}.wav " + " ".join("%g" % v for v in pos)
+            for name, pos in (("door-front", IS_DOOR_FRONT), ("door-through", IS_DOOR_THROUGH))]
+    out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
+        "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
+        "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500"]
+        + exec_script(home, "door", cmds) + ["+quit"])
+    paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
+                       r"(\d+) paths, (\d+) of them off movers", out)
+    fills = re.findall(r"reflectiontest: early fill band 1 \(dB per 10 ms\):(.*)", out)
+    if len(paths) != 2 or len(fills) != 2:
+        results.add("image sources: a door", "FAIL", "missing output; engine log:\n" + out[-2000:])
+        return
+    front, through = paths
+    results.add("image sources: a door: the closed door reflects", "PASS" if int(front[0]) >= 1 and int(front[4]) >= 1 else "FAIL",
+                f"in front of it: {front[0]} movers placed ({front[1]} faces, {front[2]} triangles), {front[3]} paths, {front[4]} off movers")
+    energy = [sum(10 ** (float(v) / 10) for v in f.split()) for f in fills]
+    db = lambda e: 10 * np.log10(e) if e > 0 else float("-inf")
+    results.add("image sources: a door: it blocks the paths and the fill through the doorway",
+                "PASS" if int(through[3]) == 0 and energy[1] < energy[0] * 10 ** (-IS_DOOR_FILL_DB / 10) else "FAIL",
+                f"through it: {through[3]} paths; the early fill's mid band over its first 100 ms {db(energy[1]):.1f} dB, "
+                f"in front of it {db(energy[0]):.1f} dB (at least {IS_DOOR_FILL_DB:.0f} dB less)")
+
+
+IS_DOOR_FILL_DB = 20.0                # through the closed door, the fill at least this far under the one in front of it (measured: none at all)
+
+
 PATH_COMPARE_MAPS = ("q3dm1", "q3dm6")   # the engine's paths against Steam Audio's (#87)
 PATH_COMPARE_PAIRS = 60                 # spawn pairs per map, at most
 
@@ -2993,8 +3068,10 @@ def main():
         test_reflection_field(args, work, results, golden)
     if args.only in (None, "imagesource"):
         test_imagesource_box(args, work, results)
+        test_imagesource_mover(args, work, results)
         test_imagesource_ab(args, work, results)
         test_imagesource_fill(args, work, results)
+        test_imagesource_door(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
             test_pathing(args, work, results, variant)

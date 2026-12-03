@@ -508,7 +508,7 @@ void SP_ImageDescribe( const spStats_t *st ) {
 			ws.updates, ws.quick, (double)ws.us / ws.updates, ws.usMax, (double)ws.counts.sources / ws.updates,
 			(double)ws.counts.candidates / ws.updates, (double)ws.counts.pairs / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
 			(double)ws.counts.valid / ws.updates, (double)ws.counts.dropped / ws.updates );
-	if ( ws.updates )
+	if ( ws.updates && ( ws.placed.movers || ws.moved ) )
 		Com_Printf( "image sources: movers: %i placed with %i faces that reflect and %i triangles; placed anew in %i validations, mean %.0f us (longest %i us); "
 			"%.1f paths a validation off their faces\n",
 			ws.placed.movers, ws.placed.faces, ws.placed.tris, ws.moved, ws.moved ? (double)ws.placeUs / ws.moved : 0.0, ws.placeUsMax,
