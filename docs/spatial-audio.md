@@ -118,11 +118,12 @@ The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's
 
 ## Setting it up
 
-**The engine's own renderers need only HRTF tables.** These are the default `hoa5`, `voice`, the image sources and the engine's reverb.
-- `tools/audio/hrtf_cook.py` cooks the tables from a SOFA file. Python needs numpy, scipy and h5py; see [`tools/audio/README.md`](../tools/audio/README.md#hrtf_cookpy).
-- The set we use is SADIE II KU100 `D1_48K_24bit_256tap_FIR_SOFA.sofa` (University of York, Apache 2.0, https://zenodo.org/records/12092466).
-- Point [`s_hrtfData`](#s_hrtfdata) at the cooked `.hrtf` file.
-- With these and no Steam Audio, the `hrtf` profile plays HRTF and occlusion, and the `reflections` profiles add the engine's reflections: the image sources, the early fill and the reverb (the defaults since #340).
+**The engine's own renderers need only HRTF tables, and the engine ships them.** These are the default `hoa5`, `voice`, the image sources and the engine's reverb.
+- **The shipped tables:** `data/hrtf/sadie2-d1-48k.hrtf`, SADIE II KU100 `D1_48K_24bit_256tap_FIR_SOFA.sofa` (University of York, Apache 2.0, https://zenodo.org/records/12092466) cooked by `tools/audio/hrtf_cook.py` with its defaults (#340). Its licence and notice are beside it (`LICENSE.txt`, `NOTICE`).
+- **Installed by the build:** the Makefile, CMake, the MSVC 2017 project and `make-macosx-app.sh` copy `data/hrtf` into `baseq3/hrtf/` beside the binary (in the app bundle, `Contents/MacOS/baseq3/hrtf/`).
+- **Found by default:** [`s_hrtfData`](#s_hrtfdata) is `hrtf/sadie2-d1-48k.hrtf`. A relative path is read through the game's file system, then from `baseq3/` beside the binary, so it is found whatever `fs_basepath` is. If it is missing, `hoa5` and `voice` can't start, the sound pans in stereo, and the start-up lines say where the engine looked.
+- **Other tables:** `tools/audio/hrtf_cook.py` cooks them from a SOFA file. Python needs numpy, scipy and h5py; see [`tools/audio/README.md`](../tools/audio/README.md#hrtf_cookpy). Point `s_hrtfData` at the cooked `.hrtf` file.
+- With the shipped tables and no Steam Audio, the `hrtf` profile plays HRTF and occlusion, and the `reflections` profiles add the engine's reflections: the image sources, the early fill and the reverb (the defaults since #340).
 
 **Steam Audio is optional.** It plays the `steamaudio` renderer, and its own reflections and pathing when asked for (`s_reflectionEngine steamaudio`, `s_pathingEngine steamaudio`). It is being removed (#340).
 - **Library:** it is in the Steam Audio 4.8.1 SDK (`steamaudio_4.8.1.zip`, see [`code/steamaudio/README.md`](../code/steamaudio/README.md)), and is loaded at run time from [`s_steamAudioLib`](#s_steamaudiolib). Without it the engine still runs. The SDK has no library for Linux arm64 or Windows arm64.
@@ -136,11 +137,11 @@ The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's
 
 ```
 python3 tests/audio/run_audio_tests.py --only positional \
-    --basepath <q3a> --hrtf-data <D1.hrtf> --steamaudio <libphonon> --hrtf-file <D1.sofa>
+    --basepath <q3a> --steamaudio <libphonon> --hrtf-file <D1.sofa>
 ```
 
 - **Groups:** `positional`, `motion`, `distance`, `occlusion`, `reflection`, `field`, `imagesource`, `pathing`, `width`, `speakers`, `cost`, `demo`, `pull`, `latency` and `lead`. The docstring at the top of the script says what each checks.
-- **Inputs:** it needs the retail `pak0.pk3` to `pak8.pk3` (`--basepath` or `Q3_BASEPATH`). Each other input adds variants: Steam Audio (`--steamaudio`), a SOFA file (`--hrtf-file`) and the cooked tables (`--hrtf-data`). The goldens are for SADIE II's `D1_48K_24bit_256tap_FIR_SOFA.sofa` as downloaded: a copy cooked by `hrtf_cook.py` renders differently, and the `hrtf-file` golden (the file's MD5) fails with it (#280).
+- **Inputs:** it needs the retail `pak0.pk3` to `pak8.pk3` (`--basepath` or `Q3_BASEPATH`). Each other input adds variants: Steam Audio (`--steamaudio`) and a SOFA file (`--hrtf-file`). The engine's renderers play the tables of `--hrtf-data`, by default the shipped `data/hrtf/sadie2-d1-48k.hrtf`, so every build's goldens are of the same bytes (an empty value runs without them). The other variants play with no tables, as their goldens were recorded. The goldens are for SADIE II's `D1_48K_24bit_256tap_FIR_SOFA.sofa` as downloaded: a copy cooked by `hrtf_cook.py` renders differently, and the `hrtf-file` golden (the file's MD5) fails with it (#280).
 - **Goldens:** hashes of the renders that are repeatable, kept per build in `tests/audio/golden.json` (`linux-x86_64` and `darwin-aarch64`). `--update-golden` records them. A change that alters them is re-recorded on each build. [`CLAUDE.md`](../CLAUDE.md#tests) says who records which.
 
 `s_spatialTest`, `s_spatialSweepTest`, `s_occlusionTest`, `s_reflectionTest`, `s_imageSourceTest` and the other `s_*Test` commands render the cases the harness checks, and can be run from the console.

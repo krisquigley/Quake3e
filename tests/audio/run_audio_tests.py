@@ -775,7 +775,7 @@ def test_default_tables(args, work, results):
     home = os.path.join(work, "default-tables")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    out = run_engine(args, home, ["+set", "s_backend", "spatial", "+set", "s_steamAudioLib", "none", "+quit"],
+    out = run_engine(args, home, ["+set", "s_backend", "spatial", "+wait", "5", "+quit"],
                      default_tables=True)
     want = "order-5 Ambisonics renderer, " + os.path.basename(SHIPPED_HRTF_PATH)
     if want in out:

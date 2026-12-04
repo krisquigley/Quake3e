@@ -1911,8 +1911,11 @@ qvm-targets: $(QVM_TARGETS)
 install: release
 	@for i in $(TARGETS); do \
 		if [ -f $(BR)$$i ]; then \
-			$(INSTALL) -D -m 0755 "$(BR)/$$i" "$(DESTDIR)$$i"; \
-			$(STRIP) "$(DESTDIR)$$i"; \
+			case "$$i" in \
+			*/baseq3/hrtf/*) $(INSTALL) -D -m 0644 "$(BR)/$$i" "$(DESTDIR)$$i" ;; \
+			*) $(INSTALL) -D -m 0755 "$(BR)/$$i" "$(DESTDIR)$$i"; \
+			   $(STRIP) "$(DESTDIR)$$i" ;; \
+			esac; \
 		fi \
 	done
 
