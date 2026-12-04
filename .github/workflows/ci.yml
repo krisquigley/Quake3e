@@ -118,9 +118,11 @@ jobs:
           if [ -f tools/docs/cvar_reference.py ]; then python3 tools/docs/cvar_reference.py --check
           else echo "tools/docs/cvar_reference.py not here yet (#149)"; fi
 
-      # HRTF data for the audio tests: SADIE II D1 (Apache-2.0) from Zenodo,
-      # cooked with tools/audio/hrtf_cook.py. Cached by the cooker's sources,
-      # so a change to the cooker cooks (and so tests it) again.
+      # SADIE II D1 (Apache-2.0) from Zenodo, cooked with tools/audio/hrtf_cook.py:
+      # the .hrtf to check the shipped tables (data/hrtf) against, and the
+      # cooked .sofa for Steam Audio's variants. The audio tests play the
+      # shipped tables. Cached by the cooker's sources, so a change to the
+      # cooker cooks (and so tests it) again.
       - name: Cache cooked HRTF
         id: hrtf
         uses: actions/cache@v6
@@ -136,6 +138,9 @@ jobs:
           unzip -q -j "$RUNNER_TEMP/sadie/D1.zip" D1_HRIR_SOFA/D1_48K_24bit_256tap_FIR_SOFA.sofa -d "$RUNNER_TEMP/sadie"
           python3 tools/audio/hrtf_cook.py "$RUNNER_TEMP/sadie/D1_48K_24bit_256tap_FIR_SOFA.sofa" "$RUNNER_TEMP/hrtf/D1.hrtf" --report "$RUNNER_TEMP/hrtf/tables.json"
           python3 tools/audio/hrtf_cook.py "$RUNNER_TEMP/sadie/D1_48K_24bit_256tap_FIR_SOFA.sofa" "$RUNNER_TEMP/hrtf/D1_cooked.sofa"
+      # the shipped tables are what the cooker makes of SADIE's file (#340)
+      - name: Shipped HRTF tables
+        run: python3 tests/audio/check_shipped_hrtf.py "$RUNNER_TEMP/hrtf/D1.hrtf"
 
       # Steam Audio 4.8.1 (Apache-2.0; bundles Intel IPP under Intel's
       # Simplified Software License): only libphonon.so is kept.
@@ -158,7 +163,7 @@ jobs:
         run: |
           mkdir -p results
           xvfb-run -a python3 tests/audio/run_retail_free.py \
-            --hrtf-data "$RUNNER_TEMP/hrtf/D1.hrtf" --hrtf-file "$RUNNER_TEMP/hrtf/D1_cooked.sofa" \
+            --hrtf-file "$RUNNER_TEMP/hrtf/D1_cooked.sofa" \
             --steamaudio "$RUNNER_TEMP/phonon/libphonon.so" \
             --workdir "$RUNNER_TEMP/audio" --json results/audio.json
 
@@ -309,6 +314,7 @@ jobs:
           msbuild code\win32\msvc2017\renderervk.vcxproj -m -nologo -v:m -p:Configuration=Release -p:Platform=x64 || exit /b 1
           msbuild code\win32\msvc2017\quake3e.vcxproj -m -nologo -v:m -p:Configuration=Release -p:Platform=x64 || exit /b 1
           dir code\win32\msvc2017\output\*.exe
+          dir code\win32\msvc2017\output\baseq3\hrtf\sadie2-d1-48k.hrtf || exit /b 1
       - name: Launcher (Windows paths and command line)
         run: python tests/launcher/run_launcher_tests.py
 

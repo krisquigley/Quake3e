@@ -292,6 +292,10 @@ import hrtf_tables  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
 from engine_launch import engine_command, engine_env, headless_video_driver, host_build  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(HERE, "golden.json")
+# the HRTF tables shipped with the engine (data/hrtf, #340): s_hrtfData's
+# default, and --hrtf-data's, so every build's goldens are of the same bytes
+SHIPPED_HRTF = os.path.join(REPO, "data", "hrtf", "sadie2-d1-48k.hrtf")
+SHIPPED_HRTF_PATH = "hrtf/sadie2-d1-48k.hrtf"   # s_hrtfData's default, in the game's file system or <binary dir>/baseq3
 BASEGAME = "baseq3"     # the game data's folder under basepath (--basegame)
 
 POSITIONAL_SOUND = "sound/player/footsteps/boot1.wav"
@@ -600,7 +604,13 @@ def tables_digest(path):
     return h.hexdigest()
 
 
-def run_engine(args, home, extra, audio_device=False, timeout=None):
+def run_engine(args, home, extra, audio_device=False, timeout=None, default_tables=False):
+    """The engine's output, run with extra after the harness's own settings.
+    s_hrtfData is cleared first, unless default_tables: a variant names the
+    tables it plays with, and the others play with none, as their goldens
+    were recorded before the shipped tables became the default (#340)."""
+    if not default_tables:
+        extra = ["+set", "s_hrtfData", '""'] + extra
     if BASEGAME != "baseq3":
         # the engine writes to <home>/<fs_basegame>; the tests read <home>/baseq3
         os.makedirs(os.path.join(home, "baseq3"), exist_ok=True)
@@ -752,6 +762,33 @@ def check_golden(results, golden, key, digest, update):
 
 # ---------------------------------------------------------------------------
 # tests
+
+def test_default_tables(args, work, results):
+    """s_hrtfData's default (#340): the build installs the shipped tables into
+    baseq3/hrtf/ beside its binary, and with nothing set the spatial backend
+    finds them there, though the base path is another folder (retail_base),
+    and plays hoa5 with them."""
+    installed = os.path.join(os.path.dirname(os.path.abspath(args.engine)), "baseq3", SHIPPED_HRTF_PATH)
+    if not os.path.exists(installed):
+        results.add("default tables: installed", "FAIL",
+                    f"no {installed}: the build installs data/hrtf there (make release, CMake, msbuild)")
+        return
+    if md5(installed) != md5(SHIPPED_HRTF):
+        results.add("default tables: installed", "FAIL", f"{installed} differs from {SHIPPED_HRTF}: rebuild")
+        return
+    results.add("default tables: installed", "PASS", installed)
+    print("default tables test")
+    home = os.path.join(work, "default-tables")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, ["+set", "s_backend", "spatial", "+wait", "5", "+quit"],
+                     default_tables=True)
+    want = "order-5 Ambisonics renderer, " + os.path.basename(SHIPPED_HRTF_PATH)
+    if want in out:
+        results.add("default tables: hoa5 plays them", "PASS", "with s_hrtfData unset")
+    else:
+        results.add("default tables: hoa5 plays them", "FAIL", f"no '{want}' in the engine log:\n" + out[-2000:])
+
 
 def test_positional(args, work, results, golden, variant):
     hrtf = variant in HRTF_VARIANTS
@@ -4187,9 +4224,11 @@ def main():
     ap.add_argument("--json", help="write every result row here (name, status, detail)")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"),
                     help="path to libphonon.so, libphonon.dylib or phonon.dll; adds the spatial-hrtf variant (env STEAMAUDIO_LIB)")
-    ap.add_argument("--hrtf-data", default=os.environ.get("HRTF_DATA"),
+    ap.add_argument("--hrtf-data", default=os.environ.get("HRTF_DATA", SHIPPED_HRTF),
                     help="HRTF tables (.hrtf, tools/audio/hrtf_cook.py) for the spatial-voice and spatial-hoa5 "
-                         "variants: the engine's own renderers (s_hrtfRenderer voice and hoa5), without Steam Audio")
+                         "variants: the engine's own renderers (s_hrtfRenderer voice and hoa5), without Steam Audio "
+                         "(env HRTF_DATA; default the shipped tables, data/hrtf/sadie2-d1-48k.hrtf, which the goldens "
+                         "are for; an empty value runs without tables)")
     ap.add_argument("--hrtf-file", default=os.environ.get("HRTF_FILE"),
                     help="full-sphere SOFA file; adds the spatial-sofa variant (needs --steamaudio, env HRTF_FILE). "
                          "The goldens are for SADIE II's D1_48K_24bit_256tap_FIR_SOFA.sofa as downloaded, not a cooked copy")
@@ -4285,6 +4324,7 @@ def main():
     # the engine's tails (spatial-refl-engine, -field, -default) likewise by their reflections: the demo and the reflection test
     direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT) + ENGINE_TAIL_VARIANTS + NOT_GOLDEN]
     if args.only in (None, "positional"):
+        test_default_tables(args, work, results)
         for variant in direct_variants:
             test_positional(args, work, results, golden, variant)
     if args.only in (None, "motion"):

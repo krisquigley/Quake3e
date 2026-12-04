@@ -65,7 +65,7 @@ python3 launch.py --set sound_profile=hrtf --save   # change a saved default
 
 Option ids for `--set` are in `tools/launcher/features.json`. For a headless client (CI, demo tests), set `SDL_VIDEODRIVER=offscreen`.
 
-**Spatial sound** (sound profiles `pan` and above): [docs/spatial-audio.md](docs/spatial-audio.md) says what each stage does, what it needs (the engine's own renderers need only HRTF tables cooked by `tools/audio/hrtf_cook.py`; Steam Audio is optional), and lists every sound cvar.
+**Spatial sound** (sound profiles `pan` and above): [docs/spatial-audio.md](docs/spatial-audio.md) says what each stage does, what it needs (the engine's own renderers need only HRTF tables, which ship with it in `data/hrtf` and the build installs, or others cooked by `tools/audio/hrtf_cook.py`; Steam Audio is optional), and lists every sound cvar.
 
 **Adding an engine feature to the launcher:** add an entry to `tools/launcher/features.json` with the cvar it sets (`set`) or the command it runs (`cmd`), and a `probe` string to look for in the engine binary (usually the cvar's name). Add `"startup": true` if the engine reads the cvar while it starts, before it runs any command (the file system, window, renderer or UI). No launcher code changes are needed; the format is described at the top of the file. `tests/launcher/run_launcher_tests.py` checks that every option still reaches the engine.
 
