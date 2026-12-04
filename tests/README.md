@@ -44,7 +44,7 @@ Audio 4.8.1's `libphonon.so`.
 CI also cooks SADIE II D1 with `tools/audio/hrtf_cook.py`, and
 `tests/audio/check_shipped_hrtf.py` checks the shipped tables against that
 cook: the chunks the cooker makes the same on every platform (directions,
-triangles, inverses, cell table) byte for byte, the HRIRs and decoders within
+triangles, neighbours, inverses, cell table) byte for byte, the HRIRs and decoders within
 1e-4 of their peak, since they go through the platform's FFT and LAPACK
 (#343). So a change to the cooker that changes the tables fails until
 `data/hrtf/sadie2-d1-48k.hrtf` is cooked again (`tools/audio/README.md`).

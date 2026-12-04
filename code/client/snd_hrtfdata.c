@@ -77,42 +77,64 @@ static byte *HD_ReadDisk( const char *path, int *len ) {
 }
 
 
+// a relative path safe to look for beside the binary
+static qboolean HD_Local( const char *path ) {
+	return !strstr( path, ".." ) && !strstr( path, "::" );
+}
+
+
+static byte *HD_ReadBeside( const char *path, int *len ) {
+	*len = 0;
+	if ( !HD_Local( path ) )
+		return NULL;
+	return HD_ReadDisk( va( "%s%c%s%c%s", HD_BinaryDir(), PATH_SEP, BASEGAME, PATH_SEP, path ), len );
+}
+
+
+// through the game's file system into a malloc'd buffer, not the hunk: the
+// tables are ~10 MB, read several times per sound start
+static byte *HD_ReadGameFile( const char *path, int *len ) {
+	fileHandle_t f;
+	byte *buf;
+	const int size = FS_FOpenFileRead( path, &f, qtrue );
+	*len = 0;
+	if ( f == FS_INVALID_HANDLE )
+		return NULL;
+	buf = ( size > 0 && size < 0x40000000 ) ? malloc( size ) : NULL;
+	if ( buf && FS_Read( buf, size, f ) == size )
+		*len = size;
+	FS_FCloseFile( f );
+	if ( !*len ) {
+		free( buf );
+		return NULL;
+	}
+	return buf;
+}
+
+
 /*
 ================
 HD_ReadFile
 
-An absolute path is read from disk; anything else through the game's file
-system (home path, base path or a pk3), then from baseq3/ beside the
-engine's binary, where the build puts the shipped tables: the base path can
-be a game install of its own (fs_basepath), without them. Returns a malloc'd
-buffer.
+An absolute path is read from disk. A relative one is read through the
+game's file system (home path, base path or a pk3) and from baseq3/ beside
+the engine's binary, where the build puts the shipped tables; the base path
+can be a game install of its own (fs_basepath), without them. The default
+(HD_DEFAULT) is looked for beside the binary first, so a pk3 can't stand in
+for the shipped tables; any other path, in the game's file system first.
+Returns a malloc'd buffer.
 ================
 */
 static byte *HD_ReadFile( const char *path, int *len ) {
-	byte *buf = NULL;
-	void *data;
-	int size;
+	byte *buf;
 	*len = 0;
 	if ( HD_Absolute( path ) )
 		return HD_ReadDisk( path, len );
-
-	size = FS_ReadFile( path, &data );
-	if ( size > 0 ) {
-		buf = malloc( size );
-		if ( buf ) {
-			Com_Memcpy( buf, data, size );
-			*len = size;
-		}
-	}
-	if ( data )
-		FS_FreeFile( data );
-	if ( *len )
+	if ( !Q_stricmp( path, HD_DEFAULT ) && ( buf = HD_ReadBeside( path, len ) ) != NULL )
 		return buf;
-	free( buf );
-
-	if ( strstr( path, ".." ) || strstr( path, "::" ) )
-		return NULL;
-	return HD_ReadDisk( va( "%s%c%s%c%s", HD_BinaryDir(), PATH_SEP, BASEGAME, PATH_SEP, path ), len );
+	if ( ( buf = HD_ReadGameFile( path, len ) ) != NULL )
+		return buf;
+	return HD_ReadBeside( path, len );
 }
 
 
@@ -125,8 +147,8 @@ const char *HD_Open( hrtfData_t *file, const char *path, int rate ) {
 	int fileRate;
 
 	file->raw = HD_ReadFile( path, &file->len );
-	if ( !file->raw && HD_Absolute( path ) )
-		return "couldn't read it";
+	if ( !file->raw && ( HD_Absolute( path ) || !HD_Local( path ) ) )
+		return HD_Absolute( path ) ? "couldn't read it" : "couldn't read it in the game's folders";
 	if ( !file->raw )
 		return va( "couldn't read it (the game's folders and %s%c%s)", HD_BinaryDir(), PATH_SEP, BASEGAME );
 	if ( file->len < 16 || memcmp( file->raw, "Q3HT", 4 ) ) {

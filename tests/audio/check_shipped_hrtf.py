@@ -38,7 +38,7 @@ REL_TOLERANCE = 1e-4
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("fresh", help="the SOFA file cooked by tools/audio/hrtf_cook.py with its defaults")
+    ap.add_argument("fresh", help="the .hrtf that tools/audio/hrtf_cook.py cooks from SADIE II D1's SOFA file with its defaults")
     ap.add_argument("--shipped", default=SHIPPED, help="default %(default)s")
     args = ap.parse_args()
 

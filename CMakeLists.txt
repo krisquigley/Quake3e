@@ -292,14 +292,20 @@ ENDIF()
 
 # the HRTF tables s_hrtfData names by default, with their licence and notice
 # (data/hrtf: SADIE II D1, Apache 2.0, #340), into baseq3/hrtf/ beside the
-# client's binary, where it looks for them (in a macOS bundle, Contents/MacOS)
-ADD_CUSTOM_COMMAND(TARGET ${CNAME}${BINEXT} POST_BUILD
-	COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:${CNAME}${BINEXT}>/baseq3/hrtf
-	COMMAND ${CMAKE_COMMAND} -E copy_if_different
-		${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf/sadie2-d1-48k.hrtf
-		${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf/LICENSE.txt
-		${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf/NOTICE
-		$<TARGET_FILE_DIR:${CNAME}${BINEXT}>/baseq3/hrtf/)
+# client's binary, where it looks for them (in a macOS bundle, Contents/MacOS).
+# A target of its own, so a changed file is copied again without a relink
+SET(HRTF_DATA_FILES sadie2-d1-48k.hrtf LICENSE.txt NOTICE)
+SET(HRTF_DATA_OUT)
+FOREACH(F ${HRTF_DATA_FILES})
+	LIST(APPEND HRTF_DATA_OUT ${CMAKE_CURRENT_BINARY_DIR}/hrtf-stamp/${F})
+	ADD_CUSTOM_COMMAND(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/hrtf-stamp/${F}
+		COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:${CNAME}${BINEXT}>/baseq3/hrtf
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf/${F} $<TARGET_FILE_DIR:${CNAME}${BINEXT}>/baseq3/hrtf/${F}
+		COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf/${F} ${CMAKE_CURRENT_BINARY_DIR}/hrtf-stamp/${F}
+		DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf/${F})
+ENDFOREACH()
+ADD_CUSTOM_TARGET(hrtf_data ALL DEPENDS ${HRTF_DATA_OUT})
+ADD_DEPENDENCIES(hrtf_data ${CNAME}${BINEXT})
 
 # dedicated server executable
 
