@@ -4711,6 +4711,12 @@ void vk_queue_wait_idle( void )
 void vk_release_resources( void ) {
 	int i, j;
 
+	// only what was made: when Vulkan didn't start (no library, no device),
+	// there is no device and its functions are still NULL, and none of the
+	// world's resources can exist (#298). vk_shutdown guards itself likewise
+	if ( vk.device == VK_NULL_HANDLE || qvkDeviceWaitIdle == NULL )
+		return;
+
 	vk_wait_idle();
 
 	for (i = 0; i < vk_world.num_image_chunks; i++)
@@ -4732,7 +4738,8 @@ void vk_release_resources( void ) {
 	}
 	vk.pipelines_count = vk.pipelines_world_base;
 
-	VK_CHECK( qvkResetDescriptorPool( vk.device, vk.descriptor_pool, 0 ) );
+	if ( vk.descriptor_pool != VK_NULL_HANDLE )		// a start that failed before it: none to reset
+		VK_CHECK( qvkResetDescriptorPool( vk.device, vk.descriptor_pool, 0 ) );
 
 	if ( vk_world.num_image_chunks > 1 ) {
 		// if we allocated more than 2 image chunks - use doubled default size
@@ -4755,8 +4762,10 @@ void vk_release_resources( void ) {
 		vk.tess[i].vertex_buffer_offset = 0;
 	}
 
-	Com_Memset( vk.cmd->buf_offset, 0, sizeof( vk.cmd->buf_offset ) );
-	Com_Memset( vk.cmd->vbo_offset, 0, sizeof( vk.cmd->vbo_offset ) );
+	if ( vk.cmd ) {
+		Com_Memset( vk.cmd->buf_offset, 0, sizeof( vk.cmd->buf_offset ) );
+		Com_Memset( vk.cmd->vbo_offset, 0, sizeof( vk.cmd->vbo_offset ) );
+	}
 
 	Com_Memset( &vk.stats, 0, sizeof( vk.stats ) );
 }
