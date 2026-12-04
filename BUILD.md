@@ -124,12 +124,22 @@ Copy the resulting binaries from created `build` directory or use command:
 
 ### macos
 
-* install the official SDL2 framework to /Library/Frameworks
-* `brew install molten-vk` or install Vulkan SDK to use MoltenVK library
+The build uses the SDL2 bundled in `code/libsdl/macosx`, and copies it beside the engine binary.
 
 Build with: `make`
 
-Copy the resulting binaries from created `build` directory
+As on Linux, the renderers are libraries beside the engine binary, `quake3e_opengl_<arch>.dylib` and `quake3e_vulkan_<arch>.dylib`, and `cl_renderer` picks one (`opengl` by default). Copy the resulting binary and libraries together from the created `build` directory. `make USE_RENDERER_DLOPEN=0` links one renderer into the engine instead (`RENDERER_DEFAULT`).
+
+A macOS build folder from before #294 has objects built for a linked-in renderer, so the renderer libraries fail to link in it (undefined symbols such as `_Com_Error`): run `make clean` in it once.
+
+The Vulkan renderer runs on MoltenVK, which macOS doesn't come with. Any one of these will do:
+
+* `brew install molten-vk`; the engine also looks in `/opt/homebrew/lib`, where Homebrew puts it on Apple silicon
+* `libMoltenVK.dylib` from a [MoltenVK release](https://github.com/KhronosGroup/MoltenVK/releases) (`MoltenVK-macos.tar`, in `MoltenVK/MoltenVK/dynamic/dylib/macOS`), put beside the engine binary (beside the file itself, not beside a symlink to it)
+* the LunarG Vulkan SDK, installed system-wide so that its loader is in `/usr/local/lib`
+* any copy of `libMoltenVK.dylib` or of the loader, named by the `SDL_VULKAN_LIBRARY` environment variable
+
+Then start the engine with `+set cl_renderer vulkan`. If it finds no MoltenVK, the console says so.
 
 ---
 
