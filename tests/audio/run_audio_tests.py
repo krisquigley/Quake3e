@@ -78,7 +78,8 @@ driver opens a 320x240 window for each run. Checks:
               door standing, none that short; raised clear, it is back, at
               half halfway through its links' fade. The movers' updates'
               cost is reported. Standing on a q3dm6 jump pad, which is solid
-              in the BSP but a trigger, no link is shut.
+              in the BSP but a trigger, no link is shut. On q3dm19, whose
+              bobbing platforms never stop, the movers' cost is reported.
   imagesource The image sources (#16). s_imageSourceTest box builds shoebox rooms
               in code, each wall of another material: the faces must come out
               as the six walls, and the paths of orders 1 and 2 must be Allen
@@ -454,6 +455,8 @@ EYE_HEIGHT = 26
 # q3dm2: a closed double door (inline models *1 and *2, 64x20x194 each, at
 # y -2526..-2506); the player is parked well away so it stays closed
 DOOR_MAP = "q3dm2"
+BOB_MAP = "q3dm19"          # twelve func_bobbing platforms, 300 to 670 units of travel, that never stop (#277)
+BOB_SECONDS = 10
 PAD_MAP = "q3dm6"           # jump pads (trigger_push) whose brushes are solid in the BSP, and no other brush entity (#277)
 DOOR_PLAYER = (-1950, -2850, 40)
 DOOR_LISTENER = (-1950, -2612, 60)
@@ -2085,6 +2088,8 @@ def unit(az, el):
 
 PATH_DOOR_DETOUR = 64.0         # units: with the door shut, no path within this of the doorway's (#277)
 PATH_DOOR_HALF = (0.35, 0.65)   # a link's openness halfway through its fade
+MOVERS_LINE = (r"pathing: movers \(#277\): (\d+) blocking, (\d+) links they can cover, (\d+) shut; (\d+) updates "
+               r"\(([0-9.]+) us each, (\d+) traces\); (\d+) calls, ([0-9.]+) us each, (\d+) at most")
 DOOR_SUMMARY = r"pathingdoortest: (\d+) poses, (\d+) blocking movers, (\d+) links they can cover; the movers' calls (\d+) us at most"
 
 
@@ -2146,6 +2151,38 @@ def test_pathing_door(args, work, results):
                 f"{summary[1]} poses, {summary[2]} blocking movers, {summary[3]} links they can cover; "
                 + "; ".join(f"{what}: {upd} updated, {us} us each, {tests} traces" for what, upd, us, tests, call in costs)
                 + f"; a frame's call at most {summary[4]} us")
+
+
+def test_pathing_bobbing(args, work, results):
+    """q3dm19's bobbing platforms (#277), which never stop: each is traced
+    again once it has moved PTH_RETEST_MOVE, and then only the links near it.
+    Stands at the spawn point nearest them for BOB_SECONDS and reports
+    s_info's movers line: the platforms seen, their updates and traces, and
+    the frame's call on average and at most."""
+    variant = PATHS_VARIANT
+    bobs = [int(kv["model"][1:]) for kv in map_entities(args.basepath, BOB_MAP)
+            if kv.get("classname") == "func_bobbing" and kv.get("model", "").startswith("*")]
+    if not bobs:
+        results.add(f"[{variant}] pathing: bobbing platforms", "SKIP", f"needs {BOB_MAP} (retail data)")
+        return
+    bounds = map_model_bounds(args.basepath, BOB_MAP)
+    centre = [sum((bounds[m][0][k] + bounds[m][1][k]) / 2 for m in bobs) / len(bobs) for k in range(3)]
+    spawn = min(spawn_points(args.basepath, BOB_MAP), key=lambda p: sum((a - b) ** 2 for a, b in zip(p, centre)))
+    home = os.path.join(work, "pathing-bobbing")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+                     "+devmap", BOB_MAP] + exec_script(home, "pathbob", [
+                         "wait 25", "noclip", "setviewpos %g %g %g 0" % (spawn[0], spawn[1], spawn[2] + 40),
+                         f"wait {BOB_SECONDS * 125}", "s_info", "quit"]))
+    m = (re.findall(MOVERS_LINE, out) or [None])[-1]
+    if not m:
+        results.add(f"[{variant}] pathing: bobbing platforms", "FAIL", "missing s_info's movers line; engine log:\n" + out[-2000:])
+        return
+    seen, links, shut, updates, update_us, traces, calls, call_us, call_max = m
+    results.add(f"[{variant}] pathing: bobbing platforms, the movers' cost", "INFO",
+                f"{seen} of {len(bobs)} platforms seen, {links} links they can cover; over {calls} frames {updates} updates "
+                f"({update_us} us each, {traces} traces), the frame's call {call_us} us on average, {call_max} us at most")
 
 
 def test_pathing_pads(args, work, results):
@@ -3854,6 +3891,7 @@ def main():
             test_pathing_demo(args, work, results, PATHS_VARIANT)
             test_pathing_door(args, work, results)
             test_pathing_pads(args, work, results)
+            test_pathing_bobbing(args, work, results)
         if REFL_VARIANT in VARIANTS:
             test_path_compare(args, work, results)
     if args.only in (None, "width"):

@@ -29,7 +29,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * Doors and platforms (#277): the graph is baked against the world alone, and
  * the movers, posed each frame as the occlusion and the image sources take
  * them (SP_MoverPoses), close the links they cover. Only the links a mover can
- * cover are traced against it, and only when it moves. A link's openness
+ * cover are traced against it, and only those near it, once it has moved a
+ * few units or come to rest (PTH_RETEST_MOVE). A link's openness
  * glides between 0 and 1 over PTH_LINK_FADE, so a door doesn't switch a path
  * on and off: a path's gains are scaled by the least open link it takes, and
  * a link at 0 is out of the search. A path's ends and its taut segments are
