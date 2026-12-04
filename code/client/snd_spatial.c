@@ -661,12 +661,30 @@ s_reflectionInterval ms of sound and at most SP_PATH_SEARCHES a frame, and
 fades the paths of the others. A slot opened again for another sound is
 searched at once, whenever its last search was (#302). Main thread, under
 the mixer's lock.
+
+Video capture starts the render clock wherever live play left it, which
+depends on how long the engine and the level took to start: input fed, or a
+search made, before the capture started counts as none (a slot that has never
+had pathing input reads 0, which a clock under a second takes as recent), and
+the rotation starts afresh, so the capture's searches don't depend on that
+time (#284). Live play keeps its schedule.
+
+That holds for a capture started with the demo, as the tests do (+demo
++video), before any slot is in use. A capture started in the middle of play
+still takes over what live play left: the slots in use, their path voices,
+and the paths pushed by the frame the capture starts in, which searches
+before sp_capturing is set.
 */
 static int		sp_gamePathSearched[SP_REFL_SLOTS];	// game side: render clock of each slot's last search
 static unsigned	sp_gamePathOpens[SP_REFL_SLOTS];	// and its opens then: a slot opened since for another sound is searched at once (#302)
+static int		sp_gamePathNext;					// game side: the slot the next frame's searches start from
+
+// a render clock from before the capture started (SP_PathSearch)
+static qboolean SP_BeforeCapture( int t ) {
+	return sp_capturing && t - sp_captureFrame < 0;
+}
 
 static void SP_PathSearch( void ) {
-	static int next;
 	const spSlotView_t *view = SP_SlotView();
 	const int mixtime = view->mixtime;
 	const int hold = dma.speed;		// a second after a slot's last pathing input
@@ -690,9 +708,10 @@ static void SP_PathSearch( void ) {
 
 	cmd.type = SPC_PATHS;
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
-		const int s = ( next + i ) % SP_REFL_SLOTS;
+		const int s = ( sp_gamePathNext + i ) % SP_REFL_SLOTS;
 		const spSlotState_t *slot = &view->slots[s];
-		const qboolean wanted = on && slot->used && mixtime - slot->lastPathFed < hold;
+		const int since = mixtime - sp_gamePathSearched[s];
+		const qboolean wanted = on && slot->used && mixtime - slot->lastPathFed < hold && !SP_BeforeCapture( slot->lastPathFed );
 		cmd.u.paths.slot = s;
 		if ( !wanted ) {
 			if ( slot->playing ) {
@@ -702,7 +721,7 @@ static void SP_PathSearch( void ) {
 			continue;
 		}
 		if ( searched >= SP_PATH_SEARCHES || ( slot->opens == sp_gamePathOpens[s]
-			&& mixtime - sp_gamePathSearched[s] < interval && mixtime - sp_gamePathSearched[s] >= 0 ) )
+			&& since < interval && since >= 0 && !SP_BeforeCapture( sp_gamePathSearched[s] ) ) )
 			continue;
 		{
 			const int64_t t0 = Sys_Microseconds();
@@ -722,7 +741,7 @@ static void SP_PathSearch( void ) {
 		sp_gamePathOpens[s] = slot->opens;
 		searched++;
 	}
-	next = ( next + 1 ) % SP_REFL_SLOTS;
+	sp_gamePathNext = ( sp_gamePathNext + 1 ) % SP_REFL_SLOTS;
 }
 
 // the slots' path voices, on this mix's renderer and bus
@@ -1988,6 +2007,7 @@ static void S_Spatial_Update( int msec ) {
 			SP_Flush();
 			sp_capturing = qtrue;
 			sp_captureFrame = Snd_AtomicGet( &sp_pubMixtime );
+			sp_gamePathNext = 0;		// the path searches' rotation starts afresh (SP_PathSearch)
 		}
 		SPH_ReflectionsSetSync( qtrue );
 		if ( t ) t = Sys_Microseconds();
@@ -5003,6 +5023,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
 	Com_Memset( sp_gamePathOpens, 0, sizeof( sp_gamePathOpens ) );
+	sp_gamePathNext = 0;
 	SP_PathVoicesInit();
 	// the engine's late tail (#17): its tails now, with the mixer thread stopped
 	sp_tailActive = SP_TailReflections();
