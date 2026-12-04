@@ -235,7 +235,7 @@ static struct {
 	float			acc[SND_BANDS][4][SP_MAX_BLOCK];
 	float			early[SND_BANDS];	// sp_rs.earlyGain as the last block ended: the next glides from it (#275)
 	// with a direction: the sums are in world axes, turned to the listener's
-	qboolean		directed;		// the worker's latest fields had a direction
+	// while a slot with one plays
 	ambRotator_t	rotator;		// order 1
 	float			R[4 * 4];		// the last block's turn
 	qboolean		rPrimed;
@@ -1307,7 +1307,7 @@ static void SP_FillRender( float *const *field, float *const *bus, float gain, v
 	spFillRequest_t *req;
 	const int interval = MAX( sp_rs.reflInterval * sp_fill.rate / 1000, 1 );		// samples
 	int order[SP_REFL_SLOTS], numOrder = 0, budget, want = 0, room, taps = 0, slots = 0;
-	qboolean wanted[SP_REFL_SLOTS], ask;
+	qboolean wanted[SP_REFL_SLOTS], ask, turn = qfalse;
 	int i, j, b, c, s;
 
 	if ( !sp_fill.active || !sp_fill.running )
@@ -1327,7 +1327,6 @@ static void SP_FillRender( float *const *field, float *const *bus, float gain, v
 			}
 			sp_fill.s[s].have = qtrue;
 		}
-		sp_fill.directed = res->directed;
 	}
 
 	// the slots that can be heard, loudest first, as many as the limit takes
@@ -1409,6 +1408,7 @@ static void SP_FillRender( float *const *field, float *const *bus, float gain, v
 		sp_fill.s[slot].shMoving = qfalse;		// there now
 		sp_fill.s[slot].pointMoving = qfalse;
 		sp_fill.s[slot].on = wanted[i];
+		turn |= sp_fill.s[slot].directed;
 		taps += sp_fill.numTaps;
 		slots++;
 	}
@@ -1429,7 +1429,9 @@ static void SP_FillRender( float *const *field, float *const *bus, float gain, v
 	} else if ( bus ) {
 		sp_fill.mPrimed = qfalse;		// the next encoding starts from where the listener faces then
 	} else if ( slots || sp_fill.ring > 0 ) {
-		if ( sp_fill.directed )
+		// turned while a slot with a direction plays: s_reflectionTest's
+		// slot has one whatever the worker's fields have (#344)
+		if ( turn || ( !slots && sp_fill.rPrimed ) )
 			SP_FillTurn();
 		else
 			sp_fill.rPrimed = qfalse;
@@ -1540,7 +1542,6 @@ void SP_FillTestSet( int slot, const spFillField_t *field ) {
 	if ( sp_fill.s[slot].order3 )
 		Com_Memcpy( sp_fill.s[slot].point, sp_fill.s[slot].pointTarget, sizeof( sp_fill.s[slot].point ) );
 	sp_fill.mPrimed = qfalse;
-	sp_fill.directed = field->directed;
 	sp_fill.rPrimed = qfalse;
 	sp_fill.s[slot].have = qtrue;
 	sp_fill.s[slot].quiet = sp_fill.s[slot].quietBefore = sp_fill.lineLen;

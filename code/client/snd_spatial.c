@@ -3104,10 +3104,10 @@ static void S_Spatial_OcclusionTest_f( void ) {
 ================
 S_Spatial_ReflectionTest_f
 
-s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>
+s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz> [listener yaw]
 
 Needs a loaded map and reflections. Renders <sound> at source position s
-heard from l (facing +x) three times, each followed by time for the reverb
+heard from l (facing +x, or turned left by the yaw in degrees, #344) three times, each followed by time for the reverb
 to ring out: direct only, direct plus reflections, reflections only.
 Simulates synchronously, so the output is repeatable. Also prints the
 energy fields (#17, SP_FieldTest): the engine's tracer's, and Steam Audio's
@@ -3147,7 +3147,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
-		Com_Printf( "usage: s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>\n" );
+		Com_Printf( "usage: s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz> [listener yaw]\n" );
 		return;
 	}
 	if ( !sp_started || ( !sp_reflActive && !sp_tailActive ) ) {
@@ -3174,7 +3174,13 @@ static void S_Spatial_ReflectionTest_f( void ) {
 
 	Com_Memset( &listener, 0, sizeof( listener ) );
 	listener.entnum = ENTITYNUM_NONE;
-	listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
+	if ( Cmd_Argc() > 9 ) {
+		vec3_t angles = { 0.0f, 0.0f, 0.0f };
+		angles[YAW] = atof( Cmd_Argv( 9 ) );
+		AnglesToAxis( angles, listener.axis );
+	} else {
+		listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
+	}
 	for ( i = 0; i < 3; i++ ) {
 		listener.origin[i] = atof( Cmd_Argv( 3 + i ) );
 		source[i] = atof( Cmd_Argv( 6 + i ) );
@@ -3245,6 +3251,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 			}
 			Com_Printf( "reflectiontest: early fill, the tail starting %.0f ms later\n", SP_FillTailDelay() * 1000.0f );
 			fillBus = sp_rs.fillOrder3 && sp_rs.imageDest == SP_IMAGE_HOA5 && sp_renderer == &sr_hoa5;
+			if ( sp_rs.fillOrder3 )
+				Com_Printf( "reflectiontest: early fill at order 3 on %s\n", fillBus ? "hoa5's bus" : sp_rs.imageDest == SP_IMAGE_EARLY3 ? "the order-3 early bus" : "no bus: as s_reflectionFillDirection 1" );
 		}
 	}
 
