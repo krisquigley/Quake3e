@@ -64,10 +64,11 @@ static void add( stat_t *s, float got, double want, int wide ) {
 }
 
 int main( void ) {
-	stat_t st[6] = {
+	stat_t st[7] = {
 		{ "sin", 0xcbf29ce484222325ULL, 0, 0, 0 }, { "cos", 0xcbf29ce484222325ULL, 0, 0, 0 },
 		{ "atan2", 0xcbf29ce484222325ULL, 0, 0, 0 }, { "acos", 0xcbf29ce484222325ULL, 0, 0, 0 },
 		{ "sqrt", 0xcbf29ce484222325ULL, 0, 0, 0 }, { "anglevectors", 0xcbf29ce484222325ULL, 0, 0, 0 },
+		{ "exp", 0xcbf29ce484222325ULL, 0, 0, 0 },
 	};
 	const float specials[] = { 0.0f, -0.0f, 1.0f, -1.0f, 0.5f, 1.5707964f, 3.1415927f, -3.1415927f,
 		6.2831855f, 1e-30f, -1e-30f, 1e30f, -1e30f, INFINITY, -INFINITY, NAN };
@@ -118,6 +119,14 @@ int main( void ) {
 	for ( i = 0; i < (int)( sizeof( specials ) / sizeof( specials[0] ) ); i++ )
 		add( &st[4], DM_Sqrt( specials[i] ), NAN, 1 );
 
+	/* exp: game-sized (the tracer's air: -20 to 0, and up to 20), then float's whole range and past it */
+	for ( i = 0; i < 200000; i++ ) {
+		float x = i < 100000 ? uniform( -20.0f, 20.0f ) : uniform( -120.0f, 100.0f );
+		add( &st[6], DM_Exp( x ), exp( (double)x ), i >= 100000 );
+	}
+	for ( i = 0; i < (int)( sizeof( specials ) / sizeof( specials[0] ) ); i++ )
+		add( &st[6], DM_Exp( specials[i] ), exp( (double)specials[i] ), 1 );
+
 	/* AngleVectors: hash only (reference would need the same float rounding) */
 	for ( i = 0; i < 50000; i++ ) {
 		vec3_t a, f, r, u;
@@ -129,7 +138,7 @@ int main( void ) {
 	}
 
 	printf( "{" );
-	for ( i = 0; i < 6; i++ )
+	for ( i = 0; i < 7; i++ )
 		printf( "%s\"%s\": {\"hash\": \"%016llx\", \"max_ulp\": %.3f, \"max_ulp_wide\": %.3g, \"count\": %ld}", i ? ", " : "",
 			st[i].name, (unsigned long long)st[i].hash, st[i].maxulp, st[i].maxulpWide < 1e300 ? st[i].maxulpWide : 1e300, st[i].count );
 	printf( ", \"range_errors\": %ld}\n", rangeErrors );

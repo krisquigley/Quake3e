@@ -1186,7 +1186,7 @@ float Q_acos(float c) {
 
 DETERMINISTIC MATHS
 
-sin, cos, atan2, acos and sqrt that give bit-identical results on every
+sin, cos, atan2, acos, sqrt and exp that give bit-identical results on every
 platform, compiler and C library, for simulations that must match across
 machines (determinism tests, rollback netcode). libm's versions differ between
 C libraries in the last bits.
@@ -1375,6 +1375,35 @@ float DM_Acos( float c ) {
 		return (float)DM_PI;
 	// acos(c) = atan2(sqrt(1 - c^2), c)
 	return DM_Atan2( (float)sqrt( ( 1.0 - d ) * ( 1.0 + d ) ), c );
+}
+
+#define DM_INVLN2	1.44269504088896338700e+00
+#define DM_LN2_HI	6.93147180369123816490e-01	// ln 2's leading bits (low 32 zero), so k * DM_LN2_HI is exact
+#define DM_LN2_LO	1.90821492927058770002e-10	// ln 2 - DM_LN2_HI
+
+// 2^k for -1022 <= k <= 1023, from the bits
+static double DM_Pow2( int k ) {
+	union { double d; uint64_t u; } p;
+	p.u = (uint64_t)( k + 1023 ) << 52;
+	return p.d;
+}
+
+float DM_Exp( float f ) {
+	double x = f, k, r, p;
+	if ( DM_IsNaN( f ) )
+		return DM_NaN();
+	if ( x > 100.0 )		// beyond float's range: infinity, as the rounding below gives from 88.7228 on
+		x = 100.0;
+	if ( x < -110.0 )		// below float's least subnormal: 0
+		return 0.0f;
+	// x = k ln 2 + r with |r| <= ln 2 / 2 (two-part Cody-Waite), exp(x) = 2^k exp(r)
+	k = floor( x * DM_INVLN2 + 0.5 );
+	r = ( x - k * DM_LN2_HI ) - k * DM_LN2_LO;
+	// Taylor to r^10: the remainder is under 3e-13 of the result
+	p = 1.0 + r * ( 1.0 + r * ( 1.0 / 2.0 + r * ( 1.0 / 6.0 + r * ( 1.0 / 24.0 + r * ( 1.0 / 120.0
+		+ r * ( 1.0 / 720.0 + r * ( 1.0 / 5040.0 + r * ( 1.0 / 40320.0 + r * ( 1.0 / 362880.0
+		+ r * ( 1.0 / 3628800.0 ) ) ) ) ) ) ) ) ) );
+	return (float)( p * DM_Pow2( (int)k ) );	// exact: k is in [-159, 145]; then one rounding to float
 }
 
 void DM_AngleVectors( const vec3_t angles, vec3_t forward, vec3_t right, vec3_t up ) {
