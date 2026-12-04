@@ -15,7 +15,8 @@ Groups:
          tests/assets/golden.json (key: <os>-<arch>, e.g. linux-x86_64; with
          --bspc engine, the entry kqcook1+engine-bspc).
   load   (#141) the client loads the cooked map with each renderer, headless
-         (SDL_VIDEODRIVER=offscreen, no sound), checks that the renderer
+         where SDL's offscreen video driver works, else in a window (the SDL
+         bundled for macOS has none; #304), with no sound, checks that the renderer
          asked for is the one that started and that sound is off, and takes a
          screenshot after entering the game, which must show a lit world,
          not a blank or black frame. The client must exit with status 0.
@@ -134,13 +135,43 @@ def cooked_map(args, work):
     return args.cooked
 
 
-def find_engine(dedicated):
-    for d in sorted(glob.glob(os.path.join(REPO, "build", "release-*"))):
-        for p in sorted(glob.glob(os.path.join(d, "quake3e*"))):
-            name = os.path.basename(p)
-            if os.path.isfile(p) and os.access(p, os.X_OK) and not name.endswith((".so", ".dll", ".dylib")) \
-                    and dedicated == (".ded" in name):
-                return p
+# as in tests/common/engine_launch.py, which this folder mirrors rather than
+# imports: the Makefile's name for this host's build, and the engine a test
+# runs, from that build first
+NOT_ENGINE = (".so", ".dll", ".dylib", ".pdb", ".lib", ".exp", ".ilk", ".map")
+
+
+def host_build_name():
+    """The Makefile's PLATFORM-ARCH for this host, e.g. linux-x86_64 or darwin-aarch64."""
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(
+        machine, "arm" if machine.startswith("arm") else machine)
+    if sys.platform == "darwin":
+        plat = "darwin"
+    elif sys.platform in ("win32", "cygwin", "msys"):
+        plat = "mingw64"
+    else:
+        plat = sys.platform.rstrip("0123456789")
+    return f"{plat}-{arch}"
+
+
+def find_engine(dedicated=False, root=None, configs=("release", "debug")):
+    """The client, or with dedicated the dedicated server, in root (default
+    this repo's build/), or None. Each config's folders in turn, this host's
+    own first, then the others in name order; in each, the first file named
+    quake3e* (quake3e.ded*) that runs."""
+    root = root or os.path.join(REPO, "build")
+    host = host_build_name()
+    for config in configs:
+        own = os.path.join(root, f"{config}-{host}")
+        folders = [own] + [d for d in sorted(glob.glob(os.path.join(root, f"{config}-*"))) if d != own]
+        for d in folders:
+            for p in sorted(glob.glob(os.path.join(d, "quake3e*"))):
+                name = os.path.basename(p)
+                if not os.path.isfile(p) or name.endswith(NOT_ENGINE) or name.startswith("quake3e.ded") != dedicated:
+                    continue
+                if name.endswith(".exe") if sys.platform == "win32" else os.access(p, os.X_OK):
+                    return p
     return None
 
 
@@ -165,6 +196,53 @@ def engine_cmd(args, engine, home):
     return [engine, "+set", "fs_basepath", args.basepath, "+set", "fs_homepath", home,
             "+set", "sv_pure", "0", "+set", "net_enabled", "0", "+set", "s_initsound", "0", "+set", "in_mouse", "0",
             "+set", "com_maxfpsUnfocused", "0"]
+
+
+# the engine's output once SDL has started the offscreen video driver, and
+# when that driver is missing (the SDL bundled for macOS has none) or can't
+# make an OpenGL context; as in tests/common/engine_launch.py
+OFFSCREEN_STARTED = 'SDL using driver "offscreen"'
+OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
+_video_drivers = {}     # (engine, basepath): the headless client's driver, once per run
+
+
+def headless_video_driver(args, engine, home):
+    """SDL_VIDEODRIVER for a client that needs no display: "offscreen" where
+    it works, else None (SDL's default driver, a window). Found by starting
+    the client once with offscreen and +quit, in home; the answer is kept for
+    the rest of the run (#304). The probe starts the default renderer
+    (OpenGL), so a vulkan case gets OpenGL's answer."""
+    key = (os.path.realpath(engine), os.path.realpath(os.path.expanduser(args.basepath)))
+    if key not in _video_drivers:
+        os.makedirs(home, exist_ok=True)
+        text, _, _ = run_engine(engine_cmd(args, engine, home) + ["+quit"], os.path.join(home, "console.log"), 60,
+                                env=dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy"))
+        if any(s in text for s in OFFSCREEN_FAILED):
+            print("note: SDL has no working offscreen video driver here; "
+                  "headless clients use its default driver, so each opens a window", flush=True)
+            driver = None
+        elif OFFSCREEN_STARTED in text:
+            driver = "offscreen"
+        else:
+            # no SDL video (the native win32 client), or the probe ended before the renderer started
+            driver = None if sys.platform == "win32" else "offscreen"
+            print(f"note: starting {engine} with +quit didn't show whether SDL's offscreen video driver works; "
+                  f"headless clients use {driver or 'a window'}", flush=True)
+        _video_drivers[key] = driver
+    return _video_drivers[key]
+
+
+def headless_client(args, engine, home, **variables):
+    """(environment, settings) for a client that needs no display: os.environ
+    and variables, with SDL_VIDEODRIVER=offscreen where that works; where it
+    doesn't, the client opens a window, and the settings keep it out of
+    fullscreen (the engine's default). Add the settings after the case's own."""
+    driver = headless_video_driver(args, engine, home)
+    env = dict(os.environ, **variables)
+    if driver:
+        env["SDL_VIDEODRIVER"] = driver
+        return env, []
+    return env, ["+set", "r_fullscreen", "0"]
 
 
 def run_engine(cmd, log_path, timeout, env=None, stop=None, deadline=None):
@@ -262,8 +340,8 @@ def test_load(args, work, results):
             "+set", "cl_renderer", renderer, "+set", "r_mode", "-1", "+set", "r_customwidth", "640",
             "+set", "r_customheight", "480", "+set", "com_maxfps", "125",
             "+map", MAP, "+exec", "kqshot.cfg"]
-        env = dict(os.environ, SDL_VIDEODRIVER="offscreen")
-        text, timed_out, status = run_engine(cmd, os.path.join(home, "console.log"), args.timeout, env=env,
+        env, video = headless_client(args, engine, os.path.join(work, "video-probe"))
+        text, timed_out, status = run_engine(cmd + video, os.path.join(home, "console.log"), args.timeout, env=env,
                                              stop=lambda line: "ERROR:" in line)
         problems = engine_errors(text)
         if timed_out:

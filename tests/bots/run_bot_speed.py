@@ -36,7 +36,6 @@ Exit status 0 pass, 1 fail, 2 setup missing.
 
 import argparse
 import concurrent.futures
-import glob
 import os
 import re
 import shutil
@@ -49,7 +48,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine  # noqa: E402  (tests/common: every harness starts the engine through it)
 STATS = re.compile(r"bot speed: average (\d+) ups, above 400 ups (\d+)% of the time, below 50 ups (\d+)% \((\d+) samples, strafejump (\S+)\)")
 
 
@@ -59,11 +58,6 @@ def paired_t(diffs):
         return 0.0
     sd = statistics.stdev(diffs)
     return statistics.mean(diffs) / (sd / len(diffs) ** 0.5) if sd > 0 else 0.0
-
-
-def find_ded():
-    found = sorted(glob.glob(os.path.join(REPO, "build", "release-*", "quake3e.ded.*")))
-    return found[-1] if found else None
 
 
 def run_match(args, ded, basepath, work, mode, mapname, seed, sj):
@@ -109,7 +103,7 @@ def run_match(args, ded, basepath, work, mode, mapname, seed, sj):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--basepath", default="~/Downloads/q3a")
-    ap.add_argument("--engine", help="dedicated server binary (default: the newest in build/release-*)")
+    ap.add_argument("--engine", help="dedicated server binary (default: find_engine in tests/common/engine_launch.py)")
     ap.add_argument("--mod", default="baseq3")
     ap.add_argument("--maps", default="q3dm6,q3dm7,q3dm12,q3dm17", help="comma-separated maps")
     ap.add_argument("--modes", default="ffa,team", help="comma-separated: ffa, team")
@@ -123,7 +117,7 @@ def main():
     args = ap.parse_args()
     basepath = os.path.expanduser(args.basepath)
 
-    ded = args.engine or find_ded()
+    ded = args.engine or find_engine(dedicated=True)
     if not ded:
         print("Build the engine first: make release", file=sys.stderr)
         return 2

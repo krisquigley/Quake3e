@@ -28,12 +28,92 @@ and takes the keyboard. With it the window still opens and renders.
 
 A harness that wants this repo's QVMs copies the pk3 into its homepath or
 basepath, which every platform reads.
+
+find_engine(dedicated=False) is the engine a harness runs when it isn't
+given one: the client, or the dedicated server, in build/. It looks in this
+host's own release build first (host_build: the Makefile's name for it, such
+as darwin-aarch64 or linux-x86_64), then in the other release-* folders, then
+in debug-*; in each, the first file named quake3e* (quake3e.ded* for the
+server) that runs: no library or debug symbols, and on Windows an .exe.
+
+headless_client(binary, basepath, homepath, ...) is how a client that needs
+no display starts (#304): its environment, and the settings to add after the
+harness's own. It runs headless with SDL's offscreen video driver where that
+works; the SDL bundled for macOS (code/libsdl/macosx) has no offscreen driver,
+so there the client gets SDL's default driver instead, a window that doesn't
+take the focus (engine_env above), kept out of fullscreen (r_fullscreen 0;
+the engine's default is 1) and, if the harness asks, small. Whether offscreen
+works is found once per run (headless_video_driver): the client is started
+with it and +quit. Offscreen works if the engine says SDL started it
+(OFFSCREEN_STARTED) and nothing failed after; it doesn't if the engine says
+the driver is missing or can't make an OpenGL context (OFFSCREEN_FAILED).
+With neither, the probe ended before the renderer started, or the client
+doesn't use SDL (Windows' MSVC build, the native win32 client, ignores
+SDL_VIDEODRIVER): a window on Windows, offscreen elsewhere, and a note. So
+where offscreen works, as on Linux, nothing changes.
 """
 
+import glob
 import os
+import platform
+import subprocess
 import sys
 
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 NO_APP = "no-app"       # a folder in the home that is never made: no game data beside the binary
+
+# files beside the engine in a build folder that aren't an engine: renderer
+# libraries, and Windows' debug symbols and link files
+NOT_ENGINE = (".so", ".dll", ".dylib", ".pdb", ".lib", ".exp", ".ilk", ".map")
+
+# the engine's output once SDL has started the offscreen video driver
+# (GLimp_SetMode in code/sdl/sdl_glimp.c), and when that driver is missing (the
+# SDL bundled for macOS has none) or can't make an OpenGL context
+OFFSCREEN_STARTED = 'SDL using driver "offscreen"'
+OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
+
+_video_drivers = {}     # (binary, basepath, extra): the headless client's driver, once per run
+
+
+def host_build():
+    """(name, client binary) of the Makefile's release build for this host.
+
+    Mirrors the Makefile's PLATFORM, ARCH and ARCHEXT, so the name is also
+    the golden tables' key where a harness keeps them per build, e.g.
+    linux-x86_64 or darwin-aarch64.
+    """
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(
+        machine, "arm" if machine.startswith("arm") else machine)
+    if sys.platform == "darwin":
+        plat, ext = "darwin", "." + arch
+    elif sys.platform in ("win32", "cygwin", "msys"):
+        plat, ext = "mingw64", {"x86_64": ".x64"}.get(arch, "") + ".exe"
+    else:
+        plat = sys.platform.rstrip("0123456789")
+        ext = {"x86_64": ".x64", "x86": ""}.get(arch, "." + arch)
+    name = f"{plat}-{arch}"
+    return name, os.path.join(REPO, "build", "release-" + name, "quake3e" + ext)
+
+
+def find_engine(dedicated=False, root=None, configs=("release", "debug")):
+    """The client, or with dedicated the dedicated server, in root (default
+    this repo's build/), or None. Each config's folders in turn, this host's
+    own first (host_build), then the others in name order; in each, the first
+    file named quake3e* (quake3e.ded*) that runs."""
+    root = root or os.path.join(REPO, "build")
+    host = host_build()[0]
+    for config in configs:
+        own = os.path.join(root, f"{config}-{host}")
+        folders = [own] + [d for d in sorted(glob.glob(os.path.join(root, f"{config}-*"))) if d != own]
+        for d in folders:
+            for p in sorted(glob.glob(os.path.join(d, "quake3e*"))):
+                name = os.path.basename(p)
+                if not os.path.isfile(p) or name.endswith(NOT_ENGINE) or name.startswith("quake3e.ded") != dedicated:
+                    continue
+                if name.endswith(".exe") if sys.platform == "win32" else os.access(p, os.X_OK):
+                    return p
+    return None
 
 
 def engine_command(binary, basepath, homepath):
@@ -58,3 +138,52 @@ def engine_env(**variables):
         env.setdefault("SDL_MAC_BACKGROUND_APP", "1")
     env.update(variables)
     return env
+
+
+def headless_video_driver(binary, basepath, homepath, extra=(), timeout=60):
+    """SDL_VIDEODRIVER for a client that needs no display: "offscreen" where
+    it works, else None (SDL's default driver, a window). Found by starting
+    the client once with offscreen and +quit, in homepath, with extra after
+    the start of its command line (settings it needs to start at all, such as
+    fs_basegame); the answer is kept for the rest of the run."""
+    key = (os.path.realpath(binary), os.path.realpath(os.path.expanduser(basepath)), tuple(extra))
+    if key not in _video_drivers:
+        os.makedirs(homepath, exist_ok=True)
+        cmd = engine_command(binary, basepath, homepath) + list(extra) + ["+quit"]
+        try:
+            out = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, errors="replace", timeout=timeout,
+                                 env=engine_env(SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")).stdout
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout or ""
+            out = out.decode(errors="replace") if isinstance(out, bytes) else out
+        if any(s in out for s in OFFSCREEN_FAILED):
+            print("note: SDL has no working offscreen video driver here; "
+                  "headless clients use its default driver, so each opens a window", flush=True)
+            driver = None
+        elif OFFSCREEN_STARTED in out:
+            driver = "offscreen"
+        else:
+            # no SDL video (the native win32 client), or the probe ended before the renderer started
+            driver = None if sys.platform == "win32" else "offscreen"
+            print(f"note: starting {binary} with +quit didn't show whether SDL's offscreen video driver works; "
+                  f"headless clients use {driver or 'a window'}", flush=True)
+        _video_drivers[key] = driver
+    return _video_drivers[key]
+
+
+def headless_client(binary, basepath, homepath, extra=(), window=None, **variables):
+    """(environment, settings) for a client that needs no display: the
+    environment is engine_env(**variables), with SDL_VIDEODRIVER=offscreen
+    where that works (headless_video_driver, probed in homepath with extra).
+    Where it doesn't, the client opens a window: the settings keep it out of
+    fullscreen and, given window=(width, height), that size. Add the settings
+    after the harness's own, so they win; with offscreen there are none."""
+    driver = headless_video_driver(binary, basepath, homepath, extra)
+    if driver:
+        return engine_env(SDL_VIDEODRIVER=driver, **variables), []
+    settings = ["+set", "r_fullscreen", "0"]
+    if window:
+        settings += ["+set", "r_mode", "-1", "+set", "r_customwidth", str(window[0]),
+                     "+set", "r_customheight", str(window[1])]
+    return engine_env(**variables), settings

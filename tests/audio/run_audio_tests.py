@@ -247,7 +247,6 @@ import hashlib
 import json
 import math
 import os
-import platform
 import re
 import shutil
 import struct
@@ -267,7 +266,7 @@ from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine'
 import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
 import hrtf_tables  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, headless_video_driver, host_build  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(HERE, "golden.json")
 BASEGAME = "baseq3"     # the game data's folder under basepath (--basegame)
 
@@ -543,44 +542,6 @@ def tables_digest(path):
         if cid != "NOTE":
             h.update(cid.encode("ascii") + str(value.shape).encode("ascii") + value.tobytes())
     return h.hexdigest()
-
-
-def host_build():
-    """(name, client binary) of the Makefile's release build for this host.
-
-    Mirrors the Makefile's PLATFORM, ARCH and ARCHEXT, so the default --engine
-    and the golden table share one name, e.g. linux-x86_64 or darwin-aarch64.
-    """
-    machine = platform.machine().lower()
-    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(
-        machine, "arm" if machine.startswith("arm") else machine)
-    if sys.platform == "darwin":
-        plat, ext = "darwin", "." + arch
-    elif sys.platform in ("win32", "cygwin", "msys"):
-        plat, ext = "mingw64", {"x86_64": ".x64"}.get(arch, "") + ".exe"
-    else:
-        plat = sys.platform.rstrip("0123456789")
-        ext = {"x86_64": ".x64", "x86": ""}.get(arch, "." + arch)
-    name = f"{plat}-{arch}"
-    return name, os.path.join(REPO, "build", "release-" + name, "quake3e" + ext)
-
-
-# engine output when SDL's offscreen video driver is missing (the SDL bundled
-# for macOS has none) or cannot create an OpenGL context
-OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
-
-
-def choose_video_driver(args, work):
-    """"offscreen" where it works, else None (SDL's default driver, a window)."""
-    args.video_driver = "offscreen"
-    home = os.path.join(work, "video-probe")
-    os.makedirs(home, exist_ok=True)
-    out = run_engine(args, home, ["+quit"])
-    if any(s in out for s in OFFSCREEN_FAILED):
-        print("note: SDL has no working offscreen video driver here; "
-              "using its default driver, so each run opens a 320x240 window")
-        return None
-    return "offscreen"
 
 
 def run_engine(args, home, extra, audio_device=False, timeout=None):
@@ -3589,6 +3550,7 @@ def test_demo(args, work, results, golden):
 
 def main():
     global BASEGAME, POSITIONAL_SOUND
+    # this host's own build, not find_engine's search: the golden tables are kept per build
     build, engine = host_build()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", default=engine, help=f"client binary (default: this host's release build, {engine})")
@@ -3638,7 +3600,10 @@ def main():
     print(f"build: {build} (golden table)")
     if BASEGAME == "baseq3":
         args.basepath = retail_base(args.basepath, work)
-    args.video_driver = choose_video_driver(args, work)
+    # offscreen where it works, else SDL's default driver: a 320x240 window
+    # for each run (run_engine keeps it out of fullscreen) (#304)
+    args.video_driver = headless_video_driver(args.engine, args.basepath, os.path.join(work, "video-probe"),
+                                              ["+set", "fs_basegame", BASEGAME] if BASEGAME != "baseq3" else [])
 
     if args.steamaudio:
         if not os.path.exists(args.steamaudio):

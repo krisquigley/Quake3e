@@ -42,7 +42,8 @@ data.
   `tools/assets/cook_map.py` and checks that the BSP and AAS are byte-identical, and
   that they match this build's SHA-256 in `golden.json`.
 - `load` (#141): the client loads the cooked map with each renderer (`--renderers`,
-  default `opengl,vulkan`), headless (`SDL_VIDEODRIVER=offscreen`, `s_initsound 0`),
+  default `opengl,vulkan`), headless where SDL's offscreen video driver works and in a
+  window where it doesn't (the SDL bundled for macOS has none; #304), with `s_initsound 0`,
   checks that the renderer asked for started (a failed Vulkan load falls back to OpenGL
   silently) and that sound is off, takes a screenshot after entering the game, which
   must not be blank or black, and must exit with status 0.
