@@ -315,6 +315,7 @@ interval (#212): those shorter than the wait would miss its attack.
 static void SP_ImageThread( void ) {
 	int last = Sys_Milliseconds();
 	qboolean due = qtrue;
+	Snd_ThreadPreciseWaits();		// its timeout is the next update
 	while ( !Snd_AtomicGet( &sp_img.quit ) ) {
 		const spImageRequest_t *req;
 		isLevel_t *old = NULL;

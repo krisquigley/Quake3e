@@ -22,6 +22,10 @@ Snd_ThreadRaise raises the calling thread's priority as far as a process
 without privileges may: a QoS class on macOS, a thread priority on Windows,
 a niceness within RLIMIT_NICE on Linux. Where it can't, the thread runs as
 it did.
+
+Snd_ThreadPreciseWaits keeps the calling thread's timed waits close to their
+timeouts, for a worker whose timeout is its schedule rather than a fallback
+(#336). macOS otherwise coalesces the thread's timers.
 ===========================================================================
 */
 
@@ -247,6 +251,25 @@ static ID_INLINE qboolean Snd_ThreadRaise( void ) {
 }
 #else
 static ID_INLINE qboolean Snd_ThreadRaise( void ) { return qfalse; }
+#endif
+
+// timed waits that wake near their timeout (#336). On macOS a thread's
+// timers are coalesced: measured on an M4 Max, a 33 ms wait woke 7.8 ms
+// late on average and up to 10 ms, and shorter ones about half their
+// timeout late, at the default and the user-interactive QoS class alike;
+// latency QoS tier 0 cut the 33 ms wait's to 1.8 ms. Elsewhere a wait is
+// already close: Linux's default timer slack is 50 us, and Windows runs its
+// timer at 1 ms (timeBeginPeriod, win_main.c)
+#ifdef __APPLE__
+#include <mach/thread_act.h>
+#include <mach/thread_policy.h>
+static ID_INLINE void Snd_ThreadPreciseWaits( void ) {
+	thread_latency_qos_policy_data_t policy = { LATENCY_QOS_TIER_0 };
+	thread_policy_set( pthread_mach_thread_np( pthread_self() ), THREAD_LATENCY_QOS_POLICY,
+		(thread_policy_t)&policy, THREAD_LATENCY_QOS_POLICY_COUNT );
+}
+#else
+static ID_INLINE void Snd_ThreadPreciseWaits( void ) { }
 #endif
 
 #endif // SND_THREAD_H
