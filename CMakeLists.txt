@@ -6,7 +6,6 @@ SET(CNAME "quake3e")
 SET(DNAME "quake3e.ded")
 
 SET(RENDERER_PREFIX ${CNAME})
-SET(RENDERER_DEFAULT opengl) # valid options: opengl, vulkan
 
 OPTION(USE_SDL "" ON)
 OPTION(USE_CURL "" ON)
@@ -16,6 +15,16 @@ OPTION(USE_SYSTEM_JPEG "" OFF)
 OPTION(USE_RENDERER_DLOPEN "" ON)
 OPTION(BUILD_GAME_QVM "build the game QVMs (qagame, cgame, ui) and the q3lcc/q3asm tools" OFF)
 OPTION(USE_JOLT "rigid-body physics (code/physics, Jolt) for trap_PhysicsBatch_KQ" ON)
+
+# the default cl_renderer where the renderer is loaded at run time, valid
+# options: opengl, vulkan. Vulkan, which falls back to OpenGL when it can't
+# start (#317); OpenGL when there is no Vulkan renderer. A build that links
+# one renderer in takes Vulkan if USE_VULKAN, OpenGL if not
+IF(USE_VULKAN)
+	SET(RENDERER_DEFAULT vulkan)
+ELSE()
+	SET(RENDERER_DEFAULT opengl)
+ENDIF()
 
 SET(CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake_modules)
 

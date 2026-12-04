@@ -189,13 +189,14 @@ def stage_home(args, work, name, cooked):
     return home
 
 
-def engine_cmd(args, engine, home):
+def engine_cmd(args, engine, home, renderer="opengl"):
     # in_mouse 0: the engine never takes the mouse (#270); com_maxfpsUnfocused 0: com_maxfps
     # applies though the window has no focus, so the "wait" frames take the time they're sized for;
-    # both as in tests/common/engine_launch.py
+    # cl_renderer opengl unless the caller names another, not the engine's default, vulkan (#317);
+    # all as in tests/common/engine_launch.py
     return [engine, "+set", "fs_basepath", args.basepath, "+set", "fs_homepath", home,
             "+set", "sv_pure", "0", "+set", "net_enabled", "0", "+set", "s_initsound", "0", "+set", "in_mouse", "0",
-            "+set", "com_maxfpsUnfocused", "0"]
+            "+set", "com_maxfpsUnfocused", "0", "+set", "cl_renderer", renderer]
 
 
 # the engine's output once SDL has started the offscreen video driver, and
@@ -366,8 +367,8 @@ def test_load(args, work, results):
         home = stage_home(args, work, renderer, cooked)
         with open(os.path.join(home, "baseq3", "kqshot.cfg"), "w", encoding="utf-8") as f:
             f.write("wait 100\nwait 100\nwait 100\nscreenshot kqcook1\nwait 10\nquit\n")
-        cmd = engine_cmd(args, engine, home) + [
-            "+set", "cl_renderer", renderer, "+set", "r_mode", "-1", "+set", "r_customwidth", "640",
+        cmd = engine_cmd(args, engine, home, renderer) + [
+            "+set", "r_mode", "-1", "+set", "r_customwidth", "640",
             "+set", "r_customheight", "480", "+set", "com_maxfps", "125",
             "+map", MAP, "+exec", "kqshot.cfg"]
         env, video = headless_client(args, engine, os.path.join(work, "video-probe"))

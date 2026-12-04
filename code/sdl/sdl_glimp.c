@@ -867,7 +867,7 @@ qboolean VKimp_LoadLibrary( void )
 #else
 	if ( SDL_Vulkan_LoadLibrary( NULL ) != 0 )
 	{
-		Com_Printf( S_COLOR_YELLOW "WARNING: no Vulkan library found (%s)\n", SDL_GetError() );
+		Com_Printf( S_COLOR_YELLOW "WARNING: Vulkan didn't load (%s)\n", SDL_GetError() );
 		return qfalse;
 	}
 #endif

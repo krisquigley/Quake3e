@@ -161,8 +161,11 @@ qboolean QVK_Init( void )
 ** before the renderer is chosen (#317): VK_GetInstanceProcAddr works until
 ** VKimp_UnloadLibrary. qfalse, after a line saying why, when there is none.
 */
+static qboolean vkLoadedForCheck; // VKimp_LoadLibrary loaded the library itself
+
 qboolean VKimp_LoadLibrary( void )
 {
+	vkLoadedForCheck = ( glw_state.VulkanLib == NULL );
 	if ( QVK_Init() )
 		return qtrue;
 
@@ -173,8 +176,13 @@ qboolean VKimp_LoadLibrary( void )
 
 /*
 ** VKimp_UnloadLibrary
+**
+** Unloads the library only if VKimp_LoadLibrary loaded it. One the renderer
+** kept loaded across a restart (QVK_Shutdown( qfalse )) stays as it was.
 */
 void VKimp_UnloadLibrary( void )
 {
-	QVK_Shutdown( qtrue );
+	if ( vkLoadedForCheck )
+		QVK_Shutdown( qtrue );
+	vkLoadedForCheck = qfalse;
 }
