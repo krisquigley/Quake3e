@@ -6,7 +6,7 @@ the same in every run.
 
     python3 tests/determinism/run_determinism.py
     python3 tests/determinism/run_determinism.py --map q3dm17 --bots sarge,doom,major --frames 4800
-    python3 tests/determinism/run_determinism.py --game cpma --bots arQon,rat --sv-fps 40
+    python3 tests/determinism/run_determinism.py --game cpma --bots arQon,rat --sv-fps 40 --skill 5
     python3 tests/determinism/run_determinism.py --snapshots --against <other build>/quake3e.ded.x64
 
 What the engine does (see com_deterministic and sv_snapshotHash):
@@ -18,6 +18,12 @@ What the engine does (see com_deterministic and sv_snapshotHash):
 
 By default a final run with a different seed checks that the hashes do change
 (otherwise the test would pass even if nothing were hashed).
+
+Every bot asked for must be in the game, or the run is a setup error: a bot
+that fails to load leaves the map empty, where every run, whatever its seed,
+gives the same frames. CPMA's bots (arQon, rat, aph) are defined for skill 5
+only; at any other skill botlib falls back to default_c.c, whose chat file
+CPMA can't load, so they need --skill 5 (#323).
 
 --snapshots (sv_snapshotHashDetail 2) also hashes each client's snapshot: the
 entity numbers and area bits network relevance chose to send it (S lines),
@@ -142,6 +148,24 @@ def run_once(args, seed, workdir, label, engine=None, relevance=None):
             "exit": proc.returncode, "home": home, "order": order, "hashes": fr, "detail": det}
 
 
+def bots_missing(args, runs):
+    """Runs whose hashes hold fewer clients than the bots asked for, with the
+    console's bot errors."""
+    want = len([b for b in args.bots.split(",") if b])
+    bad = []
+    for r in runs:
+        clients = {k for d in r["detail"].values() for k in d if k.startswith("client ")}
+        if len(clients) < want:
+            errors = []
+            log = os.path.join(r["home"], "console.log")
+            if os.path.exists(log):
+                with open(log, encoding="ascii", errors="replace") as f:
+                    errors = [line.strip() for line in f
+                              if "BotAISetupClient failed" in line or "bots/" in line and "couldn't" in line]
+            bad.append((r, len(clients), errors))
+    return want, bad
+
+
 def first_divergence(a, b, limit, skip=()):
     """First frame time where two runs differ, and what differs there."""
     for t in a["order"][:limit]:
@@ -233,6 +257,19 @@ def main():
         # no '+' in labels: they become paths on the command line, where '+' starts a command
         other = run_once(args, args.seed + 1, workdir, f"seed{args.seed + 1}")
         print(f"  {other['label']}: {other['frames']} frames in {other['seconds']} s")
+
+    want, bad = bots_missing(args, runs + ([other] if other else []))
+    if bad:
+        sys.stdout.flush()
+        for r, n, errors in bad:
+            print(f"ERROR: {r['label']} has {n} of {want} bots in the game (see {r['home']}/console.log)",
+                  file=sys.stderr)
+            for line in errors[:6]:
+                print("    " + line, file=sys.stderr)
+        if args.game == "cpma" and args.skill != 5:
+            print("CPMA's bots are defined for skill 5 only: pass --skill 5.", file=sys.stderr)
+        print(f"Run folders: {workdir}")
+        return 2
 
     ok = True
     report = {"engine": args.engine, "game": args.game, "map": args.map, "bots": args.bots,
