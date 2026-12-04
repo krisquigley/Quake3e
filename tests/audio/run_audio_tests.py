@@ -464,6 +464,8 @@ PAD_MAP = "q3dm6"           # jump pads (trigger_push) whose brushes are solid i
 DOOR_PLAYER = (-1950, -2850, 40)
 DOOR_LISTENER = (-1950, -2612, 60)
 DOOR_SOURCE = (-1950, -2420, 60)
+DOOR_OWN_SOURCE = (-1952, -2516, 97)    # *2's midpoint, where the cgame plays its own sounds (CG_SetEntitySoundPosition)
+DOOR_OWN_MARKER = "pathingdoortest-own-sound"
 
 # motion test: (mode, rate) for s_spatialSweepTest; yaw in deg/s, pass in units/s
 MOTION_RUNS = (("yaw", 90), ("yaw", 360), ("yaw", 720), ("pass", 320))
@@ -2211,7 +2213,9 @@ def test_pathing_door(args, work, results):
     movers a path goes through the doorway; with the door standing shut, its
     links are shut and no path is as short; with it raised clear, the path is
     back, at about half halfway through the links' fade, then whole; standing
-    again, shut again. The cost of a mover's update is reported."""
+    again, shut again. The cost of a mover's update is reported. Then the
+    door's own sound, which plays from inside it: shut, it keeps the path it
+    has without the movers, as the door it comes from doesn't block it."""
     variant = PATHS_VARIANT
     if not map_entities(args.basepath, DOOR_MAP):
         results.add(f"[{variant}] pathing: a door", "SKIP", f"needs {DOOR_MAP} (retail data)")
@@ -2223,7 +2227,10 @@ def test_pathing_door(args, work, results):
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
                      "+devmap", DOOR_MAP] + exec_script(home, "pathdoor", [
                          "wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500",
-                         "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE), "quit"]))
+                         "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE),
+                         "echo " + DOOR_OWN_MARKER,
+                         "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_OWN_SOURCE), "quit"]))
+    out, _, own = out.partition(DOOR_OWN_MARKER)
     cases = {m[0]: (int(m[1]), float(m[2]) if m[2] else None, float(m[3]) if m[3] else None, int(m[4]), int(m[5]), float(m[6]))
              for m in re.findall(r"pathingdoortest: (.+?): (\d+) paths(?:, the shortest (\d+) units, its least open link ([\d.]+))?; "
                                  r"(\d+) links closed; (\d+) fading, ([\d.]+) open on average", out)}
@@ -2263,6 +2270,17 @@ def test_pathing_door(args, work, results):
                 f"{summary[1]} poses, {summary[2]} blocking movers, {summary[3]} links they can cover; "
                 + "; ".join(f"{what}: {upd} updated, {us} us each, {tests} traces" for what, upd, us, tests, call in costs)
                 + f"; a frame's call at most {summary[4]} us")
+
+    # the door's own sound, from inside it: the door it comes from doesn't block it
+    own_cases = {m[0]: (int(m[1]), float(m[2]) if m[2] else None)
+                 for m in re.findall(r"pathingdoortest: (.+?): (\d+) paths(?:, the shortest (\d+) units)?", own)}
+    alone, shut = own_cases.get("without the movers"), own_cases.get("as they stand")
+    ok = bool(alone and shut and alone[0] and shut[0] and abs(shut[1] - alone[1]) <= 1.0)
+    results.add(f"[{variant}] pathing: a door's own sound, from inside it shut, keeps its paths",
+                "PASS" if ok else "FAIL",
+                "; ".join(f"{name}: {c[0]} paths" + (f", the shortest {c[1]:.0f} units" if c[0] else "")
+                          for name, c in (("without the movers", alone), ("as they stand", shut)) if c)
+                or "missing s_pathingDoorTest output; engine log:\n" + own[-2000:])
 
 
 def test_pathing_bobbing(args, work, results):
