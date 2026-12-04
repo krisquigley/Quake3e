@@ -177,8 +177,10 @@ static struct {
 	spFillResult_t	resBufs[3];
 	spTriple_t		resLink;
 
-	// worker: the kept job's (or without the sound worker, the game side's)
+	// worker: the kept job's (or without the sound worker, or under video
+	// capture, the game side's)
 	spJob_t			job;
+	qboolean		capture;		// video capture: the job is let go by the worker, and runs on the game side (#347)
 	trScene_t		*scene;
 	// the movers (#229): their triangles in their frames, and a scene of
 	// them where the poses below put them
@@ -407,6 +409,8 @@ static void SP_FillTrace( qboolean onlyNew ) {
 	Snd_Lock( &sp_fill.lock );
 	set = sp_fill.settings;
 	Snd_Unlock( &sp_fill.lock );
+	if ( sp_fill.capture )
+		set.threads = 1;		// the tracer on this thread alone, as the rooms' under capture (SP_RoomUpdate)
 	if ( !SP_FillFieldsAt( set.order ) ) {
 		Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
 		SP_FillPublish();		// no fields: no fill
@@ -707,7 +711,37 @@ void SP_FillSetLevel( const spGeometry_t *geom ) {
 }
 
 
-// without the sound worker, the job here when the render side has asked for it
+/*
+Video capture starts or stops (#347). While it runs, the job isn't the
+sound worker's: the game side runs it when the render side has asked
+(SP_FillUpdate), in step with the capture's frames, on one thread. The
+capture starts the job's state afresh, so it doesn't depend on when live
+play's runs fell: no request, every slot new, a trace of every slot due,
+the ticks counted from the first block, and no request or answer left in
+the links. Game side, with the render side stopped (SP_StopThread).
+*/
+void SP_FillSetCapture( qboolean capture ) {
+	if ( !sp_fill.active || sp_fill.capture == capture )
+		return;
+	if ( capture ) {
+		SP_WorkerRelease( &sp_fill.job );		// waits for a run under way
+		SP_TripleTake( &sp_fill.reqLink );
+		SP_TripleTake( &sp_fill.resLink );
+		sp_fill.haveReq = qfalse;
+		Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
+		sp_fill.due = qtrue;
+		sp_fill.sinceTick = 0;
+		sp_fill.ticksDone = sp_fill.ticks;
+	} else {
+		SP_WorkerKeep( &sp_fill.job );		// drops an ask the game side hadn't run
+		SP_WorkerAsk( &sp_fill.job );		// so the worker runs it now
+	}
+	sp_fill.capture = capture;
+}
+
+
+// without the sound worker, or under video capture, the job here when the
+// render side has asked for it
 void SP_FillUpdate( void ) {
 	if ( sp_fill.active )
 		SP_WorkerRunAsked( &sp_fill.job );

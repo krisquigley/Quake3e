@@ -2024,6 +2024,8 @@ static void S_Spatial_Update( int msec ) {
 			cmd.type = SPC_CAPTURE_START;
 			SP_Push( &cmd );
 			SP_Flush();
+			SP_ImageSetCapture( qtrue );		// the image sources' passes in step with the mix (#347)
+			SP_FillSetCapture( qtrue );			// and the early fill's traces (#347)
 			sp_capturing = qtrue;
 			sp_captureFrame = Snd_AtomicGet( &sp_pubMixtime );
 			sp_gamePathNext = 0;		// the path searches' rotation starts afresh (SP_PathSearch)
@@ -2040,6 +2042,11 @@ static void S_Spatial_Update( int msec ) {
 			SP_Lap( &sp_gameNow[SPG_PUMP], t );
 		SP_GameProfileFrame();
 		return;
+	}
+	if ( sp_capturing ) {
+		// their workers take them up again
+		SP_ImageSetCapture( qfalse );
+		SP_FillSetCapture( qfalse );
 	}
 	sp_capturing = qfalse;
 	SPH_ReflectionsSetSync( qfalse );
