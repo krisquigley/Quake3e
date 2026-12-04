@@ -94,8 +94,8 @@ def run_timedemo(args, renderer, home):
     with open(log_path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     plays_done = [(int(m.group(1)), float(m.group(3))) for m in FPS_LINE.finditer(text)]
-    # no Vulkan library: no result for this renderer, whether the engine
-    # stopped or went on with another (main skips it, #311)
+    # Vulkan can't start here and the engine loaded OpenGL: no result for
+    # Vulkan (main skips it, #311, #317)
     if len(plays_done) < plays or vulkan_missing(text):
         return None, 0, gpu_string(text), log_path
     measured = plays_done[1:]  # the first playback is the warm-up
@@ -180,7 +180,7 @@ def main():
         if failed_log:
             with open(failed_log, encoding="utf-8", errors="replace") as f:
                 note = vulkan_missing(f.read())
-            if note:        # the engine found no Vulkan library: macOS without MoltenVK (#311)
+            if note:        # Vulkan can't start here (#311, #317)
                 print(f"SKIP: {r}: {note}")
                 rep.update(result="skip", note=note)
                 skipped.append(r)

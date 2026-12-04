@@ -320,19 +320,19 @@ def read_tga(path):
 
 
 RENDERER_LINES = {"opengl": "GL_RENDERER:", "vulkan": "VK_RENDERER:"}
-# the engine's warning when a macOS build finds no Vulkan library (no
-# MoltenVK, #294), and the note a vulkan case is skipped with then (#311); as
-# in tests/common/engine_launch.py
-VULKAN_MISSING = "no Vulkan library found"
-VULKAN_MISSING_NOTE = "the engine found no MoltenVK: its log says where it looked, and how to give it one (tests/README.md)"
+# the line the engine prints when it loads OpenGL because Vulkan can't start
+# here (#317), and the note a vulkan case is skipped with then (#311); as in
+# tests/common/engine_launch.py
+VULKAN_FALLBACK = "Vulkan can't start here: using the OpenGL renderer"
+VULKAN_FALLBACK_NOTE = "Vulkan can't start here, so the engine used OpenGL: its log says why (tests/README.md)"
 
 
 def vulkan_skip(case, text, log):
-    """A skipped result for a case whose engine found no Vulkan library
-    (VULKAN_MISSING: a macOS build without MoltenVK), else None."""
-    if VULKAN_MISSING not in text:
+    """A skipped result for a case whose engine loaded OpenGL because Vulkan
+    can't start here (VULKAN_FALLBACK), else None."""
+    if VULKAN_FALLBACK not in text:
         return None
-    return {"case": case, "pass": True, "skip": True, "detail": VULKAN_MISSING_NOTE, "log": log}
+    return {"case": case, "pass": True, "skip": True, "detail": VULKAN_FALLBACK_NOTE, "log": log}
 
 
 def report(args, results, start):
