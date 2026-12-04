@@ -548,6 +548,30 @@ static int GLW_SetMode( int mode, const char *modeFS, qboolean fullscreen, qbool
 }
 
 
+/*
+===============
+GLW_InitVideo
+
+Starts SDL's video once, for the window and for VKimp_LoadLibrary's check
+before it. Says which driver SDL took, which the test harnesses' probe reads.
+===============
+*/
+static qboolean GLW_InitVideo( void )
+{
+	if ( SDL_WasInit( SDL_INIT_VIDEO ) )
+		return qtrue;
+
+	if ( SDL_Init( SDL_INIT_VIDEO ) != 0 )
+	{
+		Com_Printf( "SDL_Init( SDL_INIT_VIDEO ) FAILED (%s)\n", SDL_GetError() );
+		return qfalse;
+	}
+
+	Com_Printf( "SDL using driver \"%s\"\n", SDL_GetCurrentVideoDriver() );
+	return qtrue;
+}
+
+
 #if defined( USE_VULKAN_API ) && defined( __APPLE__ )
 /*
 ===============
@@ -625,20 +649,8 @@ static rserr_t GLimp_StartDriverAndSetMode( int mode, const char *modeFS, qboole
 		fullscreen = qfalse;
 	}
 
-	if ( !SDL_WasInit( SDL_INIT_VIDEO ) )
-	{
-		const char *driverName;
-
-		if ( SDL_Init( SDL_INIT_VIDEO ) != 0 )
-		{
-			Com_Printf( "SDL_Init( SDL_INIT_VIDEO ) FAILED (%s)\n", SDL_GetError() );
-			return RSERR_FATAL_ERROR;
-		}
-
-		driverName = SDL_GetCurrentVideoDriver();
-
-		Com_Printf( "SDL using driver \"%s\"\n", driverName );
-	}
+	if ( !GLW_InitVideo() )
+		return RSERR_FATAL_ERROR;
 
 #if defined( USE_VULKAN_API ) && defined( __APPLE__ )
 	if ( vulkan && !GLW_LoadVulkanLibrary() )
@@ -831,6 +843,56 @@ void VKimp_Init( glconfig_t *config )
 	HandleEvents();
 
 	Key_ClearStates();
+}
+
+
+/*
+===============
+VKimp_LoadLibrary
+
+The Vulkan library alone, with no window, for CL_VulkanCanStart's check
+before the renderer is chosen (#317). After it, VK_GetInstanceProcAddr works
+until VKimp_UnloadLibrary. qfalse, after a line saying why, when there is
+none.
+===============
+*/
+qboolean VKimp_LoadLibrary( void )
+{
+	if ( !GLW_InitVideo() )
+		return qfalse;
+
+#ifdef __APPLE__
+	if ( !GLW_LoadVulkanLibrary() )
+		return qfalse;
+#else
+	if ( SDL_Vulkan_LoadLibrary( NULL ) != 0 )
+	{
+		Com_Printf( S_COLOR_YELLOW "WARNING: no Vulkan library found (%s)\n", SDL_GetError() );
+		return qfalse;
+	}
+#endif
+
+	qvkGetInstanceProcAddr = SDL_Vulkan_GetVkGetInstanceProcAddr();
+	if ( qvkGetInstanceProcAddr == NULL )
+	{
+		Com_Printf( S_COLOR_YELLOW "WARNING: the Vulkan library has no vkGetInstanceProcAddr (%s)\n", SDL_GetError() );
+		SDL_Vulkan_UnloadLibrary();
+		return qfalse;
+	}
+
+	return qtrue;
+}
+
+
+/*
+===============
+VKimp_UnloadLibrary
+===============
+*/
+void VKimp_UnloadLibrary( void )
+{
+	qvkGetInstanceProcAddr = NULL;
+	SDL_Vulkan_UnloadLibrary();
 }
 
 

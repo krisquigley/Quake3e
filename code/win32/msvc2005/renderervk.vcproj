@@ -456,6 +456,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\renderercommon\vk_portability.h"
+				>
+			</File>
+			<File
 				RelativePath="..\..\renderercommon\tr_image_load.h"
 				>
 			</File>
