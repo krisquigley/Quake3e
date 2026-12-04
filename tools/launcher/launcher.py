@@ -101,6 +101,14 @@ def default_value(opt):
     return opt.get("default_by_os", {}).get(OS, opt.get("default"))
 
 
+def when_holds(when, values):
+    """A "when" (features.json) with these option values: a dict holds when
+    every option it names has one of its values; a list of dicts, when any one does."""
+    if isinstance(when, list):
+        return any(when_holds(w, values) for w in when)
+    return all(values.get(other) in allowed for other, allowed in when.items())
+
+
 def load_settings(options):
     values = {o["id"]: default_value(o) for o in options}
     try:
@@ -405,10 +413,7 @@ class State:
         modes = opt.get("modes")
         if modes and self.values.get("mode") not in modes:
             return False
-        for other, allowed in opt.get("when", {}).items():
-            if self.values.get(other) not in allowed:
-                return False
-        return True
+        return when_holds(opt.get("when", {}), self.values)
 
     def active(self, opt):
         return self.visible(opt) and self.available(opt)
@@ -423,8 +428,7 @@ class State:
         each pair once: several entries can make the same file under different conditions."""
         out = []
         for p in opt.get("also_cooks", []):
-            if all(self.values.get(k) in allowed for k, allowed in p.get("when", {}).items()) \
-                    and (p["cooker"], p["set"]) not in out:
+            if when_holds(p.get("when", {}), self.values) and (p["cooker"], p["set"]) not in out:
                 out.append((p["cooker"], p["set"]))
         return out
 
