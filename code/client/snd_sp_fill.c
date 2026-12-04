@@ -55,6 +55,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   SP_FILL_TAIL_ONSET) comes at the end of the early part, and its level
  *   per band is lowered by its own decay over that delay
  *   (SP_FillTailLevel), so that from then on it is what it was before.
+ * - a direction (#253 step 2, s_reflectionFillDirection, off by default):
+ *   the worker traces the field at order 1, whose terms give the energy's
+ *   mean direction m per band and bin, in world axes (SP_FillMeanDirections).
+ *   It leans each tap of a slot toward that (SP_FillAim), so the taps'
+ *   energy comes on average from m, as the field's does: from all round
+ *   where |m| is 0, more from a near wall's side as |m| grows. The render
+ *   side glides each tap to its new direction over a block, and turns the
+ *   fill's sums from world axes to the listener's every block (the paths'
+ *   rotation, AMB_Rotate). Off, every line of the isotropic fill is as it was.
  */
 
 #include "snd_sp_fill.h"
@@ -78,6 +87,8 @@ static const float sp_fillLevel[SND_BANDS] = { 319.9f, 272.3f, 1584.9f };	// +25
 #define SP_FILL_SPECULAR	1			// the specular lobe counts from this hit on: the first-order paths are the image sources'
 #define SP_FILL_THREADS		4			// the tracer's workers, at most
 #define SP_FILL_SEED		0xf111u
+#define SP_FILL_SQRT3		1.7320508f	// a plane wave's order-1 terms over its W, N3D
+#define SP_FILL_MAX_LEAN	0.99f		// |m| at most: past it every tap would point the same way
 
 typedef struct {
 	int		delay;				// samples after the direct sound
@@ -97,6 +108,9 @@ typedef struct {
 typedef struct {
 	int		ids[SP_REFL_SLOTS];
 	float	energy[SP_REFL_SLOTS][SND_BANDS][SP_FILL_MAX_BINS];
+	// with a direction (#253): each slot's taps' order-1 terms (Y, Z, X), world axes
+	qboolean	directed;
+	float	sh[SP_REFL_SLOTS][SP_FILL_MAX_TAPS][3];
 } spFillResult_t;
 
 typedef struct {
@@ -141,10 +155,21 @@ static struct {
 		float		level;			// the send's mean square, smoothed, for the limit
 		float		target[SP_FILL_MAX_TAPS];
 		float		gain[SP_FILL_MAX_TAPS];
+		// with a direction (#253): its taps' order-1 terms, world axes, as
+		// SP_FillAim gave them and as they glide there
+		qboolean	directed;
+		qboolean	shMoving;		// sh glides to shTarget in the next block it plays
+		float		shTarget[SP_FILL_MAX_TAPS][3];
+		float		sh[SP_FILL_MAX_TAPS][3];
 	} s[SP_REFL_SLOTS];
 	pthSplit_t		split[SND_BANDS][4];
 	float			acc[SND_BANDS][4][SP_MAX_BLOCK];
 	float			early[SND_BANDS];	// sp_rs.earlyGain as the last block ended: the next glides from it (#275)
+	// with a direction: the sums are in world axes, turned to the listener's
+	qboolean		directed;		// the worker's latest fields had a direction
+	ambRotator_t	rotator;		// order 1
+	float			R[4 * 4];		// the last block's turn
+	qboolean		rPrimed;
 
 	// the link
 	spFillRequest_t	reqBufs[3];
@@ -171,6 +196,8 @@ static struct {
 	int				ticksDone;		// the request's ticks last seen
 	int				doneIds[SP_REFL_SLOTS];
 	float			done[SP_REFL_SLOTS][SND_BANDS][SP_FILL_MAX_BINS];
+	qboolean		doneDirected;	// done's fields were traced with a direction, and doneSh aimed by it
+	float			doneSh[SP_REFL_SLOTS][SP_FILL_MAX_TAPS][3];
 
 	// game side and worker, under lock
 	sndMutex_t		lock;
@@ -245,14 +272,92 @@ static void SP_FillMakeTaps( void ) {
 }
 
 
-// a slot's tap gains for its field's energy
-static void SP_FillTargets( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS] ) {
+/*
+The energy's mean direction per band and bin from an order-1 field, world
+axes: the order-1 terms over √3 times the order-0 term (the tracer's
+orthonormal harmonics, TR_Harmonics: Y, Z, X). Its length is 0 for energy
+from all round and 1 for energy from one way.
+*/
+static void SP_FillMeanDirections( const trField_t *f, spFillField_t *out ) {
+	int b, k;
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		for ( k = 0; k < out->bins; k++ ) {
+			const float w = TR_FIELD( f, 0, b, k ) * SP_FILL_SQRT3;
+			float *m = out->dir[b][k];
+			float len;
+			if ( w <= 0.0f ) {
+				VectorClear( m );
+				continue;
+			}
+			m[0] = TR_FIELD( f, 3, b, k ) / w;
+			m[1] = TR_FIELD( f, 1, b, k ) / w;
+			m[2] = TR_FIELD( f, 2, b, k ) / w;
+			len = VectorLength( m );
+			if ( len > 1.0f )
+				VectorScale( m, 1.0f / len, m );		// rounding only: a mean of unit vectors
+		}
+	}
+	out->directed = qtrue;
+}
+
+
+/*
+Each tap's direction for a slot's field, as order-1 terms (Y, Z, X), world
+axes: the tap's own random direction u leaned toward its band's and bin's
+mean direction m, d = normalize( u + k m / |m| ). For u from all round the
+mean of d is ( 2 k / 3 ) m / |m| while k <= 1, and ( 1 - 1 / ( 3 k k ) ) m / |m|
+beyond, so k is chosen for that mean to be m: the taps' energy then comes
+on average from where the field's does. Where |m| is 0, d is u: the fill
+as it was.
+*/
+static void SP_FillAim( const spFillField_t *f, float sh[SP_FILL_MAX_TAPS][3] ) {
+	int j;
+	for ( j = 0; j < sp_fill.numTaps; j++ ) {
+		const spFillTap_t *tap = &sp_fill.taps[j];
+		const float *m = f->dir[tap->band][tap->bin];
+		const float lean = MIN( VectorLength( m ), SP_FILL_MAX_LEAN );
+		vec3_t d;
+		d[0] = tap->sh[3] / SP_FILL_SQRT3;		// u, from the tap's terms
+		d[1] = tap->sh[1] / SP_FILL_SQRT3;
+		d[2] = tap->sh[2] / SP_FILL_SQRT3;
+		if ( lean > 1e-4f ) {
+			const float k = lean <= 2.0f / 3.0f ? 1.5f * lean : 1.0f / sqrtf( 3.0f * ( 1.0f - lean ) );
+			const float len = VectorLength( m );
+			VectorMA( d, k / len, m, d );
+			if ( VectorNormalize( d ) < 1e-6f )
+				VectorScale( m, 1.0f / len, d );		// u opposite m with k 1, so no way at all: m's
+		}
+		sh[j][0] = SP_FILL_SQRT3 * d[1];		// Y
+		sh[j][1] = SP_FILL_SQRT3 * d[2];		// Z
+		sh[j][2] = SP_FILL_SQRT3 * d[0];		// X
+	}
+}
+
+
+// a slot's tap gains for its field's energy, and with sh (NULL: none) its
+// taps' order-1 terms for a field with a direction
+static void SP_FillTargets( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS], const float (*sh)[3] ) {
 	int j;
 	for ( j = 0; j < sp_fill.numTaps; j++ ) {
 		const spFillTap_t *tap = &sp_fill.taps[j];
 		const float e = energy[tap->band][tap->bin];
 		sp_fill.s[slot].target[j] = e > 0.0f ? sp_fill.slotSign[slot][j] * sqrtf( sp_fillLevel[tap->band] * e / sp_fill.binTaps[tap->band][tap->bin] ) : 0.0f;
 	}
+	if ( !sh ) {
+		sp_fill.s[slot].directed = qfalse;
+		return;
+	}
+	if ( !sp_fill.s[slot].directed ) {
+		// from the isotropic terms it plays now: it glides to the new ones
+		for ( j = 0; j < sp_fill.numTaps; j++ ) {
+			sp_fill.s[slot].sh[j][0] = sp_fill.taps[j].sh[1];
+			sp_fill.s[slot].sh[j][1] = sp_fill.taps[j].sh[2];
+			sp_fill.s[slot].sh[j][2] = sp_fill.taps[j].sh[3];
+		}
+	}
+	Com_Memcpy( sp_fill.s[slot].shTarget, sh, sp_fill.numTaps * sizeof( sh[0] ) );
+	sp_fill.s[slot].directed = qtrue;
+	sp_fill.s[slot].shMoving = qtrue;
 }
 
 
@@ -265,7 +370,29 @@ static void SP_FillPublish( void ) {
 	spFillResult_t *out = SP_TripleBack( &sp_fill.resLink );
 	Com_Memcpy( out->ids, sp_fill.doneIds, sizeof( out->ids ) );
 	Com_Memcpy( out->energy, sp_fill.done, sizeof( out->energy ) );
+	out->directed = sp_fill.doneDirected;
+	if ( sp_fill.doneDirected )
+		Com_Memcpy( out->sh, sp_fill.doneSh, sizeof( out->sh ) );
 	SP_TriplePublish( &sp_fill.resLink );
+}
+
+
+// the worker's fields at order (0, or 1 for a direction); qfalse if they
+// couldn't be made, and then none are
+static qboolean SP_FillFieldsAt( int order ) {
+	int i;
+	if ( sp_fill.fields[0].data && sp_fill.fields[0].order == order )
+		return qtrue;
+	for ( i = 0; i < SP_REFL_SLOTS; i++ )
+		TR_FieldFree( &sp_fill.fields[i] );
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		if ( !TR_FieldAlloc( &sp_fill.fields[i], order, sp_fill.window ) ) {
+			while ( --i >= 0 )
+				TR_FieldFree( &sp_fill.fields[i] );
+			return qfalse;
+		}
+	}
+	return qtrue;
 }
 
 
@@ -277,6 +404,20 @@ static void SP_FillTrace( qboolean onlyNew ) {
 	int64_t start;
 	int us;
 
+	Snd_Lock( &sp_fill.lock );
+	set = sp_fill.settings;
+	Snd_Unlock( &sp_fill.lock );
+	if ( !SP_FillFieldsAt( set.order ) ) {
+		Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
+		SP_FillPublish();		// no fields: no fill
+		return;
+	}
+	if ( sp_fill.doneDirected != ( set.order > 0 ) ) {
+		// the direction was turned on or off: every slot anew, so none keeps the other's terms
+		Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
+		sp_fill.doneDirected = set.order > 0;
+		onlyNew = qfalse;
+	}
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
 		if ( !sp_fill.req.ids[i] ) {
 			sp_fill.doneIds[i] = 0;
@@ -292,9 +433,6 @@ static void SP_FillTrace( qboolean onlyNew ) {
 		SP_FillPublish();
 		return;
 	}
-	Snd_Lock( &sp_fill.lock );
-	set = sp_fill.settings;
-	Snd_Unlock( &sp_fill.lock );
 	SP_FillPlaceMovers();
 	start = Sys_Microseconds();
 	Com_Memset( &st, 0, sizeof( st ) );
@@ -306,6 +444,12 @@ static void SP_FillTrace( qboolean onlyNew ) {
 			TR_FieldOmni( &sp_fill.fields[j], b, e );
 			for ( i = 0; i < sp_fill.bins; i++ )
 				sp_fill.done[s][b][i] = e[i];
+		}
+		if ( sp_fill.doneDirected ) {
+			spFillField_t f;
+			f.bins = sp_fill.bins;
+			SP_FillMeanDirections( &sp_fill.fields[j], &f );
+			SP_FillAim( &f, sp_fill.doneSh[s] );
 		}
 		sp_fill.doneIds[s] = sp_fill.req.ids[s];
 	}
@@ -419,6 +563,7 @@ qboolean SP_FillInit( int rate, float window ) {
 	// the field's own count of bins, so the energies copied from it are all set
 	sp_fill.bins = MIN( sp_fill.fields[0].bins, SP_FILL_MAX_BINS );
 	SP_FillMakeTaps();
+	AMB_InitRotator( &sp_fill.rotator, 1 );
 	for ( i = 0; i < SP_REFL_SLOTS; i++ )
 		sp_fill.s[i].quiet = sp_fill.s[i].quietBefore = sp_fill.lineLen;		// calloc'd: silent
 	for ( i = 0; i < SND_BANDS * 4; i++ )
@@ -571,13 +716,14 @@ void SP_FillUpdate( void ) {
 }
 
 
-void SP_FillSetSettings( int rays, int bounces, int specularFrom ) {
+void SP_FillSetSettings( int rays, int bounces, int specularFrom, qboolean direction ) {
 	if ( !sp_fill.active )
 		return;
 	Snd_Lock( &sp_fill.lock );
 	sp_fill.settings.rays = MAX( rays, 1 );
 	sp_fill.settings.bounces = MAX( bounces, 1 );
 	sp_fill.settings.specularFrom = specularFrom;
+	sp_fill.settings.order = direction ? 1 : 0;		// order 1 carries the direction (#253)
 	Snd_Unlock( &sp_fill.lock );
 }
 
@@ -598,6 +744,8 @@ void SP_FillDescribe( const spStats_t *st ) {
 	Com_Printf( "early fill: %.0f ms, %i taps a slot, traced %s every %i ms with %i rays, %i bounces, on %i threads, the specular lobe from hit %i\n",
 		sp_fill.window * 1000.0f, sp_fill.numTaps, sp_fill.job.kept ? "on the sound worker" : "on the main thread",
 		MAX( sp_rs.reflInterval, 1 ), set.rays, set.bounces, set.threads, set.specularFrom + 1 );
+	if ( set.order > 0 )
+		Com_Printf( "early fill: the taps lean toward the field's direction (s_reflectionFillDirection 1), turned to the listener every block\n" );
 	if ( ws.traces )
 		Com_Printf( "early fill: since the last s_info, %i traces (%i for new slots alone), mean %.2f ms (longest %.2f ms), %.1f slots a trace\n",
 			ws.traces, ws.quick, (double)ws.us / ws.traces / 1000.0, ws.usMax / 1000.0, (double)ws.sources / ws.traces );
@@ -612,7 +760,7 @@ void SP_FillDescribe( const spStats_t *st ) {
 
 
 qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t source, const spPoseSet_t *poses,
-		float energy[SND_BANDS][SP_FILL_MAX_BINS], int *bins ) {
+		spFillField_t *out ) {
 	spGeometry_t *geom;
 	trScene_t *scene, *over = NULL;
 	trField_t field;
@@ -644,7 +792,7 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 	set = sp_fill.settings;
 	Snd_Unlock( &sp_fill.lock );
 	Com_Memset( &field, 0, sizeof( field ) );
-	if ( !TR_FieldAlloc( &field, 0, sp_fill.window ) ) {
+	if ( !TR_FieldAlloc( &field, set.order, sp_fill.window ) ) {
 		TR_FreeScene( &scene );
 		return qfalse;
 	}
@@ -653,9 +801,26 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		TR_FieldOmni( &field, b, e );
 		for ( i = 0; i < sp_fill.bins; i++ )
-			energy[b][i] = e[i];
+			out->energy[b][i] = e[i];
 	}
-	*bins = sp_fill.bins;
+	out->bins = sp_fill.bins;
+	out->directed = qfalse;
+	if ( set.order > 0 ) {
+		// the direction, and for the test its mean over the bins weighted by
+		// their energy, per band (world axes: the test's listener faces +x)
+		SP_FillMeanDirections( &field, out );
+		for ( b = 0; b < SND_BANDS; b++ ) {
+			vec3_t m = { 0.0f, 0.0f, 0.0f };
+			float sum = 0.0f;
+			for ( i = 0; i < out->bins; i++ ) {
+				VectorMA( m, out->energy[b][i], out->dir[b][i], m );
+				sum += out->energy[b][i];
+			}
+			if ( sum > 0.0f )
+				VectorScale( m, 1.0f / sum, m );
+			Com_Printf( "reflectiontest: early fill direction band %i: %.3f %.3f %.3f (x, y, z: the energy's mean)\n", b, m[0], m[1], m[2] );
+		}
+	}
 	TR_FieldFree( &field );
 	TR_FreeScene( &scene );
 	TR_FreeScene( &over );
@@ -748,12 +913,14 @@ const float *SP_FillTailIn( int slot, const float *in ) {
 }
 
 
-// one tap of a slot into its band's sums, its gain gliding from g0 to g1
-static void SP_FillTap( const spFillTap_t *tap, const float *in, float g0, float g1, int n ) {
+// one tap of a slot into its band's sums, its gain gliding from g0 to g1;
+// yzx: its order-1 terms (Y, Z, X), the tap's own (sh + 1) or, with a
+// direction, the slot's while they hold
+static void SP_FillTap( const spFillTap_t *tap, const float *yzx, const float *in, float g0, float g1, int n ) {
 	float x[SP_MAX_BLOCK];
 	const float dg = ( g1 - g0 ) / n;
 	float *a0 = sp_fill.acc[tap->band][0], *a1 = sp_fill.acc[tap->band][1], *a2 = sp_fill.acc[tap->band][2], *a3 = sp_fill.acc[tap->band][3];
-	const float w = tap->sh[0], y = tap->sh[1], z = tap->sh[2], xx = tap->sh[3];
+	const float w = tap->sh[0], y = yzx[0], z = yzx[1], xx = yzx[2];
 	int i;
 	for ( i = 0; i < n; i++ )
 		x[i] = in[i] * ( g0 + dg * (float)( i + 1 ) );
@@ -763,6 +930,53 @@ static void SP_FillTap( const spFillTap_t *tap, const float *in, float g0, float
 		a2[i] += x[i] * z;
 		a3[i] += x[i] * xx;
 	}
+}
+
+
+// the same for a tap with a direction (#253) in the block after a new
+// trace: its order-1 terms (Y, Z, X, world axes) glide from sh0 to sh1 over
+// the block with its gain
+static void SP_FillTapDir( const spFillTap_t *tap, const float *in, float g0, float g1, const float *sh0, const float *sh1, int n ) {
+	float x[SP_MAX_BLOCK];
+	const float dg = ( g1 - g0 ) / n;
+	const float dy = ( sh1[0] - sh0[0] ) / n, dz = ( sh1[1] - sh0[1] ) / n, dx = ( sh1[2] - sh0[2] ) / n;
+	float *a0 = sp_fill.acc[tap->band][0], *a1 = sp_fill.acc[tap->band][1], *a2 = sp_fill.acc[tap->band][2], *a3 = sp_fill.acc[tap->band][3];
+	int i;
+	for ( i = 0; i < n; i++ )
+		x[i] = in[i] * ( g0 + dg * (float)( i + 1 ) );
+	for ( i = 0; i < n; i++ ) {
+		const float k = (float)( i + 1 );
+		a0[i] += x[i] * tap->sh[0];
+		a1[i] += x[i] * ( sh0[0] + dy * k );
+		a2[i] += x[i] * ( sh0[1] + dz * k );
+		a3[i] += x[i] * ( sh0[2] + dx * k );
+	}
+}
+
+
+// with a direction, the sums from world axes to the listener's, the turn
+// gliding from the last block's to this one's
+static void SP_FillTurn( void ) {
+	float R[4 * 4], turned[4][SP_MAX_BLOCK], m[3][3];
+	float *in[4], *out[4];
+	int b, c;
+	for ( c = 0; c < 3; c++ )
+		VectorCopy( sp_listener.axis[c], m[c] );
+	AMB_Rotation( &sp_fill.rotator, (const float (*)[3])m, R );
+	if ( !sp_fill.rPrimed ) {
+		Com_Memcpy( sp_fill.R, R, sizeof( R ) );
+		sp_fill.rPrimed = qtrue;
+	}
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		for ( c = 0; c < 4; c++ ) {
+			in[c] = sp_fill.acc[b][c];
+			out[c] = turned[c];
+		}
+		AMB_Rotate( 4, sp_fill.R, R, (const float *const *)in, out, sp_block );
+		for ( c = 0; c < 4; c++ )
+			Com_Memcpy( sp_fill.acc[b][c], turned[c], sp_block * sizeof( float ) );
+	}
+	Com_Memcpy( sp_fill.R, R, sizeof( R ) );
 }
 
 
@@ -793,11 +1007,15 @@ void SP_FillMix( float *const *field ) {
 		for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
 			if ( sp_fill.s[s].id <= 0 || res->ids[s] != sp_fill.s[s].id )		// -1: s_reflectionTest's own field
 				continue;
-			SP_FillTargets( s, res->energy[s] );
-			if ( !sp_fill.s[s].have )
+			SP_FillTargets( s, res->energy[s], res->directed ? (const float (*)[3])res->sh[s] : NULL );
+			if ( !sp_fill.s[s].have ) {
 				Com_Memcpy( sp_fill.s[s].gain, sp_fill.s[s].target, sp_fill.numTaps * sizeof( float ) );
+				if ( sp_fill.s[s].directed )
+					Com_Memcpy( sp_fill.s[s].sh, sp_fill.s[s].shTarget, sizeof( sp_fill.s[s].sh ) );
+			}
 			sp_fill.s[s].have = qtrue;
 		}
+		sp_fill.directed = res->directed;
 	}
 
 	// the slots that can be heard, loudest first, as many as the limit takes
@@ -841,9 +1059,17 @@ void SP_FillMix( float *const *field ) {
 		}
 		for ( j = 0; j < sp_fill.numTaps; j++ ) {
 			const float to = wanted[i] ? tg[j] : 0.0f;
-			SP_FillTap( &sp_fill.taps[j], SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to, sp_block );
+			if ( sp_fill.s[slot].directed && sp_fill.s[slot].shMoving ) {
+				SP_FillTapDir( &sp_fill.taps[j], SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to,
+					sp_fill.s[slot].sh[j], sp_fill.s[slot].shTarget[j], sp_block );
+				VectorCopy( sp_fill.s[slot].shTarget[j], sp_fill.s[slot].sh[j] );
+			} else {
+				SP_FillTap( &sp_fill.taps[j], sp_fill.s[slot].directed ? sp_fill.s[slot].sh[j] : sp_fill.taps[j].sh + 1,
+					SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to, sp_block );
+			}
 			g[j] = to;
 		}
+		sp_fill.s[slot].shMoving = qfalse;		// there now
 		sp_fill.s[slot].on = wanted[i];
 		taps += sp_fill.numTaps;
 		slots++;
@@ -861,6 +1087,10 @@ void SP_FillMix( float *const *field ) {
 	// while the bands are silent applies at once when they next play: coming
 	// from silence, they have nothing to click
 	if ( slots || sp_fill.ring > 0 ) {
+		if ( sp_fill.directed )
+			SP_FillTurn();
+		else
+			sp_fill.rPrimed = qfalse;
 		for ( c = 0; c < 4; c++ ) {
 			for ( b = 0; b < SND_BANDS; b++ ) {
 				pthSplit_t *sp = &sp_fill.split[b][c];
@@ -881,6 +1111,8 @@ void SP_FillMix( float *const *field ) {
 				sp->lp2 = fabsf( lp2 ) < 1e-20f ? 0.0f : lp2;
 			}
 		}
+	} else {
+		sp_fill.rPrimed = qfalse;		// the next turn starts from where the listener faces then
 	}
 	Com_Memcpy( sp_fill.early, sp_rs.earlyGain, sizeof( sp_fill.early ) );
 
@@ -925,19 +1157,25 @@ void SP_FillIdle( void ) {
 }
 
 
-void SP_FillTestSet( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS], int bins ) {
+void SP_FillTestSet( int slot, const spFillField_t *field ) {
+	static float sh[SP_FILL_MAX_TAPS][3];
 	int s;
-	(void)bins;
 	if ( !sp_fill.active )
 		return;
 	sp_fill.running = qfalse;
 	SP_FillSend( slot, qfalse, NULL );		// clears every line
 	for ( s = 0; s < SP_REFL_SLOTS; s++ )
-		sp_fill.s[s].have = sp_fill.s[s].on = qfalse;
+		sp_fill.s[s].have = sp_fill.s[s].on = sp_fill.s[s].directed = qfalse;
 	sp_fill.s[slot].used = qtrue;
 	sp_fill.s[slot].id = -1;		// no worker's field replaces it
-	SP_FillTargets( slot, energy );
+	if ( field->directed )
+		SP_FillAim( field, sh );
+	SP_FillTargets( slot, field->energy, field->directed ? (const float (*)[3])sh : NULL );
 	Com_Memcpy( sp_fill.s[slot].gain, sp_fill.s[slot].target, sp_fill.numTaps * sizeof( float ) );
+	if ( field->directed )
+		Com_Memcpy( sp_fill.s[slot].sh, sp_fill.s[slot].shTarget, sizeof( sp_fill.s[slot].sh ) );
+	sp_fill.directed = field->directed;
+	sp_fill.rPrimed = qfalse;
 	sp_fill.s[slot].have = qtrue;
 	sp_fill.s[slot].quiet = sp_fill.s[slot].quietBefore = sp_fill.lineLen;
 	sp_fill.s[slot].level = 1.0f;

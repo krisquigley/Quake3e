@@ -560,6 +560,12 @@ Default `1`; archived; 0 to 2, integer.
 
 Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesource, the early fill (#212): the energy of the first s_reflectionEarlyTime that the image sources' specular paths leave out (higher orders and the walls' diffuse share), from the engine's tracer (traced on the sound worker every s_reflectionInterval ms, and at once for a new sound position) and played as sparse noise from all round, with no added latency; the engine's tail then starts at the early part's end. 0: the image sources and the tail alone; 2: the whole field, the image sources' specular share too. Takes effect at the next trace.
 
+#### `s_reflectionFillDirection`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). 0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace.
+
 #### `s_reflectionFillMaxTaps`
 
 Default `1024`; archived; 0 to 8192, integer.
