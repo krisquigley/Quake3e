@@ -6,7 +6,7 @@ Install Visual Studio Community Edition 2017 or later and compile `quake3e` proj
 
 `code/win32/msvc2017/quake3e.sln`
 
-It builds the engine and both renderers into `code/win32/msvc2017/output`. The renderers are `quake3e_opengl_<arch>.dll` and `quake3e_vulkan_<arch>.dll`, where `<arch>` is `x86`, `x86_64` or `arm64`. Copy the exe and the two DLLs together. The engine loads the renderer that `cl_renderer` names (`opengl` by default), and uses OpenGL where Vulkan can't start (#317, #337). A Debug build names its renderers `quake3e-debug_<renderer>_<arch>.dll`, so Debug and Release builds can share the folder.
+It builds the engine and both renderers into `code/win32/msvc2017/output`. The renderers are `quake3e_opengl_<arch>.dll` and `quake3e_vulkan_<arch>.dll`, where `<arch>` is `x86`, `x86_64` or `arm64`. Copy the exe and the two DLLs together. The engine loads the renderer that `cl_renderer` names (`vulkan` by default), and uses OpenGL where Vulkan can't start (#317, #337). A Debug build names its renderers `quake3e-debug_<renderer>_<arch>.dll`, so Debug and Release builds can share the folder.
 
 The older `code/win32/msvc2005` projects still link one renderer into the engine, OpenGL unless you choose `renderervk` in the `quake3e` project's dependencies, so they have no fallback.
 

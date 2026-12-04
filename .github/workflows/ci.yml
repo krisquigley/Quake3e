@@ -312,7 +312,7 @@ jobs:
       - name: Renderer DLLs, and the fallback to OpenGL
         run: |
           python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch x86_64 \
-            --default opengl --work "$RUNNER_TEMP/renderer-dlls"
+            --default vulkan --work "$RUNNER_TEMP/renderer-dlls"
       - name: Launcher (Windows paths and command line)
         if: success() || failure()
         run: python tests/launcher/run_launcher_tests.py
