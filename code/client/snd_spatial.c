@@ -731,7 +731,7 @@ static void SP_PathSearch( void ) {
 				Com_Memcpy( cmd.u.paths.gain[k], paths[k].gain, sizeof( cmd.u.paths.gain[k] ) );
 			}
 			if ( !SP_Push( &cmd ) )
-				continue;		// the queue is full: searched again next frame
+				break;		// the queue is full: no more searches this frame, as each would be thrown away; this slot's comes next frame
 			sp_pathSearches++;
 			sp_pathsFound += found;
 		}
