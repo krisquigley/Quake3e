@@ -1392,6 +1392,8 @@ def test_imagesource_fill_order3(args, work, results):
     if not level:
         results.add("early fill order 3", "FAIL", "no renders; engine log:\n" + out[-2000:])
         return
+    if len(level) < len(places):
+        results.add("early fill order 3: every place rendered", "FAIL", "%d of %d places with all five renders" % (len(level), len(places)))
     med = np.median(np.array(level), axis=0)
     results.add("early fill order 3: its level per band, as the isotropic fill's",
                 "PASS" if all(abs(v) <= FILL3_LEVEL_DB for v in med) else "FAIL",
@@ -1407,7 +1409,7 @@ def test_imagesource_fill_order3(args, work, results):
                     len(side), IS_FILLDIR_MIN_LATERAL, min(s[3] for s in side), ild_min, build, detail))
     results.add("early fill order 3: turned round, the ILD moves the other way",
                 "PASS" if max(s[4] for s in side) <= -turn_min else "FAIL",
-                "the most %+.2f dB toward the field's side with the listener facing -x (at most %+.1f, %s)" % (
+                "the most %+.2f dB toward the field's side with the listener facing -x (at most %+.2f, %s)" % (
                     max(s[4] for s in side), -turn_min, build))
     rows_info = "; ".join(rows)
     results.add("early fill order 3: per place", "INFO", rows_info)

@@ -116,8 +116,9 @@ every spherical harmonic of degree 1 to 7 sums to 0 (to 3e-15), so the mean
 over them of any product of two of order 3 is its mean over the sphere.
 Found by least squares from points spread by repulsion; every start gave
 this one (McLaren's improved snub cube, its nearest two 41.4 degrees apart).
-Ordered by height then azimuth, so neighbours in the list are near on
-the sphere and the strata of SP_FillPoints spread the taps out.
+Listed in bands of height (from the top), so neighbours in the list are
+mostly near on the sphere; the sampling of SP_FillPoints is exact in any
+order.
 */
 static const float sp_fillDesign[SP_FILL_POINTS][3] = {
 	{ -0.529891114f, -0.388420155f, 0.753886723f },
@@ -150,7 +151,7 @@ typedef struct {
 	int		delay;				// samples after the direct sound
 	int		band;
 	int		bin;
-	float	sh[4];				// W, Y, Z, X (N3D), the sign included
+	float	sh[4];				// W, Y, Z, X (N3D); the sign is slotSign's, in the gain
 	// order 3 (#344)
 	int		rank;				// among its band's and bin's taps, 0 first
 	float	stratum;			// where in its stratum it draws, 0 to 1
@@ -473,14 +474,14 @@ static void SP_FillPoints( const spFillField_t *f, byte points[SP_FILL_MAX_TAPS]
 	}
 	for ( j = 0; j < sp_fill.numTaps; j++ ) {
 		const spFillTap_t *tap = &sp_fill.taps[j];
-		const float *cdf = sum[tap->band][tap->bin];
-		const float total = cdf[SP_FILL_POINTS - 1];
+		const float *cdf;
 		float want;
-		if ( total <= 0.0f || tap->bin >= f->bins ) {
+		if ( tap->bin >= f->bins || sum[tap->band][tap->bin][SP_FILL_POINTS - 1] <= 0.0f ) {
 			points[j] = tap->point;
 			continue;
 		}
-		want = total * ( tap->rank + tap->stratum ) / MAX( sp_fill.binTaps[tap->band][tap->bin], 1 );
+		cdf = sum[tap->band][tap->bin];
+		want = cdf[SP_FILL_POINTS - 1] * ( tap->rank + tap->stratum ) / MAX( sp_fill.binTaps[tap->band][tap->bin], 1 );
 		for ( p = 0; p < SP_FILL_POINTS - 1 && cdf[p] <= want; p++ )
 			;
 		while ( p > 0 && cdf[p] == cdf[p - 1] )

@@ -3333,13 +3333,8 @@ its weight times channel 0's. A round trip checks it: a field with terms of
 both signs, reconstructed and fitted (t->roundTripRms and roundTripMax, dB,
 over the bins within 40 dB of each channel's largest). The air is put back as SA_EnergyFit does,
 and the terms are turned into the game's world axes (SA_EngineMatrix, less
-its sqrt(4 pi): the tracer's orthonormal terms). Main thread, sync mode.
-Its energy carries about 5.5 dB (sqrt(4 pi)) more in every term than the
-order-1 simulation's at the same place (5.05 to 6.03 dB over #344's twelve
-places, the same in every bin), so compare its terms over its own term 0
-and take the energy from SPH_ReflectionsEnergyTest. Steam Audio's live order-3
-early part takes orders 0 and 1 from the order-1 simulation and 2 and 3
-from the order-3 one, so those orders are likely that much hot there.
+its sqrt(4 pi)), times Y00, since the fit gives each term over Y00: the
+tracer's orthonormal terms. Main thread, sync mode.
 ================
 */
 qboolean SPH_ReflectionsEarlyField( const vec3_t listenerOrigin, vec3_t axis[3], const vec3_t source, float duration, sphEarlyField_t *t ) {
@@ -3525,7 +3520,7 @@ qboolean SPH_ReflectionsEarlyField( const vec3_t listenerOrigin, vec3_t axis[3],
 			for ( i = 0; i < t->bins; i++ ) {
 				float v = 0.0f;
 				for ( k = 0; k < SPH_EARLY_CHANNELS; k++ )
-					v += M[c * SPH_EARLY_CHANNELS + k] * scale * energy[k][b][i];
+					v += M[c * SPH_EARLY_CHANNELS + k] * scale * TR_Y00 * energy[k][b][i];
 				t->energy[c][b][i] = v;
 			}
 
