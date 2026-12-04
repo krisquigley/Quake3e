@@ -16,8 +16,10 @@ Groups (--only, several allowed; default all of them):
                Berkley's images, to float rounding; s_imageSourceTest mover
                (#229) and faces (#273) (the A/B half needs q3dm1, the door
                check q3dm2)
-  positional   s_spatialTest: left/right, mirroring, height; with --hrtf-data
-               the engine's renderers' ITD and ILD against their tables
+  positional   s_spatialTest: left/right, mirroring, height; the engine's
+               renderers' ITD and ILD against their tables (--hrtf-data,
+               by default the shipped ones); s_hrtfData's default found
+               beside the build (#340)
   distance     air absorption against ISO 9613-1; one-shot Doppler's pitch
   motion       s_spatialSweepTest: repeatable renders, the tracks reported
   width        s_spatialWidthTest and the wide source's pass (--hrtf-data)
@@ -30,7 +32,7 @@ and against ISO 9613-1, Allen and Berkley to float rounding, and the same
 render twice giving the same bytes.
 
     make release qvm-pk3
-    tests/audio/run_retail_free.py [--hrtf-data D1.hrtf] [--steamaudio libphonon.so] [--json out.json]
+    tests/audio/run_retail_free.py [--hrtf-data other.hrtf] [--steamaudio libphonon.so] [--json out.json]
 
 Exit status 0 pass, 1 fail, 2 setup missing (or the harness stopped without results).
 """
@@ -95,7 +97,9 @@ def main():
     ap.add_argument("--qvm-pk3", default=os.path.join(os.path.dirname(engine), "baseq3", "zz-quake3e-game.pk3"),
                     help="this repo's QVMs (make qvm-pk3)")
     ap.add_argument("--only", action="append", choices=GROUPS, help="a group to run (repeatable; default all)")
-    ap.add_argument("--hrtf-data", default=os.environ.get("HRTF_DATA"), help="HRTF tables (tools/audio/hrtf_cook.py)")
+    ap.add_argument("--hrtf-data", default=os.environ.get("HRTF_DATA"),
+                    help="HRTF tables (tools/audio/hrtf_cook.py; default the shipped data/hrtf/sadie2-d1-48k.hrtf, "
+                         "an empty value none)")
     ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"), help="libphonon.so, libphonon.dylib or phonon.dll")
     ap.add_argument("--hrtf-file", default=os.environ.get("HRTF_FILE"), help="SOFA file for Steam Audio (needs --steamaudio)")
     ap.add_argument("--workdir", help="where to put the game folder, homes and renders (default: temporary)")
@@ -119,7 +123,9 @@ def main():
         cmd = [sys.executable, os.path.join(HERE, "run_audio_tests.py"), "--engine", args.engine,
                "--basepath", base, "--basegame", BASEGAME, "--sound", SOUND, "--no-golden",
                "--only", group, "--workdir", os.path.join(work, group), "--timeout", str(args.timeout), "--json", out]
-        for opt, value in (("--hrtf-data", args.hrtf_data), ("--steamaudio", args.steamaudio), ("--hrtf-file", args.hrtf_file)):
+        if args.hrtf_data is not None:
+            cmd += ["--hrtf-data", args.hrtf_data]
+        for opt, value in (("--steamaudio", args.steamaudio), ("--hrtf-file", args.hrtf_file)):
             if value:
                 cmd += [opt, value]
         print(f"\n=== {group}", flush=True)

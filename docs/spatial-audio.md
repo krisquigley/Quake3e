@@ -212,9 +212,9 @@ Debugging tool that plays a simple sine wave tone to test the sound system.
 
 #### `s_hrtfData`
 
-Default (empty); archived, latched.
+Default `hrtf/sadie2-d1-48k.hrtf`; archived, latched.
 
-Spatial backend: HRTF tables for s_hrtfRenderer voice and hoa5, written by tools/audio/hrtf_cook.py from a SOFA file (&lt;in.sofa> &lt;out.hrtf>): a full path, or a path in the game's file system. Requires snd_restart.
+Spatial backend: HRTF tables for s_hrtfRenderer voice and hoa5, the reflections' decoders and wide sources: a full path, or a path in the game's file system, also looked for under baseq3/ beside the engine's binary. The default (hrtf/sadie2-d1-48k.hrtf) is SADIE II's D1 at 48 kHz, which the build installs (data/hrtf, Apache 2.0). Cook others with tools/audio/hrtf_cook.py &lt;in.sofa> &lt;out.hrtf>; empty, there are none, and voice and hoa5 can't start. Requires snd_restart.
 
 ### `code/client/snd_main.c`
 

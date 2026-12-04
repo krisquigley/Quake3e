@@ -28,10 +28,52 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 
 const char *HD_Path( void ) {
-	cvar_t *data = Cvar_Get( "s_hrtfData", "", CVAR_ARCHIVE_ND | CVAR_LATCH );
-	Cvar_SetDescription( data, "Spatial backend: HRTF tables for s_hrtfRenderer voice and hoa5, written by tools/audio/hrtf_cook.py "
-		"from a SOFA file (<in.sofa> <out.hrtf>): a full path, or a path in the game's file system. Requires snd_restart." );
+	cvar_t *data = Cvar_Get( "s_hrtfData", HD_DEFAULT, CVAR_ARCHIVE_ND | CVAR_LATCH );
+	Cvar_SetDescription( data, "Spatial backend: HRTF tables for s_hrtfRenderer voice and hoa5, the reflections' decoders and wide sources: "
+		"a full path, or a path in the game's file system, also looked for under baseq3/ beside the engine's binary. "
+		"The default (hrtf/sadie2-d1-48k.hrtf) is SADIE II's D1 at 48 kHz, which the build installs (data/hrtf, Apache 2.0). "
+		"Cook others with tools/audio/hrtf_cook.py <in.sofa> <out.hrtf>; empty, there are none, and voice and hoa5 can't start. Requires snd_restart." );
 	return data->string;
+}
+
+
+// the folder of the engine's binary: on macOS the one Sys_SetBinaryPath
+// found (Contents/MacOS in a bundle), since Sys_Pwd is the working directory
+static const char *HD_BinaryDir( void ) {
+#ifdef __APPLE__
+	return Sys_DefaultAppPath();
+#else
+	return Sys_Pwd();
+#endif
+}
+
+
+static qboolean HD_Absolute( const char *path ) {
+	return path[0] == '/' || path[0] == '\\' || ( path[0] && path[1] == ':' );
+}
+
+
+static byte *HD_ReadDisk( const char *path, int *len ) {
+	byte *buf = NULL;
+	FILE *f = Sys_FOpen( path, "rb" );
+	long size;
+	*len = 0;
+	if ( !f )
+		return NULL;
+	fseek( f, 0, SEEK_END );
+	size = ftell( f );
+	fseek( f, 0, SEEK_SET );
+	if ( size > 0 && size < 0x40000000 ) {
+		buf = malloc( size );
+		if ( buf && fread( buf, 1, size, f ) == (size_t)size )
+			*len = (int)size;
+	}
+	fclose( f );
+	if ( !*len ) {
+		free( buf );
+		return NULL;
+	}
+	return buf;
 }
 
 
@@ -40,44 +82,37 @@ const char *HD_Path( void ) {
 HD_ReadFile
 
 An absolute path is read from disk; anything else through the game's file
-system (home path, base path or a pk3). Returns a malloc'd buffer.
+system (home path, base path or a pk3), then from baseq3/ beside the
+engine's binary, where the build puts the shipped tables: the base path can
+be a game install of its own (fs_basepath), without them. Returns a malloc'd
+buffer.
 ================
 */
 static byte *HD_ReadFile( const char *path, int *len ) {
 	byte *buf = NULL;
+	void *data;
+	int size;
 	*len = 0;
-	if ( path[0] == '/' || path[0] == '\\' || ( path[0] && path[1] == ':' ) ) {
-		FILE *f = Sys_FOpen( path, "rb" );
-		long size;
-		if ( !f )
-			return NULL;
-		fseek( f, 0, SEEK_END );
-		size = ftell( f );
-		fseek( f, 0, SEEK_SET );
-		if ( size > 0 && size < 0x40000000 ) {
-			buf = malloc( size );
-			if ( buf && fread( buf, 1, size, f ) == (size_t)size )
-				*len = (int)size;
+	if ( HD_Absolute( path ) )
+		return HD_ReadDisk( path, len );
+
+	size = FS_ReadFile( path, &data );
+	if ( size > 0 ) {
+		buf = malloc( size );
+		if ( buf ) {
+			Com_Memcpy( buf, data, size );
+			*len = size;
 		}
-		fclose( f );
-	} else {
-		void *data;
-		const int size = FS_ReadFile( path, &data );
-		if ( size > 0 ) {
-			buf = malloc( size );
-			if ( buf ) {
-				Com_Memcpy( buf, data, size );
-				*len = size;
-			}
-		}
-		if ( data )
-			FS_FreeFile( data );
 	}
-	if ( !*len ) {
-		free( buf );
+	if ( data )
+		FS_FreeFile( data );
+	if ( *len )
+		return buf;
+	free( buf );
+
+	if ( strstr( path, ".." ) || strstr( path, "::" ) )
 		return NULL;
-	}
-	return buf;
+	return HD_ReadDisk( va( "%s%c%s%c%s", HD_BinaryDir(), PATH_SEP, BASEGAME, PATH_SEP, path ), len );
 }
 
 
@@ -90,8 +125,10 @@ const char *HD_Open( hrtfData_t *file, const char *path, int rate ) {
 	int fileRate;
 
 	file->raw = HD_ReadFile( path, &file->len );
-	if ( !file->raw )
+	if ( !file->raw && HD_Absolute( path ) )
 		return "couldn't read it";
+	if ( !file->raw )
+		return va( "couldn't read it (the game's folders and %s%c%s)", HD_BinaryDir(), PATH_SEP, BASEGAME );
 	if ( file->len < 16 || memcmp( file->raw, "Q3HT", 4 ) ) {
 		HD_Close( file );
 		return "not an HRTF tables file (tools/audio/hrtf_cook.py <in.sofa> <out.hrtf>)";

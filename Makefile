@@ -852,6 +852,22 @@ ifneq ($(BUILD_CLIENT),0)
   endif
 endif
 
+# the HRTF tables s_hrtfData names by default, with their licence and notice
+# (data/hrtf: SADIE II D1, Apache 2.0, #340), into the build's baseq3/hrtf/,
+# where the client looks for them beside its binary
+define ADD_DATA_TARGET
+TARGETS += $2
+$2: $1
+	$(echo_cmd) "CP $$<"
+	@mkdir -p $$(@D)
+	@cp $1 $2
+endef
+
+HRTF_DATA_FILES = sadie2-d1-48k.hrtf LICENSE.txt NOTICE
+ifneq ($(BUILD_CLIENT),0)
+  $(foreach FILE,$(HRTF_DATA_FILES),$(eval $(call ADD_DATA_TARGET,data/hrtf/$(FILE),$(B)/baseq3/hrtf/$(FILE))))
+endif
+
 # Create the build directories and tools, print out
 # an informational message, then start building
 targets: makedirs tools

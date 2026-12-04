@@ -290,6 +290,17 @@ IF(NOT USE_RENDERER_DLOPEN)
 	ENDIF()
 ENDIF()
 
+# the HRTF tables s_hrtfData names by default, with their licence and notice
+# (data/hrtf: SADIE II D1, Apache 2.0, #340), into baseq3/hrtf/ beside the
+# client's binary, where it looks for them (in a macOS bundle, Contents/MacOS)
+ADD_CUSTOM_COMMAND(TARGET ${CNAME}${BINEXT} POST_BUILD
+	COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:${CNAME}${BINEXT}>/baseq3/hrtf
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different
+		${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf/sadie2-d1-48k.hrtf
+		${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf/LICENSE.txt
+		${CMAKE_CURRENT_SOURCE_DIR}/data/hrtf/NOTICE
+		$<TARGET_FILE_DIR:${CNAME}${BINEXT}>/baseq3/hrtf/)
+
 # dedicated server executable
 
 ADD_EXECUTABLE(${DNAME}${BINEXT} ${EXE_TYPE} ${Q3_SRCS})
