@@ -658,7 +658,9 @@ static void SP_PathUpdateLevel( void ) {
 /*
 Searches the paths of the slots with pathing input, each every
 s_reflectionInterval ms of sound and at most SP_PATH_SEARCHES a frame, and
-fades the paths of the others. Main thread, under the mixer's lock.
+fades the paths of the others. A slot opened again for another sound is
+searched at once, whenever its last search was (#302). Main thread, under
+the mixer's lock.
 
 Video capture starts the render clock wherever live play left it, which
 depends on how long the engine and the level took to start: input fed, or a
@@ -682,6 +684,7 @@ demo, which has no frame with the graph between: one started in the middle
 of play has taken the step of the frame it starts in from live play's clock.
 */
 static int		sp_gamePathSearched[SP_REFL_SLOTS];	// game side: render clock of each slot's last search
+static unsigned	sp_gamePathOpens[SP_REFL_SLOTS];	// and its opens then: a slot opened since for another sound is searched at once (#302)
 static int		sp_gamePathNext;					// game side: the slot the next frame's searches start from
 static int		sp_gameMoverClock;					// game side: cls.realtime of the movers' last fade step
 static qboolean	sp_gameMoverClockSet;				// sp_gameMoverClock is set: its next step is none without it
@@ -733,7 +736,8 @@ static void SP_PathSearch( void ) {
 			}
 			continue;
 		}
-		if ( searched >= SP_PATH_SEARCHES || ( since < interval && since >= 0 && !SP_BeforeCapture( sp_gamePathSearched[s] ) ) )
+		if ( searched >= SP_PATH_SEARCHES || ( slot->opens == sp_gamePathOpens[s]
+			&& since < interval && since >= 0 && !SP_BeforeCapture( sp_gamePathSearched[s] ) ) )
 			continue;
 		{
 			const int64_t t0 = Sys_Microseconds();
@@ -750,6 +754,7 @@ static void SP_PathSearch( void ) {
 			sp_pathsFound += found;
 		}
 		sp_gamePathSearched[s] = mixtime;
+		sp_gamePathOpens[s] = slot->opens;
 		searched++;
 	}
 	sp_gamePathNext = ( sp_gamePathNext + 1 ) % SP_REFL_SLOTS;
@@ -5039,6 +5044,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	}
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
+	Com_Memset( sp_gamePathOpens, 0, sizeof( sp_gamePathOpens ) );
 	sp_gamePathNext = 0;
 	sp_gameMoverClockSet = qfalse;
 	sp_captureMoverSteps = 0;

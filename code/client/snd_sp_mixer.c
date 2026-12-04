@@ -227,6 +227,7 @@ static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
 		return NULL;
 
 	free->used = qtrue;
+	free->opens++;
 	free->fed = qfalse;
 	free->sumWeight = 0.0f;
 	free->lastFed = sp_mixtime;
@@ -1726,6 +1727,7 @@ static void SP_PublishSlots( void ) {
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
 		const spReflSlot_t *slot = &sp_refl[i];
 		v->slots[i].used = slot->used;
+		v->slots[i].opens = slot->opens;
 		v->slots[i].playing = PTHV_Playing( &slot->paths );
 		VectorCopy( slot->origin, v->slots[i].origin );
 		v->slots[i].lastPathFed = slot->lastPathFed;
