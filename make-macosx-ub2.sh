@@ -30,7 +30,9 @@ fi
 # make-macosx-app.sh puts in Contents/MacOS, where the client looks first, with
 # the Makefile's RENDERER_DEFAULT and the fallback to OpenGL (#317, #333).
 # MOLTENVK=<path to libMoltenVK.dylib> in the environment reaches make, which
-# copies MoltenVK beside each binary for make-macosx-app.sh to bundle.
+# copies MoltenVK beside each binary for make-macosx-app.sh to bundle. That
+# copy stays in the build folders until 'PLATFORM=darwin ARCH=<arch> make clean'
+# removes it, so a later run without MOLTENVK still bundles it.
 
 # x86_64 client and server
 #if [ -d build/release-release-x86_64 ]; then
