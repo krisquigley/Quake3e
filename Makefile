@@ -575,6 +575,25 @@ ifeq ($(COMPILE_PLATFORM),darwin)
   endif
   endif
 
+  # MOLTENVK=<path to libMoltenVK.dylib>: copied beside the engine binary,
+  # where the Vulkan renderer finds it (GLW_LoadVulkanLibrary, #317), with its
+  # Apache 2.0 licence as libMoltenVK-LICENSE.txt. MOLTENVK_LICENSE is by
+  # default a MoltenVK release's own MoltenVK/LICENSE, found from its
+  # MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib
+  ifneq ($(MOLTENVK),)
+    ifneq ($(notdir $(MOLTENVK)),libMoltenVK.dylib)
+      $(error MOLTENVK must name a file called libMoltenVK.dylib, the name the engine looks for)
+    endif
+    ifeq ($(wildcard $(MOLTENVK)),)
+      $(error MOLTENVK: no file at $(MOLTENVK))
+    endif
+    MOLTENVK_LICENSE ?= $(abspath $(dir $(MOLTENVK))../../../../LICENSE)
+    ifeq ($(wildcard $(MOLTENVK_LICENSE)),)
+      $(error MOLTENVK_LICENSE: no licence at $(MOLTENVK_LICENSE); set it to MoltenVK's LICENSE file)
+    endif
+    CLIENT_EXTRA_FILES += $(MOLTENVK)
+  endif
+
   ifeq ($(USE_SYSTEM_JPEG),1)
     CLIENT_LDFLAGS += -ljpeg
   endif
@@ -814,6 +833,13 @@ endef
 
 ifneq ($(BUILD_CLIENT),0)
   $(call GENERATE_COPY_TARGETS,$(CLIENT_EXTRA_FILES))
+  # MoltenVK's licence beside it, under a name of its own (MOLTENVK, macOS only)
+  ifneq ($(MOLTENVK),)
+    ifneq ($(COMPILE_PLATFORM),darwin)
+      $(error MOLTENVK is for macOS builds)
+    endif
+    $(eval $(call ADD_COPY_TARGET,$(MOLTENVK_LICENSE),$(B)/libMoltenVK-LICENSE.txt))
+  endif
 endif
 
 # Create the build directories and tools, print out
