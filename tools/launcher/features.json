@@ -54,9 +54,9 @@
     {
       "title": "Video",
       "options": [
-        { "id": "renderer", "label": "Renderer", "type": "choice", "source": "renderers", "default": "opengl",
+        { "id": "renderer", "label": "Renderer", "type": "choice", "source": "renderers", "default": "vulkan",
           "set": "cl_renderer", "startup": true, "modes": ["play", "menu", "connect"],
-          "help": "Renderer library to load: opengl or vulkan, whichever is built next to the engine binary." },
+          "help": "Renderer library to load: opengl or vulkan, whichever is built next to the engine binary. vulkan by default; where Vulkan can't start (no driver, or no MoltenVK on macOS), the engine says why and uses opengl (#317)." },
         { "id": "fullscreen", "label": "Fullscreen", "type": "toggle", "default": false, "set": "r_fullscreen", "startup": true,
           "modes": ["play", "menu", "connect"], "help": "Start fullscreen." }
       ]
