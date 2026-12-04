@@ -1727,6 +1727,11 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 		ri.Free( extension_properties );
 
 		device_extension_count = 0;
+		// a debug build can fill every slot, so a new extension needs a slot of its own: each write asserts there is one
+#define VK_ADD_DEVICE_EXTENSION( name ) do { \
+			assert( device_extension_count < ARRAY_LEN( device_extension_list ) ); \
+			device_extension_list[ device_extension_count++ ] = ( name ); \
+		} while ( 0 )
 
 		if ( !swapchainSupported ) {
 			ri.Printf( PRINT_ERROR, "...required device extension is not available: %s\n", VK_KHR_SWAPCHAIN_EXTENSION_NAME );
@@ -1742,15 +1747,15 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 		vk.dedicatedAllocation = qfalse;
 #endif
 
-		device_extension_list[ device_extension_count++ ] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+		VK_ADD_DEVICE_EXTENSION( VK_KHR_SWAPCHAIN_EXTENSION_NAME );
 
 		if ( vk.dedicatedAllocation ) {
-			device_extension_list[ device_extension_count++ ] = VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME;
-			device_extension_list[ device_extension_count++ ] = VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME;
+			VK_ADD_DEVICE_EXTENSION( VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME );
+			VK_ADD_DEVICE_EXTENSION( VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME );
 		}
 
 		if ( debugMarker ) {
-			device_extension_list[ device_extension_count++ ] = VK_EXT_DEBUG_MARKER_EXTENSION_NAME;
+			VK_ADD_DEVICE_EXTENSION( VK_EXT_DEBUG_MARKER_EXTENSION_NAME );
 			vk.debugMarkers = qtrue;
 		}
 
@@ -1758,27 +1763,26 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 		// implementations such as MoltenVK and Mesa's Dozen offer it; GPUs' own
 		// drivers don't
 		if ( portabilitySubset ) {
-			device_extension_list[ device_extension_count++ ] = VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME;
+			VK_ADD_DEVICE_EXTENSION( VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME );
 		}
 #ifdef _DEBUG
 		if ( timelineSemaphore ) {
-			device_extension_list[ device_extension_count++ ] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
+			VK_ADD_DEVICE_EXTENSION( VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME );
 		}
 
 		if ( memoryModel ) {
-			device_extension_list[ device_extension_count++ ] = VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME;
+			VK_ADD_DEVICE_EXTENSION( VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME );
 		}
 
 		if ( devAddrFeat ) {
-			device_extension_list[ device_extension_count++ ] = VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME;
+			VK_ADD_DEVICE_EXTENSION( VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME );
 		}
 
 		if ( storage8bit ) {
-			device_extension_list[ device_extension_count++ ] = VK_KHR_8BIT_STORAGE_EXTENSION_NAME;
+			VK_ADD_DEVICE_EXTENSION( VK_KHR_8BIT_STORAGE_EXTENSION_NAME );
 		}
 #endif // _DEBUG
-		// a debug build can fill every slot: a new extension above needs a slot of its own
-		assert( device_extension_count <= ARRAY_LEN( device_extension_list ) );
+#undef VK_ADD_DEVICE_EXTENSION
 
 		qvkGetPhysicalDeviceFeatures( physical_device, &device_features );
 
