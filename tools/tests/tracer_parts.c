@@ -12,7 +12,7 @@
  *
  * At order 3 too (#344, the early fill's order-3 field): the same parts
  * check, and its terms of orders 0 and 1 must be the order-1 field's bit for
- * bit. Its hash is printed, for setting beside another platform's.
+ * bit.
  *
  * The hashes of an order-1 field (a second, the room's) and of the order-3
  * one (the early part) must be TR_HASH_ORDER1 and TR_HASH_ORDER3 on every

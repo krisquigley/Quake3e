@@ -41,12 +41,17 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * The directions' sines and cosines and the air's exp are the engine's
  * deterministic DM_Sin, DM_Cos and DM_Exp, not libm's (#352): libm's differ
  * between C libraries, and clang fuses sinf and cosf into a sincos that
- * differs again, so the field is the same bits on every platform and compiler
- * (with -ffp-contract=off, as the engine builds).
+ * differs again. TR_PI is a double, as M_PI is in glibc's and Apple's
+ * math.h but not in q_shared.h's fallback (MSVC). So the field is the same
+ * bits with gcc and clang at any -O level, on x86-64 (SSE2) and arm64, at
+ * -ffp-contract=off as the engine builds; not under -ffast-math (the MinGW
+ * builds) or with x87 doubles.
  */
 
 #include "snd_tracer.h"
 #include "snd_thread.h"
+
+#define TR_PI	3.14159265358979323846	// double everywhere (see above)
 
 struct trScene_s {
 	bvhTree_t	*bvh;
@@ -237,7 +242,7 @@ static ID_INLINE float TR_Pow100( float x ) {
 // a cosine-weighted direction about unit normal n
 static void TR_Diffuse( const vec3_t n, unsigned *rng, vec3_t out ) {
 	const float u1 = TR_Random( rng ), u2 = TR_Random( rng );
-	const float r = sqrtf( u1 ), phi = 2.0f * M_PI * u2;
+	const float r = sqrtf( u1 ), phi = 2.0f * TR_PI * u2;
 	const float a = r * DM_Cos( phi ), b = r * DM_Sin( phi ), c = sqrtf( MAX( 0.0f, 1.0f - u1 ) );
 	vec3_t t, s;
 	PerpendicularVector( t, n );
@@ -322,8 +327,8 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 	const int numSources = w->numSources;
 	const float upm = SND_UNITS_PER_METRE;
 	const float budget = set->duration * SND_SPEED_OF_SOUND;		// m of path
-	const float scalar = 4.0f * M_PI / MAX( set->rays, 1 );
-	const float lobeNorm = ( TR_SPECULAR_EXP + 2.0f ) / ( 8.0f * M_PI );
+	const float scalar = 4.0f * TR_PI / MAX( set->rays, 1 );
+	const float lobeNorm = ( TR_SPECULAR_EXP + 2.0f ) / ( 8.0f * TR_PI );
 	const float minDist = MAX( set->minDistance, 1e-3f );
 	// the r-th direction of a Fibonacci sphere
 	const float z = 1.0f - ( 2.0f * r + 1.0f ) / set->rays;
@@ -415,8 +420,8 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 			VectorSubtract( toSrc, dir, half );
 			VectorNormalize( half );
 			spec = DotProduct( half, normal );
-			brdf = scat * cosS / M_PI + ( spec > 0.0f && bounce >= set->specularFrom ? ( 1.0f - scat ) * lobeNorm * TR_Pow100( spec ) : 0.0f );
-			e = scalar * brdf / ( 4.0f * M_PI * d * d );
+			brdf = scat * cosS / TR_PI + ( spec > 0.0f && bounce >= set->specularFrom ? ( 1.0f - scat ) * lobeNorm * TR_Pow100( spec ) : 0.0f );
+			e = scalar * brdf / ( 4.0f * TR_PI * d * d );
 			for ( b = 0; b < SND_BANDS; b++ ) {
 				const float air = set->air[b] > 0.0f ? DM_Exp( -set->air[b] * delay * SND_SPEED_OF_SOUND ) : 1.0f;
 				const float eb = e * refl[b] * carried[b] * air;

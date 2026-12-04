@@ -1383,8 +1383,8 @@ float DM_Acos( float c ) {
 
 // 2^k for -1022 <= k <= 1023, from the bits
 static double DM_Pow2( int k ) {
-	union { double d; unsigned long long u; } p;
-	p.u = (unsigned long long)( k + 1023 ) << 52;
+	union { double d; uint64_t u; } p;
+	p.u = (uint64_t)( k + 1023 ) << 52;
 	return p.d;
 }
 
@@ -1392,7 +1392,7 @@ float DM_Exp( float f ) {
 	double x = f, k, r, p;
 	if ( DM_IsNaN( f ) )
 		return DM_NaN();
-	if ( x > 100.0 )		// beyond float's range: infinity, as the rounding below gives from 89 on
+	if ( x > 100.0 )		// beyond float's range: infinity, as the rounding below gives from 88.7228 on
 		x = 100.0;
 	if ( x < -110.0 )		// below float's least subnormal: 0
 		return 0.0f;

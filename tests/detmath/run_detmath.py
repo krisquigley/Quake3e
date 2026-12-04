@@ -5,8 +5,7 @@ code/qcommon/q_math.c with every available compiler and several flag sets,
 including -ffast-math and -march=native, and checks that all builds give
 bit-identical results (the same hash per function) and stay accurate
 (max error vs libm in float ulps) for game-sized inputs: angles within
-+-100 radians, atan2 within +-4096 units, sqrt up to 1e6, exp within
-+-20. Accuracy for
++-100 radians, atan2 within +-4096 units, sqrt up to 1e6, exp within +-20. Accuracy for
 raw-bit inputs (up to 1e6 radians, 1e30 for atan2) is reported but not
 checked; those results are still deterministic.
 
