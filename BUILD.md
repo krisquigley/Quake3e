@@ -135,7 +135,7 @@ A macOS build folder from before #294 has objects built for a linked-in renderer
 The Vulkan renderer runs on MoltenVK, which macOS doesn't come with. Any one of these will do:
 
 * `brew install molten-vk`; the engine also looks in `/opt/homebrew/lib`, where Homebrew puts it on Apple silicon
-* `libMoltenVK.dylib` from a [MoltenVK release](https://github.com/KhronosGroup/MoltenVK/releases) (`MoltenVK-macos.tar`, in `MoltenVK/MoltenVK/dynamic/dylib/macOS`), put beside the engine binary
+* `libMoltenVK.dylib` from a [MoltenVK release](https://github.com/KhronosGroup/MoltenVK/releases) (`MoltenVK-macos.tar`, in `MoltenVK/MoltenVK/dynamic/dylib/macOS`), put beside the engine binary. The engine looks in the folder of the path it was started by, so when it is started through a symlink it looks beside the symlink, and when it is started through `PATH` it looks in the working directory
 * the LunarG Vulkan SDK, installed system-wide so that its loader is in `/usr/local/lib`
 * any copy of `libMoltenVK.dylib` or of the loader, named by the `SDL_VULKAN_LIBRARY` environment variable
 

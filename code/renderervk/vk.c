@@ -1754,8 +1754,9 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 			vk.debugMarkers = qtrue;
 		}
 
-		// a device that offers it must have it enabled: portability
-		// implementations such as MoltenVK do, native GPU drivers don't
+		// the spec requires it enabled on a device that offers it. Portability
+		// implementations such as MoltenVK and Mesa's Dozen offer it; GPUs' own
+		// drivers don't
 		if ( portabilitySubset ) {
 			device_extension_list[ device_extension_count++ ] = VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME;
 		}
@@ -1776,6 +1777,9 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 			device_extension_list[ device_extension_count++ ] = VK_KHR_8BIT_STORAGE_EXTENSION_NAME;
 		}
 #endif // _DEBUG
+		// a debug build can fill every slot: a new extension above needs a slot of its own
+		assert( device_extension_count <= ARRAY_LEN( device_extension_list ) );
+
 		qvkGetPhysicalDeviceFeatures( physical_device, &device_features );
 
 		if ( device_features.fillModeNonSolid == VK_FALSE ) {

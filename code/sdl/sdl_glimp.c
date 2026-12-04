@@ -556,8 +556,10 @@ GLW_LoadVulkanLibrary
 macOS has no Vulkan driver of its own: the renderer runs on MoltenVK, directly
 or through a Vulkan loader. SDL asks dyld for one by its bare name, which finds
 it only through DYLD_LIBRARY_PATH, the working directory, /usr/local/lib and
-/usr/lib. When that fails, try the engine's own folder, where the SDL library
-is, and /opt/homebrew/lib, where Homebrew installs on Apple silicon.
+/usr/lib. When that fails, try the folder in the path the engine was started
+by (Sys_DefaultAppPath, from argv[0]: "." when it was started through PATH, and
+a symlink's own folder when it was started through one), then
+/opt/homebrew/lib, where Homebrew installs on Apple silicon.
 
 On success the caller holds a reference to the library; it drops it with
 SDL_Vulkan_UnloadLibrary once the window holds its own.
@@ -568,6 +570,7 @@ static qboolean GLW_LoadVulkanLibrary( void )
 	static const char *const names[] = { "libvulkan.1.dylib", "libMoltenVK.dylib" };
 	const char *dirs[] = { Sys_DefaultAppPath(), "/opt/homebrew/lib" };
 	char path[ MAX_OSPATH ];
+	char folder[ PATH_MAX ];
 	char error[ MAX_STRING_CHARS ];
 	int d, n;
 
@@ -592,9 +595,13 @@ static qboolean GLW_LoadVulkanLibrary( void )
 		}
 	}
 
+	// the first folder tried, in full ("." means the working directory)
+	if ( realpath( dirs[ 0 ], folder ) == NULL )
+		Q_strncpyz( folder, dirs[ 0 ], sizeof( folder ) );
+
 	Com_Printf( S_COLOR_YELLOW "WARNING: no Vulkan library found (%s)\n", error );
 	Com_Printf( "On macOS the Vulkan renderer needs MoltenVK: install it with \"brew install molten-vk\", "
-		"put libMoltenVK.dylib in %s, or set SDL_VULKAN_LIBRARY to its path.\n", dirs[ 0 ] );
+		"put libMoltenVK.dylib in %s, or set SDL_VULKAN_LIBRARY to its path.\n", folder );
 	return qfalse;
 }
 #endif
