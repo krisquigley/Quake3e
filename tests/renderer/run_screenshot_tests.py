@@ -88,9 +88,8 @@ def run_demo(args, renderer, home, frames):
         fp.write("\n".join(lines) + "\n")
     with open(os.path.join(base, "start.cfg"), "w") as fp:
         fp.write('set activeAction "exec shots.cfg"\n')
-    cmd = engine_command(args.engine, args.basepath, home) + [
+    cmd = engine_command(args.engine, args.basepath, home, renderer) + [
            "+safe",  # skip q3config.cfg/autoexec.cfg, also the ones in the game data folder
-           "+set", "cl_renderer", renderer,
            "+set", "r_mode", "-1", "+set", "r_customwidth", str(args.width), "+set", "r_customheight", str(args.height),
            "+set", "r_fullscreen", "0", "+set", "r_swapInterval", "0", "+set", "in_nograb", "1",
            "+set", "com_skipIdLogo", "1", "+set", "con_notifytime", "0",
