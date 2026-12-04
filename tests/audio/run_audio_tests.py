@@ -1839,10 +1839,9 @@ IS_FILL_LATE_DB = 1.0                # the tail from 100 to 500 ms with the fill
 
 def test_imagesource_fill(args, work, results):
     """The early fill (#212): a click's first 100 ms in 10 ms bins, the engine's
-    tail and image sources with and without it, against Steam Audio's. At
-    the calibrated tones (CALIBRATED_TONES): the fill's level against Steam
-    Audio's, and the reverb's against its own without the fill, are what
-    the tones' defaults move by ear."""
+    tail and image sources with and without it, against Steam Audio's. It
+    runs at CALIBRATED_TONES: the defaults move the fill's level against
+    Steam Audio's and the reverb against its own without the fill, by ear."""
     if REFL_MAGLS_VARIANT not in VARIANTS or REFL_ENGINE_VARIANT not in VARIANTS:
         results.add("early fill", "SKIP", "needs --steamaudio and --hrtf-data")
         return
