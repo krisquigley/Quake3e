@@ -168,16 +168,13 @@ def read(path):
 def run_engine(engine, base, home, renderer, timeout):
     """Starts the engine and stops it when it's done: (log, how it ended)."""
     os.makedirs(os.path.join(home, GAME))
-    with open(os.path.join(home, GAME, "check.cfg"), "w") as f:
-        f.write("cl_renderer\ncl_rendererLoaded\nquit\n")
     log = os.path.join(home, GAME, "qconsole.log")
     command = engine_command(engine, base, home, renderer) + [
         "+set", "fs_basegame", GAME,
         "+set", "logfile", "2",
         "+set", "r_allowSoftwareGL", "1",
         "+set", "r_fullscreen", "0",
-        "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240",
-        "+exec", "check.cfg"]
+        "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240"]
     with open(os.path.join(home, "stdout.txt"), "w") as out:
         proc = subprocess.Popen(command, cwd=home, stdout=out, stderr=subprocess.STDOUT, env=engine_env())
         start = changed = time.time()
@@ -225,9 +222,6 @@ def check_run(report, label, log, ended, wanted):
         report.check(fallback and chose == "opengl", "Vulkan can't start here, so OpenGL: '%s'" % VULKAN_FALLBACK)
     else:
         report.check(chose == "opengl" and not fallback, "OpenGL, with no fallback")
-    for line in lines:
-        if line.startswith('"cl_renderer" is') or line.startswith('"cl_rendererLoaded" is'):
-            report.note(line.strip())
     if chose and STARTED[chose] in log:
         report.note([l for l in lines if l.startswith(STARTED[chose])][0].strip())
     elif chose:
