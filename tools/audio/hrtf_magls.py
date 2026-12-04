@@ -27,9 +27,6 @@ measured directions. The engine's renderers then approximate one set.
   the last hrtf_dsp.FADE taps faded. The report gives the energy the cut
   removes.
 
-scipy is imported only where it is used, so that hrtf_cook.py runs without
-it for a .sofa output.
-
 Ambisonics convention: sh.py (ACN, N3D, the tables' frame). A plane wave
 from direction d is the signal times sh.real_sh(order, d); the decoder's
 output for ear e is the sum over channels c of channel c convolved with
