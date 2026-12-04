@@ -211,6 +211,7 @@ static cvar_t		*s_imageSourceFade;
 static cvar_t		*s_imageSourceMaxTaps;
 static cvar_t		*s_reflectionFill;
 static cvar_t		*s_reflectionFillMaxTaps;
+static cvar_t		*s_reflectionFillDirection;
 static cvar_t		*s_reflectionEarlyTone;
 static cvar_t		*s_reflectionEarlyLevel;
 static cvar_t		*s_imageSourceOrder;
@@ -791,9 +792,20 @@ static void SP_PathingSaveBakes( void ) {
 }
 
 
-// s_reflectionEarly imagesource, where the image sources can run
+// s_reflectionEarly imagesource, with the reflections on: s_reflections
+// turns every reflection off, the image sources' included
+static qboolean SP_ImageAsked( void ) {
+	return s_reflections->integer && !Q_stricmp( s_reflectionEarly->string, "imagesource" );
+}
+
+// asked for, where the image sources can run
 static qboolean SP_ImageWanted( void ) {
-	return SP_ImageActive() && !Q_stricmp( s_reflectionEarly->string, "imagesource" );
+	return SP_ImageActive() && SP_ImageAsked();
+}
+
+// what plays the early reflections when the image sources don't
+static const char *SP_EarlyInstead( void ) {
+	return sp_reflActive ? "Steam Audio's" : "none";
 }
 
 // s_imageSourceHandOver: SPH_IMAGES_KEEP or SPH_IMAGES_CUT
@@ -878,8 +890,9 @@ static void SP_ReflUpdateLevel( const char *override ) {
 ================
 SP_ImageDest
 
-Where the image sources' taps go (#16), from s_reflectionEarly and what
-the backend has: the order-5 bus of hoa5, or the order-3 early reflections
+Where the image sources' taps go (#16), from s_reflectionEarly, with the
+reflections on (SP_ImageAsked), and what the backend has: the order-5 bus
+of hoa5, or the order-3 early reflections
 decoded by MagLS (of Steam Audio's reflections at s_reflectionOrder 3, or
 of the engine's tail). With Steam Audio's reflections and
 s_imageSourceHandOver cut they need its early part (s_reflectionOrder 3),
@@ -891,6 +904,10 @@ static int SP_ImageDest( const char **why ) {
 	*why = NULL;
 	if ( Q_stricmp( s_reflectionEarly->string, "imagesource" ) )
 		return SP_IMAGE_OFF;
+	if ( !SP_ImageAsked() ) {
+		*why = "they need s_reflections 1";
+		return SP_IMAGE_OFF;
+	}
 	if ( !SP_ImageActive() ) {
 		*why = "they need s_hrtfRenderer hoa5, or MagLS tables (s_hrtfData) with Steam Audio's reflections at s_reflectionOrder 3 or with s_reflectionEngine engine";
 		return SP_IMAGE_OFF;
@@ -1177,11 +1194,12 @@ static void SP_SyncSettings( void ) {
 		// the early part's tone and strength, the image sources' and the fill's (#275)
 		SP_EarlyGains( s_reflectionEarlyTone->value, s_reflectionEarlyLevel->value, s.earlyGain );
 		// 1 leaves out the specular paths the image sources play; 2 plays the whole field
-		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer );
+		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer,
+			s_reflectionFillDirection->integer != 0 );
 		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
 			if ( why )
-				Com_Printf( S_COLOR_YELLOW "s_reflectionEarly imagesource: Steam Audio's early reflections play instead: %s\n", why );
+				Com_Printf( S_COLOR_YELLOW "s_reflectionEarly imagesource: the image sources don't play (%s); early reflections: %s\n", why, SP_EarlyInstead() );
 			s_reflectionEarly->modified = qfalse;
 		}
 		// the worker's
@@ -2214,7 +2232,7 @@ static void S_Spatial_SoundInfo( void ) {
 			const int dest = SP_ImageDest( &why );
 			Com_Printf( "early reflections: %s\n", dest == SP_IMAGE_HOA5 ? "image sources, order 5 (hoa5's bus)"
 				: dest == SP_IMAGE_EARLY3 ? "image sources, order 3 (the reflections' early part, MagLS)"
-				: why ? va( "Steam Audio's (image sources asked for: %s)", why ) : "Steam Audio's" );
+				: why ? va( "%s (image sources asked for: %s)", SP_EarlyInstead(), why ) : SP_EarlyInstead() );
 			SP_ImageDescribe( st );
 		}
 		if ( SP_FillActive() ) {
@@ -3104,8 +3122,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	const int64_t tapsBefore = sp_stats.imageTaps;
 	const int blocksBefore = sp_stats.imageBlocks;
 	qboolean hadImages;
-	float fillEnergy[SND_BANDS][SP_FILL_MAX_BINS];
-	int fillBins = 0;
+	static spFillField_t fillField;
 	qboolean fill = qfalse;
 	static spPoseSet_t poses;
 	int segment, total, p, i;
@@ -3196,15 +3213,15 @@ static void S_Spatial_ReflectionTest_f( void ) {
 				placed.movers, placed.faces, placed.tris, numPaths, counts.moverPaths );
 		}
 		// the early fill (#212): its field at this place, now
-		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, &poses, fillEnergy, &fillBins ) ) {
+		if ( images && tail && sp_rs.fill && SP_FillTestField( map, listener.origin, source, &poses, &fillField ) ) {
 			int b, k;
 			fill = qtrue;
 			for ( b = 0; b < SND_BANDS; b++ ) {
 				char line[1024];
 				int len = 0;
 				line[0] = '\0';
-				for ( k = 0; k < fillBins; k++ )
-					len += Com_sprintf( line + len, sizeof( line ) - len, " %.1f", fillEnergy[b][k] > 1e-30f ? 10.0f * log10f( fillEnergy[b][k] ) : -300.0f );
+				for ( k = 0; k < fillField.bins; k++ )
+					len += Com_sprintf( line + len, sizeof( line ) - len, " %.1f", fillField.energy[b][k] > 1e-30f ? 10.0f * log10f( fillField.energy[b][k] ) : -300.0f );
 				Com_Printf( "reflectiontest: early fill band %i (dB per 10 ms):%s\n", b, line );
 			}
 			Com_Printf( "reflectiontest: early fill, the tail starting %.0f ms later\n", SP_FillTailDelay() * 1000.0f );
@@ -3234,7 +3251,7 @@ static void S_Spatial_ReflectionTest_f( void ) {
 			RVB_Reset( tail );
 			RVB_Set( tail, &tuned );
 			if ( fill )
-				SP_FillTestSet( slot, (const float (*)[SP_FILL_MAX_BINS])fillEnergy, fillBins );
+				SP_FillTestSet( slot, &fillField );
 		} else {
 			SPH_ReflectionsReset( slot );
 			SPH_ReflectionsSimulate();		// also picks up the level if it is new
@@ -4618,7 +4635,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_occlusionMaxLoss, "Spatial backend: most a sound can lose through walls, in dB (highest band; lower bands are scaled down with it), so sounds behind thick walls stay audible." );
 	s_reflections = Cvar_Get( "s_reflections", "1", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflections, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( s_reflections, "Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine). Requires snd_restart." );
+	Cvar_SetDescription( s_reflections, "Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine), the image sources' early reflections (s_reflectionEarly) included. Requires snd_restart." );
 	s_pathing = Cvar_Get( "s_pathing", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_pathing, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_pathing, "Spatial backend: sound blocked by walls finds its way round them and is heard from the doorway or corner it comes through (s_pathingEngine; Steam Audio's needs its reflections, s_reflections). Each level is baked once (saved in spatial/)." );
@@ -4715,7 +4732,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		"(16 ms at 512 with a 256-frame period and mix block), and Steam Audio's paths, the image sources and the engine's tail stay in the mix block with no added delay\n"
 		"Requires snd_restart." );
 	s_reflectionEarly = Cvar_Get( "s_reflectionEarly", "steamaudio", CVAR_ARCHIVE_ND );
-	Cvar_SetDescription( s_reflectionEarly, "Spatial backend: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).\n"
+	Cvar_SetDescription( s_reflectionEarly, "Spatial backend, with s_reflections: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).\n"
 		" steamaudio  - Steam Audio's reflections, convolved in blocks (default)\n"
 		" imagesource - the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 through the MagLS decoder (with Steam Audio's reflections, s_reflectionOrder 3 and s_reflectionDecoder magls). On top of Steam Audio's reflections as s_imageSourceHandOver says, or of the engine's tail (s_reflectionEngine engine). The level's faces are read only while this is set\n"
 		"Takes effect at once." );
@@ -4751,6 +4768,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionFillMaxTaps, "Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions "
 		"(each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. "
 		"The engine's tail starts after the early part for every position, its fill playing or not, so a position over the limit has the image sources alone until then. Takes effect at once." );
+	s_reflectionFillDirection = Cvar_Get( "s_reflectionFillDirection", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionFillDirection, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( s_reflectionFillDirection, "Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). "
+		"0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, "
+		"so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace." );
 	s_reflectionEarlyTone = Cvar_Get( "s_reflectionEarlyTone", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionEarlyTone, "0.1", "1", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionEarlyTone, "Spatial backend: the tone of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275): "

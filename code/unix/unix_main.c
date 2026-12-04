@@ -820,19 +820,47 @@ void Sys_PrintBinVersion( const char* name )
 
 
 #ifdef __APPLE__
+#include <mach-o/dyld.h> // _NSGetExecutablePath
+
 static char binaryPath[ MAX_OSPATH ] = { 0 };
 static char installPath[ MAX_OSPATH ] = { 0 };
 
 
 /*
 =================
-Sys_SetBinaryPath
+Sys_ExecutablePath
+
+The running binary's path with symlinks resolved, as /proc/self/exe gives it
+on Linux, or NULL if it can't be found
 =================
 */
-static void Sys_SetBinaryPath( const char *path )
+static const char *Sys_ExecutablePath( void )
 {
+	static char path[ PATH_MAX ];
+	char exe[ PATH_MAX ];
+	uint32_t size = sizeof( exe );
+
+	if ( _NSGetExecutablePath( exe, &size ) != 0 || realpath( exe, path ) == NULL )
+		return NULL;
+
+	return path;
+}
+
+
+/*
+=================
+Sys_SetBinaryPath
+
+The real binary's folder (Sys_ExecutablePath), whether the engine was
+started by its path, through PATH or through a symlink; arg0's folder if
+that can't be found
+=================
+*/
+static void Sys_SetBinaryPath( const char *arg0 )
+{
+	const char *exe = Sys_ExecutablePath();
 	char *d;
-	Q_strncpyz( binaryPath, path, sizeof( binaryPath ) );
+	Q_strncpyz( binaryPath, exe ? exe : arg0, sizeof( binaryPath ) );
 
 	d = dirname( binaryPath );
 	if ( d != NULL && d != binaryPath )
@@ -927,9 +955,6 @@ builds because there are situations where you are likely to want
 to symlink to binaries and /not/ have the links resolved.
 =================
 */
-#ifdef __APPLE__
-#include <mach-o/dyld.h>
-#endif
 const char *Sys_BinName( const char *arg0 )
 {
 	static char dst[ PATH_MAX ];
@@ -944,12 +969,9 @@ const char *Sys_BinName( const char *arg0 )
 	else
 		Q_strncpyz( dst, arg0, PATH_MAX );
 #elif defined (__APPLE__)
-	uint32_t bufsize = sizeof( dst );
+	const char *exe = Sys_ExecutablePath();
 
-	if ( _NSGetExecutablePath( dst, &bufsize ) == -1 )
-	{
-		Q_strncpyz( dst, arg0, PATH_MAX );
-	}
+	Q_strncpyz( dst, exe ? exe : arg0, PATH_MAX );
 #else
 
 #warning Sys_BinName not implemented

@@ -111,7 +111,11 @@ driver opens a 320x240 window for each run. Checks:
               order-1 reflections and through the engine's tail with the
               image sources, with s_reflectionFill 1 and 0. The fill must
               bring the first 100 ms near Steam Audio's and raise the first
-              20 ms, and leave the tail after the early part as it was.
+              20 ms, and leave the tail after the early part as it was. With
+              s_reflectionFillDirection 1 (#253), at places beside q3dm1's
+              spawns whose field comes from one side, the fill's interaural
+              level difference must move toward that side and its interaural
+              cross-correlation rise, against the isotropic fill.
               s_imageSourceTest air (#218): one tap off a floor, with
               s_airAbsorption off and on; its loss per band must follow ISO
               9613-1 at the tap's path length (500 and 1,000 units).
@@ -253,7 +257,6 @@ import hashlib
 import json
 import math
 import os
-import platform
 import re
 import shutil
 import struct
@@ -273,7 +276,7 @@ from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine'
 import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
 import hrtf_tables  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, headless_video_driver, host_build  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(HERE, "golden.json")
 BASEGAME = "baseq3"     # the game data's folder under basepath (--basegame)
 
@@ -461,6 +464,8 @@ PAD_MAP = "q3dm6"           # jump pads (trigger_push) whose brushes are solid i
 DOOR_PLAYER = (-1950, -2850, 40)
 DOOR_LISTENER = (-1950, -2612, 60)
 DOOR_SOURCE = (-1950, -2420, 60)
+DOOR_OWN_SOURCE = (-1952, -2516, 97)    # *2's midpoint, where the cgame plays its own sounds (CG_SetEntitySoundPosition)
+DOOR_OWN_MARKER = "pathingdoortest-own-sound"
 
 # motion test: (mode, rate) for s_spatialSweepTest; yaw in deg/s, pass in units/s
 MOTION_RUNS = (("yaw", 90), ("yaw", 360), ("yaw", 720), ("pass", 320))
@@ -552,44 +557,6 @@ def tables_digest(path):
         if cid != "NOTE":
             h.update(cid.encode("ascii") + str(value.shape).encode("ascii") + value.tobytes())
     return h.hexdigest()
-
-
-def host_build():
-    """(name, client binary) of the Makefile's release build for this host.
-
-    Mirrors the Makefile's PLATFORM, ARCH and ARCHEXT, so the default --engine
-    and the golden table share one name, e.g. linux-x86_64 or darwin-aarch64.
-    """
-    machine = platform.machine().lower()
-    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(
-        machine, "arm" if machine.startswith("arm") else machine)
-    if sys.platform == "darwin":
-        plat, ext = "darwin", "." + arch
-    elif sys.platform in ("win32", "cygwin", "msys"):
-        plat, ext = "mingw64", {"x86_64": ".x64"}.get(arch, "") + ".exe"
-    else:
-        plat = sys.platform.rstrip("0123456789")
-        ext = {"x86_64": ".x64", "x86": ""}.get(arch, "." + arch)
-    name = f"{plat}-{arch}"
-    return name, os.path.join(REPO, "build", "release-" + name, "quake3e" + ext)
-
-
-# engine output when SDL's offscreen video driver is missing (the SDL bundled
-# for macOS has none) or cannot create an OpenGL context
-OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
-
-
-def choose_video_driver(args, work):
-    """"offscreen" where it works, else None (SDL's default driver, a window)."""
-    args.video_driver = "offscreen"
-    home = os.path.join(work, "video-probe")
-    os.makedirs(home, exist_ok=True)
-    out = run_engine(args, home, ["+quit"])
-    if any(s in out for s in OFFSCREEN_FAILED):
-        print("note: SDL has no working offscreen video driver here; "
-              "using its default driver, so each run opens a 320x240 window")
-        return None
-    return "offscreen"
 
 
 def run_engine(args, home, extra, audio_device=False, timeout=None):
@@ -1042,7 +1009,7 @@ def test_door(args, work, results, variant):
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     out = run_engine(args, home, VARIANTS[variant] + [
-        "+set", "s_occlusion", "1", "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+set", "s_occlusion", "1", "+set", "com_maxfps", "125",
         "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500",
         f"+s_occlusionTest {POSITIONAL_SOUND} door.wav " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE),
         "+quit"])
@@ -1852,6 +1819,113 @@ def test_imagesource_fill(args, work, results):
                     "100 to 500 ms %+.2f dB with the fill (within %.1f)" % (late, IS_FILL_LATE_DB))
 
 
+IS_FILLDIR_OFFSETS = (-160, -96, -48, 48, 96, 160)   # units to the listener's left (+y) of each spawn: some places near a wall
+IS_FILLDIR_WINDOW = (0.01, 0.1)      # s after the direct sound: the fill's part, past the first image-source paths
+# the limits, from one darwin-aarch64 run (#291): 8 places with a field, 4 of them lateral
+IS_FILLDIR_MIN_LATERAL = 0.10        # the field's mean direction this far to a side (mid band) counts as lateral (measured 0.10 to 0.22)
+IS_FILLDIR_ILD_DB = 0.5              # at each lateral place the ILD moves toward that side by at least this (measured +0.87 to +3.16 dB)
+IS_FILLDIR_IACC = 0.03               # and the IACC rises by at least this on average over them (measured +0.10; +0.01 to +0.20 each)
+IS_FILLDIR_SIGN_LATERAL = 0.05       # at every place this far to a side the ILD moves the field's way at all (measured 6 of 6)
+
+
+def iacc(l, r, rate, lag_ms=1.0):
+    """The interaural cross-correlation's largest magnitude within +-lag_ms, normalised."""
+    n = int(lag_ms * rate / 1000)
+    norm = np.sqrt((l * l).sum() * (r * r).sum())
+    if norm <= 0:
+        return float("nan")
+    full = np.correlate(l, r, mode="full")
+    mid = len(r) - 1
+    return float(np.abs(full[mid - n:mid + n + 1]).max() / norm)
+
+
+def test_imagesource_fill_direction(args, work, results):
+    """The early fill's direction (#253 step 2): with s_reflectionFillDirection
+    1 the fill's taps lean toward the field's mean direction. At places where
+    the field comes from one side (a near wall), the fill's interaural level
+    difference over its part must move toward that side and its interaural
+    cross-correlation must rise, against s_reflectionFillDirection 0 at the
+    same place. The test's listener faces +x, so the field's y is its left."""
+    if REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("early fill direction", "SKIP", "needs --hrtf-data")
+        return
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if len(spawns) <= max(REFL_SPAWNS):
+        results.add("early fill direction", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    print("early fill direction")
+    places = [(i, dy) for i in REFL_SPAWNS for dy in IS_FILLDIR_OFFSETS]
+    base = VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"]
+    renders, lateral, rate = {}, {}, 48000
+    for on in (0, 1):
+        home = os.path.join(work, f"filldir-{on}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        write_click(home)
+        cmds = []
+        for i, dy in places:
+            x, y, z = spawns[i]
+            pos = (x, y + dy, z + EYE_HEIGHT, x + IS_AB_AHEAD[0], y + dy, z + EYE_HEIGHT)
+            cmds.append(f"s_reflectionTest {IS_CLICK} filldir-{i}-{dy}.wav " + " ".join("%g" % v for v in pos))
+        out = run_engine(args, home, base + ["+set", "s_reflectionFillDirection", str(on), "+map", OCCLUSION_MAP]
+                         + exec_script(home, "filldir", cmds) + ["+quit"])
+        # each render's own lines come before its "wrote": the field's direction per band, with the option
+        chunks = re.split(r"(?=reflectiontest: wrote )", out)
+        dirs = [re.findall(r"reflectiontest: early fill direction band (\d): ([-\d.]+) ([-\d.]+) ([-\d.]+)", c) for c in chunks]
+        for n, (i, dy) in enumerate(places):
+            path = os.path.join(home, "baseq3", f"filldir-{i}-{dy}.wav")
+            if not os.path.exists(path):
+                continue
+            audio, rate = read_wav(path)
+            seg = len(audio) // 3
+            refl = audio[seg:2 * seg].astype(np.float64) - audio[:seg].astype(np.float64)
+            a, b = int(IS_FILLDIR_WINDOW[0] * rate), int(IS_FILLDIR_WINDOW[1] * rate)
+            renders[(on, i, dy)] = refl[a:b]
+            if on and n < len(dirs):
+                mid = [d for d in dirs[n] if d[0] == "1"]
+                if mid:
+                    lateral[(i, dy)] = float(mid[0][2])
+    if not lateral:
+        results.add("early fill direction", "FAIL", "no field direction printed with s_reflectionFillDirection 1")
+        return
+    energy = lambda r, c: (r[:, c] ** 2).sum()
+    rows, side, leaning = [], [], []
+    for (i, dy), y in sorted(lateral.items()):
+        if (0, i, dy) not in renders or (1, i, dy) not in renders:
+            continue
+        off, on = renders[(0, i, dy)], renders[(1, i, dy)]
+        if min(energy(off, 0), energy(off, 1), energy(on, 0), energy(on, 1)) <= 0:
+            continue
+        ild_off = 10 * np.log10(energy(off, 0) / energy(off, 1))
+        ild_on = 10 * np.log10(energy(on, 0) / energy(on, 1))
+        c_off, c_on = iacc(off[:, 0], off[:, 1], rate), iacc(on[:, 0], on[:, 1], rate)
+        rows.append("spawn %d %+d: field y %+.2f, ILD %+.2f -> %+.2f dB, IACC %.2f -> %.2f" % (i, dy, y, ild_off, ild_on, c_off, c_on))
+        place = (i, dy, y, (ild_on - ild_off) * (1 if y > 0 else -1), c_on - c_off)
+        if abs(y) >= IS_FILLDIR_SIGN_LATERAL:
+            leaning.append(place)
+        if abs(y) >= IS_FILLDIR_MIN_LATERAL:
+            side.append(place)
+    print("  " + "\n  ".join(rows))
+    if not side:
+        results.add("early fill direction: places with a lateral field", "FAIL",
+                    f"none of {len(rows)} places has a field at least {IS_FILLDIR_MIN_LATERAL} to a side:\n  " + "\n  ".join(rows))
+        return
+    detail = "; ".join("spawn %d %+d (y %+.2f): ILD %+.2f dB toward it, IACC %+.2f" % s for s in side)
+    least_ild = min(s[3] for s in side)
+    mean_iacc = sum(s[4] for s in side) / len(side)
+    results.add("early fill direction: the fill's ILD moves toward the field's side",
+                "PASS" if least_ild >= IS_FILLDIR_ILD_DB else "FAIL",
+                "%d places with |y| >= %.2f, the least %+.2f dB (at least %+.1f): %s" % (len(side), IS_FILLDIR_MIN_LATERAL, least_ild, IS_FILLDIR_ILD_DB, detail))
+    results.add("early fill direction: the fill's IACC rises",
+                "PASS" if mean_iacc >= IS_FILLDIR_IACC else "FAIL",
+                "%+.2f on average at the same places (at least %+.2f); each %s" % (mean_iacc, IS_FILLDIR_IACC, ", ".join("%+.2f" % s[4] for s in side)))
+    wrong = [s for s in leaning if s[3] <= 0]
+    results.add("early fill direction: the ILD moves the field's way wherever it leans",
+                "PASS" if not wrong else "FAIL",
+                "%d of %d places with |y| >= %.2f%s" % (len(leaning) - len(wrong), len(leaning), IS_FILLDIR_SIGN_LATERAL,
+                                                        "" if not wrong else ": not at " + ", ".join("spawn %d %+d (y %+.2f, %+.2f dB)" % s[:4] for s in wrong)))
+
+
 def write_click(home):
     """IS_CLICK under home's baseq3: 48 kHz, one sample at full scale, then silence."""
     path = os.path.join(home, "baseq3", IS_CLICK)
@@ -1999,6 +2073,46 @@ def test_imagesource_faces(args, work, results):
     results.add("image sources: faces: all", "PASS" if g[14] == "ok" else "FAIL", g[14])
 
 
+IS_GATE_MARK = "imagesource-gate: s_info"   # echoed before the s_info that test_imagesource_gate reads
+
+
+def test_imagesource_gate(args, work, results):
+    """s_reflections turns every reflection off, the image sources' included:
+    spatial-hoa5 with s_reflectionEarly imagesource on q3dm1. With
+    s_reflections 1 they play on hoa5's bus and the level's faces are read;
+    with 0, s_info reports no early reflections and no level."""
+    if "spatial-hoa5" not in VARIANTS:
+        results.add("image sources: s_reflections", "SKIP", "needs --hrtf-data (spatial-hoa5's image sources)")
+        return
+    if not spawn_points(args.basepath, OCCLUSION_MAP):
+        results.add("image sources: s_reflections", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    for refl in (1, 0):
+        print(f"image sources: s_reflections {refl}")
+        home = os.path.join(work, f"imagesource-reflections{refl}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        out = run_engine(args, home, VARIANTS["spatial-hoa5"] + [
+            "+set", "s_reflections", str(refl), "+set", "s_reflectionEarly", "imagesource",
+            "+set", "com_maxfps", "125",
+            "+devmap", OCCLUSION_MAP, "+wait 250", "+echo " + IS_GATE_MARK, "+s_info", "+quit"])
+        info = out.rsplit(IS_GATE_MARK, 1)[1] if IS_GATE_MARK in out else ""
+        early = re.search(r"^early reflections: (.*)$", info, re.M)
+        level = re.search(r"^image sources: (no level|\S+: (\d+) of \d+ faces reflect)", info, re.M)
+        if not early or not level:
+            results.add(f"image sources: s_reflections {refl}", "FAIL", "missing s_info output; engine log:\n" + out[-2000:])
+            continue
+        detail = f"early reflections: {early.group(1)}; image sources: {level.group(1)}"
+        if refl:
+            results.add(f"image sources: {OCCLUSION_MAP}, s_reflections 1: they play on hoa5's bus, with the level's faces",
+                        "PASS" if early.group(1) == "image sources, order 5 (hoa5's bus)" and level.group(2) and int(level.group(2)) > 0 else "FAIL",
+                        detail)
+        else:
+            results.add(f"image sources: {OCCLUSION_MAP}, s_reflections 0: none play and no faces are read",
+                        "PASS" if early.group(1).startswith("none (") and "s_reflections 1" in early.group(1) and level.group(1) == "no level" else "FAIL",
+                        detail)
+
+
 IS_DOOR_FRONT = (-1950, -2680, 60, -1990, -2640, 60)  # q3dm2: listener and source both in front of the closed door
 IS_DOOR_THROUGH = DOOR_LISTENER + DOOR_SOURCE           # and the door between them
 
@@ -2027,7 +2141,7 @@ def test_imagesource_door(args, work, results):
     cmds.append("s_info")
     out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
         "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
-        "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+set", "com_maxfps", "125",
         "+devmap", DOOR_MAP] + exec_script(home, "door", cmds) + ["+quit"])
     paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
                        r"(\d+) paths, (\d+) of them off movers", out)
@@ -2099,7 +2213,9 @@ def test_pathing_door(args, work, results):
     movers a path goes through the doorway; with the door standing shut, its
     links are shut and no path is as short; with it raised clear, the path is
     back, at about half halfway through the links' fade, then whole; standing
-    again, shut again. The cost of a mover's update is reported."""
+    again, shut again. The cost of a mover's update is reported. Then the
+    door's own sound, which plays from inside it: shut, it keeps the path it
+    has without the movers, as the door it comes from doesn't block it."""
     variant = PATHS_VARIANT
     if not map_entities(args.basepath, DOOR_MAP):
         results.add(f"[{variant}] pathing: a door", "SKIP", f"needs {DOOR_MAP} (retail data)")
@@ -2108,10 +2224,13 @@ def test_pathing_door(args, work, results):
     home = os.path.join(work, "pathing-door")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
                      "+devmap", DOOR_MAP] + exec_script(home, "pathdoor", [
                          "wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500",
-                         "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE), "quit"]))
+                         "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE),
+                         "echo " + DOOR_OWN_MARKER,
+                         "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_OWN_SOURCE), "quit"]))
+    out, _, own = out.partition(DOOR_OWN_MARKER)
     cases = {m[0]: (int(m[1]), float(m[2]) if m[2] else None, float(m[3]) if m[3] else None, int(m[4]), int(m[5]), float(m[6]))
              for m in re.findall(r"pathingdoortest: (.+?): (\d+) paths(?:, the shortest (\d+) units, its least open link ([\d.]+))?; "
                                  r"(\d+) links closed; (\d+) fading, ([\d.]+) open on average", out)}
@@ -2152,6 +2271,17 @@ def test_pathing_door(args, work, results):
                 + "; ".join(f"{what}: {upd} updated, {us} us each, {tests} traces" for what, upd, us, tests, call in costs)
                 + f"; a frame's call at most {summary[4]} us")
 
+    # the door's own sound, from inside it: the door it comes from doesn't block it
+    own_cases = {m[0]: (int(m[1]), float(m[2]) if m[2] else None)
+                 for m in re.findall(r"pathingdoortest: (.+?): (\d+) paths(?:, the shortest (\d+) units)?", own)}
+    alone, shut = own_cases.get("without the movers"), own_cases.get("as they stand")
+    ok = bool(alone and shut and alone[0] and shut[0] and abs(shut[1] - alone[1]) <= 1.0)
+    results.add(f"[{variant}] pathing: a door's own sound, from inside it shut, keeps its paths",
+                "PASS" if ok else "FAIL",
+                "; ".join(f"{name}: {c[0]} paths" + (f", the shortest {c[1]:.0f} units" if c[0] else "")
+                          for name, c in (("without the movers", alone), ("as they stand", shut)) if c)
+                or "missing s_pathingDoorTest output; engine log:\n" + own[-2000:])
+
 
 def test_pathing_bobbing(args, work, results):
     """q3dm19's bobbing platforms (#277), which never stop: each is traced
@@ -2171,7 +2301,7 @@ def test_pathing_bobbing(args, work, results):
     home = os.path.join(work, "pathing-bobbing")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
                      "+devmap", BOB_MAP] + exec_script(home, "pathbob", [
                          "wait 25", "noclip", "setviewpos %g %g %g 0" % (spawn[0], spawn[1], spawn[2] + 40),
                          f"wait {BOB_SECONDS * 125}", "s_info", "quit"]))
@@ -2201,7 +2331,7 @@ def test_pathing_pads(args, work, results):
     home = os.path.join(work, "pathing-pads")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
                      "+devmap", PAD_MAP] + exec_script(home, "pathpads", [
                          "wait 25", "noclip", "setviewpos %g %g %g 0" % above, "wait 100",
                          "s_pathingDoorTest " + " ".join("%g" % v for v in above + spawn), "quit"]))
@@ -3140,7 +3270,7 @@ def test_level_key(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + extra + [
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", mapname, "+wait 250", "+s_levelKeyTest", "+quit"])
         m = re.search(r"levelkeytest: (\S+) -> (\S+): " + ", ".join(f"{u} (\\S+)" for u in LEVEL_KEY_USERS), out)
         if not m:
@@ -3165,7 +3295,7 @@ def test_speakers(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + [
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", mapname, "+wait 250", "+s_mapSpeakers check", "+quit"])
         head = re.search(r"mapspeakers: maps/(\S+)\.bsp: (\d+) looping speakers", out)
         now = re.search(r"mapspeakers: loops now: (\d+) from S_AddRealLoopingSound, (\d+) of them matched; "
@@ -3244,7 +3374,7 @@ def test_speaker_kinds(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + [
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", mapname, "+wait 250", "+s_mapSpeakers check", "+quit"])
         counts = re.search(r"mapspeakers: (\d+) one-shot speakers, (\d+) global speakers", out)
         one = re.search(r"mapspeakers: check one-shots: of (\d+) speakers, (\d+) wide at their origin, (\d+) with "
@@ -3308,7 +3438,7 @@ def test_global_speakers_end_to_end(args, work, results):
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     # in a script, so that each setting comes before its tests (the command line's +set all run at startup)
-    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125"]
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125"]
                      + exec_script(home, "globals", [
                          f"devmap {mapname}", "wait 250",
                          "set s_globalSpeakersLocal 0", f"s_localSoundTest {narration}", f"s_localSoundTest {atmosphere}",
@@ -3439,7 +3569,7 @@ def test_lead(args, work, results):
             out = run_engine(args, home, [
                 *load_args, "+set", "s_volume", "0",
                 "+set", "s_spatialThread", str(thread), "+set", "s_spatialMixAhead", "%g" % ahead,
-                "+set", "com_maxfps", str(LEAD_FPS), "+set", "com_maxfpsUnfocused", str(LEAD_FPS),
+                "+set", "com_maxfps", str(LEAD_FPS),
                 "+set", "sv_maxclients", "12"] + script + ["+quit"],
                 audio_device=True, timeout=args.lead_seconds + LEAD_WARMUP + 300)
             wall = time.time() - start
@@ -3519,7 +3649,7 @@ def test_pull(args, work, results, golden):
                                             f"wait {2 * PULL_FPS}", "s_info", "quit"])
         out = run_engine(args, home, VARIANTS[variant] + [
             "+set", "s_spatialDriver", "pull", "+set", "s_spatialPeriod", str(period),
-            "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+            "+set", "com_maxfps", str(PULL_FPS)] + script + ["+quit"])
         blocks = out.split("----- Sound Info -----")[1:]
         mixer = [re.search(r"mixer: the device callback, period (\d+) frames \(([0-9.]+) ms\), block (\d+)", b) for b in blocks]
         calls = [re.search(r"callback: (\d+) calls, mean (\d+) us \(([0-9.]+)% of the period\); since the last s_info, "
@@ -3564,8 +3694,7 @@ def test_pull(args, work, results, golden):
         script = exec_script(home, "late", [f"devmap {OCCLUSION_MAP}", f"wait {PULL_FPS}", "set s_spatialTestLateCallback 12000",
                                             f"wait {4 * PULL_FPS}", "s_info", f"wait {2 * PULL_FPS}", "s_info", "quit"])
         out = run_engine(args, home, VARIANTS[variant] + [
-            "+set", "s_spatialDriver", driver, "+set", "com_maxfps", str(PULL_FPS),
-            "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+            "+set", "s_spatialDriver", driver, "+set", "com_maxfps", str(PULL_FPS)] + script + ["+quit"])
         switched = len(re.findall(r"the device callback ran late \d+ times", out))
         info = out.split("----- Sound Info -----")[-1]
         if falls:
@@ -3587,7 +3716,7 @@ def test_pull(args, work, results, golden):
                                                  f"wait {2 * PULL_FPS}", "s_info", "quit"])
             out = run_engine(args, home, VARIANTS[REFL_VARIANT] + [
                 "+set", "s_spatialDriver", "auto", "+set", "s_reflectionSources", "24", "+set", "s_reflectionBlock", str(block),
-                "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+                "+set", "com_maxfps", str(PULL_FPS)] + script + ["+quit"])
             info = out.split("----- Sound Info -----")[-1]
             if block == 0:
                 ahead, detail = mixing_ahead(out)
@@ -3742,6 +3871,7 @@ def test_demo(args, work, results, golden):
 
 def main():
     global BASEGAME, POSITIONAL_SOUND
+    # this host's own build, not find_engine's search: the golden tables are kept per build
     build, engine = host_build()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", default=engine, help=f"client binary (default: this host's release build, {engine})")
@@ -3791,7 +3921,10 @@ def main():
     print(f"build: {build} (golden table)")
     if BASEGAME == "baseq3":
         args.basepath = retail_base(args.basepath, work)
-    args.video_driver = choose_video_driver(args, work)
+    # offscreen where it works, else SDL's default driver: a 320x240 window
+    # for each run (run_engine keeps it out of fullscreen) (#304)
+    args.video_driver = headless_video_driver(args.engine, args.basepath, os.path.join(work, "video-probe"),
+                                              ["+set", "fs_basegame", BASEGAME] if BASEGAME != "baseq3" else [])
 
     if args.steamaudio:
         if not os.path.exists(args.steamaudio):
@@ -3881,8 +4014,10 @@ def main():
         test_imagesource_air(args, work, results)
         test_imagesource_mover(args, work, results)
         test_imagesource_faces(args, work, results)
+        test_imagesource_gate(args, work, results)
         test_imagesource_ab(args, work, results)
         test_imagesource_fill(args, work, results)
+        test_imagesource_fill_direction(args, work, results)
         test_imagesource_door(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:

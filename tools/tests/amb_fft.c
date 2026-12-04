@@ -6,8 +6,12 @@
  * (code/client/snd_ambisonics.c and snd_fft.c, #194) against the direct FIR
  * it replaces:
  *
- * - the real FFT against a DFT in double precision, at every size;
+ * - the real FFT against a DFT in double precision, at every size: the
+ *   forward transform on noise, and the inverse on an arbitrary spectrum at
+ *   every first sample;
  * - SSE2 or NEON against plain C (FFT_SCALAR), bit for bit;
+ * - AMB_Partition never picks a partition a bus refuses, however long the
+ *   filter or the block;
  * - the decode both ways on the same input, for 4, 9, 16 and 36 channels,
  *   filters of 33 to 256 taps, blocks of 64 to 256 frames, the partition
  *   AMB_Partition picks and smaller ones, both ears and each alone, with
@@ -59,7 +63,7 @@ const char *QDECL va( const char *format, ... ) {
 }
 
 #define AMB_TOLERANCE	2e-6		// of the output's peak
-#define FFT_TOLERANCE	1e-6		// of sqrt( n ), the spectrum's RMS for unit samples
+#define FFT_TOLERANCE	1e-6		// of sqrt( n ), the spectrum's RMS for unit samples (and about the signal's for unit bins)
 #define BLOCKS			48
 
 static unsigned rs = 1;
@@ -80,6 +84,48 @@ static void Check( int ok, const char *what ) {
 }
 
 
+/*
+FFT_Inverse against an inverse DFT in double precision, on an arbitrary
+spectrum (each bin's re and im at random, DC and Nyquist real), at every
+first: the round trip alone can't catch an error in the inverse split that
+the forward split cancels. FFT_Inverse gives n times the signal, the sum
+over all n bins of X[k] exp( 2 pi i k t / n ). Returns the largest error.
+*/
+static double TestInverse( const fftPlan_t *plan, float *work ) {
+	const int n = FFT_Size( plan ), half = n / 2, count = half * FFT_LANES;
+	float *re = malloc( sizeof( float ) * 2 * count ), *im = re + count;
+	double *ref = malloc( sizeof( double ) * n * FFT_LANES ), worst = 0.0;
+	int l, k, t, first;
+
+	for ( k = 0; k < 2 * count; k++ )
+		re[k] = Rand();
+	for ( t = 0; t < n; t++ ) {
+		double *r = ref + t * FFT_LANES;
+		for ( l = 0; l < FFT_LANES; l++ )
+			r[l] = re[l] + ( ( t & 1 ) ? -im[l] : im[l] );		// DC and Nyquist
+		for ( k = 1; k < half; k++ ) {
+			const double a = FFT_TWO_PI * (double)( ( (long)k * t ) % n ) / n, c = cos( a ), s = sin( a );
+			for ( l = 0; l < FFT_LANES; l++ )
+				r[l] += 2.0 * ( re[k * FFT_LANES + l] * c - im[k * FFT_LANES + l] * s );
+		}
+	}
+	for ( first = 0; first < n; first += 4 ) {
+		float *y[FFT_LANES];
+		for ( l = 0; l < FFT_LANES; l++ )
+			y[l] = malloc( sizeof( float ) * ( n - first ) );		// no more than it writes
+		FFT_Inverse( plan, re, im, y, first, work );
+		for ( l = 0; l < FFT_LANES; l++ ) {
+			for ( t = first; t < n; t++ )
+				worst = MAX( worst, fabs( y[l][t - first] - ref[t * FFT_LANES + l] ) );
+			free( y[l] );
+		}
+	}
+	free( re );
+	free( ref );
+	return worst;
+}
+
+
 // the FFT against a DFT in double precision, and the SIMD build against plain C
 static void TestFFT( void ) {
 	int n;
@@ -90,7 +136,7 @@ static void TestFFT( void ) {
 		float *re = malloc( sizeof( float ) * 6 * count ), *im = re + count, *rs2 = re + 2 * count, *is2 = re + 3 * count;
 		float *hr = re + 4 * count, *hi = re + 5 * count;
 		float *work = malloc( sizeof( float ) * FFT_WorkFloats( plan ) );
-		double worst = 0.0, round = 0.0;
+		double worst = 0.0, round = 0.0, inverse;
 		int l, k, t, same;
 
 		for ( l = 0; l < FFT_LANES; l++ ) {
@@ -120,7 +166,9 @@ static void TestFFT( void ) {
 			for ( t = 0; t < n; t++ )
 				round = MAX( round, fabs( y[l][t] / ( 2.0 * n ) - x[l][t] ) );
 		}
+		inverse = TestInverse( plan, work );
 		Check( worst <= FFT_TOLERANCE * sqrt( n ), va( "FFT %i: forward" , n ) );
+		Check( inverse <= FFT_TOLERANCE * sqrt( n ), va( "FFT %i: inverse" , n ) );
 		Check( round <= FFT_TOLERANCE, va( "FFT %i: round trip", n ) );
 
 		// plain C, bit for bit
@@ -139,8 +187,8 @@ static void TestFFT( void ) {
 		for ( l = 0; l < FFT_LANES; l++ )
 			same = same && !memcmp( y[l], ys[l], sizeof( float ) * ( n - 4 ) );
 		Check( same, va( "FFT %i: SIMD and plain C differ", n ) );
-		printf( "FFT %4i: largest error %.2e of sqrt( n ) forward, %.2e round trip; SIMD and plain C %s\n",
-			n, worst / sqrt( n ), round, same ? "agree" : "DIFFER" );
+		printf( "FFT %4i: largest error %.2e of sqrt( n ) forward, %.2e inverse, %.2e round trip; SIMD and plain C %s\n",
+			n, worst / sqrt( n ), inverse / sqrt( n ), round, same ? "agree" : "DIFFER" );
 
 		for ( l = 0; l < FFT_LANES; l++ ) {
 			free( x[l] );
@@ -152,6 +200,45 @@ static void TestFFT( void ) {
 		FFT_FreePlan( &plan );
 		FFTScalar_FreePlan( &scalar );
 	}
+}
+
+
+/*
+AMB_Partition never picks a partition that AMB_CreateBusPartitioned refuses,
+for filters and blocks up to four times the FFT's largest size, so a bus
+always falls back on the direct FIR rather than failing. And the case that
+needs the cap: a filter one tap longer than FFT_MAX_SIZE / 2 at a block of
+FFT_MAX_SIZE frames.
+*/
+static void TestPartition( void ) {
+	static const int channels[] = { 1, 3, 4, 36 };
+	ambDecoder_t d;
+	ambBus_t *bus;
+	int c, taps, block, refused = 0, i;
+
+	for ( c = 0; c < (int)ARRAY_LEN( channels ); c++ ) {
+		for ( taps = 1; taps <= 4 * FFT_MAX_SIZE; taps++ ) {
+			for ( block = SND_FIR_CHUNK; block <= 4 * FFT_MAX_SIZE; block += SND_FIR_CHUNK ) {
+				const int p = AMB_Partition( taps, channels[c], block );
+				if ( p && ( ( p & ( p - 1 ) ) || block % p || 2 * p < FFT_MIN_SIZE || 2 * p > FFT_MAX_SIZE ) )
+					refused++;
+			}
+		}
+	}
+	Check( !refused, va( "AMB_Partition: %i partitions a bus would refuse", refused ) );
+
+	Com_Memset( &d, 0, sizeof( d ) );
+	d.channels = FFT_LANES;
+	d.taps = FFT_MAX_SIZE / 2 + 1;
+	d.h = malloc( sizeof( float ) * d.channels * 2 * d.taps );
+	for ( i = 0; i < d.channels * 2 * d.taps; i++ )
+		d.h[i] = Rand();
+	bus = AMB_CreateBus( &d, FFT_MAX_SIZE );
+	Check( bus != NULL, va( "no bus for %i taps at %i frames", d.taps, FFT_MAX_SIZE ) );
+	printf( "partition: %i that a bus refuses; %i taps at %i frames: partition %i, %s\n", refused, d.taps, FFT_MAX_SIZE,
+		AMB_Partition( d.taps, d.channels, FFT_MAX_SIZE ), bus ? "a bus" : "NO BUS" );
+	AMB_FreeBus( &bus );
+	AMB_FreeDecoder( &d );
 }
 
 
@@ -241,6 +328,7 @@ int main( void ) {
 	int c, t, b, ears, shrink;
 
 	TestFFT();
+	TestPartition();
 
 	for ( c = 0; c < (int)ARRAY_LEN( channels ); c++ ) {
 		for ( t = 0; t < (int)ARRAY_LEN( taps ); t++ ) {

@@ -512,7 +512,7 @@ Spatial backend: seconds of each reflection response simulated. Requires snd_res
 
 Default `steamaudio`; archived.
 
-Spatial backend: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).
+Spatial backend, with s_reflections: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).
 
 - `steamaudio`: Steam Audio's reflections, convolved in blocks (default)
 - `imagesource`: the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 through the MagLS decoder (with Steam Audio's reflections, s_reflectionOrder 3 and s_reflectionDecoder magls). On top of Steam Audio's reflections as s_imageSourceHandOver says, or of the engine's tail (s_reflectionEngine engine). The level's faces are read only while this is set
@@ -560,6 +560,12 @@ Default `1`; archived; 0 to 2, integer.
 
 Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesource, the early fill (#212): the energy of the first s_reflectionEarlyTime that the image sources' specular paths leave out (higher orders and the walls' diffuse share), from the engine's tracer (traced on the sound worker every s_reflectionInterval ms, and at once for a new sound position) and played as sparse noise from all round, with no added latency; the engine's tail then starts at the early part's end. 0: the image sources and the tail alone; 2: the whole field, the image sources' specular share too. Takes effect at the next trace.
 
+#### `s_reflectionFillDirection`
+
+Default `0`; archived; 0 to 1, integer.
+
+Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). 0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace.
+
 #### `s_reflectionFillMaxTaps`
 
 Default `1024`; archived; 0 to 8192, integer.
@@ -594,7 +600,7 @@ Spatial backend: rays traced per reflection simulation (more = smoother, slower)
 
 Default `1`; archived, latched; 0 to 1, integer.
 
-Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine). Requires snd_restart.
+Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine), the image sources' early reflections (s_reflectionEarly) included. Requires snd_restart.
 
 #### `s_reflectionSources`
 

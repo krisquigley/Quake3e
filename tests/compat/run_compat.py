@@ -17,7 +17,9 @@ With --ours (default when it has been built), the baseq3 cases are repeated
 with this repo's own QVMs (build/*/baseq3/zz-quake3e-game.pk3, from
 'make qvm-pk3').
 
-Clients run with SDL_VIDEODRIVER=offscreen, so they need a GPU but no display.
+Clients run headless with SDL's offscreen video driver, so they need a GPU
+but no display; where that driver doesn't work (the SDL bundled for macOS has
+none) each opens a window instead (#304).
 Each case uses its own temporary home folder. Exit status 0 when every case
 passes, 1 otherwise, 2 on a setup error. Never pass timescale.
 """
@@ -35,7 +37,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
 
 # lines that mean something went wrong (the engine prints these for VM faults,
 # bad syscalls, ERR_DROP / ERR_FATAL and crashes)
@@ -52,19 +54,6 @@ IGNORE_PATTERNS = [
     r"Could not open player filter file",          # CPMA, on every start without filters.txt
 ]
 IGNORE_RE = re.compile("|".join(IGNORE_PATTERNS), re.IGNORECASE)
-
-
-def find_binary(server):
-    pat = "quake3e.ded*" if server else "quake3e*"
-    for d in sorted(glob.glob(os.path.join(REPO, "build", "release-*"))) + \
-            sorted(glob.glob(os.path.join(REPO, "build", "debug-*"))):
-        for p in sorted(glob.glob(os.path.join(d, pat))):
-            name = os.path.basename(p)
-            if not os.path.isfile(p) or name.endswith((".so", ".dll", ".dylib")):
-                continue
-            if server == ("ded" in name):
-                return p
-    return None
 
 
 def find_our_pk3():
@@ -92,7 +81,8 @@ def run_case(case, args, workdir):
     cmd += case["args"]
     env = engine_env()
     if not case["server"]:
-        env["SDL_VIDEODRIVER"] = "offscreen"
+        env, video = headless_client(engine, os.path.expanduser(args.basepath), os.path.join(workdir, "video-probe"))
+        cmd += video
     log_path = os.path.join(home, "console.log")
     start = time.time()
     with open(log_path, "w") as log:
@@ -194,7 +184,7 @@ def main():
     ap.add_argument("--json", help="write a JSON report here")
     args = ap.parse_args()
 
-    args.server, args.client = find_binary(True), find_binary(False)
+    args.server, args.client = find_engine(dedicated=True), find_engine()
     if not os.path.isfile(os.path.join(os.path.expanduser(args.basepath), "baseq3", "pak0.pk3")):
         print(f"No baseq3/pak0.pk3 in {args.basepath}; pass --basepath.", file=sys.stderr)
         return 2

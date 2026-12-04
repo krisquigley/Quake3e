@@ -52,26 +52,13 @@ import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine  # noqa: E402  (tests/common: every harness starts the engine through it)
 DEFAULT_GOLDEN = os.path.join(os.path.expanduser("~"), ".cache", "quake3e-tests", "golden")
 RENDERERS = ("opengl", "vulkan")
 
 
 # ---------------------------------------------------------------------------
 # engine
-
-def find_client():
-    """The client binary in build/release-* (then debug-*), not the dedicated server."""
-    for d in sorted(glob.glob(os.path.join(REPO, "build", "release-*"))) + \
-            sorted(glob.glob(os.path.join(REPO, "build", "debug-*"))):
-        for p in sorted(glob.glob(os.path.join(d, "quake3e*"))):
-            name = os.path.basename(p)
-            if ".ded" in name or "_" in name or not os.path.isfile(p):
-                continue  # dedicated server, renderer libraries
-            if os.access(p, os.X_OK) or name.endswith(".exe"):
-                return p
-    return None
-
 
 def available_renderers(engine):
     d = os.path.dirname(engine)
@@ -207,7 +194,7 @@ def compare(golden, actual, w, h, tolerance):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", help="client binary (default: build/release-*/quake3e.*)")
+    ap.add_argument("--engine", help="client binary (default: find_engine in tests/common/engine_launch.py)")
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", "~/Downloads/q3a"),
                     help="game data folder containing baseq3/ (env Q3_BASEPATH)")
     ap.add_argument("--renderers", help="comma-separated, from opengl, vulkan "
@@ -230,7 +217,7 @@ def main():
     ap.add_argument("--json", help="write a JSON report here")
     args = ap.parse_args()
 
-    args.engine = args.engine or find_client()
+    args.engine = args.engine or find_engine()
     if not args.engine or not os.path.isfile(args.engine):
         print("No client binary; build with 'make release' or pass --engine.", file=sys.stderr)
         return 2

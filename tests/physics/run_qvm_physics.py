@@ -49,7 +49,7 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
 LINE = re.compile(r"phystest: (.*?) frames (\d+) hash ([0-9a-f]{16}) rollback (\S+) ray (\S+) players (\S+) world (\S+)")
 MATLINE = re.compile(r"physmat: (.*)")
 MAPLINE = re.compile(r"physmap: brushes (\d+) curves (\d+) pieces (\d+) skipped (\d+) rays (\d+) hits (\d+) agree (\d+) missed (\d+) behind (\d+) outside (-?\d+) extra (\d+) fingerprint ([0-9a-f]{8}) budget (\S+)")
@@ -77,7 +77,7 @@ def main():
     args = ap.parse_args()
     basepath = os.path.expanduser(args.basepath)
 
-    ded, client, pk3 = find("quake3e.ded.*"), find("quake3e.x*"), find("baseq3/zz-quake3e-game.pk3")
+    ded, client, pk3 = find_engine(dedicated=True), find_engine(), find("baseq3/zz-quake3e-game.pk3")
     if not ded or not pk3:
         print("Build the engine and QVMs first: make release qvm-pk3", file=sys.stderr)
         return 2
@@ -104,11 +104,11 @@ def main():
                              "+map", args.map, "+wait", "5", "+exec", "ded.cfg"], env=engine_env())
         results.append((f"dedicated vm_game {vm}", out, ["new", "kept", "new", "new"]))
         if client:
-            env = engine_env(SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy")
+            env, video = headless_client(client, basepath, os.path.join(home, "video-probe"), SDL_AUDIODRIVER="dummy")
             out = run(client_cmd + ["+set", "vm_game", vm, "+set", "vm_cgame", vm, "+set", "vm_ui", "2",
                                     "+set", "r_mode", "-1", "+set", "r_customwidth", "320",
                                     "+set", "r_customheight", "240", "+set", "s_initsound", "0",
-                                    "+map", args.map, "+exec", "client.cfg"], env=env)
+                                    "+map", args.map, "+exec", "client.cfg"] + video, env=env)
             results.append((f"client cgame+game vm {vm}", out, ["new", "new"]))
 
     failed = False
