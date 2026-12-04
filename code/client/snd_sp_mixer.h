@@ -63,7 +63,6 @@ typedef struct {
 	ambBus_t	*earlyBus;			// the image sources' early part, at order 3
 	float		earlyR[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];	// the last block's rotation
 	qboolean	primed;
-	int			frames;				// the block it decodes: the render block
 } spReflDecode_t;
 
 extern spChannel_t	sp_channels[MAX_CHANNELS];

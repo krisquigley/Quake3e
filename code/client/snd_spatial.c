@@ -747,9 +747,12 @@ static void SP_PathVoicesFree( void ) {
 }
 
 // s_reflectionEarly imagesource, with the reflections on: s_reflections
-// turns every reflection off, the image sources' included
+// turns every reflection off, the image sources' included. steamaudio,
+// removed with Steam Audio (#340), plays as imagesource when set after the
+// start (S_Spatial_Init resets it in a config)
 static qboolean SP_ImageAsked( void ) {
-	return s_reflections->integer && !Q_stricmp( s_reflectionEarly->string, "imagesource" );
+	return s_reflections->integer && ( !Q_stricmp( s_reflectionEarly->string, "imagesource" )
+		|| !Q_stricmp( s_reflectionEarly->string, "steamaudio" ) );
 }
 
 // asked for, where the image sources can run

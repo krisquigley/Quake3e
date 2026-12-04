@@ -298,7 +298,6 @@ spReflDecode_t	sp_reflDecode;		// the main mix's
 // a decode state of its own, for a mix apart from the main one (the tests)
 void SP_NewReflDecode( spReflDecode_t *d ) {
 	Com_Memset( d, 0, sizeof( *d ) );
-	d->frames = sp_block;
 	if ( sp_reflDecoder.h )
 		d->bus = AMB_CreateBus( &sp_reflDecoder, sp_block );
 	if ( sp_reflEarlyDecoder.h )
