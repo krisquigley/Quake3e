@@ -230,6 +230,9 @@ jobs:
       - name: Launcher
         if: success() || failure()
         run: python3 tests/launcher/run_launcher_tests.py 2>&1 | tee -a results.txt
+      - name: HRTF cooker
+        if: success() || failure()
+        run: python3 tests/audio/run_cooker_tests.py 2>&1 | tee -a results.txt
 
       - uses: actions/upload-artifact@v7
         if: failure()
