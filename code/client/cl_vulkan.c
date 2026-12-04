@@ -33,8 +33,10 @@ The Vulkan renderer ends the engine at its first failure, so CL_InitRef asks
 this first: whether the platform has a Vulkan library (VKimp_LoadLibrary),
 whether it makes a bare instance, and whether that instance lists a device.
 Each step that fails prints why. A later failure, in the device or the
-window's surface, still ends the engine, as before. It costs one instance
-made and destroyed, and only when Vulkan is chosen.
+window's surface, still ends the engine, as before. It runs whenever the
+renderer starts with Vulkan chosen, which is at each renderer restart
+(vid_restart, snd_restart), not only at start-up, and costs one instance
+made and destroyed each time.
 ==================
 */
 qboolean CL_VulkanCanStart( void )
