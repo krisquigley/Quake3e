@@ -425,7 +425,7 @@ Spatial backend: most a sound can lose through walls, in dB (highest band; lower
 
 Default `1`; archived; 0 to 1, integer.
 
-Spatial backend: doors, platforms and other moving brushes block sound too.
+Spatial backend: doors, platforms and other moving brushes block sound too, and with the engine's pathing (s_pathingEngine engine) shut the paths round corners through them.
 
 #### `s_occlusionStrength`
 

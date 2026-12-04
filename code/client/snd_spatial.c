@@ -673,6 +673,18 @@ static void SP_PathSearch( void ) {
 	spCmd_t cmd;
 	int i, k, searched = 0;
 
+	if ( on ) {
+		// the doors and platforms, as the occlusion poses them (#277), on the
+		// game's clock, which steps by the fixed frame time during capture
+		static spPoseSet_t poses;
+		static int last;
+		const float seconds = last ? Com_Clamp( 0.0f, 1.0f, ( cls.realtime - last ) * 0.001f ) : 0.0f;
+		last = cls.realtime;
+		if ( s_occlusionMovers->integer )
+			SP_MoverPoses( &poses );
+		PTH_UpdateMovers( s_occlusionMovers->integer ? &poses : NULL, seconds );
+	}
+
 	cmd.type = SPC_PATHS;
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
 		const int s = ( next + i ) % SP_REFL_SLOTS;
@@ -698,7 +710,7 @@ static void SP_PathSearch( void ) {
 				Com_Memcpy( cmd.u.paths.gain[k], paths[k].gain, sizeof( cmd.u.paths.gain[k] ) );
 			}
 			if ( !SP_Push( &cmd ) )
-				continue;		// the queue is full: searched again next frame
+				break;		// the queue is full: no more searches this frame, as each would be thrown away; this slot's comes next frame
 			sp_pathSearches++;
 			sp_pathsFound += found;
 		}
@@ -2172,6 +2184,13 @@ static void S_Spatial_SoundInfo( void ) {
 			Com_Printf( "pathing: the engine's, %s: %s, %i positions with paths; %i searches (%.0f us each on the main thread), %i paths found\n",
 				sp_pathMap[0] ? sp_pathMap : "no level", PTH_Describe(), playing, sp_pathSearches,
 				sp_pathSearches ? (double)sp_pathSearchUs / sp_pathSearches : 0.0, sp_pathsFound );
+			{
+				const pthMoverStats_t *ms = PTH_MoverStats();
+				Com_Printf( "pathing: movers (#277): %i blocking, %i links they can cover, %i shut; %i updates (%.1f us each, %i traces); "
+					"%i calls, %.1f us each, %i at most\n", ms->movers, ms->candidates, ms->closed, ms->updates,
+					ms->updates ? (double)ms->updateUs / ms->updates : 0.0, ms->tests, ms->calls,
+					ms->calls ? (double)ms->us / ms->calls : 0.0, (int)ms->maxUs );
+			}
 		}
 		if ( sp_tailActive ) {
 			Com_Printf( "reflections: the engine's late tail (#17), decoded by %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer )
@@ -2327,6 +2346,7 @@ static void S_Spatial_Shutdown( void ) {
 	Cmd_RemoveCommand( "s_reflectionBorrowTest" );
 	Cmd_RemoveCommand( "s_localSoundTest" );
 	Cmd_RemoveCommand( "s_pathingTest" );
+	Cmd_RemoveCommand( "s_pathingDoorTest" );
 	Cmd_RemoveCommand( "s_imageSourceTest" );
 	Cmd_RemoveCommand( "s_latencyTest" );
 	Cmd_RemoveCommand( "s_latencyClick" );
@@ -3744,6 +3764,50 @@ static void S_Spatial_ImageSourceTest_f( void ) {
 
 /*
 ================
+S_Spatial_PathingDoorTest_f
+
+s_pathingDoorTest <lx> <ly> <lz> <sx> <sy> <sz>
+
+The engine's paths from s to l with the doors and platforms as they stand,
+and raised clear (PTH_MoverTest, #277). Needs s_pathingEngine engine and a
+level; bakes the level first if needed.
+================
+*/
+static void S_Spatial_PathingDoorTest_f( void ) {
+	static spPoseSet_t standing;
+	vec3_t listener, source;
+	char map[MAX_QPATH];
+	int i;
+
+	if ( Cmd_Argc() < 7 ) {
+		Com_Printf( "usage: s_pathingDoorTest <lx> <ly> <lz> <sx> <sy> <sz>\n" );
+		return;
+	}
+	if ( !sp_started || !SP_EnginePathing() ) {
+		Com_Printf( "s_pathingDoorTest: needs s_backend spatial and s_pathingEngine engine\n" );
+		return;
+	}
+	SP_LoadedMap( map, sizeof( map ) );
+	if ( !map[0] ) {
+		Com_Printf( "s_pathingDoorTest: no map loaded\n" );
+		return;
+	}
+	SP_PathGraphForLevel( map );
+	if ( !PTH_Ready() ) {
+		Com_Printf( "s_pathingDoorTest: pathing not ready (%s)\n", PTH_Describe() );
+		return;
+	}
+	for ( i = 0; i < 3; i++ ) {
+		listener[i] = atof( Cmd_Argv( 1 + i ) );
+		source[i] = atof( Cmd_Argv( 4 + i ) );
+	}
+	SP_UpdateMovers();
+	SP_MoverPoses( &standing );
+	PTH_MoverTest( &standing, listener, source );
+}
+
+/*
+================
 S_Spatial_PathingTest_f
 
 s_pathingTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>
@@ -4535,7 +4599,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_occlusionStrength, "Spatial backend: scales how much sound walls block (1 = mass law: thicker walls block more, highs more than lows)." );
 	s_occlusionMovers = Cvar_Get( "s_occlusionMovers", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_occlusionMovers, "0", "1", CV_INTEGER );
-	Cvar_SetDescription( s_occlusionMovers, "Spatial backend: doors, platforms and other moving brushes block sound too." );
+	Cvar_SetDescription( s_occlusionMovers, "Spatial backend: doors, platforms and other moving brushes block sound too, and with the engine's pathing (s_pathingEngine engine) shut the paths round corners through them." );
 	s_occlusionMaxLoss = Cvar_Get( "s_occlusionMaxLoss", "30", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_occlusionMaxLoss, "0", "100", CV_FLOAT );
 	Cvar_SetDescription( s_occlusionMaxLoss, "Spatial backend: most a sound can lose through walls, in dB (highest band; lower bands are scaled down with it), so sounds behind thick walls stay audible." );
@@ -4982,6 +5046,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cmd_AddCommand( "s_reflectionBorrowTest", S_Spatial_ReflectionBorrowTest_f );
 	Cmd_AddCommand( "s_localSoundTest", S_Spatial_LocalSoundTest_f );
 	Cmd_AddCommand( "s_pathingTest", S_Spatial_PathingTest_f );
+	Cmd_AddCommand( "s_pathingDoorTest", S_Spatial_PathingDoorTest_f );
 	Cmd_AddCommand( "s_imageSourceTest", S_Spatial_ImageSourceTest_f );
 	Cmd_AddCommand( "s_latencyTest", S_Spatial_LatencyTest_f );
 	Cmd_AddCommand( "s_latencyClick", S_Spatial_LatencyClick_f );

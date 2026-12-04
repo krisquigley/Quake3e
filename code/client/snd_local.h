@@ -21,6 +21,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 // snd_local.h -- private sound definitions
 
+#ifndef SND_LOCAL_H
+#define SND_LOCAL_H
 
 #include "../qcommon/q_shared.h"
 #include "../qcommon/qcommon.h"
@@ -352,6 +354,10 @@ typedef struct {
 // the bytes of set that hold its poses
 #define SP_POSESET_BYTES( set )	( (size_t)( (byte *)&(set)->pose[(set)->num] - (byte *)(set) ) )
 
+// does the inline model index, posed as a mover, block sound? The one home of
+// that rule (snd_sp_occlusion.c, #277): solid, and not a trigger. Main thread.
+qboolean	SP_MoverBlocksSound( int index );
+
 // a direction of the model in the world
 static ID_INLINE void SP_PoseDir( const spPose_t *p, const vec3_t in, vec3_t out ) {
 	vec3_t t;
@@ -365,6 +371,46 @@ static ID_INLINE void SP_PoseDir( const spPose_t *p, const vec3_t in, vec3_t out
 static ID_INLINE void SP_PosePoint( const spPose_t *p, const vec3_t in, vec3_t out ) {
 	SP_PoseDir( p, in, out );
 	VectorAdd( out, p->origin, out );
+}
+
+// a point of the world in the model's frame: SP_PosePoint's inverse
+static ID_INLINE void SP_PoseLocal( const spPose_t *p, const vec3_t in, vec3_t out ) {
+	vec3_t d;
+	VectorSubtract( in, p->origin, d );
+	out[0] = DotProduct( d, p->axis[0] );
+	out[1] = DotProduct( d, p->axis[1] );
+	out[2] = DotProduct( d, p->axis[2] );
+}
+
+// does the segment a-b (grown by pad) touch the box? (occlusion's movers, and pathing's, #277)
+static ID_INLINE qboolean SND_SegmentTouchesBox( const vec3_t a, const vec3_t b, float pad, const vec3_t mins, const vec3_t maxs ) {
+	float t0 = 0.0f, t1 = 1.0f;
+	int i;
+
+	for ( i = 0; i < 3; i++ ) {
+		const float lo = mins[i] - pad, hi = maxs[i] + pad, d = b[i] - a[i];
+		if ( fabsf( d ) < 1e-6f ) {
+			if ( a[i] < lo || a[i] > hi )
+				return qfalse;
+		} else {
+			float ta = ( lo - a[i] ) / d, tb = ( hi - a[i] ) / d;
+			if ( ta > tb ) { const float t = ta; ta = tb; tb = t; }
+			if ( ta > t0 ) t0 = ta;
+			if ( tb < t1 ) t1 = tb;
+			if ( t0 > t1 )
+				return qfalse;
+		}
+	}
+	return qtrue;
+}
+
+// a mover a sound comes from: its box, padded by SND_OWN_MOVER_PAD, holds the
+// sound's point. The cgame plays a door's or a platform's own sounds at its
+// model's midpoint (CG_SetEntitySoundPosition), inside its brush, so neither
+// the occlusion nor the pathing counts that mover against them (#277)
+#define SND_OWN_MOVER_PAD	8.0f
+static ID_INLINE qboolean SND_SoundFromMover( const vec3_t source, const vec3_t mins, const vec3_t maxs ) {
+	return SND_SegmentTouchesBox( source, source, SND_OWN_MOVER_PAD, mins, maxs );
 }
 
 typedef struct spGeometry_s {
@@ -535,3 +581,5 @@ typedef struct {
 } dmaHints_t;
 
 extern dmaHints_t dmaHints;
+
+#endif // SND_LOCAL_H

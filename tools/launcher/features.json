@@ -197,7 +197,7 @@
         { "id": "occlusion_movers", "label": "Doors block sound", "type": "toggle", "default": true,
           "set": "s_occlusionMovers", "probe": "s_occlusionMovers", "modes": ["play", "menu", "connect"],
           "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },
-          "help": "Doors, lifts and platforms occlude sound." },
+          "help": "Doors, lifts and platforms occlude sound, and with the engine's pathing a shut door also shuts the paths round corners through its doorway (#277). Switchable in game (s_occlusionMovers)." },
         { "id": "pathing", "label": "Sound paths around corners", "type": "toggle", "default": true,
           "set": "s_pathing", "probe": "s_pathing", "modes": ["play", "menu", "connect"],
           "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },

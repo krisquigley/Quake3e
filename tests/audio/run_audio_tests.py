@@ -73,7 +73,13 @@ driver opens a 320x240 window for each run. Checks:
               and q3dm6, s_pathingCompare between spawn points whose straight
               line is blocked: the engine's own pathing (#87) against Steam
               Audio's, reported (who finds a way round, and the angle between
-              the arrivals).
+              the arrivals). At q3dm2's closed door, s_pathingDoorTest (#277):
+              without the movers a path goes through the doorway; with the
+              door standing, none that short; raised clear, it is back, at
+              half halfway through its links' fade. The movers' updates'
+              cost is reported. Standing on a q3dm6 jump pad, which is solid
+              in the BSP but a trigger, no link is shut. On q3dm19, whose
+              bobbing platforms never stop, the movers' cost is reported.
   imagesource The image sources (#16). s_imageSourceTest box builds shoebox rooms
               in code, each wall of another material: the faces must come out
               as the six walls, and the paths of orders 1 and 2 must be Allen
@@ -452,9 +458,14 @@ EYE_HEIGHT = 26
 # q3dm2: a closed double door (inline models *1 and *2, 64x20x194 each, at
 # y -2526..-2506); the player is parked well away so it stays closed
 DOOR_MAP = "q3dm2"
+BOB_MAP = "q3dm19"          # twelve func_bobbing platforms, 300 to 670 units of travel, that never stop (#277)
+BOB_SECONDS = 10
+PAD_MAP = "q3dm6"           # jump pads (trigger_push) whose brushes are solid in the BSP, and no other brush entity (#277)
 DOOR_PLAYER = (-1950, -2850, 40)
 DOOR_LISTENER = (-1950, -2612, 60)
 DOOR_SOURCE = (-1950, -2420, 60)
+DOOR_OWN_SOURCE = (-1952, -2516, 97)    # *2's midpoint, where the cgame plays its own sounds (CG_SetEntitySoundPosition)
+DOOR_OWN_MARKER = "pathingdoortest-own-sound"
 
 # motion test: (mode, rate) for s_spatialSweepTest; yaw in deg/s, pass in units/s
 MOTION_RUNS = (("yaw", 90), ("yaw", 360), ("yaw", 720), ("pass", 320))
@@ -889,8 +900,9 @@ def check_placements(args, results, variant, audio, rate, names):
                     % (got_itd / rate * 1e6, want_itd / rate * 1e6, got_ild, want_ild))
 
 
-def map_entities(basepath, mapname):
-    """The entities (key/value dicts) of a map inside the base game's pk3s."""
+def map_lump(basepath, mapname, lump):
+    """The bytes of one lump of a map inside the base game's pk3s, the last
+    pk3 holding it as the engine reads it; None without the map."""
     for pk3 in sorted(os.listdir(os.path.join(basepath, BASEGAME)), reverse=True):
         if not pk3.endswith(".pk3"):
             continue
@@ -899,10 +911,23 @@ def map_entities(basepath, mapname):
             if name not in z.namelist():
                 continue
             d = z.read(name)
-            ofs, ln = struct.unpack("<ii", d[8:16])
-            ents = d[ofs:ofs + ln].decode("latin1")
-            return [dict(re.findall(r'"([^"]+)" "([^"]*)"', block)) for block in re.findall(r"\{([^}]*)\}", ents)]
-    return []
+            ofs, ln = struct.unpack("<ii", d[8 + 8 * lump:16 + 8 * lump])
+            return d[ofs:ofs + ln]
+    return None
+
+
+def map_entities(basepath, mapname):
+    """The entities (key/value dicts) of a map inside the base game's pk3s."""
+    ents = map_lump(basepath, mapname, 0)
+    if ents is None:
+        return []
+    return [dict(re.findall(r'"([^"]+)" "([^"]*)"', block)) for block in re.findall(r"\{([^}]*)\}", ents.decode("latin1"))]
+
+
+def map_model_bounds(basepath, mapname):
+    """(mins, maxs) of each model of a map, the world's first: "*1" is [1]."""
+    models = map_lump(basepath, mapname, 7) or b""
+    return [(struct.unpack_from("<3f", models, i), struct.unpack_from("<3f", models, i + 12)) for i in range(0, len(models), 40)]
 
 
 def spawn_points(basepath, mapname):
@@ -2173,6 +2198,151 @@ PATH_COMPARE_PAIRS = 60                 # spawn pairs per map, at most
 def unit(az, el):
     a, e = np.radians(az), np.radians(el)
     return np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+
+
+PATH_DOOR_DETOUR = 64.0         # units: with the door shut, no path within this of the doorway's (#277)
+PATH_DOOR_HALF = (0.35, 0.65)   # a link's openness halfway through its fade
+MOVERS_LINE = (r"pathing: movers \(#277\): (\d+) blocking, (\d+) links they can cover, (\d+) shut; (\d+) updates "
+               r"\(([0-9.]+) us each, (\d+) traces\); (\d+) calls, ([0-9.]+) us each, (\d+) at most")
+DOOR_SUMMARY = r"pathingdoortest: (\d+) poses, (\d+) blocking movers, (\d+) links they can cover; the movers' calls (\d+) us at most"
+
+
+def test_pathing_door(args, work, results):
+    """s_pathingDoorTest at q3dm2's closed door (#277), with the engine's
+    pathing: the listener and the source on either side of it. Without the
+    movers a path goes through the doorway; with the door standing shut, its
+    links are shut and no path is as short; with it raised clear, the path is
+    back, at about half halfway through the links' fade, then whole; standing
+    again, shut again. The cost of a mover's update is reported. Then the
+    door's own sound, which plays from inside it: shut, it keeps the path it
+    has without the movers, as the door it comes from doesn't block it."""
+    variant = PATHS_VARIANT
+    if not map_entities(args.basepath, DOOR_MAP):
+        results.add(f"[{variant}] pathing: a door", "SKIP", f"needs {DOOR_MAP} (retail data)")
+        return
+    print(f"pathing door test ({variant})")
+    home = os.path.join(work, "pathing-door")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
+                     "+devmap", DOOR_MAP] + exec_script(home, "pathdoor", [
+                         "wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500",
+                         "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE),
+                         "echo " + DOOR_OWN_MARKER,
+                         "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_OWN_SOURCE), "quit"]))
+    out, _, own = out.partition(DOOR_OWN_MARKER)
+    cases = {m[0]: (int(m[1]), float(m[2]) if m[2] else None, float(m[3]) if m[3] else None, int(m[4]), int(m[5]), float(m[6]))
+             for m in re.findall(r"pathingdoortest: (.+?): (\d+) paths(?:, the shortest (\d+) units, its least open link ([\d.]+))?; "
+                                 r"(\d+) links closed; (\d+) fading, ([\d.]+) open on average", out)}
+    costs = re.findall(r"pathingdoortest: (.+?): (\d+) movers updated, ([\d.]+) us each on average, (\d+) link traces; the call (\d+) us", out)
+    summary = re.search(DOOR_SUMMARY, out)
+    names = ("without the movers", "as they stand", "raised, halfway through the fade", "raised", "back as they stand")
+    if any(n not in cases for n in names) or not summary:
+        results.add(f"[{variant}] pathing: a door", "FAIL", "missing s_pathingDoorTest output; engine log:\n" + out[-2000:])
+        return
+
+    def show(name):
+        n, shortest, open_, closed, fading, fade_open = cases[name]
+        return (f"{n} paths" + (f", the shortest {shortest:.0f} units at {open_:.2f} open" if n else "") + f"; {closed} links shut"
+                + (f"; {fading} fading, {fade_open:.2f} open on average" if fading else ""))
+
+    free = cases["without the movers"]
+    results.add(f"[{variant}] pathing: a door: without the movers, a path goes through the doorway",
+                "PASS" if free[0] > 0 else "FAIL", show("without the movers"))
+    if not free[0]:
+        return
+    through = free[1]
+    for name in ("as they stand", "back as they stand"):
+        n, shortest, open_, closed, fading, fade_open = cases[name]
+        results.add(f"[{variant}] pathing: a door: {name}, it shuts the path through the doorway",
+                    "PASS" if closed > 0 and ( n == 0 or shortest >= through + PATH_DOOR_DETOUR ) else "FAIL",
+                    show(name) + f" (none within {PATH_DOOR_DETOUR:.0f} units of the doorway's {through:.0f})")
+    # the fade is the doorway's links': a path crossing it by an end, the sound's
+    # or the listener's own sight of a probe beyond, follows the door at once
+    n, shortest, open_, closed, fading, fade_open = cases["raised, halfway through the fade"]
+    results.add(f"[{variant}] pathing: a door: raised, its links fade open and the path through the doorway is back",
+                "PASS" if n and abs(shortest - through) <= 1.0 and fading > 0 and PATH_DOOR_HALF[0] <= fade_open <= PATH_DOOR_HALF[1] else "FAIL",
+                show("raised, halfway through the fade") + f" halfway through the fade (the links {PATH_DOOR_HALF[0]} to {PATH_DOOR_HALF[1]} open)")
+    n, shortest, open_, closed, fading, fade_open = cases["raised"]
+    results.add(f"[{variant}] pathing: a door: raised clear, the path through the doorway is back",
+                "PASS" if n and abs(shortest - through) <= 1.0 and open_ >= 0.999 and closed == 0 and fading == 0 else "FAIL", show("raised"))
+    results.add(f"[{variant}] pathing: a door: the movers' updates", "INFO",
+                f"{summary[1]} poses, {summary[2]} blocking movers, {summary[3]} links they can cover; "
+                + "; ".join(f"{what}: {upd} updated, {us} us each, {tests} traces" for what, upd, us, tests, call in costs)
+                + f"; a frame's call at most {summary[4]} us")
+
+    # the door's own sound, from inside it: the door it comes from doesn't block it
+    own_cases = {m[0]: (int(m[1]), float(m[2]) if m[2] else None)
+                 for m in re.findall(r"pathingdoortest: (.+?): (\d+) paths(?:, the shortest (\d+) units)?", own)}
+    alone, shut = own_cases.get("without the movers"), own_cases.get("as they stand")
+    ok = bool(alone and shut and alone[0] and shut[0] and abs(shut[1] - alone[1]) <= 1.0)
+    results.add(f"[{variant}] pathing: a door's own sound, from inside it shut, keeps its paths",
+                "PASS" if ok else "FAIL",
+                "; ".join(f"{name}: {c[0]} paths" + (f", the shortest {c[1]:.0f} units" if c[0] else "")
+                          for name, c in (("without the movers", alone), ("as they stand", shut)) if c)
+                or "missing s_pathingDoorTest output; engine log:\n" + own[-2000:])
+
+
+def test_pathing_bobbing(args, work, results):
+    """q3dm19's bobbing platforms (#277), which never stop: each is traced
+    again once it has moved PTH_RETEST_MOVE, and then only the links near it.
+    Stands at the spawn point nearest them for BOB_SECONDS and reports
+    s_info's movers line: the platforms seen, their updates and traces, and
+    the frame's call on average and at most."""
+    variant = PATHS_VARIANT
+    bobs = [int(kv["model"][1:]) for kv in map_entities(args.basepath, BOB_MAP)
+            if kv.get("classname") == "func_bobbing" and kv.get("model", "").startswith("*")]
+    if not bobs:
+        results.add(f"[{variant}] pathing: bobbing platforms", "SKIP", f"needs {BOB_MAP} (retail data)")
+        return
+    bounds = map_model_bounds(args.basepath, BOB_MAP)
+    centre = [sum((bounds[m][0][k] + bounds[m][1][k]) / 2 for m in bobs) / len(bobs) for k in range(3)]
+    spawn = min(spawn_points(args.basepath, BOB_MAP), key=lambda p: sum((a - b) ** 2 for a, b in zip(p, centre)))
+    home = os.path.join(work, "pathing-bobbing")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
+                     "+devmap", BOB_MAP] + exec_script(home, "pathbob", [
+                         "wait 25", "noclip", "setviewpos %g %g %g 0" % (spawn[0], spawn[1], spawn[2] + 40),
+                         f"wait {BOB_SECONDS * 125}", "s_info", "quit"]))
+    m = (re.findall(MOVERS_LINE, out) or [None])[-1]
+    if not m:
+        results.add(f"[{variant}] pathing: bobbing platforms", "FAIL", "missing s_info's movers line; engine log:\n" + out[-2000:])
+        return
+    seen, links, shut, updates, update_us, traces, calls, call_us, call_max = m
+    results.add(f"[{variant}] pathing: bobbing platforms, the movers' cost", "INFO",
+                f"{seen} of {len(bobs)} platforms seen, {links} links they can cover; over {calls} frames {updates} updates "
+                f"({update_us} us each, {traces} traces), the frame's call {call_us} us on average, {call_max} us at most")
+
+
+def test_pathing_pads(args, work, results):
+    """s_pathingDoorTest standing on one of q3dm6's jump pads (#277): they come
+    in the snapshot as brush entities, and their brushes are solid in the BSP
+    (textures/common/trigger), but they are triggers, and shut no link."""
+    variant = PATHS_VARIANT
+    pads = [int(kv["model"][1:]) for kv in map_entities(args.basepath, PAD_MAP)
+            if kv.get("classname") == "trigger_push" and kv.get("model", "").startswith("*")]
+    if not pads:
+        results.add(f"[{variant}] pathing: jump pads", "SKIP", f"needs {PAD_MAP} (retail data)")
+        return
+    mins, maxs = map_model_bounds(args.basepath, PAD_MAP)[pads[0]]
+    above = ((mins[0] + maxs[0]) / 2, (mins[1] + maxs[1]) / 2, maxs[2] + 48)
+    spawn = min(spawn_points(args.basepath, PAD_MAP), key=lambda p: sum((a - b) ** 2 for a, b in zip(p, above)))
+    home = os.path.join(work, "pathing-pads")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
+                     "+devmap", PAD_MAP] + exec_script(home, "pathpads", [
+                         "wait 25", "noclip", "setviewpos %g %g %g 0" % above, "wait 100",
+                         "s_pathingDoorTest " + " ".join("%g" % v for v in above + spawn), "quit"]))
+    summary = re.search(DOOR_SUMMARY, out)
+    if not summary:
+        results.add(f"[{variant}] pathing: jump pads", "FAIL", "missing s_pathingDoorTest output; engine log:\n" + out[-2000:])
+        return
+    poses, blocking, links = int(summary[1]), int(summary[2]), int(summary[3])
+    results.add(f"[{variant}] pathing: jump pads in sight shut no link",
+                "PASS" if poses > 0 and blocking == 0 and links == 0 else "FAIL",
+                f"{poses} posed, {blocking} blocking movers, {links} links they can cover")
 
 
 def test_path_compare(args, work, results):
@@ -3854,6 +4024,9 @@ def main():
             test_pathing(args, work, results, variant)
         if PATHS_VARIANT in VARIANTS:
             test_pathing_demo(args, work, results, PATHS_VARIANT)
+            test_pathing_door(args, work, results)
+            test_pathing_pads(args, work, results)
+            test_pathing_bobbing(args, work, results)
         if REFL_VARIANT in VARIANTS:
             test_path_compare(args, work, results)
     if args.only in (None, "width"):
