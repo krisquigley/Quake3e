@@ -1005,6 +1005,24 @@ def map_model_bounds(basepath, mapname):
     return [(struct.unpack_from("<3f", models, i), struct.unpack_from("<3f", models, i + 12)) for i in range(0, len(models), 40)]
 
 
+def map_points_outside(basepath, mapname, points):
+    """The points that are outside a map's open space: each one walked down
+    the BSP tree (planes lump 2, nodes 3, leafs 4) to its leaf, which is
+    outside when its cluster is -1 (in a wall, or in the void beyond one).
+    A test place there has no field, and its reflections are silent (#363)."""
+    planes, nodes, leafs = (map_lump(basepath, mapname, n) or b"" for n in (2, 3, 4))
+    out = []
+    for p in points:
+        n = 0
+        while n >= 0:
+            plane, front, back = struct.unpack_from("<3i", nodes, n * 36)
+            nx, ny, nz, dist = struct.unpack_from("<4f", planes, plane * 16)
+            n = front if nx * p[0] + ny * p[1] + nz * p[2] - dist >= 0 else back
+        if struct.unpack_from("<i", leafs, (-n - 1) * 48)[0] < 0:
+            out.append(p)
+    return out
+
+
 def spawn_points(basepath, mapname):
     """info_player_deathmatch origins from a map inside the base game's pk3s."""
     return [tuple(float(v) for v in kv["origin"].split()) for kv in map_entities(basepath, mapname)
@@ -1354,7 +1372,7 @@ def test_imagesource_fill_order3(args, work, results):
     build = host_build()[0]
     ild_min, turn_min = FILL3_LIMITS.get(build, (0.0, 0.0))
     print("early fill order 3")
-    places = [(i, dy) for i in REFL_SPAWNS for dy in IS_FILLDIR_OFFSETS]
+    places = fill_places(args, spawns, results, "early fill order 3")
     base = VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
                                             "+set", "s_reflectionOrder", "3"]
     renders, lateral, rate, logs = {}, {}, 48000, {}
@@ -1426,8 +1444,8 @@ def test_imagesource_fill_order3(args, work, results):
     if not level:
         results.add("early fill order 3", "FAIL", "no renders; engine log:\n" + out[-2000:])
         return
-    if len(level) < len(places):
-        results.add("early fill order 3: every place rendered", "FAIL", "%d of %d places with all five renders" % (len(level), len(places)))
+    results.add("early fill order 3: every place rendered", "PASS" if len(level) == len(places) else "FAIL",
+                "%d of %d places with all five renders, each with reflections in the fill's part" % (len(level), len(places)))
     med = np.median(np.array(level), axis=0)
     results.add("early fill order 3: its level per band, as the isotropic fill's",
                 "PASS" if all(abs(v) <= FILL3_LEVEL_DB for v in med) else "FAIL",
@@ -2086,13 +2104,33 @@ def test_imagesource_fill(args, work, results):
                     "100 to 500 ms %+.2f dB with the fill (within %.1f)" % (late, IS_FILL_LATE_DB))
 
 
-IS_FILLDIR_OFFSETS = (-160, -96, -48, 48, 96, 160)   # units to the listener's left (+y) of each spawn: some places near a wall
+# units to the listener's left (+y) of each spawn, all in the room: a wall is
+# 28 to 44 units to the left of both spawns, so the last places are near it.
+# Until #363, 48 to 160 put 6 of the 12 places in that wall or beyond it,
+# where 4 of them had no field at all and were left out unseen
+IS_FILLDIR_OFFSETS = (-160, -96, -48, -16, 8, 20)
 IS_FILLDIR_WINDOW = (0.01, 0.1)      # s after the direct sound: the fill's part, past the first image-source paths
 # the limits, from one darwin-aarch64 run (#291): 8 places with a field, 4 of them lateral
 IS_FILLDIR_MIN_LATERAL = 0.10        # the field's mean direction this far to a side (mid band) counts as lateral (measured 0.10 to 0.22)
 IS_FILLDIR_ILD_DB = 0.5              # at each lateral place the ILD moves toward that side by at least this (measured +0.87 to +3.16 dB)
 IS_FILLDIR_IACC = 0.03               # and the IACC rises by at least this on average over them (measured +0.10; +0.01 to +0.20 each)
 IS_FILLDIR_SIGN_LATERAL = 0.05       # at every place this far to a side the ILD moves the field's way at all (measured 6 of 6)
+
+
+def fill_places(args, spawns, results, name):
+    """test_imagesource_fill_direction's places, (spawn, offset), with a row
+    that each one's listener and source are in the map's open space (#363)."""
+    places = [(i, dy) for i in REFL_SPAWNS for dy in IS_FILLDIR_OFFSETS]
+    outside = []
+    for i, dy in places:
+        x, y, z = spawns[i]
+        ends = [(x, y + dy, z + EYE_HEIGHT), (x + IS_AB_AHEAD[0], y + dy, z + EYE_HEIGHT)]
+        if map_points_outside(args.basepath, OCCLUSION_MAP, ends):
+            outside.append("spawn %d %+d" % (i, dy))
+    results.add(f"{name}: every place in the room", "PASS" if not outside else "FAIL",
+                "%d places, listener and source in %s's open space" % (len(places), OCCLUSION_MAP) if not outside
+                else "outside it (in a wall or beyond one): " + ", ".join(outside))
+    return places
 
 
 def iacc(l, r, rate, lag_ms=1.0):
@@ -2121,7 +2159,7 @@ def test_imagesource_fill_direction(args, work, results):
         results.add("early fill direction", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
         return
     print("early fill direction")
-    places = [(i, dy) for i in REFL_SPAWNS for dy in IS_FILLDIR_OFFSETS]
+    places = fill_places(args, spawns, results, "early fill direction")
     base = VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"]
     renders, lateral, rate = {}, {}, 48000
     for on in (0, 1):
