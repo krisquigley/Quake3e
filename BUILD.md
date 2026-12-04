@@ -130,9 +130,11 @@ The build uses the SDL2 bundled in `code/libsdl/macosx`, and copies it beside th
 
 Build with: `make`
 
-As on Linux, the renderers are libraries beside the engine binary, `quake3e_opengl_<arch>.dylib` and `quake3e_vulkan_<arch>.dylib`, and `cl_renderer` picks one (`vulkan` by default; where Vulkan can't start, the engine uses OpenGL, #317). Copy the resulting binary and libraries together from the created `build` directory. `make USE_RENDERER_DLOPEN=0` links one renderer into the engine instead: OpenGL, unless `RENDERER_DEFAULT=vulkan`. The app bundle (`make-macosx-ub2.sh`) is built that way, with OpenGL whatever `RENDERER_DEFAULT` is: a bundle with Vulkan linked in would have no OpenGL to fall back to (#317).
+As on Linux, the renderers are libraries beside the engine binary, `quake3e_opengl_<arch>.dylib` and `quake3e_vulkan_<arch>.dylib`, and `cl_renderer` picks one (`vulkan` by default; where Vulkan can't start, the engine uses OpenGL, #317). Copy the resulting binary and libraries together from the created `build` directory. `make USE_RENDERER_DLOPEN=0` links one renderer into the engine instead: OpenGL, unless `RENDERER_DEFAULT=vulkan`.
 
-A macOS build folder from before #294 has objects built for a linked-in renderer, so the renderer libraries fail to link in it (undefined symbols such as `_Com_Error`): run `make clean` in it once.
+The app bundle that `make-macosx-ub2.sh` builds holds a universal binary for x86_64 and aarch64, and each architecture's renderer libraries, in `quake3e.app/Contents/MacOS`. The engine looks for its renderers there first, then beside the `.app` (#333). `MOLTENVK=<path to libMoltenVK.dylib> ./make-macosx-ub2.sh` puts MoltenVK in the bundle too, with its licence in `Contents/Resources`. MoltenVK's release dylib is universal, so one copy serves both architectures. That copy stays in the build folders until `PLATFORM=darwin ARCH=x86_64 make clean` and `PLATFORM=darwin ARCH=aarch64 make clean` remove it, so a later `make-macosx-ub2.sh` without `MOLTENVK` still bundles it.
+
+A macOS build folder from before #294, or one that `make-macosx-ub2.sh` built before #333, has objects built for a linked-in renderer, so the renderer libraries fail to link in it (undefined symbols such as `_Com_Error`): run `make clean` in it once.
 
 The Vulkan renderer runs on MoltenVK, which macOS doesn't come with. Any one of these will do:
 

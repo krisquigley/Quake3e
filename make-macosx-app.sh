@@ -315,3 +315,44 @@ function action()
 # executables
 action "${BUNDLEBINDIR}/${EXECUTABLE_NAME}"				"${Q3E_CLIENT_ARCHS}"
 action "${BUNDLEBINDIR}/${DEDICATED_NAME}"				"${Q3E_SERVER_ARCHS}"
+
+# renderers, from builds that load theirs (USE_RENDERER_DLOPEN=1): each
+# architecture's own files, under the names they were built with. Each half of
+# the universal binary loads the ones named for its architecture
+# (quake3e_<renderer>_<arch>.dylib), from Contents/MacOS first (#333).
+for ARCH in ${VALID_ARCHS}; do
+	for LIB in "${OBJROOT}/${TARGET_NAME}-darwin-${ARCH}/${PRODUCT_NAME}_"*"_${ARCH}.dylib"; do
+		if [ -e "${LIB}" ]; then
+			cp "${LIB}" "${BUNDLEBINDIR}/" || exit 1;
+		fi
+	done
+done
+
+# MoltenVK, when the builds have it (make MOLTENVK=): in Contents/MacOS, where
+# the client looks for it, and its licence in Contents/Resources (#333)
+MOLTENVK_DIR=""
+for ARCH in ${VALID_ARCHS}; do
+	if [ -e "${OBJROOT}/${TARGET_NAME}-darwin-${ARCH}/libMoltenVK.dylib" ]; then
+		MOLTENVK_DIR="${OBJROOT}/${TARGET_NAME}-darwin-${ARCH}"
+		break
+	fi
+done
+if [ "${MOLTENVK_DIR}" != "" ]; then
+	cp "${MOLTENVK_DIR}/libMoltenVK.dylib" "${BUNDLEBINDIR}/" || exit 1;
+	cp "${MOLTENVK_DIR}/libMoltenVK-LICENSE.txt" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/" || exit 1;
+
+	# one copy serves every half of the binary that it has a slice for; the
+	# others use the OpenGL renderer
+	if [ -x "${HAS_LIPO}" ]; then
+		for ARCH in ${VALID_ARCHS}; do
+			case "${ARCH}" in
+				aarch64) SLICE="arm64" ;;
+				x86) SLICE="i386" ;;
+				*) SLICE="${ARCH}" ;;
+			esac
+			if ! "${HAS_LIPO}" "${BUNDLEBINDIR}/libMoltenVK.dylib" -verify_arch "${SLICE}" 2> /dev/null; then
+				echo "WARNING: libMoltenVK.dylib has no ${SLICE} slice, so the ${ARCH} binary will use the OpenGL renderer"
+			fi
+		done
+	fi
+fi
