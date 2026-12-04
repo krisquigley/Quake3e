@@ -38,14 +38,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * then goes on, diffusely (cosine-weighted) with the scattering's
  * probability and specularly otherwise, from a generator seeded per ray.
  *
- * The directions' sines and cosines and the air's exp are the engine's
- * deterministic DM_Sin, DM_Cos and DM_Exp, not libm's (#352): libm's differ
- * between C libraries, and clang fuses sinf and cosf into a sincos that
- * differs again. TR_PI is a double, as M_PI is in glibc's and Apple's
- * math.h but not in q_shared.h's fallback (MSVC). So the field is the same
- * bits with gcc and clang at any -O level, on x86-64 (SSE2) and arm64, at
- * -ffp-contract=off as the engine builds; not under -ffast-math (the MinGW
- * builds) or with x87 doubles.
+ * The directions' sines and cosines, the air's exp and TR_Decay's log10 are
+ * the engine's deterministic DM_Sin, DM_Cos, DM_Exp and DM_Log10, not libm's
+ * (#352, #362): libm's differ between C libraries, and clang fuses sinf and
+ * cosf into a sincos that differs again. TR_PI is a double, as M_PI is in
+ * glibc's and Apple's math.h but not in q_shared.h's fallback (MSVC). So the
+ * field is the same bits with gcc and clang at any -O level, on x86-64 (SSE2)
+ * and arm64, at -ffp-contract=off as the engine builds; not under -ffast-math
+ * (the MinGW builds) or with x87 doubles.
  */
 
 #include "snd_tracer.h"
@@ -709,8 +709,12 @@ void TR_Decay( const float *energy, int bins, float binSeconds, trDecay_t *out )
 		free( edc );
 		return;
 	}
-	for ( i = 0; i < bins; i++ )
-		edc[i] = edc[i] > 0.0 ? 10.0 * log10( edc[i] / sum ) : -1000.0;
+	// in dB with the engine's deterministic log10, not libm's (#362): the rooms'
+	// T60 and EDT come from this. A level below float's range counts as silence
+	for ( i = 0; i < bins; i++ ) {
+		const float level = (float)( edc[i] / sum );
+		edc[i] = level > 0.0f ? 10.0 * DM_Log10( level ) : -1000.0;
+	}
 	for ( r = 0; r < 3; r++ ) {
 		double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0, slope;
 		int n = 0;

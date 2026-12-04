@@ -1186,7 +1186,7 @@ float Q_acos(float c) {
 
 DETERMINISTIC MATHS
 
-sin, cos, atan2, acos, sqrt and exp that give bit-identical results on every
+sin, cos, atan2, acos, sqrt, exp and log10 that give bit-identical results on every
 platform, compiler and C library, for simulations that must match across
 machines (determinism tests, rollback netcode). libm's versions differ between
 C libraries in the last bits.
@@ -1404,6 +1404,42 @@ float DM_Exp( float f ) {
 		+ r * ( 1.0 / 720.0 + r * ( 1.0 / 5040.0 + r * ( 1.0 / 40320.0 + r * ( 1.0 / 362880.0
 		+ r * ( 1.0 / 3628800.0 ) ) ) ) ) ) ) ) ) );
 	return (float)( p * DM_Pow2( (int)k ) );	// exact: k is in [-159, 145]; then one rounding to float
+}
+
+#define DM_SQRT2	1.41421356237309514547e+00
+#define DM_INVLN10	4.34294481903251816668e-01	// 1 / ln 10
+
+float DM_Log10( float f ) {
+	union { double d; uint64_t u; } x;
+	double s, s2, lnm;
+	int e;
+	if ( DM_IsNaN( f ) || f < 0.0f )
+		return DM_NaN();
+	if ( f == 0.0f ) {		// -infinity, from the bits
+		floatint_t fi;
+		fi.u = 0xff800000u;
+		return fi.f;
+	}
+	if ( DM_IsInf( f ) )
+		return f;
+	// f = 2^e m with sqrt(1/2) < m <= sqrt(2), from the bits: as a double, float's
+	// subnormals are normal
+	x.d = f;
+	e = (int)( ( x.u >> 52 ) & 0x7ff ) - 1023;
+	x.u = ( x.u & 0x000fffffffffffffULL ) | 0x3ff0000000000000ULL;	// [1, 2)
+	if ( x.d > DM_SQRT2 ) {
+		x.d *= 0.5;
+		e++;
+	}
+	// ln m = 2 atanh s, s = (m - 1) / (m + 1), |s| <= 0.1716; m - 1 is exact.
+	// The series to s^21: the remainder is under 1e-18 of the result
+	s = ( x.d - 1.0 ) / ( x.d + 1.0 );
+	s2 = s * s;
+	lnm = 2.0 * s * ( 1.0 + s2 * ( 1.0 / 3.0 + s2 * ( 1.0 / 5.0 + s2 * ( 1.0 / 7.0 + s2 * ( 1.0 / 9.0
+		+ s2 * ( 1.0 / 11.0 + s2 * ( 1.0 / 13.0 + s2 * ( 1.0 / 15.0 + s2 * ( 1.0 / 17.0
+		+ s2 * ( 1.0 / 19.0 + s2 * ( 1.0 / 21.0 ) ) ) ) ) ) ) ) ) ) );
+	// ln f = e ln 2 + ln m, e * DM_LN2_HI exact (|e| <= 149); then one rounding to float
+	return (float)( ( e * DM_LN2_HI + ( e * DM_LN2_LO + lnm ) ) * DM_INVLN10 );
 }
 
 void DM_AngleVectors( const vec3_t angles, vec3_t forward, vec3_t right, vec3_t up ) {
