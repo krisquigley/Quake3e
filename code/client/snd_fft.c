@@ -407,7 +407,7 @@ void FFT_Forward( const fftPlan_t *plan, const float *const in[FFT_LANES], float
 void FFT_Inverse( const fftPlan_t *plan, const float *re, const float *im, float *const out[FFT_LANES], int first, float *work ) {
 	const int half = plan->half, count = half * FFT_LANES;
 	float *zr = work, *zi = work + count;
-	float *o0 = out[0] - first, *o1 = out[1] - first, *o2 = out[2] - first, *o3 = out[3] - first;
+	float *o0 = out[0], *o1 = out[1], *o2 = out[2], *o3 = out[3];
 	int m, k;
 
 	/*
@@ -438,14 +438,17 @@ void FFT_Inverse( const fftPlan_t *plan, const float *re, const float *im, float
 	// the inverse transform: the forward one with re and im swapped
 	FFT_Complex( plan, zi, zr, work + 3 * count, work + 2 * count, &zi, &zr );
 
+	// sample 2m into out[l][2m - first], indexed from out[l] itself: a pointer
+	// before the start of the caller's array would be undefined behaviour
 	for ( m = first / 2; m < half; m += 2 ) {
+		const int i = 2 * m - first;
 		fftV r0 = FFT_Load( zr + m * FFT_LANES ), r1 = FFT_Load( zi + m * FFT_LANES );
 		fftV r2 = FFT_Load( zr + ( m + 1 ) * FFT_LANES ), r3 = FFT_Load( zi + ( m + 1 ) * FFT_LANES );
 		FFT_Transpose( r0, r1, r2, r3 );
-		FFT_Store( o0 + 2 * m, r0 );
-		FFT_Store( o1 + 2 * m, r1 );
-		FFT_Store( o2 + 2 * m, r2 );
-		FFT_Store( o3 + 2 * m, r3 );
+		FFT_Store( o0 + i, r0 );
+		FFT_Store( o1 + i, r1 );
+		FFT_Store( o2 + i, r2 );
+		FFT_Store( o3 + i, r3 );
 	}
 }
 
