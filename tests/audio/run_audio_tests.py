@@ -1844,11 +1844,21 @@ def test_imagesource_fill_direction(args, work, results):
             cmds.append(f"s_reflectionTest {IS_CLICK} filldir-{i}-{dy}.wav " + " ".join("%g" % v for v in pos))
         out = run_engine(args, home, base + ["+set", "s_reflectionFillDirection", str(on), "+map", OCCLUSION_MAP]
                          + exec_script(home, "filldir", cmds) + ["+quit"])
-        # each render's own lines come before its "wrote": the field's direction per band, with the option
-        chunks = re.split(r"(?=reflectiontest: wrote )", out)
-        dirs = [re.findall(r"reflectiontest: early fill direction band (\d): ([-\d.]+) ([-\d.]+) ([-\d.]+)", c) for c in chunks]
-        for n, (i, dy) in enumerate(places):
-            path = os.path.join(home, "baseq3", f"filldir-{i}-{dy}.wav")
+        # each render's own lines come before its "wrote <file>": the field's
+        # direction per band, band 0 first, with the option. Kept by that file,
+        # so a render that stops before its "wrote" lends its lines to no other
+        # place (#310)
+        dirs, lines = {}, []
+        for line in out.splitlines():
+            d = re.match(r"reflectiontest: early fill direction band (\d): ([-\d.]+) ([-\d.]+) ([-\d.]+)", line)
+            w = re.match(r"reflectiontest: wrote (\S+)", line)
+            if d:
+                lines = ([] if d[1] == "0" else lines) + [d.groups()]
+            elif w:
+                dirs[w[1]], lines = lines, []
+        for i, dy in places:
+            name = f"filldir-{i}-{dy}.wav"
+            path = os.path.join(home, "baseq3", name)
             if not os.path.exists(path):
                 continue
             audio, rate = read_wav(path)
@@ -1856,8 +1866,8 @@ def test_imagesource_fill_direction(args, work, results):
             refl = audio[seg:2 * seg].astype(np.float64) - audio[:seg].astype(np.float64)
             a, b = int(IS_FILLDIR_WINDOW[0] * rate), int(IS_FILLDIR_WINDOW[1] * rate)
             renders[(on, i, dy)] = refl[a:b]
-            if on and n < len(dirs):
-                mid = [d for d in dirs[n] if d[0] == "1"]
+            if on:
+                mid = [d for d in dirs.get(name, []) if d[0] == "1"]
                 if mid:
                     lateral[(i, dy)] = float(mid[0][2])
     if not lateral:
