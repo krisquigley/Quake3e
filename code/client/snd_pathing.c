@@ -51,8 +51,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   and not a trigger such as a jump pad) has as its links those whose
  *   segment passes through the box it has been in (grown by PTH_SWEPT_MARGIN
  *   when it leaves it, and those links found again); any other has none.
- *   When it moves, each of its links is traced against it, in its own frame
- *   as CM_TransformedBoxTrace traces: covered, the link is closed. A link's
+ *   When any point of it has moved PTH_RETEST_MOVE since its links were
+ *   last traced, or it has come to rest elsewhere, those of its links that
+ *   touch its box as posed now are traced against it, in its own frame as
+ *   CM_TransformedBoxTrace traces: covered, the link is closed. A link's
  *   openness then glides over PTH_LINK_FADE; the search leaves out a link at
  *   0, and a path's gains take the least open link on it (PTH_Taut). The
  *   ends and the taut segments are traced against the movers as posed now
@@ -76,6 +78,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define PTH_TURN_ONSET		DEG2RAD( 15.0f )
 #define PTH_COVER_PAD		4.0f		// units round a mover's box that a link passes through to be one it can cover
 #define PTH_SWEPT_MARGIN	64.0f		// units the box a mover is watched in grows by past where it has been
+// units any point of a mover may move before its links are traced again: half
+// the radius a probe's rays start within (PTH_RADIUS), so below the graph's
+// own grain. A mover that comes to rest is traced where it stopped
+#define PTH_RETEST_MOVE		( PTH_RADIUS * 0.5f )
 
 // the bands' centres: geometric means of 200 Hz to PTH_XOVER_LOW, the two crossovers, and PTH_XOVER_HIGH to 22 kHz
 static const float pth_bandCentre[PTH_BANDS] = { 400.0f, 2530.0f, 13270.0f };
@@ -100,6 +106,7 @@ typedef struct {
 // a door, platform or other brush entity, by its inline model (#277)
 typedef struct {
 	int			state;				// 0 not seen yet, 1 blocks sound (watched), -1 doesn't: covers nothing
+	float		radius;				// of its bounds round its origin
 	qboolean	haveSwept;
 	vec3_t		sweptMin, sweptMax;	// the box it is watched in: where it has been, and PTH_SWEPT_MARGIN
 	int			*pairs;				// the links it can cover, 4 ints each: the link from the lower probe and the link back, the two probes, the lower first
@@ -107,6 +114,8 @@ typedef struct {
 	int			numPairs;
 	qboolean	haveTraced;
 	spPose_t	traced;				// that pose
+	qboolean	haveLast;
+	spPose_t	last;				// the pose the frame before
 } pthMover_t;
 
 // a mover that blocks sound, as posed now
@@ -876,18 +885,37 @@ static void PTH_FindLinks( pthMover_t *mv ) {
 }
 
 
+// the most any point within radius of a mover's origin moved from pose a to b:
+// the origin's move, and radius times the axes' (Cauchy-Schwarz)
+static float PTH_PoseMove( float radius, const spPose_t *a, const spPose_t *b ) {
+	float turn = 0.0f;
+	int k;
+	for ( k = 0; k < 3; k++ ) {
+		vec3_t d;
+		VectorSubtract( a->axis[k], b->axis[k], d );
+		turn += DotProduct( d, d );
+	}
+	return Distance( a->origin, b->origin ) + radius * sqrtf( turn );
+}
+
+
 // one mover as posed now: its links traced again when it has moved
+// PTH_RETEST_MOVE since they were, or come to rest elsewhere
 static void PTH_Watch( const spPose_t *pose ) {
 	pthMover_t *mv = &pth.movers[pose->model];
 	const clipHandle_t model = CM_InlineModel( pose->model );
 	vec3_t absmin, absmax;
+	qboolean still;
 	int64_t t0;
-	int k;
+	int k, traced = 0;
 
 	if ( !mv->state ) {
+		vec3_t mins, maxs;
 		mv->state = SP_MoverBlocksSound( pose->model ) ? 1 : -1;
 		if ( mv->state > 0 )
 			pth.stats.movers++;
+		CM_ModelBounds( model, mins, maxs );
+		mv->radius = RadiusFromBounds( mins, maxs );
 	}
 	if ( mv->state < 0 )
 		return;
@@ -899,7 +927,13 @@ static void PTH_Watch( const spPose_t *pose ) {
 		VectorCopy( absmin, now->absmin );
 		VectorCopy( absmax, now->absmax );
 	}
-	if ( mv->haveTraced && !memcmp( &mv->traced, pose, sizeof( *pose ) ) )
+	// a bobbing platform, a pendulum or a train never stops: traced every
+	// frame, each of its links would cost a trace a frame
+	still = mv->haveLast && !memcmp( &mv->last, pose, sizeof( *pose ) );
+	mv->last = *pose;
+	mv->haveLast = qtrue;
+	if ( mv->haveTraced && ( !memcmp( &mv->traced, pose, sizeof( *pose ) )
+		|| ( !still && PTH_PoseMove( mv->radius, &mv->traced, pose ) < PTH_RETEST_MOVE ) ) )
 		return;
 
 	t0 = Sys_Microseconds();
@@ -917,12 +951,17 @@ static void PTH_Watch( const spPose_t *pose ) {
 		mv->haveSwept = qtrue;
 		PTH_FindLinks( mv );
 	}
-	for ( k = 0; k < mv->numPairs; k++ )
-		PTH_SetCovered( mv, k, PTH_CoversAt( model, pose, pth.probes[mv->pairs[4 * k + 2]], pth.probes[mv->pairs[4 * k + 3]] ) );
+	// a link clear of its box as posed now can't be covered: only the others are traced
+	for ( k = 0; k < mv->numPairs; k++ ) {
+		const float *a = pth.probes[mv->pairs[4 * k + 2]], *b = pth.probes[mv->pairs[4 * k + 3]];
+		const qboolean near = SND_SegmentTouchesBox( a, b, PTH_COVER_PAD, absmin, absmax );
+		PTH_SetCovered( mv, k, near && PTH_CoversAt( model, pose, a, b ) );
+		traced += near;
+	}
 	mv->traced = *pose;
 	mv->haveTraced = qtrue;
 	pth.stats.updates++;
-	pth.stats.tests += mv->numPairs;
+	pth.stats.tests += traced;
 	pth.stats.updateUs += Sys_Microseconds() - t0;
 }
 
