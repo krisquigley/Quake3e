@@ -230,6 +230,7 @@ static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
 	free->fed = qfalse;
 	free->sumWeight = 0.0f;
 	free->lastFed = sp_mixtime;
+	free->havePathFed = qfalse;		// a new sound's: the last one's pathing input isn't its (#318)
 	VectorCopy( origin, free->origin );
 	if ( sp_lane )
 		SP_LaneReset( sp_lane, free - sp_refl, SPH_PathsReset( free - sp_refl ) );		// the lane resets its effects (#14)

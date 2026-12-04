@@ -2585,6 +2585,7 @@ def test_pathing_demo(args, work, results, variant):
 
 
 CAPTURE_FPS = 50                        # cl_aviFrameRate of the demo captures
+CAPTURE_CLOCK_MARKER = "capture-clock: the live pass ends"
 
 
 def test_pathing_capture_clock(args, work, results, variant):
@@ -2607,10 +2608,18 @@ def test_pathing_capture_clock(args, work, results, variant):
         "+set", "cl_aviFrameRate", str(CAPTURE_FPS), "+set", "cl_aviMotionJpeg", "1",
     ] + exec_script(home, "twice", [
         'set finish "s_info; quit"',
-        'set second "set timedemo 0; set nextdemo vstr finish; demo %s; video"' % DEMO,
+        'set second "s_info; echo %s; set timedemo 0; set nextdemo vstr finish; demo %s; video"' % (CAPTURE_CLOCK_MARKER, DEMO),
         'set nextdemo "vstr second"',
         "set timedemo 1",
     ]) + ["+demo", DEMO])
+    # the live pass must have stepped the fade (its bake is sliced): else
+    # the clock was never set, and the check below would hold regardless
+    live, _, out = out.rpartition(CAPTURE_CLOCK_MARKER)
+    calls = re.findall(r"pathing: movers \(#277\):.*?; (\d+) calls", live)
+    if not calls or int(calls[-1]) == 0:
+        results.add(name, "FAIL", "the live pass never stepped the movers' fade (its graph not ready?): "
+                    + (f"{calls[-1]} calls" if calls else "no movers line in its s_info"))
+        return
     m = re.search(r"pathing: the movers' fade in the last capture: (\d+) steps, ([\d.]+) s", out)
     if not m:
         results.add(name, "FAIL", "no movers' fade line in s_info; engine log:\n" + out[-2000:])

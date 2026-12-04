@@ -664,9 +664,9 @@ Video capture starts the render clock wherever live play left it, which
 depends on how long the engine and the level took to start: input fed, or a
 search made, before the capture started counts as none, and the rotation
 starts afresh, so the capture's searches don't depend on that time (#284).
-Live play keeps its schedule. A slot that has never had pathing input has
-none to search for (havePathFed): its lastPathFed of 0 is a real clock value
-too, as snd_restart starts the clock at 0 again (#318).
+Live play keeps its schedule. A slot that has had no pathing input since it
+opened has none to search for (havePathFed): its lastPathFed of 0 is a real
+clock value too, as snd_restart starts the clock at 0 again (#318).
 
 That holds for a capture started with the demo, as the tests do (+demo
 +video), before any slot is in use. A capture started in the middle of play
@@ -677,7 +677,9 @@ before sp_capturing is set.
 The doors' and platforms' fade steps by the game's clock, which steps by the
 fixed frame time during capture. Its first step after the capture starts is
 none, as #284 does for the searches, so it doesn't take the time since a
-frame of live play (#318).
+frame of live play (#318). That too holds for a capture started with the
+demo, which has no frame with the graph between: one started in the middle
+of play has taken the step of the frame it starts in from live play's clock.
 */
 static int		sp_gamePathSearched[SP_REFL_SLOTS];	// game side: render clock of each slot's last search
 static int		sp_gamePathNext;					// game side: the slot the next frame's searches start from
@@ -5039,6 +5041,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
 	sp_gamePathNext = 0;
 	sp_gameMoverClockSet = qfalse;
+	sp_captureMoverSteps = 0;
+	sp_captureMoverSeconds = 0.0;
 	SP_PathVoicesInit();
 	// the engine's late tail (#17): its tails now, with the mixer thread stopped
 	sp_tailActive = SP_TailReflections();
