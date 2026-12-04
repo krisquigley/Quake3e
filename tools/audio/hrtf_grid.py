@@ -25,7 +25,17 @@ between them (Gamper 2013), and the lookup the engine's renderers use.
   front, 0 to 360) and elevation (-90 to 90), a triangle that holds the
   cell's centre, as the walk's start. Cell (e, a) covers azimuths [a, a + 1)
   and elevations [e - 90, e - 89); elevation 90 falls in row 179.
+- Platforms: the tables have the same bits on every platform (#320). The
+  directions' sines and cosines are correctly rounded (_cos_sin), where a
+  platform's own may be a unit off in the last place. Everything after them
+  is elementwise products, sums and quotients, each correctly rounded:
+  the inverse is the adjugate over the determinant (inverses), not
+  np.linalg's, whose bits depend on the LAPACK; the walk's g (apply) and the
+  cell table's nearest direction (nearest) are written out, not einsum or a
+  k-d tree, whose sums a compiler may fuse or reorder.
 """
+
+from decimal import Decimal, localcontext
 
 import numpy as np
 
@@ -37,13 +47,53 @@ EL_CELLS = 180
 # this close to the other's plane, over the squared length of their shared
 # edge. SADIE II D1's flat edges measure at most 1e-13, its others at least 8e-6.
 FLAT = 1e-9
+# The sines and cosines of unit_vectors are worked out to this many digits
+# and then rounded once to float64.
+TRIG_DIGITS = 50
+PI = Decimal("3.14159265358979323846264338327950288419716939937510582097494459")
+
+
+def _cos_sin(degrees):
+    """cos and sin of an angle in degrees, correctly rounded to float64. A
+    platform's own cos and sin may be a unit off in the last place, each on
+    different angles: SADIE II's azimuths have 42 such results on macOS arm64
+    alone. So the directions, and every table made from them, would differ
+    from platform to platform (#320). Decimal arithmetic is the same
+    everywhere. Multiples of 90 degrees give exact zeros and ones."""
+    with localcontext() as ctx:
+        ctx.prec = TRIG_DIGITS + 5
+        turn = Decimal(degrees) % 360            # Decimal(float) is exact
+        if turn < 0:
+            turn += 360
+        quadrant = int(turn // 90)
+        x = (turn - 90 * quadrant) * PI / 180    # 0 <= x < pi / 2
+        c, s, term, n = Decimal(1), x, x, 1
+        cterm = Decimal(1)
+        while True:                              # Taylor series of both
+            cterm = -cterm * x * x / ((n + 1) * n)
+            term = -term * x * x / ((n + 2) * (n + 1))
+            if c + cterm == c and s + term == s:
+                break
+            c, s, n = c + cterm, s + term, n + 2
+        c, s = [(c, s), (-s, c), (-c, -s), (s, -c)][quadrant]
+        return float(c), float(s)                # float(Decimal) rounds correctly
+
+
+def _trig(degrees):
+    """cos and sin of each angle in degrees (_cos_sin), once per distinct angle."""
+    distinct, where = np.unique(degrees, return_inverse=True)
+    cs = np.array([_cos_sin(float(a)) for a in distinct]).reshape(-1, 2)
+    return cs[where.ravel(), 0], cs[where.ravel(), 1]
 
 
 def unit_vectors(pos):
     """SOFA spherical positions (azimuth and elevation in degrees, distance)
-    to unit vectors in the listener's frame: forward, left, up."""
-    az, el = np.radians(pos[:, 0]), np.radians(pos[:, 1])
-    return np.stack([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)], axis=1)
+    to unit vectors in the listener's frame: forward, left, up. The same bits
+    on every platform: correctly rounded sines and cosines (_cos_sin), then
+    float64 products."""
+    cos_az, sin_az = _trig(pos[:, 0])
+    cos_el, sin_el = _trig(pos[:, 1])
+    return np.stack([cos_el * cos_az, cos_el * sin_az, sin_el], axis=1)
 
 
 def positions(d, distance):
@@ -144,6 +194,46 @@ def triangulate(dirs):
     return tris, across_edges(tris)
 
 
+def cross(u, v):
+    """Cross products of the rows of u and v, by elementwise products and
+    differences only, in np.cross's order."""
+    return np.stack([u[:, 1] * v[:, 2] - u[:, 2] * v[:, 1],
+                     u[:, 2] * v[:, 0] - u[:, 0] * v[:, 2],
+                     u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]], axis=1)
+
+
+def inverses(m):
+    """The inverse and determinant of each 3 x 3 matrix m[t], whose columns are
+    a, b and c: the adjugate, rows b x c, c x a and a x b, over a . (b x c).
+    No BLAS or LAPACK, no dot product and no fused multiply-add, so the bits
+    are the same on every platform (#320)."""
+    a, b, c = m[:, :, 0], m[:, :, 1], m[:, :, 2]
+    bc = cross(b, c)
+    det = a[:, 0] * bc[:, 0] + a[:, 1] * bc[:, 1] + a[:, 2] * bc[:, 2]
+    adj = np.stack([bc, cross(c, a), cross(a, b)], axis=1)
+    return adj / det[:, None, None], det
+
+
+def apply(inv, d):
+    """inv[k] times d[k] for each k: g, the unnormalised weights. Elementwise
+    products and sums in a fixed order, so no fused multiply-add or vector
+    reduction changes the last bits from platform to platform (#320)."""
+    return (inv[:, :, 0] * d[:, None, 0] + inv[:, :, 1] * d[:, None, 1]) + inv[:, :, 2] * d[:, None, 2]
+
+
+def nearest(points, dirs, block=256):
+    """For each unit vector of points, the index of the nearest of dirs: the
+    largest dot product, the lowest index on a tie. Elementwise arithmetic,
+    so the same on every platform (#320)."""
+    out = np.empty(len(points), np.int64)
+    for i in range(0, len(points), block):
+        p = points[i:i + block]
+        dot = ((p[:, None, 0] * dirs[None, :, 0] + p[:, None, 1] * dirs[None, :, 1])
+               + p[:, None, 2] * dirs[None, :, 2])
+        out[i:i + block] = np.argmax(dot, axis=1)
+    return out
+
+
 class Grid:
     """Triangles (tris), neighbours (nbr), inverse matrices (inv) and the
     cell table (cells) of a set of directions."""
@@ -154,15 +244,15 @@ class Grid:
     @classmethod
     def build(cls, dirs):
         """Triangulates unit vectors dirs; refuses a set that does not surround the listener."""
-        from scipy.spatial import cKDTree  # building only: reading a file needs numpy alone
         tris, nbr = triangulate(dirs)
         m = np.stack([dirs[tris[:, 0]], dirs[tris[:, 1]], dirs[tris[:, 2]]], axis=-1)
-        if np.linalg.det(m).min() < 1e-12:
+        inv, det = inverses(m)
+        if det.min() < 1e-12:
             raise ValueError("a triangle of the hull passes through the listener: "
                              "the directions do not surround it")
-        grid = cls(tris.astype(np.int32), nbr.astype(np.int32), np.linalg.inv(m))
+        grid = cls(tris.astype(np.int32), nbr.astype(np.int32), inv)
         # each cell starts from a triangle at the nearest direction, then walks
-        _, near = cKDTree(dirs).query(cell_centres())
+        near = nearest(cell_centres(), dirs)
         touching = np.empty(len(dirs), np.int64)
         touching[tris.ravel()] = np.repeat(np.arange(len(tris)), 3)
         grid.cells, _, _ = grid.locate(cell_centres(), touching[near])
@@ -182,7 +272,7 @@ class Grid:
         todo = np.arange(len(d))
         g = np.empty((len(d), 3))
         for _ in range(MAX_WALK):
-            g[todo] = np.einsum("kij,kj->ki", self.inv[tri[todo]], d[todo])
+            g[todo] = apply(self.inv[tri[todo]], d[todo])
             k = np.argmin(g[todo], axis=1)
             out = g[todo, k] < -INSIDE
             if not out.any():

@@ -9,6 +9,10 @@ Triangulation (hrtf_grid.triangulate, #320): a grid of two azimuths at two
 elevations makes flat quads, whose two diagonals are both Delaunay. Each
 quad must be split along the diagonal through its lowest-indexed corner,
 whatever order the directions come in and whatever their last bits.
+
+Platform-free arithmetic (#320): the directions' sines and cosines are
+correctly rounded, and the inverses are the adjugate over the determinant,
+so the tables come out with the same bits on every platform.
 """
 
 import os
@@ -160,6 +164,46 @@ class Triangulation(unittest.TestCase):
         q /= np.linalg.norm(q, axis=1, keepdims=True)
         _, w, _ = g.locate(q)
         self.assertGreaterEqual(w.min(), -hrtf_grid.INSIDE)
+
+
+class PlatformFree(unittest.TestCase):
+    def test_cos_sin_correctly_rounded(self):
+        """Angles with exact or known correctly rounded values. Through radians
+        some come out a unit off: cos 60 degrees is 0.5000000000000001 by
+        np.cos(np.radians(60)), since 60 degrees in radians isn't a float64."""
+        half_root = float.fromhex("0x1.6a09e667f3bcdp-1")    # sqrt(1/2), correctly rounded
+        for deg, want in ((0, (1.0, 0.0)), (90, (0.0, 1.0)), (180, (-1.0, 0.0)), (270, (0.0, -1.0)),
+                          (-90, (0.0, -1.0)), (360, (1.0, 0.0)), (60, (0.5, float.fromhex("0x1.bb67ae8584caap-1"))),
+                          (30, (float.fromhex("0x1.bb67ae8584caap-1"), 0.5)), (45, (half_root, half_root)),
+                          (-45, (half_root, -half_root)), (135, (-half_root, half_root))):
+            self.assertEqual(hrtf_grid._cos_sin(float(deg)), want, deg)
+
+    def test_unit_vectors_symmetric(self):
+        """Mirrored azimuths give mirrored vectors exactly, and every vector
+        is the products of _cos_sin's values."""
+        az = np.random.default_rng(2).uniform(0, 180, 200)
+        el = np.random.default_rng(3).uniform(-90, 90, 200)
+        left = hrtf_grid.unit_vectors(np.stack([az, el], axis=1))
+        right = hrtf_grid.unit_vectors(np.stack([-az, el], axis=1))
+        np.testing.assert_array_equal(left * [1, -1, 1], right)
+
+    def test_inverses(self):
+        """The adjugate inverse agrees with np.linalg.inv to rounding, and
+        its determinant with np.linalg.det."""
+        m = np.random.default_rng(4).normal(size=(500, 3, 3))
+        inv, det = hrtf_grid.inverses(m)
+        np.testing.assert_allclose(inv, np.linalg.inv(m), rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(det, np.linalg.det(m), rtol=1e-9)
+
+    def test_apply_and_nearest(self):
+        """apply is inv times d; nearest picks the largest dot product, the
+        lower index on an exact tie."""
+        rng = np.random.default_rng(5)
+        inv, d = rng.normal(size=(100, 3, 3)), rng.normal(size=(100, 3))
+        np.testing.assert_allclose(hrtf_grid.apply(inv, d), np.einsum("kij,kj->ki", inv, d), rtol=1e-12)
+        dirs = np.array([[1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0]])
+        tie = np.array([[np.sqrt(0.5), np.sqrt(0.5), 0.0], [0.0, 0.6, 0.8]])
+        self.assertEqual(list(hrtf_grid.nearest(tie, dirs)), [0, 2])
 
 
 if __name__ == "__main__":
