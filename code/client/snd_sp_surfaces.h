@@ -73,6 +73,9 @@ typedef struct {
 	int		numSurfaces;		// the map's draw surfaces with it
 } spShaderMaterial_t;
 
+// SP_LoadMapGeometry with the level's table read already (snd_geometry.c)
+spGeometry_t	*SP_LoadMapGeometryWith( const char *bspName, const spSurfaceTable_t *table );
+
 // the shaders of bspName's draw surfaces that its sound geometry reads (solid,
 // not sky or nodraw), each with the material it gives them under table, into
 // out (up to max); how many, or -1 if the map can't be read. Main thread

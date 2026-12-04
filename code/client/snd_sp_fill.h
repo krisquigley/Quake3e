@@ -37,7 +37,8 @@ qboolean	SP_FillInit( int rate, float window );		// before the render side runs;
 void		SP_FillShutdown( void );
 qboolean	SP_FillActive( void );
 void		SP_FillSetLevel( const spGeometry_t *geom );	// the tracer's scene, built here; NULL: no level
-void		SP_FillSetSettings( int rays, int bounces, int intervalMs, int specularFrom );
+void		SP_FillSetSettings( int rays, int bounces, int specularFrom );	// the traces' (their interval is sp_rs.reflInterval)
+void		SP_FillUpdate( void );		// each frame: without the sound worker, the traces asked for run here (#253)
 void		SP_FillDescribe( const spStats_t *st );
 // s_reflectionTest: the fill's field at one place, traced now on this thread
 // with the live settings, the movers placed by poses (NULL: none); qfalse with no level

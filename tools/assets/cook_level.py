@@ -47,7 +47,8 @@ The manifest (JSON; every key below is the only one allowed where it is):
              file in this order, each with its material's fields, for the
              game to hand to the engine (PB_SET_MAP_MATERIALS in
              code/physics/phys_batch.h); the audio reads them from it itself
-             (code/client/snd_sp_surfaces.c).
+             (code/client/snd_sp_surfaces.c). At most MAX_SURFACES, the
+             engine's limit; both refuse a longer list.
   props      id: letters, digits, _ and -, unique. model: a .gltf or .glb
              under the content root, as a normalised path of letters,
              digits, _ . - and / (its buffer files too). origin in game
@@ -103,6 +104,7 @@ import cook_model  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMAT = 1
+MAX_SURFACES = 256        # PB_MAX_MAP_MATERIALS (code/physics/phys_batch.h): the physics and the audio refuse more
 # spMaterial_t / spg_acoustics' names in code/client/snd_local.h and snd_geometry.c, in their order
 # PB_MATERIAL_PATTERN (code/physics/phys_batch.h) is 64 bytes with the NUL.
 # These are used with fullmatch: $ alone would let a final newline through
@@ -276,6 +278,8 @@ def load_manifest(content, level):
     slist = doc.get("surfaces", [])
     if not isinstance(slist, list):
         raise ManifestError(f"{where}: surfaces must be a list")
+    if len(slist) > MAX_SURFACES:
+        raise ManifestError(f"{where}: {len(slist)} surfaces; the engine takes at most {MAX_SURFACES}")
     for k, s in enumerate(slist):
         w = f"{where}: surfaces[{k}]"
         _keys(s, w, ("shader", "material"))

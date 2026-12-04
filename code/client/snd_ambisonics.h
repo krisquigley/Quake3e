@@ -38,6 +38,7 @@ typedef struct {
 	int		order, channels, taps;
 	int		latency;		// samples the decoder adds (DLAT)
 	float	*h;				// [channels][2][taps]
+	struct ambSpectra_s	*spectra;	// the filters' spectra for each partition its buses' FFT decode uses
 } ambDecoder_t;
 
 // reads the decoder of this order from the tables file at path, whose rate
@@ -46,13 +47,23 @@ const char	*AMB_LoadDecoder( ambDecoder_t *d, const char *path, int rate, int or
 void		AMB_FreeDecoder( ambDecoder_t *d );
 // the decoder's output RMS over its input RMS for pink noise from straight
 // ahead, both ears averaged, as SR_FrontResponse measures a renderer
-float		AMB_FrontResponse( const ambDecoder_t *d, int block );
+float		AMB_FrontResponse( ambDecoder_t *d, int block );
 
 // the channel signals in front of a decoder, a block at a time, with the
 // history its filters need
 typedef struct ambBus_s ambBus_t;
 
-ambBus_t	*AMB_CreateBus( const ambDecoder_t *d, int block );	// NULL on failure
+// The decode convolves each channel with each ear's filter, either by the
+// direct-form FIR or by uniformly partitioned FFT convolution, in partitions
+// no longer than the block so it adds no delay. AMB_Partition chooses, for
+// every bus: the partition in frames, or 0 for the direct FIR.
+int			AMB_Partition( int taps, int channels, int block );
+// a bus for blocks of block frames (a multiple of SND_FIR_CHUNK), NULL on
+// failure. The first bus of a decoder at a partition computes the filters'
+// spectra for it, so make buses at init or level load, not while mixing
+ambBus_t	*AMB_CreateBus( ambDecoder_t *d, int block );
+// as AMB_CreateBus with the partition given (0: the direct FIR), for tests
+ambBus_t	*AMB_CreateBusPartitioned( ambDecoder_t *d, int block, int partition );
 void		AMB_FreeBus( ambBus_t **bus );
 // this block's samples of channel c, to add into
 float		*AMB_BusInput( ambBus_t *bus, int c );

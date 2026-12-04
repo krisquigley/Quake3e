@@ -54,6 +54,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_image.h"
 #include "snd_sp_fill.h"
 #include "snd_sp_lane.h"
+#include "snd_sp_worker.h"
 
 // ---- read-only while sound runs: set at init, cleared at shutdown ----
 
@@ -129,7 +130,7 @@ typedef enum {
 	SPG_MOVERS,			// doors and platforms for occlusion (SP_UpdateMovers)
 	SPG_VOICES,			// the voices' occlusion traces and the snapshot
 	SPG_PATHS,			// the engine's path searches (SP_PathSearch)
-	SPG_ROOMS,			// the engine's tail's room estimates (SP_RoomUpdate)
+	SPG_ROOMS,			// the engine's tail's room estimates (SP_RoomUpdate); without the sound worker, the early fill's traces too
 	SPG_LEVEL,			// a level's geometry, probes and bakes
 	SPG_MUSIC,			// music decoding (SP_UpdateBackgroundTrack)
 	SPG_PUMP,			// mixing on this thread, without the mixer thread or the callback
@@ -210,6 +211,8 @@ static cvar_t		*s_imageSourceFade;
 static cvar_t		*s_imageSourceMaxTaps;
 static cvar_t		*s_reflectionFill;
 static cvar_t		*s_reflectionFillMaxTaps;
+static cvar_t		*s_reflectionEarlyTone;
+static cvar_t		*s_reflectionEarlyLevel;
 static cvar_t		*s_imageSourceOrder;
 static cvar_t		*s_imageSourceMinArea;
 static cvar_t		*s_imageSourceInterval;
@@ -1143,9 +1146,10 @@ static void SP_SyncSettings( void ) {
 		// the early fill (#212): over the engine's tail, with the image sources
 		s.fill = s_reflectionFill->integer && s.reflTail && s.imageDest && SP_FillActive();
 		s.fillMaxTaps = s_reflectionFillMaxTaps->integer;
+		// the early part's tone and strength, the image sources' and the fill's (#275)
+		SP_EarlyGains( s_reflectionEarlyTone->value, s_reflectionEarlyLevel->value, s.earlyGain );
 		// 1 leaves out the specular paths the image sources play; 2 plays the whole field
-		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionInterval->integer,
-			s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer );
+		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer );
 		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
 			if ( why )
@@ -1762,6 +1766,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	if ( sp_tailActive ) {
 		SP_TailModel();
 		SP_RoomUpdate( SP_LevelKey(), sp_gameListener.origin );
+		SP_FillUpdate();		// the early fill's traces, here only without the sound worker (#253)
 	}
 	SP_Flush();
 	if ( t )
@@ -2122,6 +2127,7 @@ static void SP_PrintProfile( const spStats_t *st ) {
 			ls.threaded ? "its own thread" : "on the render side, in its stage above", ls.blocks, ls.block, ls.blockUs );
 		Com_Printf( "  %-22s %7.1f / %5i  %5.1f%%\n", "lane block", ls.meanUs, ls.maxUs, ls.blockUs > 0.0 ? 100.0 * ls.meanUs / ls.blockUs : 0.0 );
 	}
+	SP_WorkerDescribe();		// the rooms' jobs and the early fill's traces (#253)
 	if ( sp_gameProfile.frames ) {
 		const int n = sp_gameProfile.frames;
 		Com_Printf( "profile, game side: %i frames, mean / longest us per frame\n", n );
@@ -4603,11 +4609,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_CheckRange( s_reflectionTailHighDecay, "0.1", "1", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionTailHighDecay, "Spatial backend, with s_reflectionEngine engine: the late reverb's tone (#261). Its decay time above 8 kHz as a share of the room's; "
 		"from 800 Hz to 8 kHz the share's square root, and below 800 Hz as the room gives, as air and soft surfaces take more of the highs. "
-		"Each band starts as loud and dies sooner, so lower is duller. 1 (the default) is the room's. With either s_reflectionTail; the image sources and the early fill keep their own. Takes effect at once." );
+		"Each band starts as loud and dies sooner, so lower is duller. 1 (the default) is the room's. With either s_reflectionTail; the image sources and the early fill have their own, s_reflectionEarlyTone. Takes effect at once." );
 	s_reflectionTailLevel = Cvar_Get( "s_reflectionTailLevel", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionTailLevel, "-12", "12", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionTailLevel, "Spatial backend, with s_reflectionEngine engine: the late reverb's strength (#261), its level in dB, apart from its length. "
-		"0 (the default) is as calibrated against Steam Audio's. With either s_reflectionTail; the image sources and the early fill keep their own level (s_reflectionGain sets all of them). Takes effect at once." );
+		"0 (the default) is as calibrated against Steam Audio's. With either s_reflectionTail; the image sources and the early fill have their own, s_reflectionEarlyLevel (s_reflectionGain sets all of them). Takes effect at once." );
 	s_reflectionType = Cvar_Get( "s_reflectionType", "convolution", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionType, "Spatial backend: \"convolution\" convolves each whole reflection response; \"hybrid\" convolves the first 0.2 s and models the rest (usually slower with few positions). Requires snd_restart." );
 	s_reflectionRays = Cvar_Get( "s_reflectionRays", "2048", CVAR_ARCHIVE_ND | CVAR_LATCH );
@@ -4657,7 +4663,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_CheckRange( s_reflectionFill, "0", "2", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionFill, "Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesource, the early fill (#212): "
 		"the energy of the first s_reflectionEarlyTime that the image sources' specular paths leave out (higher orders and the walls' diffuse share), "
-		"from the engine's tracer (traced every s_reflectionInterval ms on a thread of its own) and played as sparse noise from all round, "
+		"from the engine's tracer (traced on the sound worker every s_reflectionInterval ms, and at once for a new sound position) and played as sparse noise from all round, "
 		"with no added latency; the engine's tail then starts at the early part's end. 0: the image sources and the tail alone; "
 		"2: the whole field, the image sources' specular share too. Takes effect at the next trace." );
 	s_reflectionFillMaxTaps = Cvar_Get( "s_reflectionFillMaxTaps", "1024", CVAR_ARCHIVE_ND );
@@ -4665,6 +4671,15 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionFillMaxTaps, "Spatial backend: with s_reflectionFill, the most taps of the early fill rendered in a mix block, over all sound positions "
 		"(each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. "
 		"The engine's tail starts after the early part for every position, its fill playing or not, so a position over the limit has the image sources alone until then. Takes effect at once." );
+	s_reflectionEarlyTone = Cvar_Get( "s_reflectionEarlyTone", "1", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionEarlyTone, "0.1", "1", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionEarlyTone, "Spatial backend: the tone of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275): "
+		"their energy above 8 kHz as a share of what the surfaces and the air leave, 800 Hz to 8 kHz getting its square root and below 800 Hz unchanged, so lower is duller "
+		"(0.5: -3 dB above 8 kHz and -1.5 dB from 800 Hz to 8 kHz). 1 (default) is the room's. Steam Audio's own early reflections don't change. Takes effect at once." );
+	s_reflectionEarlyLevel = Cvar_Get( "s_reflectionEarlyLevel", "0", CVAR_ARCHIVE_ND );
+	Cvar_CheckRange( s_reflectionEarlyLevel, "-12", "12", CV_FLOAT );
+	Cvar_SetDescription( s_reflectionEarlyLevel, "Spatial backend: the strength in dB of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275), "
+		"apart from the late reverb. 0 (default) is as the room gives them; s_reflectionGain sets all the reflections. Takes effect at once." );
 	s_imageSourceInterval = Cvar_Get( "s_imageSourceInterval", "33", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceInterval, "5", "500", CV_INTEGER );
 	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block, and a new sound's paths are found within a few ms rather than at the next check (#212)." );
