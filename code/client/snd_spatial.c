@@ -1826,7 +1826,7 @@ static void S_Spatial_Respatialize( int entityNum, const vec3_t head, vec3_t axi
 	if ( sp_tailActive ) {
 		SP_TailModel();
 		SP_RoomUpdate( SP_LevelKey(), sp_gameListener.origin );
-		SP_FillUpdate();		// the early fill's traces, here only without the sound worker (#253)
+		SP_FillUpdate();		// the early fill's traces, here only without the sound worker (#253) or under capture (#347)
 	}
 	SP_Flush();
 	if ( t )

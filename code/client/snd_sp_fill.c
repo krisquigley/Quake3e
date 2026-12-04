@@ -732,11 +732,12 @@ void SP_FillSetCapture( qboolean capture ) {
 		sp_fill.due = qtrue;
 		sp_fill.sinceTick = 0;
 		sp_fill.ticksDone = sp_fill.ticks;
+		sp_fill.capture = qtrue;
 	} else {
+		sp_fill.capture = qfalse;		// before the worker can run it again
 		SP_WorkerKeep( &sp_fill.job );		// drops an ask the game side hadn't run
 		SP_WorkerAsk( &sp_fill.job );		// so the worker runs it now
 	}
-	sp_fill.capture = capture;
 }
 
 

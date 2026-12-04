@@ -314,8 +314,8 @@ static qboolean SP_ImageNewSound( void ) {
 One pass of the worker's: the level the game side set, the render side's
 latest request, and, when an update of every voice's paths is due or the
 request names a new sound, the paths published. Returns whether it made
-the update that was due. The worker's, or the render side's under capture
-(SP_ImageCapturePass), under workLock.
+the update that was due. The worker's, under workLock, or the render
+side's under capture (SP_ImageCapturePass), when the worker makes none.
 */
 static qboolean SP_ImagePass( qboolean due ) {
 	const spImageRequest_t *req;
