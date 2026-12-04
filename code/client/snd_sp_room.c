@@ -38,11 +38,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * room, 0 behind its walls, between the two through a doorway, measured again
  * when the listener has moved SP_ROOM_LISTENER_MOVE since. One job at a time
  * on the worker does up to SP_ROOM_ESTIMATES rooms and SP_ROOM_COUPLINGS
- * couplings; the next frame after it is done sends them. A job stops after
- * the room or coupling in hand when the early fill has asked the worker for
- * a trace (#253), so the fill waits for one room at most; the rest come in
- * the next job. During video capture each frame's are done here, at once,
- * so captures stay repeatable.
+ * couplings; the next frame after it is done sends them. When the early
+ * fill asks the worker for a trace (#253), it runs inside the job, between
+ * its rooms and couplings and between a traced room's slices of rays
+ * (SP_WorkerServe, #293), so the fill waits for one of those at most.
+ * During video capture each frame's are done here, at once, so captures
+ * stay repeatable.
  *
  * The scene is the level's triangles (SP_LoadMapGeometry), the ones Steam
  * Audio and the image sources get, each with its material's absorption:
@@ -103,7 +104,6 @@ typedef struct {
 	qboolean				moved;			// out: they were placed anew
 	int64_t					placeUs;		// out: placing them
 	int						generation;		// sp_roomGeneration's when posted
-	qboolean				yield;			// on the worker: stops early for a kept job asked for (SP_WorkerAsked)
 	vec3_t					listener;
 	int						count;			// done, once run
 	struct {
@@ -335,25 +335,23 @@ static void SP_RoomParams( const spRoomModel_t *model, const spRoom_t *room, spR
 
 static void SP_RoomRunJob( spJob_t *job ) {
 	spRoomJob_t *j = (spRoomJob_t *)job;
-	const int64_t t0 = Sys_Microseconds();
+	const int64_t t0 = SP_WorkerJobClock();		// the early fill's runs inside it are the fill's (#293)
 	int i;
 	j->estimates = 0;
 	j->behind = 0;
 	j->moved = SP_MoverScenePlace( &j->scene->movers, &j->poses );
-	j->placeUs = Sys_Microseconds() - t0;
+	j->placeUs = SP_WorkerJobClock() - t0;
 	for ( i = 0; i < j->count; i++ ) {
+		if ( i > 0 && j->settings.serve )
+			SP_WorkerServe();		// the early fill's trace, if it asked, between this job's parts
 		if ( j->item[i].newRoom ) {
 			j->model->Estimate( j->scene, &j->settings, j->item[i].at, &j->item[i].room );
 			j->estimates++;
 			j->behind += j->item[i].room.behind;
 		}
 		j->item[i].coupling = j->model->Heard( j->scene, j->listener, &j->item[i].room );
-		if ( j->yield && i + 1 < j->count && SP_WorkerAsked() ) {
-			j->count = i + 1;		// the early fill's trace first; the rest are collected again
-			break;
-		}
 	}
-	j->us = Sys_Microseconds() - t0;
+	j->us = SP_WorkerJobClock() - t0;
 }
 
 
@@ -509,14 +507,14 @@ void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 		// time: the tracer on this thread alone, whatever its floating-point
 		// mode and the machine's cores
 		if ( SP_RoomCollect( listener, SP_REFL_SLOTS, SP_REFL_SLOTS, 1 ) ) {
-			sp_roomJob.yield = qfalse;
+			sp_roomJob.settings.serve = qfalse;
 			SP_WorkerRun( &sp_roomJob.job );
 			SP_RoomApply();
 		}
 		return;
 	}
 	if ( SP_RoomCollect( listener, SP_ROOM_ESTIMATES, SP_ROOM_COUPLINGS, SP_ROOM_THREADS ) ) {
-		sp_roomJob.yield = qtrue;
+		sp_roomJob.settings.serve = qtrue;		// without a worker it runs here, and serves nothing
 		SP_WorkerPost( &sp_roomJob.job );
 		sp_roomJobOut = !SP_WorkerDone( &sp_roomJob.job );
 		if ( !sp_roomJobOut )
@@ -595,6 +593,7 @@ qboolean SP_RoomSetModel( const char *key, const spRoomSettings_t *settings ) {
 			|| settings->duration != sp_roomSettings.duration ) {
 		sp_roomModel = model;
 		sp_roomSettings = *settings;
+		sp_roomSettings.serve = qfalse;		// the posted job's alone (SP_RoomUpdate): never on this thread
 		sp_roomGeneration++;
 		Com_Memset( sp_roomKnown, 0, sizeof( sp_roomKnown ) );
 	}

@@ -38,9 +38,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * in the order kept, so one that is always asked for would starve those kept
  * after it; there is one so far, the early fill's. Asks that come before a
  * kept job starts run it once; an ask that comes while it runs runs it
- * again afterwards. A long job can check SP_WorkerAsked, which takes no lock,
- * between its parts and stop early, leaving the rest for its next run, so
- * that a kept job waits for one part at most.
+ * again afterwards. A long job calls SP_WorkerServe between its parts: a
+ * kept job asked for then runs there, inside it, so that it waits for one
+ * part at most (#293). That takes no lock while nothing has been asked for.
  * Without a worker, the game side runs a kept job that was asked for at
  * its next SP_WorkerRunAsked. A kept job isn't also posted.
  *
@@ -67,13 +67,14 @@ qboolean	SP_WorkerRunning( void );
 void		SP_WorkerPost( spJob_t *job );	// on the worker, or here without one
 void		SP_WorkerRun( spJob_t *job );	// here, now
 qboolean	SP_WorkerDone( spJob_t *job );
+int64_t		SP_WorkerJobClock( void );		// in a job, us: its own time, the kept jobs it served (SP_WorkerServe) left out
 
 // kept jobs (#253)
 void		SP_WorkerKeep( spJob_t *job );		// game side: run on the worker when asked for, or without one at SP_WorkerRunAsked
 void		SP_WorkerRelease( spJob_t *job );	// game side: no more runs, and the one in progress finished
 void		SP_WorkerAsk( spJob_t *job );		// any thread, the device callback too: no lock, no allocation
 void		SP_WorkerRunAsked( spJob_t *job );	// game side, each frame: without a worker, the job here if it was asked for
-qboolean	SP_WorkerAsked( void );				// on the worker: a kept job has been asked for and waits; no lock
+void		SP_WorkerServe( void );				// on the worker, between a job's parts: a kept job asked for runs now, inside it
 
 void		SP_WorkerDescribe( void );			// s_spatialProfile: the worker's runs and busy time since the last call
 
