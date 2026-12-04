@@ -1976,6 +1976,46 @@ def test_imagesource_faces(args, work, results):
     results.add("image sources: faces: all", "PASS" if g[14] == "ok" else "FAIL", g[14])
 
 
+IS_GATE_MARK = "imagesource-gate: s_info"   # echoed before the s_info that test_imagesource_gate reads
+
+
+def test_imagesource_gate(args, work, results):
+    """s_reflections turns every reflection off, the image sources' included:
+    spatial-hoa5 with s_reflectionEarly imagesource on q3dm1. With
+    s_reflections 1 they play on hoa5's bus and the level's faces are read;
+    with 0, s_info reports no early reflections and no level."""
+    if "spatial-hoa5" not in VARIANTS:
+        results.add("image sources: s_reflections", "SKIP", "needs --hrtf-data (spatial-hoa5's image sources)")
+        return
+    if not spawn_points(args.basepath, OCCLUSION_MAP):
+        results.add("image sources: s_reflections", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    for refl in (1, 0):
+        print(f"image sources: s_reflections {refl}")
+        home = os.path.join(work, f"imagesource-reflections{refl}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        out = run_engine(args, home, VARIANTS["spatial-hoa5"] + [
+            "+set", "s_reflections", str(refl), "+set", "s_reflectionEarly", "imagesource",
+            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+devmap", OCCLUSION_MAP, "+wait 250", "+echo " + IS_GATE_MARK, "+s_info", "+quit"])
+        info = out.rsplit(IS_GATE_MARK, 1)[1] if IS_GATE_MARK in out else ""
+        early = re.search(r"^early reflections: (.*)$", info, re.M)
+        level = re.search(r"^image sources: (no level|\S+: (\d+) of \d+ faces reflect)", info, re.M)
+        if not early or not level:
+            results.add(f"image sources: s_reflections {refl}", "FAIL", "missing s_info output; engine log:\n" + out[-2000:])
+            continue
+        detail = f"early reflections: {early.group(1)}; image sources: {level.group(1)}"
+        if refl:
+            results.add(f"image sources: {OCCLUSION_MAP}, s_reflections 1: they play on hoa5's bus, with the level's faces",
+                        "PASS" if early.group(1) == "image sources, order 5 (hoa5's bus)" and level.group(2) and int(level.group(2)) > 0 else "FAIL",
+                        detail)
+        else:
+            results.add(f"image sources: {OCCLUSION_MAP}, s_reflections 0: none play and no faces are read",
+                        "PASS" if early.group(1).startswith("none (") and "s_reflections 1" in early.group(1) and level.group(1) == "no level" else "FAIL",
+                        detail)
+
+
 IS_DOOR_FRONT = (-1950, -2680, 60, -1990, -2640, 60)  # q3dm2: listener and source both in front of the closed door
 IS_DOOR_THROUGH = DOOR_LISTENER + DOOR_SOURCE           # and the door between them
 
@@ -3729,6 +3769,7 @@ def main():
         test_imagesource_air(args, work, results)
         test_imagesource_mover(args, work, results)
         test_imagesource_faces(args, work, results)
+        test_imagesource_gate(args, work, results)
         test_imagesource_ab(args, work, results)
         test_imagesource_fill(args, work, results)
         test_imagesource_door(args, work, results)
