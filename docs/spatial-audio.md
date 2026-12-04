@@ -512,7 +512,7 @@ Spatial backend: seconds of each reflection response simulated. Requires snd_res
 
 Default `steamaudio`; archived.
 
-Spatial backend: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).
+Spatial backend, with s_reflections: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).
 
 - `steamaudio`: Steam Audio's reflections, convolved in blocks (default)
 - `imagesource`: the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 through the MagLS decoder (with Steam Audio's reflections, s_reflectionOrder 3 and s_reflectionDecoder magls). On top of Steam Audio's reflections as s_imageSourceHandOver says, or of the engine's tail (s_reflectionEngine engine). The level's faces are read only while this is set
@@ -594,7 +594,7 @@ Spatial backend: rays traced per reflection simulation (more = smoother, slower)
 
 Default `1`; archived, latched; 0 to 1, integer.
 
-Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine). Requires snd_restart.
+Spatial backend: sound reflections and reverb from the level's geometry (Steam Audio's or the engine's, s_reflectionEngine), the image sources' early reflections (s_reflectionEarly) included. Requires snd_restart.
 
 #### `s_reflectionSources`
 
