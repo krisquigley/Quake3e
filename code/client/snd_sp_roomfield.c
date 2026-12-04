@@ -79,7 +79,7 @@ static void SP_RoomFieldModel( const spRoomScene_t *scene, const spRoomSettings_
 	vec3_t source;
 	trSettings_t ts;
 	trField_t field;
-	trStats_t stats;
+	trTrace_t *trace;
 	int b, i, first, slice;
 
 	// the points that show the room, and whether there is one
@@ -108,13 +108,13 @@ static void SP_RoomFieldModel( const spRoomScene_t *scene, const spRoomSettings_
 	VectorCopy( origin, source );
 	// serving, in slices with the early fill's turn before each
 	slice = set->serve ? SP_FIELD_SLICE_RAYS : ts.rays;
-	TR_FieldClear( &field );
-	for ( first = 0; first < ts.rays; first += slice ) {
+	trace = TR_TraceStart( SP_RoomSceneTracer( scene ), SP_RoomSceneMovers( scene ), &ts, origin, (const vec3_t *)&source, 1, &field );
+	for ( first = 0; trace && first < ts.rays; first += slice ) {
 		if ( set->serve )
 			SP_WorkerServe();
-		TR_TraceOverRays( SP_RoomSceneTracer( scene ), SP_RoomSceneMovers( scene ), &ts, origin, (const vec3_t *)&source, 1, &field, &stats,
-			first, first + slice );
+		TR_TraceRays( trace, first, first + slice, NULL );
 	}
+	TR_TraceEnd( &trace );
 
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		double after = 0.0;

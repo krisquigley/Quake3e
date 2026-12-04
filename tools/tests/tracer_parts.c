@@ -3,7 +3,7 @@
  * /tmp/tracer-parts-test
  *
  * The sound tracer (code/client/snd_tracer.c) in parts (#293): the rooms'
- * field model traces a room in slices of rays (TR_TraceOverRays) so that the
+ * field model traces a room in slices of rays (TR_TraceRays) so that the
  * early fill can run between them. Parts that start on multiples of
  * TR_CHUNK_RAYS must add up to the whole trace (TR_TraceOver) bit for bit, on
  * one thread and on several, with a second scene over the first (the movers)
@@ -54,6 +54,7 @@ static void Check( const char *what, const trScene_t *scene, const trScene_t *ov
 		const vec3_t listener, const vec3_t *sources, int numSources, qboolean exact ) {
 	trField_t whole[2], parts[2];
 	trSettings_t set;
+	trTrace_t *trace;
 	int k, first;
 
 	memset( &set, 0, sizeof( set ) );
@@ -77,10 +78,10 @@ static void Check( const char *what, const trScene_t *scene, const trScene_t *ov
 	set.threads = 1;
 	TR_TraceOver( scene, over, &set, listener, sources, numSources, whole, NULL );
 	set.threads = threads;
-	for ( k = 0; k < numSources; k++ )
-		TR_FieldClear( &parts[k] );
+	trace = TR_TraceStart( scene, over, &set, listener, sources, numSources, parts );
 	for ( first = 0; first < rays; first += part )
-		TR_TraceOverRays( scene, over, &set, listener, sources, numSources, parts, NULL, first, first + part );
+		TR_TraceRays( trace, first, first + part, NULL );
+	TR_TraceEnd( &trace );
 
 	for ( k = 0; k < numSources; k++ ) {
 		const double a = FieldSum( &whole[k] ), b = FieldSum( &parts[k] );

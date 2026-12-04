@@ -139,12 +139,17 @@ void		TR_Trace( const trScene_t *scene, const trSettings_t *settings, const vec3
 // the materials' numbering. For the movers (#229), placed in a scene of their own
 void		TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettings_t *settings, const vec3_t listener,
 				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats );
-// a part of TR_TraceOver's trace: rays first to last - 1 of settings->rays,
-// added to fields without clearing them, so a long trace can stop between
-// its parts (#293). Parts that start on multiples of TR_CHUNK_RAYS add up to
-// the whole trace exactly; stats are the part's
-void		TR_TraceOverRays( const trScene_t *scene, const trScene_t *over, const trSettings_t *settings, const vec3_t listener,
-				const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats, int first, int last );
+// TR_TraceOver's trace in parts, so a long trace can stop between them
+// (#293). TR_TraceStart clears the fields and makes what the trace needs,
+// once; NULL when there is nothing to trace. Its arguments must outlive the
+// trace. TR_TraceRays adds rays first to last - 1 of settings->rays to the
+// fields, with the part's stats. Parts that start on multiples of
+// TR_CHUNK_RAYS add up to TR_TraceOver's field exactly. TR_TraceEnd frees it
+typedef struct trTrace_s trTrace_t;
+trTrace_t	*TR_TraceStart( const trScene_t *scene, const trScene_t *over, const trSettings_t *settings, const vec3_t listener,
+				const vec3_t *sources, int numSources, trField_t *fields );
+void		TR_TraceRays( trTrace_t *trace, int first, int last, trStats_t *stats );
+void		TR_TraceEnd( trTrace_t **trace );
 
 // workers for this machine: half its logical processors (its cores, where
 // each runs two threads), 1 to TR_MAX_THREADS

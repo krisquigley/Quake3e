@@ -47,8 +47,11 @@ static struct {
 	spJob_t		*kept;			// the kept jobs, in the order kept
 	qboolean	keptLast;		// the worker's: the job it ran last was a kept one
 	sndAtomic_t	asked;			// the jobs asked for and not yet taken (SP_WorkerSetAsk): SP_WorkerAsked's, with no lock
-	qboolean	inKept;			// the worker's: the job it is running is a kept one, served or not
-	int64_t		servedUs;		// the worker's: the time of kept jobs run inside others (SP_WorkerServe), all told (SP_WorkerJobClock)
+	// plain, not atomic: written only on the worker, inKept around each run
+	// and servedUs by SP_WorkerServe inside a posted job's run (SP_WorkerJobClock
+	// says why its reads elsewhere are safe)
+	qboolean	inKept;			// the job the worker is running is a kept one, served or not
+	int64_t		servedUs;		// the time of kept jobs run inside others (SP_WorkerServe), all told
 
 	// under the lock, for s_spatialProfile: since the last SP_WorkerDescribe
 	int			runs;
@@ -238,7 +241,12 @@ qboolean SP_WorkerDone( spJob_t *job ) {
 
 
 // Sys_Microseconds without the time of the kept jobs served so far (#293):
-// a job's own time across its run, as only the job running serves them
+// a job's own time across its run, as only the job running serves them.
+// A job run on another thread (the rooms' during capture, or any without a
+// worker) reads servedUs unlocked, which is safe because nothing serves
+// then. SP_WorkerServe runs only inside a job the worker took from its queue,
+// and the rooms wait for theirs to be done before they run one themselves
+// (SP_RoomUpdate): done's release orders the worker's last write before it
 int64_t SP_WorkerJobClock( void ) {
 	return Sys_Microseconds() - sp_worker.servedUs;
 }
