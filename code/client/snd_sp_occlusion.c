@@ -33,9 +33,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ================
 Movers
 
-Doors, platforms and other brush entities, as of the latest snapshot,
-placed where they are at the client's current time. Gathered once per
-frame on the main thread (SP_UpdateMovers) and traced with the world.
+Doors, platforms and other brush entities that block sound
+(SP_MoverBlocksSound), as of the latest snapshot, placed where they are at
+the client's current time. Gathered once per frame on the main thread
+(SP_UpdateMovers) and traced with the world.
 ================
 */
 spMover_t	sp_movers[SP_MAX_MOVERS];
@@ -76,14 +77,16 @@ static void SP_EvaluateTrajectory( const trajectory_t *tr, int atTime, vec3_t re
 }
 
 
-void SP_UpdateMovers( void ) {
+// returns the brush entities in the snapshot, those that block no sound
+// (the jump pads and teleporters, #297) included
+int SP_UpdateMovers( void ) {
 	const int numModels = CM_NumInlineModels();
-	int i;
+	int i, brushEntities = 0;
 
 	sp_numMovers = 0;
 	sp_moversMap = numModels;
 	if ( cls.state != CA_ACTIVE || !cl.snap.valid || numModels <= 1 )
-		return;
+		return 0;
 
 	for ( i = 0; i < cl.snap.numEntities && sp_numMovers < SP_MAX_MOVERS; i++ ) {
 		const entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
@@ -91,6 +94,9 @@ void SP_UpdateMovers( void ) {
 		vec3_t mins, maxs;
 
 		if ( es->solid != SOLID_BMODEL || es->modelindex <= 0 || es->modelindex >= numModels )
+			continue;
+		brushEntities++;
+		if ( !SP_MoverBlocksSound( es->modelindex ) )
 			continue;
 		m = &sp_movers[sp_numMovers];
 		m->index = es->modelindex;
@@ -107,6 +113,7 @@ void SP_UpdateMovers( void ) {
 		VectorAdd( m->origin, maxs, m->absmax );
 		sp_numMovers++;
 	}
+	return brushEntities;
 }
 
 
@@ -137,25 +144,25 @@ snapshot with the doors, and their brushes are solid in the BSP
 (textures/common/trigger on q3dm6 and q3dm7); some have drawn sides too. But
 the game only touches them, and the cgame leaves them out of its solid list
 (CG_BuildSolidList). Neither the brush's shader nor its sides tell them from
-the doors: a caulked door's brushes are nodraw. The triggers are read from
-the entity lump once a level.
+the doors: a caulked door's brushes are nodraw. The answer for each inline
+model is worked out once a level, with the triggers read from the entity
+lump.
 
-The engine's pathing (snd_pathing.c) asks this; the occlusion, which traces
-every mover in sp_movers, doesn't yet.
+SP_UpdateMovers keeps only the movers that block sound (#297), so the
+occlusion, the engine's pathing, the image sources, the early fill and the
+rooms, which all take their movers from sp_movers, follow this one rule.
 ================
 */
 static struct {
-	int		checksum, numModels;		// the level they were read for
-	byte	trigger[SP_MAX_MODELS];		// by inline model
+	int		checksum, numModels;		// the level they were worked out for
+	byte	blocks[SP_MAX_MODELS];		// by inline model
 } sp_moverKinds;
 
-static void SP_ReadMoverKinds( void ) {
+// marks the inline models whose entity is a trigger (classname trigger_*)
+static void SP_ReadTriggers( byte trigger[SP_MAX_MODELS] ) {
 	const char *p = CM_EntityString();
 	const char *tok;
 
-	Com_Memset( sp_moverKinds.trigger, 0, sizeof( sp_moverKinds.trigger ) );
-	sp_moverKinds.checksum = CM_Checksum();
-	sp_moverKinds.numModels = CM_NumInlineModels();
 	if ( !p )
 		return;
 	COM_BeginParseSession( "movers" );
@@ -179,23 +186,34 @@ static void SP_ReadMoverKinds( void ) {
 				model = atoi( tok + 1 );
 		}
 		if ( model > 0 && model < SP_MAX_MODELS && !Q_stricmpn( classname, "trigger_", 8 ) )
-			sp_moverKinds.trigger[model] = 1;
+			trigger[model] = 1;
 		if ( !tok[0] )
 			break;
 	}
 }
 
-qboolean SP_MoverBlocksSound( int index ) {
-	clipHandle_t model;
+static void SP_ReadMoverKinds( void ) {
+	byte trigger[SP_MAX_MODELS];
+	int i;
 
+	Com_Memset( trigger, 0, sizeof( trigger ) );
+	Com_Memset( sp_moverKinds.blocks, 0, sizeof( sp_moverKinds.blocks ) );
+	sp_moverKinds.checksum = CM_Checksum();
+	sp_moverKinds.numModels = CM_NumInlineModels();
+	SP_ReadTriggers( trigger );
+	for ( i = 1; i < sp_moverKinds.numModels && i < SP_MAX_MODELS; i++ ) {
+		const clipHandle_t model = CM_InlineModel( i );
+		sp_moverKinds.blocks[i] = !trigger[i]
+			&& CM_ModelBrushes( model, CONTENTS_SOLID, NULL, 0 ) + CM_ModelPatches( model, CONTENTS_SOLID, NULL, 0 ) > 0;
+	}
+}
+
+qboolean SP_MoverBlocksSound( int index ) {
 	if ( index <= 0 || index >= SP_MAX_MODELS || index >= CM_NumInlineModels() )
 		return qfalse;
 	if ( sp_moverKinds.checksum != CM_Checksum() || sp_moverKinds.numModels != CM_NumInlineModels() )
 		SP_ReadMoverKinds();
-	if ( sp_moverKinds.trigger[index] )
-		return qfalse;
-	model = CM_InlineModel( index );
-	return CM_ModelBrushes( model, CONTENTS_SOLID, NULL, 0 ) + CM_ModelPatches( model, CONTENTS_SOLID, NULL, 0 ) > 0;
+	return sp_moverKinds.blocks[index];
 }
 
 
@@ -331,7 +349,8 @@ geometry, per band: traces from the listener to the source and to four
 points on a disc around it (facing the listener), and averages what gets
 through each ray by energy, so open rays dominate. Fills loss[] in dB and
 returns the fraction of rays blocked. Doors, platforms and other brush
-entities count too (s_occlusionMovers), except one the sound comes from.
+entities that block sound count too (s_occlusionMovers), except one the
+sound comes from.
 ================
 */
 float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OCCL_BANDS] ) {
