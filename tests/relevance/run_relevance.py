@@ -31,6 +31,17 @@ Groups (--only <group>):
                snapshot sends what bsp does: its snapshots match bsp's. With
                budget 4 it holds states back: the same entities as bsp (S
                lines) but other states (U lines).
+  optin        trap_SetRelevance_KQ (#171), through this repo's game QVM
+               (make qvm-pk3), whose g_relevance cvar passes "<provider>
+               [parameters]" to it in GAME_INIT. Refused, changing nothing: an
+               unknown provider, parameters bsp and everyone don't take, bad
+               interest parameters, and any call after GAME_INIT. The choice
+               ends with the module: map_restart without it, and the next map,
+               use sv_relevance again. Then run_determinism.py --snapshots on
+               q3dm14 for each provider: chosen by the game, with sv_relevance
+               set to another one, it gives the same frames, snapshots and R
+               lines as sv_relevance choosing it (interest with budget=4,
+               against sv_interestBudget 64). Skipped without the QVM pk3.
 
     make release
     tests/relevance/run_relevance.py [--basepath ~/Downloads/q3a] [--against <main build>/quake3e.ded.x64]
@@ -39,6 +50,7 @@ Needs retail baseq3 (pak0.pk3). Exit status 0 pass, 1 fail, 2 setup missing.
 """
 
 import argparse
+import glob
 import os
 import re
 import shutil
@@ -209,9 +221,84 @@ def check_determinism(args, work):
            + (diverge[0] if diverge else "interest at budget 4 sent exactly what bsp does: nothing held back"))
 
 
+OPTIN = re.compile(r"(g_relevance|relevance_optin): trap_SetRelevance_KQ\( \"([^\"]*)\", \"([^\"]*)\" \) (\w+)")
+
+
+def qvm_pk3():
+    found = sorted(glob.glob(os.path.join(REPO, "build", "release-*", "baseq3", "zz-quake3e-game.pk3")))
+    return found[-1] if found else None
+
+
+def check_optin(args, work):
+    pk3 = qvm_pk3()
+    if not pk3:
+        print("skip optin: no build/release-*/baseq3/zz-quake3e-game.pk3 (make qvm-pk3)")
+        return
+
+    def run(label, extra, cfg):
+        home = os.path.join(work, label)
+        os.makedirs(os.path.join(home, "baseq3"), exist_ok=True)
+        shutil.copy(pk3, os.path.join(home, "baseq3"))
+        with open(os.path.join(home, "baseq3", "optin.cfg"), "w") as f:
+            f.write(cfg)
+        return engine_run(args, work, label, extra + ["+map", "q3dm17", "+addbot", "sarge", "4",
+                                                      "+wait", "5", "+exec", "optin.cfg"])
+
+    # refused in GAME_INIT, and after it: sv_relevance everyone stays
+    for name, value in [("unknown", "nonesuch"), ("bsp-params", "bsp budget=4"),
+                        ("everyone-params", "everyone x"), ("interest-budget0", "interest budget=0"),
+                        ("interest-unknown", "interest budget=4 far=9"),
+                        ("interest-twice", "interest budget=4 budget=5"),
+                        ("interest-weights", "interest weights=4,0,2"),
+                        ("interest-word", "interest budget")]:
+        out = run(f"optin-{name}", ["+set", "sv_relevance", "everyone", "+set", "g_relevance", value],
+                  "wait 20\nrelevance_test\nrelevance_optin bsp\nrelevance_test\nquit\n")
+        calls = OPTIN.findall(out)
+        views = VIEW.findall(out)
+        ok = ([c[3] for c in calls] == ["refused", "refused"] and len(views) == 2
+              and all(v[0] == "everyone" for v in views))
+        report(ok, f"optin/refuses-{name}",
+               f"g_relevance \"{value}\": " + ", ".join(f"{c[0]} {c[3]}" for c in calls)
+               + f"; views {sorted(set(v[0] for v in views))}")
+
+    # accepted, overriding sv_relevance; ends with the module (map_restart, a new map)
+    out = run("optin-lifetime", ["+set", "sv_relevance", "bsp", "+set", "g_relevance", "everyone"],
+              "wait 20\nrelevance_test\nset g_relevance \"interest budget=3\"\nmap_restart 0\nwait 20\n"
+              "relevance_test\nset g_relevance \"\"\nmap_restart 0\nwait 20\nrelevance_test\n"
+              "set g_relevance everyone\nmap q3dm7\nwait 20\nrelevance_test\nset g_relevance \"\"\nmap q3dm17\n"
+              "wait 20\nrelevance_test\nquit\n")
+    seen = []
+    for line in out.splitlines():
+        v = VIEW.search(line)
+        if v and v.group(2) == "0":
+            seen.append(v.group(1))
+        i = INTEREST.search(line)
+        if i and i.group(1) == "0":
+            seen.append(f"budget {i.group(5)}")
+    want = ["everyone", "interest", "budget 3", "bsp", "everyone", "bsp"]
+    report(seen == want, "optin/lifetime",
+           f"views after map, map_restart (interest budget=3), map_restart (none), map, map: {seen}")
+
+    script = os.path.join(REPO, "tests", "determinism", "run_determinism.py")
+    base = [sys.executable, script, "--engine", args.engine, "--basepath", args.basepath, "--map", "q3dm14",
+            "--snapshots", "--pk3", pk3, "--no-seed-check", "--against", args.engine]
+    runs = [("bsp", ["--relevance", "bsp", "--against-set", "sv_relevance", "everyone",
+                     "--against-set", "g_relevance", "bsp"]),
+            ("everyone", ["--relevance", "everyone", "--against-set", "sv_relevance", "bsp",
+                          "--against-set", "g_relevance", "everyone"]),
+            ("interest", ["--relevance", "interest", "--set", "sv_interestBudget", "4",
+                          "--against-set", "sv_relevance", "bsp", "--against-set", "sv_interestBudget", "64",
+                          "--against-set", "g_relevance", "interest budget=4"])]
+    for name, extra in runs:
+        r = subprocess.run(base + extra, capture_output=True, text=True)
+        lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "FAIL", "WARNING"))]
+        report(r.returncode == 0 and any(l.startswith("PASS: against") for l in lines),
+               f"optin/snapshots-{name}", "; ".join(lines) or r.stdout[-300:])
+
+
 GROUPS = {"portals": check_portals, "views": check_views, "interest": check_interest, "client": check_client,
           "fallback": check_fallback,
-          "determinism": check_determinism}
+          "determinism": check_determinism, "optin": check_optin}
 
 
 def main():

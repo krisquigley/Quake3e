@@ -32,7 +32,11 @@ relevance API version 2 no R lines: whichever a run lacks is left out of the
 comparison, with a warning. --against-relevance <provider> runs the --against
 build with another provider (the same binary may be given): its snapshots must
 match, and the relevance state, which is the provider's own, isn't compared.
---set NAME VALUE sets a cvar in every run.
+--set NAME VALUE sets a cvar in every run, and --against-set NAME VALUE in the
+--against run only, after the others, so it can override them (for example
+sv_relevance, to check that a game module's own choice wins: #171).
+--pk3 FILE puts a pk3, such as this repo's QVMs (make qvm-pk3), in every
+run's mod folder.
 
 Exit status 0 when all runs match (and the different seed diverges), 1 when
 they don't, 2 on a setup error. A JSON report goes to --json if given.
@@ -87,6 +91,9 @@ def run_once(args, seed, workdir, label, engine=None, relevance=None):
     os.makedirs(home, exist_ok=True)
     gamedir = args.game
     hash_path = os.path.join(home, gamedir, HASH_FILE)
+    for pk3 in args.pk3 or []:
+        os.makedirs(os.path.join(home, gamedir), exist_ok=True)
+        shutil.copy(pk3, os.path.join(home, gamedir))
     cmd = engine_command(engine or args.engine, os.path.expanduser(args.basepath), home) + [
            "+set", "com_deterministic", "0" if args.control else "1",
            "+set", "com_seed", str(seed),
@@ -100,7 +107,7 @@ def run_once(args, seed, workdir, label, engine=None, relevance=None):
            "+set", "sv_snapshotHashDetail", "2" if args.snapshots else "1",
            "+set", "sv_relevance", relevance or args.relevance,
            "+set", "timelimit", "0", "+set", "fraglimit", "0"]
-    for name, value in args.set or []:
+    for name, value in (args.set or []) + (args.against_set or [] if label == "against" else []):
         cmd += ["+set", name, value]
     if args.game != "baseq3":
         cmd += ["+set", "fs_game", args.game]
@@ -182,6 +189,9 @@ def main():
     ap.add_argument("--against-skip", action="append", metavar="KIND",
                     help="with --against-relevance, also leave this kind (e.g. update) out of that comparison")
     ap.add_argument("--set", nargs=2, action="append", metavar=("NAME", "VALUE"), help="set a cvar in every run")
+    ap.add_argument("--against-set", nargs=2, action="append", metavar=("NAME", "VALUE"),
+                    help="set a cvar in the --against run only, after --set and --relevance")
+    ap.add_argument("--pk3", action="append", metavar="FILE", help="copy this pk3 into every run's mod folder")
     ap.add_argument("--keep", action="store_true", help="keep the run folders (logs and hash files)")
     ap.add_argument("--json", help="write a JSON report here")
     args = ap.parse_args()
@@ -197,6 +207,10 @@ def main():
     if args.against and not os.path.isfile(args.against):
         print(f"No such binary: {args.against}", file=sys.stderr)
         return 2
+    for pk3 in args.pk3 or []:
+        if not os.path.isfile(pk3):
+            print(f"No such pk3: {pk3}", file=sys.stderr)
+            return 2
 
     workdir = tempfile.mkdtemp(prefix="q3det-")
     if "+" in workdir:

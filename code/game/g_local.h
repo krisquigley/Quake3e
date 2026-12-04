@@ -579,6 +579,7 @@ qboolean SpotWouldTelefrag( gentity_t *spot );
 // g_svcmds.c
 //
 qboolean	ConsoleCommand( void );
+qboolean	G_SetRelevance( const char *provider, const char *params );
 void G_ProcessIPBans(void);
 qboolean G_FilterPacket (const char *from);
 

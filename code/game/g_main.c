@@ -405,6 +405,71 @@ G_InitGame
 
 ============
 */
+/*
+============
+G_SetRelevance
+
+trap_SetRelevance_KQ (docs/game-api/game.md): chooses the engine's network
+relevance provider for this map, "bsp", "everyone" or "interest", with the
+provider's parameters. Only works during GAME_INIT. qfalse when the engine
+lacks the extension or refuses the choice, which then changes nothing.
+============
+*/
+qboolean	trap_GetValue( char *value, int valueSize, const char *key );
+#ifndef Q3_VM
+qboolean	trap_SetRelevance_KQ( int num, const char *provider, const char *params );
+#endif
+
+qboolean G_SetRelevance( const char *provider, const char *params ) {
+	char	buf[32];
+	int		num;
+
+	// an engine without the extension system has no //trap_GetValue cvar,
+	// and calling 700 there would stop the module
+	trap_Cvar_VariableStringBuffer( "//trap_GetValue", buf, sizeof( buf ) );
+	if ( atoi( buf ) != 700 || !trap_GetValue( buf, sizeof( buf ), "trap_SetRelevance_KQ" ) ) {
+		return qfalse;
+	}
+	num = atoi( buf );
+	if ( num <= 0 ) {
+		return qfalse;
+	}
+#ifdef Q3_VM
+	// a negative address is a system call: ~num
+	return ( (int (*)( const char *, const char * ))( ~num ) )( provider, params ) ? qtrue : qfalse;
+#else
+	return trap_SetRelevance_KQ( num, provider, params );
+#endif
+}
+
+/*
+============
+G_InitRelevance
+
+The reference mod's opt-in: g_relevance "<provider> [parameters]", for
+example "interest budget=16 near=256", is passed to trap_SetRelevance_KQ.
+Empty (the default) makes no call, so the server's sv_relevance applies.
+The result is printed for tests/relevance.
+============
+*/
+static void G_InitRelevance( void ) {
+	char	line[MAX_STRING_CHARS];
+	char	*params;
+
+	trap_Cvar_VariableStringBuffer( "g_relevance", line, sizeof( line ) );
+	if ( !line[0] ) {
+		return;
+	}
+	params = strchr( line, ' ' );
+	if ( params ) {
+		*params++ = '\0';
+	} else {
+		params = "";
+	}
+	G_Printf( "g_relevance: trap_SetRelevance_KQ( \"%s\", \"%s\" ) %s\n", line, params,
+		G_SetRelevance( line, params ) ? "accepted" : "refused" );
+}
+
 void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	int					i;
 
@@ -415,6 +480,9 @@ void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	srand( randomSeed );
 
 	G_RegisterCvars();
+
+	// before any entity spawns
+	G_InitRelevance();
 
 	G_ProcessIPBans();
 
