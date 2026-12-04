@@ -3021,7 +3021,8 @@ static void S_Spatial_OcclusionTest_f( void ) {
 
 	SP_TestBegin();
 	// movers as of now, and what the world alone does
-	SP_UpdateMovers();
+	i = SP_UpdateMovers();
+	Com_Printf( "occlusiontest: brush entities in the snapshot: %i, that block sound: %i\n", i, sp_numMovers );
 	for ( i = 0; i < sp_numMovers; i++ ) {
 		Com_DPrintf( "occlusiontest: mover %i at %.0f %.0f %.0f, bounds %.0f %.0f %.0f to %.0f %.0f %.0f\n", i,
 			sp_movers[i].origin[0], sp_movers[i].origin[1], sp_movers[i].origin[2],

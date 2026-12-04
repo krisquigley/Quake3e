@@ -47,11 +47,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   screen attenuation from each corner's detour lost 15 to 32 dB more than
  *   Steam Audio: the probes stand off the edges, so the detours are not an
  *   edge's.
- * - Movers (#277). A mover that blocks sound (SP_MoverBlocksSound: solid,
- *   and not a trigger such as a jump pad) has as its links those whose
- *   segment passes through the box it has been in (grown by PTH_SWEPT_MARGIN
- *   when it leaves it, and those links found again); any other has none.
- *   When any point of it has moved PTH_RETEST_MOVE since its links were
+ * - Movers (#277). The movers posed are those that block sound
+ *   (SP_MoverBlocksSound: solid, and not a trigger such as a jump pad; the
+ *   others are left out where they're gathered, SP_UpdateMovers, #297). Each
+ *   has as its links those whose segment passes through the box it has been
+ *   in (grown by PTH_SWEPT_MARGIN when it leaves it, and those links found
+ *   again). When any point of it has moved PTH_RETEST_MOVE since its links were
  *   last traced, or it has come to rest elsewhere, those of its links that
  *   touch its box as posed now are traced against it, in its own frame as
  *   CM_TransformedBoxTrace traces: covered, the link is closed. A link's
@@ -107,7 +108,7 @@ typedef struct {
 
 // a door, platform or other brush entity, by its inline model (#277)
 typedef struct {
-	int			state;				// 0 not seen yet, 1 blocks sound (watched), -1 doesn't: covers nothing
+	qboolean	seen;				// posed this level
 	float		radius;				// of its bounds round its origin
 	qboolean	haveSwept;
 	vec3_t		sweptMin, sweptMax;	// the box it is watched in: where it has been, and PTH_SWEPT_MARGIN
@@ -929,16 +930,13 @@ static void PTH_Watch( const spPose_t *pose ) {
 	int64_t t0;
 	int k, traced = 0;
 
-	if ( !mv->state ) {
+	if ( !mv->seen ) {
 		vec3_t mins, maxs;
-		mv->state = SP_MoverBlocksSound( pose->model ) ? 1 : -1;
-		if ( mv->state > 0 )
-			pth.stats.movers++;
+		mv->seen = qtrue;
+		pth.stats.movers++;
 		CM_ModelBounds( model, mins, maxs );
 		mv->radius = RadiusFromBounds( mins, maxs );
 	}
-	if ( mv->state < 0 )
-		return;
 	PTH_PosedBounds( model, pose, absmin, absmax );
 	if ( pth.numPosed < SP_MAX_POSES ) {
 		pthPosed_t *now = &pth.posed[pth.numPosed++];

@@ -487,6 +487,11 @@ DOOR_MAP = "q3dm2"
 BOB_MAP = "q3dm19"          # twelve func_bobbing platforms, 300 to 670 units of travel, that never stop (#277)
 BOB_SECONDS = 10
 PAD_MAP = "q3dm6"           # jump pads (trigger_push) whose brushes are solid in the BSP, and no other brush entity (#277)
+# q3dm7: a teleporter (trigger_teleport, 48x16x94) whose brush is solid in the
+# BSP, with the floor clear either side along y (#297). q3dm6's jump pads are
+# 8 units high on the floor, so no ray through one keeps the world clear.
+TRIGGER_MAP = "q3dm7"
+TRIGGER_OUT = 64            # the listener and the source stand this far out from its bounds
 DOOR_PLAYER = (-1950, -2850, 40)
 DOOR_LISTENER = (-1950, -2612, 60)
 DOOR_SOURCE = (-1950, -2420, 60)
@@ -1042,15 +1047,11 @@ def test_door(args, work, results, variant):
         "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500",
         f"+s_occlusionTest {POSITIONAL_SOUND} door.wav " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE),
         "+quit"])
-    m = re.search(r"occlusiontest: occlusion=([0-9.]+) loss=([-0-9.]+)/([-0-9.]+)/([-0-9.]+) trace=[0-9.]+us "
-                  r"movers=(\d+) worldloss=([-0-9.]+)/([-0-9.]+)/([-0-9.]+) wrote door\.wav", out)
-    if not m:
+    result = occlusion_test_result(out, "door.wav")
+    if not result:
         results.add(f"[{variant}] door render", "FAIL", "missing output; engine log:\n" + out[-2000:])
         return
-    occl = float(m.group(1))
-    loss = [float(v) for v in m.group(2, 3, 4)]
-    movers = int(m.group(5))
-    world = [float(v) for v in m.group(6, 7, 8)]
+    occl, loss, movers, world = result
 
     def ok(name, cond, detail):
         results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
@@ -1058,6 +1059,58 @@ def test_door(args, work, results, variant):
     ok("door: brush entities found", movers >= 2, f"{movers} movers")
     ok("door: the world alone leaves the path clear", max(world) == 0.0, "world losses %s dB" % "/".join("%.1f" % v for v in world))
     ok("door: the closed door blocks the sound", occl >= 0.8 and loss[0] >= 3.0 and loss[2] >= loss[0] + 10.0,
+       "occlusion %.2f, band losses %s dB" % (occl, "/".join("%.1f" % v for v in loss)))
+
+
+def occlusion_test_result(out, wav):
+    """s_occlusionTest's result for wav: (occlusion, band losses in dB, movers
+    traced, the world's band losses alone), or None."""
+    m = re.search(r"occlusiontest: occlusion=([0-9.]+) loss=([-0-9.]+)/([-0-9.]+)/([-0-9.]+) trace=[0-9.]+us "
+                  r"movers=(\d+) worldloss=([-0-9.]+)/([-0-9.]+)/([-0-9.]+) wrote " + re.escape(wav), out)
+    if not m:
+        return None
+    return float(m[1]), [float(v) for v in m.group(2, 3, 4)], int(m[5]), [float(v) for v in m.group(6, 7, 8)]
+
+
+# s_occlusionTest's brush entities in the snapshot, and those that block sound (#297)
+OCCLUSION_SNAPSHOT = r"occlusiontest: brush entities in the snapshot: (\d+), that block sound: (\d+)"
+
+
+def test_trigger(args, work, results, variant):
+    """s_occlusionTest across q3dm7's teleporter (#297): a trigger comes in the
+    snapshot as a brush entity, and its brush is solid in the BSP, but it
+    blocks no sound. The listener and the source stand either side of it
+    along y, at its mid-height, where the world alone leaves the path clear."""
+    print(f"trigger occlusion test ({variant})")
+    teleporters = [int(kv["model"][1:]) for kv in map_entities(args.basepath, TRIGGER_MAP)
+                   if kv.get("classname") == "trigger_teleport" and kv.get("model", "").startswith("*")]
+    if not teleporters:
+        results.add(f"[{variant}] trigger occlusion", "SKIP", f"needs {TRIGGER_MAP} (retail data)")
+        return
+    mins, maxs = map_model_bounds(args.basepath, TRIGGER_MAP)[teleporters[0]]
+    mid = [(a + b) / 2 for a, b in zip(mins, maxs)]
+    listener = (mid[0], mins[1] - TRIGGER_OUT, mid[2])
+    source = (mid[0], maxs[1] + TRIGGER_OUT, mid[2])
+    home = os.path.join(work, f"trigger-{variant}")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "s_occlusion", "1", "+devmap", TRIGGER_MAP] + exec_script(home, "trigger", [
+        "wait 25", "noclip", "setviewpos %g %g %g 90" % (listener[0], listener[1], listener[2] - EYE_HEIGHT), "wait 100",
+        f"s_occlusionTest {POSITIONAL_SOUND} trigger.wav " + " ".join("%g" % v for v in listener + source), "quit"]))
+    snap, result = re.search(OCCLUSION_SNAPSHOT, out), occlusion_test_result(out, "trigger.wav")
+    if not snap or not result:
+        results.add(f"[{variant}] trigger occlusion", "FAIL", "missing s_occlusionTest output; engine log:\n" + out[-2000:])
+        return
+    seen, blocking = int(snap[1]), int(snap[2])
+    occl, loss, _, world = result
+
+    def ok(name, cond, detail):
+        results.add(f"[{variant}] {name}", "PASS" if cond else "FAIL", detail)
+
+    ok("trigger: in the snapshot, and not taken for a mover", seen > blocking,
+       f"{seen} brush entities in the snapshot, {blocking} that block sound")
+    ok("trigger: the world alone leaves the path clear", max(world) == 0.0, "world losses %s dB" % "/".join("%.1f" % v for v in world))
+    ok("trigger: the teleporter blocks no sound", occl == 0.0 and max(loss) == 0.0,
        "occlusion %.2f, band losses %s dB" % (occl, "/".join("%.1f" % v for v in loss)))
 
 
@@ -1799,10 +1852,9 @@ IS_FILL_LATE_DB = 1.0                # the tail from 100 to 500 ms with the fill
 
 def test_imagesource_fill(args, work, results):
     """The early fill (#212): a click's first 100 ms in 10 ms bins, the engine's
-    tail and image sources with and without it, against Steam Audio's. At
-    the calibrated tones (CALIBRATED_TONES): the fill's level against Steam
-    Audio's, and the reverb's against its own without the fill, are what
-    the tones' defaults move by ear."""
+    tail and image sources with and without it, against Steam Audio's. It
+    runs at CALIBRATED_TONES: the defaults move the fill's level against
+    Steam Audio's and the reverb against its own without the fill, by ear."""
     if REFL_MAGLS_VARIANT not in VARIANTS or REFL_ENGINE_VARIANT not in VARIANTS:
         results.add("early fill", "SKIP", "needs --steamaudio and --hrtf-data")
         return
@@ -2365,7 +2417,9 @@ def test_pathing_bobbing(args, work, results):
 def test_pathing_pads(args, work, results):
     """s_pathingDoorTest standing on one of q3dm6's jump pads (#277): they come
     in the snapshot as brush entities, and their brushes are solid in the BSP
-    (textures/common/trigger), but they are triggers, and shut no link."""
+    (textures/common/trigger), but they are triggers, and shut no link. They
+    aren't posed at all (#297): s_occlusionTest in the same place shows them
+    in the snapshot and left out."""
     variant = PATHS_VARIANT
     pads = [int(kv["model"][1:]) for kv in map_entities(args.basepath, PAD_MAP)
             if kv.get("classname") == "trigger_push" and kv.get("model", "").startswith("*")]
@@ -2381,14 +2435,17 @@ def test_pathing_pads(args, work, results):
     out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
                      "+devmap", PAD_MAP] + exec_script(home, "pathpads", [
                          "wait 25", "noclip", "setviewpos %g %g %g 0" % above, "wait 100",
+                         f"s_occlusionTest {POSITIONAL_SOUND} pads.wav " + " ".join("%g" % v for v in above + spawn),
                          "s_pathingDoorTest " + " ".join("%g" % v for v in above + spawn), "quit"]))
-    summary = re.search(DOOR_SUMMARY, out)
-    if not summary:
-        results.add(f"[{variant}] pathing: jump pads", "FAIL", "missing s_pathingDoorTest output; engine log:\n" + out[-2000:])
+    summary, snap = re.search(DOOR_SUMMARY, out), re.search(OCCLUSION_SNAPSHOT, out)
+    if not summary or not snap:
+        results.add(f"[{variant}] pathing: jump pads", "FAIL", "missing s_pathingDoorTest or s_occlusionTest output; engine log:\n" + out[-2000:])
         return
     poses, blocking, links = int(summary[1]), int(summary[2]), int(summary[3])
+    seen, posable = int(snap[1]), int(snap[2])
     results.add(f"[{variant}] pathing: jump pads in sight shut no link",
-                "PASS" if poses > 0 and blocking == 0 and links == 0 else "FAIL",
+                "PASS" if seen > posable and blocking == 0 and links == 0 else "FAIL",
+                f"{seen} brush entities in the snapshot, {posable} that block sound; "
                 f"{poses} posed, {blocking} blocking movers, {links} links they can cover")
 
 
@@ -4095,6 +4152,7 @@ def main():
         for variant in direct_variants:
             test_occlusion(args, work, results, golden, variant)
         test_door(args, work, results, "spatial")
+        test_trigger(args, work, results, "spatial")
     refl_variants = [v for v in REFL_VARIANTS if v in VARIANTS]
     if args.only in (None, "reflection"):
         for variant in refl_variants + [v for v in (REFL3_SA_VARIANT, REFL3_VARIANT) + ENGINE_TAIL_VARIANTS if v in VARIANTS]:

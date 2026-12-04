@@ -3172,6 +3172,7 @@ static void CL_ShutdownRef( refShutdownCode_t code ) {
 	if ( rendererLib ) {
 		Sys_UnloadLibrary( rendererLib );
 		rendererLib = NULL;
+		Cvar_Set( "cl_rendererLoaded", "" );
 	}
 #endif
 
@@ -3423,6 +3424,7 @@ static void CL_InitRef( void ) {
 		return;
 	}
 
+	Cvar_Set( "cl_rendererLoaded", renderer );
 	cl_renderer->modified = qfalse;
 #endif
 
@@ -3898,6 +3900,10 @@ static void CL_InitGLimp_Cvars( void )
 	if ( !isValidRenderer( cl_renderer->string ) ) {
 		Cvar_ForceReset( "cl_renderer" );
 	}
+
+	// set by CL_InitRef, cleared by CL_ShutdownRef
+	Cvar_SetDescription( Cvar_Get( "cl_rendererLoaded", "", CVAR_ROM ),
+		"The renderer loaded: opengl or vulkan. OpenGL when cl_renderer asks for Vulkan and Vulkan can't start here." );
 #endif
 }
 
