@@ -665,6 +665,12 @@ search made, before the capture started counts as none (a slot that has never
 had pathing input reads 0, which a clock under a second takes as recent), and
 the rotation starts afresh, so the capture's searches don't depend on that
 time (#284). Live play keeps its schedule.
+
+That holds for a capture started with the demo, as the tests do (+demo
++video), before any slot is in use. A capture started in the middle of play
+still takes over what live play left: the slots in use, their path voices,
+and the paths pushed by the frame the capture starts in, which searches
+before sp_capturing is set.
 */
 static int		sp_gamePathSearched[SP_REFL_SLOTS];	// game side: render clock of each slot's last search
 static int		sp_gamePathNext;					// game side: the slot the next frame's searches start from
@@ -4925,6 +4931,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	}
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
+	sp_gamePathNext = 0;
 	SP_PathVoicesInit();
 	// the engine's late tail (#17): its tails now, with the mixer thread stopped
 	sp_tailActive = SP_TailReflections();
