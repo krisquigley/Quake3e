@@ -385,7 +385,7 @@ float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OC
 			const spMover_t *m = &sp_movers[i];
 			if ( !SND_SegmentTouchesBox( listener, source, SP_OCCL_RADIUS, m->absmin, m->absmax ) )
 				continue;
-			if ( SND_SegmentTouchesBox( source, source, 8.0f, m->absmin, m->absmax ) )
+			if ( SND_SoundFromMover( source, m->absmin, m->absmax ) )
 				continue;
 			movers[numMovers++] = m;
 		}

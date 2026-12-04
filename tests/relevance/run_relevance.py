@@ -15,7 +15,8 @@ Groups (--only <group>):
                every ranked entity is updated within some frames with a
                snapshot every frame, 2nd or 3rd, save, run, restore, run
                gives the same state), and the budget cuts.
-  client       a real client (headless, SDL_VIDEODRIVER=offscreen) on the
+  client       a real client (headless where SDL's offscreen video driver
+               works, else a small window, as on macOS: #304) on the
                loopback network, 20 s on q3dm17 with four bots, sv_relevance
                interest and budget 1, so most entities keep old states: it
                enters the game, gets its snapshots, and neither side reports
@@ -38,7 +39,6 @@ Needs retail baseq3 (pak0.pk3). Exit status 0 pass, 1 fail, 2 setup missing.
 """
 
 import argparse
-import glob
 import os
 import re
 import shutil
@@ -50,7 +50,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
 DOOR_MAPS = ["q3dm2", "q3dm8", "q3dm12", "q3dm14"]
 PORTALS = re.compile(r"relevance_test: portals (\S+)(.*)")
 VIEW = re.compile(r"relevance_test: view (\S+) client (\d+) relevant (\d+) of (\d+) linked")
@@ -124,6 +124,8 @@ def check_client(args, work):
     if not os.path.isfile(client):
         print(f"skip client: no client build beside {args.engine}")
         return
+    # the client's video driver, found before the port is chosen and the server binds it
+    cenv, video = headless_client(client, args.basepath, os.path.join(work, "video-probe"), window=(320, 240))
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -142,10 +144,10 @@ def check_client(args, work):
         ccmd = engine_command(client, args.basepath, chome) + [
             "+set", "sv_pure", "0", "+set", "s_initsound", "0", "+set", "r_mode", "-2", "+set", "com_maxfps", "125",
             "+set", "developer", "1", "+set", "cl_shownet", "1",
-            "+set", "activeAction", "wait 2500; quit", "+connect", f"127.0.0.1:{port}"]
+            "+set", "activeAction", "wait 2500; quit", "+connect", f"127.0.0.1:{port}"] + video
         try:
             r = subprocess.run(ccmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                               timeout=90, env=engine_env(SDL_VIDEODRIVER="offscreen"))
+                               timeout=90, env=cenv)
             out = r.stdout + r.stderr
         except subprocess.TimeoutExpired:
             out = "TIMEOUT"
@@ -214,15 +216,13 @@ GROUPS = {"portals": check_portals, "views": check_views, "interest": check_inte
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", help="dedicated server (default: build/release-*/quake3e.ded*)")
+    ap.add_argument("--engine", help="dedicated server (default: find_engine in tests/common/engine_launch.py)")
     ap.add_argument("--basepath", default=os.environ.get("Q3_BASEPATH", "~/Downloads/q3a"))
     ap.add_argument("--against", help="another build's dedicated server, which bsp must match")
     ap.add_argument("--only", choices=sorted(GROUPS))
     args = ap.parse_args()
     args.basepath = os.path.expanduser(args.basepath)
-    if not args.engine:
-        found = sorted(glob.glob(os.path.join(REPO, "build", "release-*", "quake3e.ded*")))
-        args.engine = found[-1] if found else None
+    args.engine = args.engine or find_engine(dedicated=True)
     if not args.engine or not os.path.isfile(args.engine):
         print("Build the dedicated server first: make release BUILD_CLIENT=0", file=sys.stderr)
         return 2

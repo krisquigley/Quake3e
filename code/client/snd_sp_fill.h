@@ -32,18 +32,31 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_FILL_MAX_WINDOW	0.2f		// s: the longest early part it fills
 #define SP_FILL_MAX_BINS	20			// its 10 ms bins
 
+// a place's field as the fill takes it: the energy per band in 10 ms bins
+// and, traced with a direction (s_reflectionFillDirection, #253), the
+// energy's mean direction there in world axes, of length 0 (from all round)
+// to 1 (all from one way)
+typedef struct {
+	int			bins;
+	qboolean	directed;			// dir is set
+	float		energy[SND_BANDS][SP_FILL_MAX_BINS];
+	float		dir[SND_BANDS][SP_FILL_MAX_BINS][3];
+} spFillField_t;
+
 // game side
 qboolean	SP_FillInit( int rate, float window );		// before the render side runs; window: s_reflectionEarlyTime
 void		SP_FillShutdown( void );
 qboolean	SP_FillActive( void );
 void		SP_FillSetLevel( const spGeometry_t *geom );	// the tracer's scene, built here; NULL: no level
-void		SP_FillSetSettings( int rays, int bounces, int specularFrom );	// the traces' (their interval is sp_rs.reflInterval)
+// the traces' settings (their interval is sp_rs.reflInterval); direction:
+// trace the fields' direction too, and lean the taps toward it (#253)
+void		SP_FillSetSettings( int rays, int bounces, int specularFrom, qboolean direction );
 void		SP_FillUpdate( void );		// each frame: without the sound worker, the traces asked for run here (#253)
 void		SP_FillDescribe( const spStats_t *st );
 // s_reflectionTest: the fill's field at one place, traced now on this thread
 // with the live settings, the movers placed by poses (NULL: none); qfalse with no level
 qboolean	SP_FillTestField( const char *map, const vec3_t listener, const vec3_t source, const spPoseSet_t *poses,
-				float energy[SND_BANDS][SP_FILL_MAX_BINS], int *bins );
+				spFillField_t *field );
 
 // render side
 // every slot, every block, before SP_FillMix: its send (NULL: none)
@@ -56,7 +69,7 @@ void		SP_FillIdle( void );				// the fill is off this block
 // whether a slot's tail still has delayed send to come
 qboolean	SP_FillTailPending( int slot );
 // s_reflectionTest: a slot's field at once, no glide
-void		SP_FillTestSet( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS], int bins );
+void		SP_FillTestSet( int slot, const spFillField_t *field );
 // the tail's energy factor for its decay of decay seconds, as it starts SP_FillTailDelay later (1 when the fill is off)
 float		SP_FillTailLevel( float decay );
 float		SP_FillTailDelay( void );		// s

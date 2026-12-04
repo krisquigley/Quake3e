@@ -47,8 +47,8 @@ import zipfile
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import run_audio_tests as rat  # noqa: E402  (host_build, for the default engine)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "common"))
+from engine_launch import host_build  # noqa: E402  (tests/common: the default engine)
 
 BASEGAME = "ciboot"
 SOUND = "sound/ci/burst.wav"
@@ -89,7 +89,7 @@ def make_base(work, qvm_pk3):
 
 
 def main():
-    _, engine = rat.host_build()
+    _, engine = host_build()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", default=engine, help=f"client binary (default {engine})")
     ap.add_argument("--qvm-pk3", default=os.path.join(os.path.dirname(engine), "baseq3", "zz-quake3e-game.pk3"),

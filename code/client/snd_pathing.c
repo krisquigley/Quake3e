@@ -59,7 +59,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   openness then glides over PTH_LINK_FADE; the search leaves out a link at
  *   0, and a path's gains take the least open link on it (PTH_Taut). The
  *   ends and the taut segments are traced against the movers as posed now
- *   (PTH_SeesNow), so a path neither ends nor pulls taut through a shut door.
+ *   (PTH_SeesNow), so a path neither ends nor pulls taut through a shut door;
+ *   but from the sound, not against a mover it comes from, such as a door
+ *   whose own sound plays from inside it (SND_SoundFromMover).
  */
 
 #include "snd_pathing.h"
@@ -163,7 +165,7 @@ static struct {
 	pthPosed_t	posed[SP_MAX_POSES];
 	int			numPosed;
 	float		*linkOpen;			// per directed link: 1 open .. 0 closed
-	byte		*linkCovered;		// per directed link: the movers covering it (at most SP_MAX_POSES, so a byte holds it)
+	byte		*linkCovered;		// per directed link: the movers covering it, posed now or not (at most SP_MAX_MODELS - 1, every inline model but the world, so a byte holds it)
 	byte		*linkFading;		// per directed link: its pair is in fading
 	int			*fading;			// pairs of directed links gliding open or shut
 	int			numFading, maxFading;
@@ -191,13 +193,17 @@ static qboolean PTH_CoversAt( clipHandle_t model, const spPose_t *pose, const ve
 }
 
 
-// PTH_Sees, with the movers as posed now (#277)
-static qboolean PTH_SeesNow( const vec3_t a, const vec3_t b ) {
+// PTH_Sees, with the movers as posed now (#277). From the sound (fromSound:
+// a is the sound's point), a mover the sound comes from doesn't count: a
+// door's own sound plays from inside it, where every trace starts solid
+static qboolean PTH_SeesNow( const vec3_t a, const vec3_t b, qboolean fromSound ) {
 	int i;
 	if ( !PTH_Sees( a, b ) )
 		return qfalse;
 	for ( i = 0; i < pth.numPosed; i++ ) {
 		const pthPosed_t *m = &pth.posed[i];
+		if ( fromSound && SND_SoundFromMover( a, m->absmin, m->absmax ) )
+			continue;
 		if ( SND_SegmentTouchesBox( a, b, 0.0f, m->absmin, m->absmax ) && PTH_CoversAt( m->model, &m->pose, a, b ) )
 			return qfalse;
 	}
@@ -567,8 +573,8 @@ void PTH_Split( pthSplit_t *s, float x, float *bands ) {
 // Paths
 // =======================================================================
 
-// up to PTH_MAX_ENDS probes in sight of p, the nearest first
-static int PTH_Ends( const vec3_t p, pthEnd_t *ends ) {
+// up to PTH_MAX_ENDS probes in sight of p, the nearest first; sound: p is the sound's point (PTH_SeesNow)
+static int PTH_Ends( const vec3_t p, pthEnd_t *ends, qboolean sound ) {
 	pthEnd_t near[PTH_END_TESTS];
 	const int numCand = PTH_Near( p );
 	int numNear = 0, numEnds = 0, i, k;
@@ -591,7 +597,7 @@ static int PTH_Ends( const vec3_t p, pthEnd_t *ends ) {
 		}
 	}
 	for ( i = 0; i < numNear && numEnds < PTH_MAX_ENDS; i++ ) {
-		if ( PTH_SeesNow( p, pth.probes[near[i].probe] ) )
+		if ( PTH_SeesNow( p, pth.probes[near[i].probe], sound ) )
 			ends[numEnds++] = near[i];
 	}
 	return numEnds;
@@ -683,7 +689,7 @@ static qboolean PTH_Taut( const vec3_t listener, const vec3_t source, int node, 
 	path->length = 0.0f;
 	for ( i = 0; i < numRaw - 1; i = j ) {
 		j = i + 1;
-		while ( j + 1 < numRaw && PTH_SeesNow( raw[i], raw[j + 1] ) )
+		while ( j + 1 < numRaw && PTH_SeesNow( raw[i], raw[j + 1], i == 0 ) )		// raw[0] is the source
 			j++;
 		if ( path->numPoints >= PTH_MAX_POINTS )
 			return qfalse;
@@ -709,8 +715,8 @@ int PTH_FindPaths( const vec3_t listener, const vec3_t source, pthPath_t *paths,
 
 	if ( !pth.ready || max <= 0 )
 		return 0;
-	numListener = PTH_Ends( listener, fromListener );
-	numSource = numListener ? PTH_Ends( source, fromSource ) : 0;
+	numListener = PTH_Ends( listener, fromListener, qfalse );
+	numSource = numListener ? PTH_Ends( source, fromSource, qtrue ) : 0;
 	if ( !numSource )
 		return 0;
 

@@ -26,11 +26,14 @@ else
 	NCPU=`nproc`
 fi
 
+# make-macosx-app.sh bundles the executables only, and the client looks for a
+# renderer library beside the .app, so link the renderer in (USE_RENDERER_DLOPEN=0)
+
 # x86_64 client and server
 #if [ -d build/release-release-x86_64 ]; then
 #	rm -r build/release-darwin-x86_64
 #fi
-(PLATFORM=darwin ARCH=x86_64 make -j$NCPU) || exit 1;
+(PLATFORM=darwin ARCH=x86_64 make -j$NCPU USE_RENDERER_DLOPEN=0) || exit 1;
 
 echo;echo
 
@@ -38,7 +41,7 @@ echo;echo
 #if [ -d build/release-release-aarch64 ]; then
 #	rm -r build/release-darwin-aarch64
 #fi
-(PLATFORM=darwin ARCH=aarch64 make -j$NCPU) || exit 1;
+(PLATFORM=darwin ARCH=aarch64 make -j$NCPU USE_RENDERER_DLOPEN=0) || exit 1;
 
 echo
 

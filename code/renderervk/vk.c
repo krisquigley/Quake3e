@@ -1,6 +1,11 @@
 #include "tr_local.h"
 #include "vk.h"
 
+// declared in vulkan_beta.h, which the bundled headers leave out
+#ifndef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
+#define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"
+#endif
+
 #if defined (_DEBUG)
 #if defined (_WIN32)
 #define USE_VK_VALIDATION
@@ -1651,7 +1656,7 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 
 	// create VkDevice
 	{
-		const char *device_extension_list[8];
+		const char *device_extension_list[9];
 		uint32_t device_extension_count;
 		const char *ext, *end;
 		char *str;
@@ -1666,6 +1671,7 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 		qboolean dedicatedAllocation = qfalse;
 		qboolean memoryRequirements2 = qfalse;
 		qboolean debugMarker = qfalse;
+		qboolean portabilitySubset = qfalse;
 #ifdef _DEBUG
 		qboolean timelineSemaphore = qfalse;
 		qboolean memoryModel = qfalse;
@@ -1693,6 +1699,8 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 				memoryRequirements2 = qtrue;
 			} else if ( strcmp( ext, VK_EXT_DEBUG_MARKER_EXTENSION_NAME ) == 0 ) {
 				debugMarker = qtrue;
+			} else if ( strcmp( ext, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME ) == 0 ) {
+				portabilitySubset = qtrue;
 #ifdef _DEBUG
 			} else if ( strcmp( ext, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME ) == 0 ) {
 				timelineSemaphore = qtrue;
@@ -1745,6 +1753,13 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 			device_extension_list[ device_extension_count++ ] = VK_EXT_DEBUG_MARKER_EXTENSION_NAME;
 			vk.debugMarkers = qtrue;
 		}
+
+		// the spec requires it enabled on a device that offers it. Portability
+		// implementations such as MoltenVK and Mesa's Dozen offer it; GPUs' own
+		// drivers don't
+		if ( portabilitySubset ) {
+			device_extension_list[ device_extension_count++ ] = VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME;
+		}
 #ifdef _DEBUG
 		if ( timelineSemaphore ) {
 			device_extension_list[ device_extension_count++ ] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
@@ -1762,6 +1777,9 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 			device_extension_list[ device_extension_count++ ] = VK_KHR_8BIT_STORAGE_EXTENSION_NAME;
 		}
 #endif // _DEBUG
+		// a debug build can fill every slot: a new extension above needs a slot of its own
+		assert( device_extension_count <= ARRAY_LEN( device_extension_list ) );
+
 		qvkGetPhysicalDeviceFeatures( physical_device, &device_features );
 
 		if ( device_features.fillModeNonSolid == VK_FALSE ) {
@@ -4697,6 +4715,12 @@ void vk_queue_wait_idle( void )
 void vk_release_resources( void ) {
 	int i, j;
 
+	// only what was made: when Vulkan didn't start (no library, no device),
+	// there is no device and its functions are still NULL, and none of the
+	// world's resources can exist (#298). vk_shutdown guards itself likewise
+	if ( vk.device == VK_NULL_HANDLE || qvkDeviceWaitIdle == NULL )
+		return;
+
 	vk_wait_idle();
 
 	for (i = 0; i < vk_world.num_image_chunks; i++)
@@ -4718,7 +4742,8 @@ void vk_release_resources( void ) {
 	}
 	vk.pipelines_count = vk.pipelines_world_base;
 
-	VK_CHECK( qvkResetDescriptorPool( vk.device, vk.descriptor_pool, 0 ) );
+	if ( vk.descriptor_pool != VK_NULL_HANDLE )		// a start that failed before it: none to reset
+		VK_CHECK( qvkResetDescriptorPool( vk.device, vk.descriptor_pool, 0 ) );
 
 	if ( vk_world.num_image_chunks > 1 ) {
 		// if we allocated more than 2 image chunks - use doubled default size
@@ -4741,8 +4766,10 @@ void vk_release_resources( void ) {
 		vk.tess[i].vertex_buffer_offset = 0;
 	}
 
-	Com_Memset( vk.cmd->buf_offset, 0, sizeof( vk.cmd->buf_offset ) );
-	Com_Memset( vk.cmd->vbo_offset, 0, sizeof( vk.cmd->vbo_offset ) );
+	if ( vk.cmd ) {
+		Com_Memset( vk.cmd->buf_offset, 0, sizeof( vk.cmd->buf_offset ) );
+		Com_Memset( vk.cmd->vbo_offset, 0, sizeof( vk.cmd->vbo_offset ) );
+	}
 
 	Com_Memset( &vk.stats, 0, sizeof( vk.stats ) );
 }

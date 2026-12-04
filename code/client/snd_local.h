@@ -404,6 +404,15 @@ static ID_INLINE qboolean SND_SegmentTouchesBox( const vec3_t a, const vec3_t b,
 	return qtrue;
 }
 
+// a mover a sound comes from: its box, padded by SND_OWN_MOVER_PAD, holds the
+// sound's point. The cgame plays a door's or a platform's own sounds at its
+// model's midpoint (CG_SetEntitySoundPosition), inside its brush, so neither
+// the occlusion nor the pathing counts that mover against them (#277)
+#define SND_OWN_MOVER_PAD	8.0f
+static ID_INLINE qboolean SND_SoundFromMover( const vec3_t source, const vec3_t mins, const vec3_t maxs ) {
+	return SND_SegmentTouchesBox( source, source, SND_OWN_MOVER_PAD, mins, maxs );
+}
+
 typedef struct spGeometry_s {
 	char	name[MAX_QPATH];
 	vec3_t	*verts;
