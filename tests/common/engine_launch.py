@@ -53,6 +53,11 @@ native win32 client, ignores SDL_VIDEODRIVER). That gives a note, and on
 Windows and macOS, where offscreen can't work (WINDOW_PLATFORMS), a window,
 so a client that fails then fails where the probe did, not at GLimp_Init;
 elsewhere offscreen. So where offscreen works, as on Linux, nothing changes.
+
+tests/assets/run_asset_tests.py copies these rules (engine_command's
+settings, engine_env's, host_build, find_engine and the headless probe)
+rather than importing them, because tests/assets is MIT licensed and stands
+alone (#41): a change here goes there too.
 """
 
 import glob
