@@ -62,6 +62,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #if SP_FIELD_SLICE_RAYS % TR_CHUNK_RAYS
 #error SP_FIELD_SLICE_RAYS must be a multiple of TR_CHUNK_RAYS
 #endif
+// the rays a room traces at most, whatever s_reflectionRays (#348); the early
+// fill traces s_reflectionRays. A room's time is its trace, in proportion to
+// its rays. At the reflections-high profile's 4096 a room took 18 ms on the
+// sound worker, and a slot's new room came 71 to 79 ms after it fell due on
+// average (14 ms at the reflections profile's 2048). At 39 places on q3dm6,
+// 2048 rays gave the same median decay and level as 4096, within 2% and
+// 0.1 dB (each room within about 15% and 1.3 dB), in half the time.
+// s_reflectionTail's description gives the number too
+#define SP_FIELD_MAX_RAYS	2048
 // the level's calibration against Steam Audio's reflections, by the
 // estimate's method (#189): the median of 40 places in the source's room on
 // q3dm1, q3dm6 and q3dm7, the late energy 23.0 dB under Steam Audio's on
@@ -98,7 +107,7 @@ static void SP_RoomFieldModel( const spRoomScene_t *scene, const spRoomSettings_
 	}
 
 	Com_Memset( &ts, 0, sizeof( ts ) );
-	ts.rays = set->rays;
+	ts.rays = MIN( set->rays, SP_FIELD_MAX_RAYS );
 	ts.bounces = set->bounces;
 	ts.duration = duration;
 	ts.order = 0;

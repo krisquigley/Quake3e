@@ -619,7 +619,7 @@ Default `field`; archived.
 Spatial backend, with s_reflectionEngine engine: where the late reverb's room comes from, at each sound position (#216).
 
 - `estimate`: estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 0.3 ms a room on the sound worker
-- `field`: the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)
+- `field`: the engine's ray tracer's energy field at the position, with s_reflectionRays (2048 at most, #348), s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)
 
 Takes effect at once: each position's room is made again.
 

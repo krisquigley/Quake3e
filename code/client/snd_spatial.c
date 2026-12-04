@@ -4720,7 +4720,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	s_reflectionTail = Cvar_Get( "s_reflectionTail", "field", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_reflectionTail, "Spatial backend, with s_reflectionEngine engine: where the late reverb's room comes from, at each sound position (#216).\n"
 		" estimate - estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 0.3 ms a room on the sound worker\n"
-		" field    - the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. "
+		" field    - the engine's ray tracer's energy field at the position, with s_reflectionRays (2048 at most, #348), s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. "
 		"About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)\n"
 		"Takes effect at once: each position's room is made again." );
 	// 0.2 and 0 by default, chosen by ear on q3dm1 (#275); 1 and 0 are the tail
