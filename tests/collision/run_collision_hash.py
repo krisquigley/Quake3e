@@ -56,7 +56,7 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(REPO, "tests", "collision", "golden.json")
 KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "tempcapsule", "geometry", "all"]
 QUERY_KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "tempcapsule"]
@@ -75,16 +75,6 @@ def build_key():
     machine = platform.machine().lower()
     machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
     return f"{platform.system().lower()}-{machine}"
-
-
-def find_engine(dedicated, root=os.path.join(REPO, "build")):
-    for d in sorted(glob.glob(os.path.join(root, "release-*"))) + sorted(glob.glob(os.path.join(root, "debug-*"))):
-        for p in sorted(glob.glob(os.path.join(d, "quake3e*"))):
-            name = os.path.basename(p)
-            if os.path.isfile(p) and os.access(p, os.X_OK) and not name.endswith((".so", ".dll", ".dylib")) \
-                    and dedicated == (".ded" in name):
-                return p
-    return None
 
 
 def parse_hash(text):
@@ -136,9 +126,9 @@ def client_hash(server, client, args, home, mapname, log):
     shome, chome = os.path.join(home, "server"), os.path.join(home, "client")
     os.makedirs(shome, exist_ok=True)
     os.makedirs(chome, exist_ok=True)
-    port = free_port()
-    # the client's video driver, found before the server starts
+    # the client's video driver, found before the port is chosen and the server binds it
     env, video = headless_client(client, args.basepath, os.path.join(home, "video-probe"), window=(320, 240))
+    port = free_port()
     scmd = base_cmd(server, args, shome) + ["+set", "dedicated", "1", "+set", "net_ip", "127.0.0.1",
                                             "+set", "net_port", str(port), "+map", mapname]
     slog = open(log + ".server", "w")
@@ -209,7 +199,7 @@ def build_variant(args, cc, config):
            f"BUILD_DIR={bdir}", f"CC={cc}"]
     with open(log, "w") as f:
         status = subprocess.run(cmd, cwd=REPO, stdout=f, stderr=subprocess.STDOUT).returncode
-    return (None if status else _find_config(bdir, config)), log
+    return (None if status else find_engine(dedicated=True, root=bdir, configs=(config,))), log
 
 
 def cc_tag(cc):
@@ -217,13 +207,6 @@ def cc_tag(cc):
     import hashlib
     out = subprocess.run([cc, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
     return f"{cc}-{hashlib.sha256(out.encode()).hexdigest()[:8]}"
-
-
-def _find_config(bdir, config):
-    for p in sorted(glob.glob(os.path.join(bdir, f"{config}-*", "quake3e.ded*"))):
-        if os.path.isfile(p) and os.access(p, os.X_OK):
-            return p
-    return None
 
 
 def check_builds(args, work, maps, reference):
@@ -378,7 +361,7 @@ def main():
     if not 0 <= args.seed < 2 ** 32:
         ap.error("--seed must be 0 to 4294967295")
 
-    server, client = find_engine(True), find_engine(False)
+    server, client = find_engine(dedicated=True), find_engine()
     if not server:
         print("No dedicated server in build/; run 'make release'.", file=sys.stderr)
         return 2

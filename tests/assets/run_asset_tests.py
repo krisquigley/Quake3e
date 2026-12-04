@@ -135,13 +135,43 @@ def cooked_map(args, work):
     return args.cooked
 
 
-def find_engine(dedicated):
-    for d in sorted(glob.glob(os.path.join(REPO, "build", "release-*"))):
-        for p in sorted(glob.glob(os.path.join(d, "quake3e*"))):
-            name = os.path.basename(p)
-            if os.path.isfile(p) and os.access(p, os.X_OK) and not name.endswith((".so", ".dll", ".dylib")) \
-                    and dedicated == (".ded" in name):
-                return p
+# as in tests/common/engine_launch.py, which this folder mirrors rather than
+# imports: the Makefile's name for this host's build, and the engine a test
+# runs, from that build first
+NOT_ENGINE = (".so", ".dll", ".dylib", ".pdb", ".lib", ".exp", ".ilk", ".map")
+
+
+def host_build_name():
+    """The Makefile's PLATFORM-ARCH for this host, e.g. linux-x86_64 or darwin-aarch64."""
+    machine = platform.machine().lower()
+    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(
+        machine, "arm" if machine.startswith("arm") else machine)
+    if sys.platform == "darwin":
+        plat = "darwin"
+    elif sys.platform in ("win32", "cygwin", "msys"):
+        plat = "mingw64"
+    else:
+        plat = sys.platform.rstrip("0123456789")
+    return f"{plat}-{arch}"
+
+
+def find_engine(dedicated=False, root=None, configs=("release", "debug")):
+    """The client, or with dedicated the dedicated server, in root (default
+    this repo's build/), or None. Each config's folders in turn, this host's
+    own first, then the others in name order; in each, the first file named
+    quake3e* (quake3e.ded*) that runs."""
+    root = root or os.path.join(REPO, "build")
+    host = host_build_name()
+    for config in configs:
+        own = os.path.join(root, f"{config}-{host}")
+        folders = [own] + [d for d in sorted(glob.glob(os.path.join(root, f"{config}-*"))) if d != own]
+        for d in folders:
+            for p in sorted(glob.glob(os.path.join(d, "quake3e*"))):
+                name = os.path.basename(p)
+                if not os.path.isfile(p) or name.endswith(NOT_ENGINE) or name.startswith("quake3e.ded") != dedicated:
+                    continue
+                if name.endswith(".exe") if sys.platform == "win32" else os.access(p, os.X_OK):
+                    return p
     return None
 
 
@@ -168,9 +198,10 @@ def engine_cmd(args, engine, home):
             "+set", "com_maxfpsUnfocused", "0"]
 
 
-# the engine's output when SDL's offscreen video driver is missing (the SDL
-# bundled for macOS has none) or can't make an OpenGL context; as in
-# tests/common/engine_launch.py, which this folder mirrors rather than imports
+# the engine's output once SDL has started the offscreen video driver, and
+# when that driver is missing (the SDL bundled for macOS has none) or can't
+# make an OpenGL context; as in tests/common/engine_launch.py
+OFFSCREEN_STARTED = 'SDL using driver "offscreen"'
 OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
 _video_drivers = {}     # (engine, basepath): the headless client's driver, once per run
 
@@ -179,17 +210,25 @@ def headless_video_driver(args, engine, home):
     """SDL_VIDEODRIVER for a client that needs no display: "offscreen" where
     it works, else None (SDL's default driver, a window). Found by starting
     the client once with offscreen and +quit, in home; the answer is kept for
-    the rest of the run (#304)."""
-    key = (os.path.realpath(engine), args.basepath)
+    the rest of the run (#304). The probe starts the default renderer
+    (OpenGL), so a vulkan case gets OpenGL's answer."""
+    key = (os.path.realpath(engine), os.path.realpath(os.path.expanduser(args.basepath)))
     if key not in _video_drivers:
         os.makedirs(home, exist_ok=True)
         text, _, _ = run_engine(engine_cmd(args, engine, home) + ["+quit"], os.path.join(home, "console.log"), 60,
                                 env=dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_AUDIODRIVER="dummy"))
-        failed = any(s in text for s in OFFSCREEN_FAILED)
-        if failed:
+        if any(s in text for s in OFFSCREEN_FAILED):
             print("note: SDL has no working offscreen video driver here; "
                   "headless clients use its default driver, so each opens a window", flush=True)
-        _video_drivers[key] = None if failed else "offscreen"
+            driver = None
+        elif OFFSCREEN_STARTED in text:
+            driver = "offscreen"
+        else:
+            # no SDL video (the native win32 client), or the probe ended before the renderer started
+            driver = None if sys.platform == "win32" else "offscreen"
+            print(f"note: starting {engine} with +quit didn't show whether SDL's offscreen video driver works; "
+                  f"headless clients use {driver or 'a window'}", flush=True)
+        _video_drivers[key] = driver
     return _video_drivers[key]
 
 

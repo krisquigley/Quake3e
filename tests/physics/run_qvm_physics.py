@@ -49,7 +49,7 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
 LINE = re.compile(r"phystest: (.*?) frames (\d+) hash ([0-9a-f]{16}) rollback (\S+) ray (\S+) players (\S+) world (\S+)")
 MATLINE = re.compile(r"physmat: (.*)")
 MAPLINE = re.compile(r"physmap: brushes (\d+) curves (\d+) pieces (\d+) skipped (\d+) rays (\d+) hits (\d+) agree (\d+) missed (\d+) behind (\d+) outside (-?\d+) extra (\d+) fingerprint ([0-9a-f]{8}) budget (\S+)")
@@ -77,7 +77,7 @@ def main():
     args = ap.parse_args()
     basepath = os.path.expanduser(args.basepath)
 
-    ded, client, pk3 = find("quake3e.ded.*"), find("quake3e.x*"), find("baseq3/zz-quake3e-game.pk3")
+    ded, client, pk3 = find_engine(dedicated=True), find_engine(), find("baseq3/zz-quake3e-game.pk3")
     if not ded or not pk3:
         print("Build the engine and QVMs first: make release qvm-pk3", file=sys.stderr)
         return 2
