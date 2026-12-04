@@ -64,6 +64,24 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   side glides each tap to its new direction over a block, and turns the
  *   fill's sums from world axes to the listener's every block (the paths'
  *   rotation, AMB_Rotate). Off, every line of the isotropic fill is as it was.
+ * - order 3 (#344, s_reflectionFillDirection 2): the worker traces the
+ *   field at order 3 over the early part, and draws each tap's direction
+ *   from that band's and bin's order-3 distribution of energy, among the 24
+ *   directions of a spherical 7-design (SP_FillPoints): for each design
+ *   direction p its energy P(p), the field's order-3 terms there (negative
+ *   lobes cut to 0), and the taps of a band and bin take strata of P's sum
+ *   in turn, so they share out the bin's energy as the field does. The
+ *   design integrates order 3 times order 3 exactly, so 24 directions
+ *   weighted by P(p) have the field's own order-3 terms. Each direction's
+ *   taps are summed per band and band-limited, the 24 sums encoded at order
+ *   3 for where each direction lies from the listener this block (gliding
+ *   from the last block's) and added into an Ambisonic bus: hoa5's, before
+ *   it is decoded (SP_FillMixBus, called by the mixer before the bus), or
+ *   with the MagLS decoder the image sources' order-3 early bus. The taps
+ *   are the decorrelated signals: each is the send at its own delay and
+ *   sign, and no tap feeds two directions but while it glides from one to
+ *   another after a new trace. Without either bus it plays as 1 (the
+ *   order-3 field's order-1 terms give the mean direction).
  */
 
 #include "snd_sp_fill.h"
@@ -89,12 +107,54 @@ static const float sp_fillLevel[SND_BANDS] = { 319.9f, 272.3f, 1584.9f };	// +25
 #define SP_FILL_SEED		0xf111u
 #define SP_FILL_SQRT3		1.7320508f	// a plane wave's order-1 terms over its W, N3D
 #define SP_FILL_MAX_LEAN	0.99f		// |m| at most: past it every tap would point the same way
+#define SP_FILL_POINTS		24			// order 3's directions (#344): a spherical 7-design
+#define SP_FILL_POINT_SEED	0x3d3du		// the taps' places in their strata, apart from SP_FILL_SEED's draws
+
+/*
+The order-3 fill's directions (#344): 24 unit vectors (world axes) on which
+every spherical harmonic of degree 1 to 7 sums to 0 (to 3e-15), so the mean
+over them of any product of two of order 3 is its mean over the sphere.
+Found by least squares from points spread by repulsion; every start gave
+this one (McLaren's improved snub cube, its nearest two 41.4 degrees apart).
+Ordered by height then azimuth, so neighbours in the list are near on
+the sphere and the strata of SP_FillPoints spread the taps out.
+*/
+static const float sp_fillDesign[SP_FILL_POINTS][3] = {
+	{ -0.529891114f, -0.388420155f, 0.753886723f },
+	{ 0.161110514f, -0.498948693f, 0.851524283f },
+	{ 0.258638676f, 0.194417237f, 0.946207151f },
+	{ -0.432362952f, 0.304945775f, 0.848569592f },
+	{ -0.940457493f, 0.161722479f, 0.298974152f },
+	{ -0.527924119f, 0.802149078f, 0.279021471f },
+	{ 0.126024150f, 0.828746885f, 0.545249039f },
+	{ 0.776645976f, 0.444507988f, 0.446355998f },
+	{ 0.808151997f, -0.256348918f, 0.530259919f },
+	{ -0.258329646f, -0.923373324f, 0.283985032f },
+	{ -0.860138926f, -0.504223123f, 0.076941986f },
+	{ 0.444431168f, -0.861864213f, 0.244276512f },
+	{ 0.928698306f, -0.333760128f, -0.161628072f },
+	{ 0.897192285f, 0.367096778f, -0.245531994f },
+	{ 0.387363829f, 0.915882347f, -0.105398242f },
+	{ -0.845205355f, 0.393475263f, -0.361669911f },
+	{ -0.266584440f, 0.889284540f, -0.371625810f },
+	{ 0.398889936f, -0.794658102f, -0.457608261f },
+	{ -0.303870879f, -0.856167212f, -0.417899741f },
+	{ -0.764886789f, -0.272470339f, -0.583702077f },
+	{ -0.092551135f, -0.339034558f, -0.936210369f },
+	{ 0.573156322f, -0.140399103f, -0.807328881f },
+	{ 0.363803573f, 0.533037476f, -0.763883505f },
+	{ -0.301903884f, 0.334402020f, -0.892764993f },
+};
 
 typedef struct {
 	int		delay;				// samples after the direct sound
 	int		band;
 	int		bin;
 	float	sh[4];				// W, Y, Z, X (N3D), the sign included
+	// order 3 (#344)
+	int		rank;				// among its band's and bin's taps, 0 first
+	float	stratum;			// where in its stratum it draws, 0 to 1
+	int		point;				// the design's direction nearest its own: from all round
 } spFillTap_t;
 
 typedef struct {
@@ -111,6 +171,9 @@ typedef struct {
 	// with a direction (#253): each slot's taps' order-1 terms (Y, Z, X), world axes
 	qboolean	directed;
 	float	sh[SP_REFL_SLOTS][SP_FILL_MAX_TAPS][3];
+	// at order 3 (#344): each slot's taps' directions, of the design
+	qboolean	order3;
+	byte	points[SP_REFL_SLOTS][SP_FILL_MAX_TAPS];
 } spFillResult_t;
 
 typedef struct {
@@ -161,6 +224,12 @@ static struct {
 		qboolean	shMoving;		// sh glides to shTarget in the next block it plays
 		float		shTarget[SP_FILL_MAX_TAPS][3];
 		float		sh[SP_FILL_MAX_TAPS][3];
+		// at order 3 (#344): its taps' directions, of the design, as
+		// SP_FillPoints gave them and as they glide there
+		qboolean	order3;
+		qboolean	pointMoving;	// point glides to pointTarget in the next block it plays on a bus
+		byte		pointTarget[SP_FILL_MAX_TAPS];
+		byte		point[SP_FILL_MAX_TAPS];
 	} s[SP_REFL_SLOTS];
 	pthSplit_t		split[SND_BANDS][4];
 	float			acc[SND_BANDS][4][SP_MAX_BLOCK];
@@ -170,6 +239,14 @@ static struct {
 	ambRotator_t	rotator;		// order 1
 	float			R[4 * 4];		// the last block's turn
 	qboolean		rPrimed;
+	// order 3 on a bus (#344): each band's sums per design direction, their
+	// filters, and the last block's encoding of the directions
+	float			pointSH[SP_FILL_POINTS][SP_FILL_SH3];	// orthonormal, world axes: SP_FillPoints' weights
+	pthSplit_t		split3[SND_BANDS][SP_FILL_POINTS];
+	float			acc3[SND_BANDS][SP_FILL_POINTS][SP_MAX_BLOCK];
+	float			M[SP_FILL_SH3 * SP_FILL_POINTS];
+	qboolean		mPrimed;
+	qboolean		onBus;			// the last block played on a bus: its filters hold its state
 
 	// the link
 	spFillRequest_t	reqBufs[3];
@@ -198,6 +275,8 @@ static struct {
 	float			done[SP_REFL_SLOTS][SND_BANDS][SP_FILL_MAX_BINS];
 	qboolean		doneDirected;	// done's fields were traced with a direction, and doneSh aimed by it
 	float			doneSh[SP_REFL_SLOTS][SP_FILL_MAX_TAPS][3];
+	int				doneOrder;		// the order done's fields were traced at
+	byte			donePoints[SP_REFL_SLOTS][SP_FILL_MAX_TAPS];	// at order 3: drawn from them
 
 	// game side and worker, under lock
 	sndMutex_t		lock;
@@ -269,6 +348,28 @@ static void SP_FillMakeTaps( void ) {
 		for ( j = 0; j < n; j++ )
 			sp_fill.slotSign[s][j] = ( SP_FillRand( &r ) & 1 ) ? 1.0f : -1.0f;
 	}
+
+	// order 3 (#344): each tap's rank in its band and bin, its place in its
+	// stratum, and its direction from all round, from a generator of their
+	// own so the draws above are as they were
+	r = SP_FILL_POINT_SEED;
+	for ( j = 0; j < n; j++ ) {
+		spFillTap_t *tap = &sp_fill.taps[j];
+		float best = -2.0f;
+		int p;
+		tap->rank = 0;
+		for ( k = 0; k < j; k++ )
+			tap->rank += sp_fill.taps[k].band == tap->band && sp_fill.taps[k].bin == tap->bin;
+		tap->stratum = SP_FillUnit( &r );
+		tap->point = 0;
+		for ( p = 0; p < SP_FILL_POINTS; p++ ) {
+			const float d = ( sp_fillDesign[p][0] * tap->sh[3] + sp_fillDesign[p][1] * tap->sh[1] + sp_fillDesign[p][2] * tap->sh[2] ) / SP_FILL_SQRT3;
+			if ( d > best ) {
+				best = d;
+				tap->point = p;
+			}
+		}
+	}
 }
 
 
@@ -334,8 +435,65 @@ static void SP_FillAim( const spFillField_t *f, float sh[SP_FILL_MAX_TAPS][3] ) 
 }
 
 
-// a slot's tap gains for its field's energy, and with sh (NULL: none) its
-// taps' order-1 terms for a field with a direction
+// an order-3 field's terms per band and bin (the tracer's, world axes)
+static void SP_FillOrder3( const trField_t *f, spFillField_t *out ) {
+	int b, k, c;
+	for ( b = 0; b < SND_BANDS; b++ )
+		for ( k = 0; k < out->bins; k++ )
+			for ( c = 0; c < SP_FILL_SH3; c++ )
+				out->sh3[b][k][c] = TR_FIELD( f, c, b, k );
+	out->order3 = qtrue;
+}
+
+
+/*
+Each tap's direction for a slot's order-3 field (#344), one of the design's:
+in its band and bin, the energy P(p) the field's order-3 terms give each
+design direction p (cut to 0 where negative), summed in the design's order;
+the bin's n taps take the n strata of that sum in turn, the tap of rank r
+the direction whose part of the sum holds ( r + stratum ) / n of it. So the
+taps share out the bin's energy (each carries 1 / n of it, SP_FillTargets)
+as the field does, as near as n of them can. Where the bin has no energy a
+tap keeps its own direction: from all round.
+*/
+static void SP_FillPoints( const spFillField_t *f, byte points[SP_FILL_MAX_TAPS] ) {
+	float sum[SND_BANDS][SP_FILL_MAX_BINS][SP_FILL_POINTS];
+	int b, k, p, c, j;
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		for ( k = 0; k < f->bins; k++ ) {
+			float total = 0.0f;
+			for ( p = 0; p < SP_FILL_POINTS; p++ ) {
+				float e = 0.0f;
+				for ( c = 0; c < SP_FILL_SH3; c++ )
+					e += f->sh3[b][k][c] * sp_fill.pointSH[p][c];
+				total += MAX( e, 0.0f );
+				sum[b][k][p] = total;
+			}
+		}
+	}
+	for ( j = 0; j < sp_fill.numTaps; j++ ) {
+		const spFillTap_t *tap = &sp_fill.taps[j];
+		const float *cdf = sum[tap->band][tap->bin];
+		const float total = cdf[SP_FILL_POINTS - 1];
+		float want;
+		if ( total <= 0.0f || tap->bin >= f->bins ) {
+			points[j] = tap->point;
+			continue;
+		}
+		want = total * ( tap->rank + tap->stratum ) / MAX( sp_fill.binTaps[tap->band][tap->bin], 1 );
+		for ( p = 0; p < SP_FILL_POINTS - 1 && cdf[p] <= want; p++ )
+			;
+		while ( p > 0 && cdf[p] == cdf[p - 1] )
+			p--;		// rounding only: not a direction with no energy
+		points[j] = p;
+	}
+}
+
+
+// a slot's tap gains for its field's energy, with sh (NULL: none) its
+// taps' order-1 terms for a field with a direction, and with points (NULL:
+// none) their directions at order 3 (#344)
+static void SP_FillTargets3( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS], const float (*sh)[3], const byte *points );
 static void SP_FillTargets( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS], const float (*sh)[3] ) {
 	int j;
 	for ( j = 0; j < sp_fill.numTaps; j++ ) {
@@ -360,6 +518,23 @@ static void SP_FillTargets( int slot, const float energy[SND_BANDS][SP_FILL_MAX_
 	sp_fill.s[slot].shMoving = qtrue;
 }
 
+static void SP_FillTargets3( int slot, const float energy[SND_BANDS][SP_FILL_MAX_BINS], const float (*sh)[3], const byte *points ) {
+	int j;
+	SP_FillTargets( slot, energy, sh );
+	if ( !points ) {
+		sp_fill.s[slot].order3 = qfalse;
+		return;
+	}
+	if ( !sp_fill.s[slot].order3 ) {
+		// from all round, as it plays now: it glides to the new directions
+		for ( j = 0; j < sp_fill.numTaps; j++ )
+			sp_fill.s[slot].point[j] = sp_fill.taps[j].point;
+	}
+	Com_Memcpy( sp_fill.s[slot].pointTarget, points, sp_fill.numTaps );
+	sp_fill.s[slot].order3 = qtrue;
+	sp_fill.s[slot].pointMoving = qtrue;
+}
+
 
 // =======================================================================
 // Worker
@@ -373,11 +548,15 @@ static void SP_FillPublish( void ) {
 	out->directed = sp_fill.doneDirected;
 	if ( sp_fill.doneDirected )
 		Com_Memcpy( out->sh, sp_fill.doneSh, sizeof( out->sh ) );
+	out->order3 = sp_fill.doneDirected && sp_fill.doneOrder == 3;
+	if ( out->order3 )
+		Com_Memcpy( out->points, sp_fill.donePoints, sizeof( out->points ) );
 	SP_TriplePublish( &sp_fill.resLink );
 }
 
 
-// the worker's fields at order (0, or 1 for a direction); qfalse if they
+// the worker's fields at order (0, 1 for a direction, 3 for its order-3
+// distribution); qfalse if they
 // couldn't be made, and then none are
 static qboolean SP_FillFieldsAt( int order ) {
 	int i;
@@ -412,10 +591,12 @@ static void SP_FillTrace( qboolean onlyNew ) {
 		SP_FillPublish();		// no fields: no fill
 		return;
 	}
-	if ( sp_fill.doneDirected != ( set.order > 0 ) ) {
-		// the direction was turned on or off: every slot anew, so none keeps the other's terms
+	if ( sp_fill.doneDirected != ( set.order > 0 ) || ( set.order > 0 && sp_fill.doneOrder != set.order ) ) {
+		// the direction was turned on or off, or its order changed: every
+		// slot anew, so none keeps the other's terms
 		Com_Memset( sp_fill.doneIds, 0, sizeof( sp_fill.doneIds ) );
 		sp_fill.doneDirected = set.order > 0;
+		sp_fill.doneOrder = set.order;
 		onlyNew = qfalse;
 	}
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
@@ -446,10 +627,14 @@ static void SP_FillTrace( qboolean onlyNew ) {
 				sp_fill.done[s][b][i] = e[i];
 		}
 		if ( sp_fill.doneDirected ) {
-			spFillField_t f;
+			static spFillField_t f;		// the worker's alone
 			f.bins = sp_fill.bins;
 			SP_FillMeanDirections( &sp_fill.fields[j], &f );
 			SP_FillAim( &f, sp_fill.doneSh[s] );
+			if ( sp_fill.doneOrder == 3 ) {
+				SP_FillOrder3( &sp_fill.fields[j], &f );
+				SP_FillPoints( &f, sp_fill.donePoints[s] );
+			}
 		}
 		sp_fill.doneIds[s] = sp_fill.req.ids[s];
 	}
@@ -562,12 +747,21 @@ qboolean SP_FillInit( int rate, float window ) {
 	}
 	// the field's own count of bins, so the energies copied from it are all set
 	sp_fill.bins = MIN( sp_fill.fields[0].bins, SP_FILL_MAX_BINS );
+	for ( i = 0; i < SP_FILL_POINTS; i++ ) {
+		float y[SP_FILL_SH3];
+		int c;
+		SND_RealSH( 3, sp_fillDesign[i], y );
+		for ( c = 0; c < SP_FILL_SH3; c++ )
+			sp_fill.pointSH[i][c] = y[c] * TR_Y00;		// N3D to the tracer's orthonormal terms
+	}
 	SP_FillMakeTaps();
 	AMB_InitRotator( &sp_fill.rotator, 1 );
 	for ( i = 0; i < SP_REFL_SLOTS; i++ )
 		sp_fill.s[i].quiet = sp_fill.s[i].quietBefore = sp_fill.lineLen;		// calloc'd: silent
 	for ( i = 0; i < SND_BANDS * 4; i++ )
 		PTH_InitSplit( &sp_fill.split[0][0] + i, (float)rate );
+	for ( i = 0; i < SND_BANDS * SP_FILL_POINTS; i++ )
+		PTH_InitSplit( &sp_fill.split3[0][0] + i, (float)rate );
 	SP_TripleInit( &sp_fill.reqLink, &sp_fill.reqBufs[0], &sp_fill.reqBufs[1], &sp_fill.reqBufs[2] );
 	SP_TripleInit( &sp_fill.resLink, &sp_fill.resBufs[0], &sp_fill.resBufs[1], &sp_fill.resBufs[2] );
 	sp_fill.settings.rays = 2048;
@@ -714,14 +908,14 @@ void SP_FillUpdate( void ) {
 }
 
 
-void SP_FillSetSettings( int rays, int bounces, int specularFrom, qboolean direction ) {
+void SP_FillSetSettings( int rays, int bounces, int specularFrom, int direction ) {
 	if ( !sp_fill.active )
 		return;
 	Snd_Lock( &sp_fill.lock );
 	sp_fill.settings.rays = MAX( rays, 1 );
 	sp_fill.settings.bounces = MAX( bounces, 1 );
 	sp_fill.settings.specularFrom = specularFrom;
-	sp_fill.settings.order = direction ? 1 : 0;		// order 1 carries the direction (#253)
+	sp_fill.settings.order = direction == 2 ? 3 : direction ? 1 : 0;		// order 1 carries the direction (#253), order 3 its distribution (#344)
 	Snd_Unlock( &sp_fill.lock );
 }
 
@@ -742,7 +936,10 @@ void SP_FillDescribe( const spStats_t *st ) {
 	Com_Printf( "early fill: %.0f ms, %i taps a slot, traced %s every %i ms with %i rays, %i bounces, on %i threads, the specular lobe from hit %i\n",
 		sp_fill.window * 1000.0f, sp_fill.numTaps, sp_fill.job.kept ? "on the sound worker" : "on the main thread",
 		MAX( sp_rs.reflInterval, 1 ), set.rays, set.bounces, set.threads, set.specularFrom + 1 );
-	if ( set.order > 0 )
+	if ( set.order == 3 )
+		Com_Printf( "early fill: each tap from a direction drawn from the field's order-3 distribution (s_reflectionFillDirection 2), "
+			"at order 3 on hoa5's bus or the order-3 early bus (as 1 without either), turned to the listener every block\n" );
+	else if ( set.order > 0 )
 		Com_Printf( "early fill: the taps lean toward the field's direction (s_reflectionFillDirection 1), turned to the listener every block\n" );
 	if ( ws.traces )
 		Com_Printf( "early fill: since the last s_info, %i traces (%i for new slots alone), mean %.2f ms (longest %.2f ms), %.1f slots a trace\n",
@@ -803,6 +1000,24 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 	}
 	out->bins = sp_fill.bins;
 	out->directed = qfalse;
+	out->order3 = qfalse;
+	if ( set.order == 3 ) {
+		// order 3 (#344): the terms, and for the measure against Steam
+		// Audio's order-3 early part their sum over the bins, per band
+		SP_FillOrder3( &field, out );
+		for ( b = 0; b < SND_BANDS; b++ ) {
+			char line[512];
+			int c, len = 0;
+			line[0] = '\0';
+			for ( c = 0; c < SP_FILL_SH3; c++ ) {
+				float sum = 0.0f;
+				for ( i = 0; i < out->bins; i++ )
+					sum += out->sh3[b][i][c];
+				len += Com_sprintf( line + len, sizeof( line ) - len, " %.4g", sum / TR_Y00 );
+			}
+			Com_Printf( "reflectiontest: early fill order 3 band %i:%s (world axes, over the omni's)\n", b, line );
+		}
+	}
 	if ( set.order > 0 ) {
 		// the direction, and for the test its mean over the bins weighted by
 		// their energy, per band (world axes: the test's listener faces +x)
@@ -870,6 +1085,9 @@ void SP_FillSend( int slot, qboolean used, const float *in ) {
 		}
 		for ( i = 0; i < SND_BANDS * 4; i++ )
 			( &sp_fill.split[0][0] )[i].lp1 = ( &sp_fill.split[0][0] )[i].lp2 = 0.0f;
+		for ( i = 0; i < SND_BANDS * SP_FILL_POINTS; i++ )
+			( &sp_fill.split3[0][0] )[i].lp1 = ( &sp_fill.split3[0][0] )[i].lp2 = 0.0f;
+		sp_fill.mPrimed = qfalse;
 		// the bands start silent, so at the early part's tone and strength
 		// as they are now, with nothing to glide from (#275)
 		Com_Memcpy( sp_fill.early, sp_rs.earlyGain, sizeof( sp_fill.early ) );
@@ -981,6 +1199,97 @@ static void SP_FillTurn( void ) {
 }
 
 
+// order 3 on a bus (#344): one tap of a slot into its band's sum for design
+// direction p1, its gain gliding from g0 to g1; from p0 it glides there over
+// the block, as #291's taps glide their terms
+static void SP_FillTap3( const spFillTap_t *tap, int p0, int p1, const float *in, float g0, float g1, int n ) {
+	float *a = sp_fill.acc3[tap->band][p1];
+	const float dg = ( g1 - g0 ) / n;
+	int i;
+	if ( p0 == p1 ) {
+		for ( i = 0; i < n; i++ )
+			a[i] += in[i] * ( g0 + dg * (float)( i + 1 ) );
+	} else {
+		float *b = sp_fill.acc3[tap->band][p0];
+		const float step = 1.0f / n;
+		for ( i = 0; i < n; i++ ) {
+			const float x = in[i] * ( g0 + dg * (float)( i + 1 ) ), t = step * (float)( i + 1 );
+			a[i] += x * t;
+			b[i] += x - x * t;
+		}
+	}
+}
+
+
+// order 3 on a bus (#344): each design direction's bands band-limited, at
+// the early part's tone and strength, then encoded at order 3 where the
+// direction lies from the listener (axis; NULL: world axes), the encoding
+// gliding from the last block's, into bus's first SP_FILL_SH3 channels times gain
+static void SP_FillOut3( float *const *bus, float gain, vec3_t axis[3] ) {
+	float M[SP_FILL_SH3 * SP_FILL_POINTS], y[SP_FILL_SH3];
+	static float dirSum[SP_FILL_POINTS][SP_MAX_BLOCK];		// the render side's alone
+	const float step = 1.0f / sp_block;
+	int p, b, c, i;
+
+	for ( p = 0; p < SP_FILL_POINTS; p++ ) {
+		const float *d = sp_fillDesign[p];
+		vec3_t local;
+		if ( axis ) {
+			local[0] = DotProduct( d, axis[0] );
+			local[1] = DotProduct( d, axis[1] );
+			local[2] = DotProduct( d, axis[2] );
+		} else {
+			VectorCopy( d, local );
+		}
+		SND_RealSH( 3, local, y );
+		for ( c = 0; c < SP_FILL_SH3; c++ )
+			M[c * SP_FILL_POINTS + p] = y[c] * gain;
+	}
+	if ( !sp_fill.mPrimed ) {
+		Com_Memcpy( sp_fill.M, M, sizeof( M ) );
+		sp_fill.mPrimed = qtrue;
+	}
+	for ( p = 0; p < SP_FILL_POINTS; p++ ) {
+		float *out = dirSum[p];
+		Com_Memset( out, 0, sp_block * sizeof( float ) );
+		for ( b = 0; b < SND_BANDS; b++ ) {
+			pthSplit_t *sp = &sp_fill.split3[b][p];
+			const float *x = sp_fill.acc3[b][p];
+			const float a1 = sp->a1, a2 = sp->a2;
+			const float g0 = sp_fill.early[b], dg = ( sp_rs.earlyGain[b] - g0 ) / sp_block;
+			float lp1 = sp->lp1, lp2 = sp->lp2;
+			if ( lp1 == 0.0f && lp2 == 0.0f ) {
+				for ( i = 0; i < sp_block && x[i] == 0.0f; i++ )
+					;
+				if ( i == sp_block )
+					continue;		// silent, and nothing ringing
+			}
+			for ( i = 0; i < sp_block; i++ ) {
+				float rest;
+				lp1 += a1 * ( x[i] - lp1 );
+				rest = x[i] - lp1;
+				lp2 += a2 * ( rest - lp2 );
+				out[i] += ( g0 + dg * i ) * ( b == 0 ? lp1 : b == 1 ? lp2 : rest - lp2 );
+			}
+			sp->lp1 = fabsf( lp1 ) < 1e-20f ? 0.0f : lp1;
+			sp->lp2 = fabsf( lp2 ) < 1e-20f ? 0.0f : lp2;
+		}
+	}
+	for ( c = 0; c < SP_FILL_SH3; c++ ) {
+		float *__restrict o = bus[c];
+		for ( p = 0; p < SP_FILL_POINTS; p++ ) {
+			const float a = sp_fill.M[c * SP_FILL_POINTS + p], d = ( M[c * SP_FILL_POINTS + p] - a ) * step;
+			const float *x = dirSum[p];
+			if ( a == 0.0f && d == 0.0f )
+				continue;
+			for ( i = 0; i < sp_block; i++ )
+				o[i] += x[i] * ( a + d * (float)( i + 1 ) );
+		}
+	}
+	Com_Memcpy( sp_fill.M, M, sizeof( M ) );
+}
+
+
 /*
 ================
 SP_FillMix
@@ -992,7 +1301,7 @@ s_reflectionInterval and when a slot has opened, and the lines on a block.
 Render side.
 ================
 */
-void SP_FillMix( float *const *field ) {
+static void SP_FillRender( float *const *field, float *const *bus, float gain, vec3_t axis[3] ) {
 	const int64_t t0 = Sys_Microseconds();
 	const spFillResult_t *res;
 	spFillRequest_t *req;
@@ -1008,11 +1317,13 @@ void SP_FillMix( float *const *field ) {
 		for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
 			if ( sp_fill.s[s].id <= 0 || res->ids[s] != sp_fill.s[s].id )		// -1: s_reflectionTest's own field
 				continue;
-			SP_FillTargets( s, res->energy[s], res->directed ? (const float (*)[3])res->sh[s] : NULL );
+			SP_FillTargets3( s, res->energy[s], res->directed ? (const float (*)[3])res->sh[s] : NULL, res->order3 ? res->points[s] : NULL );
 			if ( !sp_fill.s[s].have ) {
 				Com_Memcpy( sp_fill.s[s].gain, sp_fill.s[s].target, sp_fill.numTaps * sizeof( float ) );
 				if ( sp_fill.s[s].directed )
 					Com_Memcpy( sp_fill.s[s].sh, sp_fill.s[s].shTarget, sizeof( sp_fill.s[s].sh ) );
+				if ( sp_fill.s[s].order3 )
+					Com_Memcpy( sp_fill.s[s].point, sp_fill.s[s].pointTarget, sizeof( sp_fill.s[s].point ) );
 			}
 			sp_fill.s[s].have = qtrue;
 		}
@@ -1042,7 +1353,23 @@ void SP_FillMix( float *const *field ) {
 			room -= sp_fill.numTaps;
 	}
 
-	Com_Memset( sp_fill.acc, 0, sizeof( sp_fill.acc ) );
+	if ( ( bus != NULL ) != sp_fill.onBus ) {
+		// to or from a bus (#344): the filters of the one taken up start
+		// silent, as at the fill's start, and its turn afresh
+		if ( bus )
+			Com_Memset( sp_fill.acc3, 0, sizeof( sp_fill.acc3 ) );
+		for ( i = 0; i < SND_BANDS * SP_FILL_POINTS; i++ )
+			( &sp_fill.split3[0][0] )[i].lp1 = ( &sp_fill.split3[0][0] )[i].lp2 = 0.0f;
+		for ( i = 0; i < SND_BANDS * 4; i++ )
+			( &sp_fill.split[0][0] )[i].lp1 = ( &sp_fill.split[0][0] )[i].lp2 = 0.0f;
+		sp_fill.rPrimed = sp_fill.mPrimed = qfalse;
+		sp_fill.ring = 0;
+		sp_fill.onBus = bus != NULL;
+	}
+	if ( bus )
+		Com_Memset( sp_fill.acc3, 0, sizeof( sp_fill.acc3 ) );
+	else
+		Com_Memset( sp_fill.acc, 0, sizeof( sp_fill.acc ) );
 	for ( i = 0; i < numOrder; i++ ) {
 		const int slot = order[i];
 		float *g = sp_fill.s[slot].gain;
@@ -1060,7 +1387,12 @@ void SP_FillMix( float *const *field ) {
 		}
 		for ( j = 0; j < sp_fill.numTaps; j++ ) {
 			const float to = wanted[i] ? tg[j] : 0.0f;
-			if ( sp_fill.s[slot].directed && sp_fill.s[slot].shMoving ) {
+			if ( bus ) {
+				// order 3 (#344): into its direction's sums, gliding there after a new trace
+				const int p1 = sp_fill.s[slot].order3 ? sp_fill.s[slot].pointTarget[j] : sp_fill.taps[j].point;
+				const int p0 = sp_fill.s[slot].order3 && sp_fill.s[slot].pointMoving ? sp_fill.s[slot].point[j] : p1;
+				SP_FillTap3( &sp_fill.taps[j], p0, p1, SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to, sp_block );
+			} else if ( sp_fill.s[slot].directed && sp_fill.s[slot].shMoving ) {
 				SP_FillTapDir( &sp_fill.taps[j], SP_FillRead( slot, sp_fill.taps[j].delay ), g[j], to,
 					sp_fill.s[slot].sh[j], sp_fill.s[slot].shTarget[j], sp_block );
 				VectorCopy( sp_fill.s[slot].shTarget[j], sp_fill.s[slot].sh[j] );
@@ -1070,7 +1402,12 @@ void SP_FillMix( float *const *field ) {
 			}
 			g[j] = to;
 		}
+		if ( sp_fill.s[slot].directed && sp_fill.s[slot].shMoving )
+			Com_Memcpy( sp_fill.s[slot].sh, sp_fill.s[slot].shTarget, sizeof( sp_fill.s[slot].sh ) );		// on a bus: there too
+		if ( sp_fill.s[slot].order3 )
+			Com_Memcpy( sp_fill.s[slot].point, sp_fill.s[slot].pointTarget, sizeof( sp_fill.s[slot].point ) );
 		sp_fill.s[slot].shMoving = qfalse;		// there now
+		sp_fill.s[slot].pointMoving = qfalse;
 		sp_fill.s[slot].on = wanted[i];
 		taps += sp_fill.numTaps;
 		slots++;
@@ -1087,7 +1424,11 @@ void SP_FillMix( float *const *field ) {
 	// block ended with. That is kept in silent blocks too, so a change made
 	// while the bands are silent applies at once when they next play: coming
 	// from silence, they have nothing to click
-	if ( slots || sp_fill.ring > 0 ) {
+	if ( bus && ( slots || sp_fill.ring > 0 ) ) {
+		SP_FillOut3( bus, gain, axis );
+	} else if ( bus ) {
+		sp_fill.mPrimed = qfalse;		// the next encoding starts from where the listener faces then
+	} else if ( slots || sp_fill.ring > 0 ) {
 		if ( sp_fill.directed )
 			SP_FillTurn();
 		else
@@ -1138,7 +1479,6 @@ void SP_FillMix( float *const *field ) {
 	SP_TriplePublish( &sp_fill.reqLink );
 	if ( ask )
 		SP_WorkerAsk( &sp_fill.job );		// after the publish, so the job finds this request: no lock, no allocation
-	sp_fill.pos = ( sp_fill.pos + sp_block ) & ( sp_fill.lineLen - 1 );
 
 	{
 		const int us = (int)( Sys_Microseconds() - t0 );
@@ -1151,6 +1491,25 @@ void SP_FillMix( float *const *field ) {
 	sp_stats.fillTapsMax = MAX( sp_stats.fillTapsMax, taps );
 }
 
+void SP_FillMix( float *const *field ) {
+	if ( !sp_fill.active || !sp_fill.running )
+		return;
+	SP_FillRender( field, NULL, 0.0f, NULL );
+	SP_FillAdvance();
+}
+
+void SP_FillMixBus( float *const *bus, float gain, vec3_t axis[3] ) {
+	if ( !sp_fill.active || !sp_fill.running )
+		return;
+	SP_FillRender( NULL, bus, gain, axis );
+}
+
+// the lines on a block, after the tails have read them
+void SP_FillAdvance( void ) {
+	if ( sp_fill.active && sp_fill.running )
+		sp_fill.pos = ( sp_fill.pos + sp_block ) & ( sp_fill.lineLen - 1 );
+}
+
 
 // the fill is off this block: its lines are let go
 void SP_FillIdle( void ) {
@@ -1160,21 +1519,27 @@ void SP_FillIdle( void ) {
 
 void SP_FillTestSet( int slot, const spFillField_t *field ) {
 	static float sh[SP_FILL_MAX_TAPS][3];
+	static byte points[SP_FILL_MAX_TAPS];
 	int s;
 	if ( !sp_fill.active )
 		return;
 	sp_fill.running = qfalse;
 	SP_FillSend( slot, qfalse, NULL );		// clears every line
 	for ( s = 0; s < SP_REFL_SLOTS; s++ )
-		sp_fill.s[s].have = sp_fill.s[s].on = sp_fill.s[s].directed = qfalse;
+		sp_fill.s[s].have = sp_fill.s[s].on = sp_fill.s[s].directed = sp_fill.s[s].order3 = qfalse;
 	sp_fill.s[slot].used = qtrue;
 	sp_fill.s[slot].id = -1;		// no worker's field replaces it
 	if ( field->directed )
 		SP_FillAim( field, sh );
-	SP_FillTargets( slot, field->energy, field->directed ? (const float (*)[3])sh : NULL );
+	if ( field->directed && field->order3 )
+		SP_FillPoints( field, points );
+	SP_FillTargets3( slot, field->energy, field->directed ? (const float (*)[3])sh : NULL, field->directed && field->order3 ? points : NULL );
 	Com_Memcpy( sp_fill.s[slot].gain, sp_fill.s[slot].target, sp_fill.numTaps * sizeof( float ) );
 	if ( field->directed )
 		Com_Memcpy( sp_fill.s[slot].sh, sp_fill.s[slot].shTarget, sizeof( sp_fill.s[slot].sh ) );
+	if ( sp_fill.s[slot].order3 )
+		Com_Memcpy( sp_fill.s[slot].point, sp_fill.s[slot].pointTarget, sizeof( sp_fill.s[slot].point ) );
+	sp_fill.mPrimed = qfalse;
 	sp_fill.directed = field->directed;
 	sp_fill.rPrimed = qfalse;
 	sp_fill.s[slot].have = qtrue;

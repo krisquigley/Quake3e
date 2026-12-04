@@ -2882,6 +2882,7 @@ typedef struct {
 	IPLImpulseResponse				response;
 	IPLReconstructor				rec;
 	float							duration;
+	int								order;			// the field's and response's
 	int								bins;			// the field's
 } saRecon_t;
 
@@ -2894,7 +2895,12 @@ static void SA_ReconFree( saRecon_t *r ) {
 		r->fieldRelease( &r->field );
 }
 
+static qboolean SA_ReconInitAt( saRecon_t *r, float duration, int order );
 static qboolean SA_ReconInit( saRecon_t *r, float duration ) {
+	return SA_ReconInitAt( r, duration, 0 );
+}
+
+static qboolean SA_ReconInitAt( saRecon_t *r, float duration, int order ) {
 	IPLEnergyFieldSettings fs;
 	IPLImpulseResponseSettings is;
 	IPLReconstructorSettings rs;
@@ -2916,13 +2922,14 @@ static qboolean SA_ReconInit( saRecon_t *r, float duration ) {
 		|| !r->irRelease || !r->irChannel || !r->irSamples || !r->recCreate || !r->recRelease || !r->reconstruct )
 		return qfalse;
 	r->duration = duration;
+	r->order = order;
 	fs.duration = duration;
-	fs.order = 0;
+	fs.order = order;
 	is.duration = duration;
-	is.order = 0;
+	is.order = order;
 	is.samplingRate = sa.audio.samplingRate;
 	rs.maxDuration = duration;
-	rs.maxOrder = 0;
+	rs.maxOrder = order;
 	rs.samplingRate = sa.audio.samplingRate;
 	if ( r->fieldCreate( sa.context, &fs, &r->field ) != IPL_STATUS_SUCCESS ) {
 		r->field = NULL;
@@ -2959,7 +2966,7 @@ static void SA_Reconstruct( saRecon_t *r, const float *energy[SND_BANDS], int bi
 	}
 	rin.energyField = r->field;
 	rsh.duration = r->duration;
-	rsh.order = 0;
+	rsh.order = r->order;
 	rout.impulseResponse = r->response;
 	r->reconstruct( r->rec, 1, &rin, &rsh, &rout );
 	ir = r->irChannel( r->response, 0 );
@@ -2996,13 +3003,13 @@ b's bins of parity p only, so over bins i and i + 1 it is weight i's shape
 exactly (filter ringing from two bins back aside). All the weights are
 solved at once by least squares: the normal equations are block
 tridiagonal, a 3 x 3 block a bin, solved by block elimination (Thomas).
-energy[b][bin] is the weights squared. Returns the share of x's energy the
+energy[b][bin] is the weights squared, or with raw the weights. Returns the share of x's energy the
 fit leaves; -1 when it can't solve.
 */
 #define SA_SHAPE( b, i, k )	( ( k ) >= ( i ) * binSize && ( k ) < ( ( i ) + 2 ) * binSize ? par[( i ) & 1][b][k] : 0.0f )
 
 static double SA_FitBins( float *const par[2][SND_BANDS], const float *x, int n, int binSize, int bins,
-		float energy[SND_BANDS][SPH_ENERGY_BINS] ) {
+		float energy[SND_BANDS][SPH_ENERGY_BINS], qboolean raw ) {
 	double (*bk)[3][3], (*cp)[3][3], (*dp)[3], (*w)[3], total = 0.0, left = 0.0;
 	qboolean ok = qtrue;
 	int i, a, b, c, k;
@@ -3079,7 +3086,7 @@ static double SA_FitBins( float *const par[2][SND_BANDS], const float *x, int n,
 	}
 	for ( i = 0; i < bins; i++ )
 		for ( a = 0; a < 3; a++ )
-			energy[a][i] = (float)( w[i][a] * w[i][a] );
+			energy[a][i] = (float)( raw ? w[i][a] : w[i][a] * w[i][a] );
 done:
 	free( bk );
 	free( cp );
@@ -3140,7 +3147,7 @@ static qboolean SA_EnergyFit( const float *x, int n, sphEnergyTest_t *t ) {
 		in[b] = field[b];
 	}
 	SA_Reconstruct( &r, in, t->bins, trip, n );
-	if ( SA_FitBins( par, trip, n, binSize, t->bins, back ) < 0.0 ) {
+	if ( SA_FitBins( par, trip, n, binSize, t->bins, back, qfalse ) < 0.0 ) {
 		ok = qfalse;
 		goto done;
 	}
@@ -3159,7 +3166,7 @@ static qboolean SA_EnergyFit( const float *x, int n, sphEnergyTest_t *t ) {
 	t->roundTripMax = (float)worst;
 
 	// the response, and the air put back at each bin's middle
-	fit = SA_FitBins( par, x, n, binSize, t->bins, t->energy );
+	fit = SA_FitBins( par, x, n, binSize, t->bins, t->energy, qfalse );
 	if ( fit < 0.0 ) {
 		ok = qfalse;
 		goto done;
@@ -3306,6 +3313,231 @@ qboolean SPH_ReflectionsEnergyTest( const vec3_t listenerOrigin, vec3_t axis[3],
 		free( acc[c] );
 	free( mono );
 	free( ir );
+	SA_TestSimFree( &sim );
+	return ok;
+}
+
+
+/*
+================
+SPH_ReflectionsEarlyField
+
+For #344: Steam Audio's order-3 early part as an energy field, to set
+beside the engine's order-3 fill. A simulator of its own at order 3 over
+duration, an impulse through an order-3 effect, and each of its 16 channels
+fitted as SA_EnergyFit fits the omnidirectional one, with signed weights.
+The reconstructor shapes every channel from the same noise: channel 0 by
+the square root of its energy, channel c by its energy over that root
+(found by reconstructing fields of known terms), so a channel's energy is
+its weight times channel 0's. A round trip checks it: a field with terms of
+both signs, reconstructed and fitted (t->roundTripRms and roundTripMax, dB,
+over the bins within 40 dB of each channel's largest). The air is put back as SA_EnergyFit does,
+and the terms are turned into the game's world axes (SA_EngineMatrix, less
+its sqrt(4 pi): the tracer's orthonormal terms). Main thread, sync mode.
+================
+*/
+qboolean SPH_ReflectionsEarlyField( const vec3_t listenerOrigin, vec3_t axis[3], const vec3_t source, float duration, sphEarlyField_t *t ) {
+	static const float air[SND_BANDS] = { TR_AIR_LOW, TR_AIR_MID, TR_AIR_HIGH };
+	static float energy[SPH_EARLY_CHANNELS][SND_BANDS][SPH_ENERGY_BINS];		// the main thread's alone
+	static float back[SND_BANDS][SPH_ENERGY_BINS], w0[SND_BANDS][SPH_ENERGY_BINS];
+	saTestSim_t sim;
+	saRecon_t r;
+	IPLReflectionEffect effect = NULL;
+	IPLReflectionEffectSettings res;
+	IPLReflectionEffectParams p;
+	IPLCoordinateSpace3 listener;
+	IPLAudioBuffer in, amb;
+	float *inData[1], *acc[SA_MAX_CHANNELS], *ir[SPH_EARLY_CHANNELS], *par[2][SND_BANDS], *field[SPH_EARLY_CHANNELS][SND_BANDS];
+	float ones[2][SPH_ENERGY_BINS], *mono, M[SPH_EARLY_CHANNELS * SPH_EARLY_CHANNELS];
+	const int n = sar.frame;
+	const int binSize = ( sa.audio.samplingRate * SA_TEST_BIN_MS + 999 ) / 1000;
+	const float scale = 1.0f / (float)sqrt( 4.0 * M_PI );
+	double sum = 0.0, worst = 0.0;
+	int irSize, c, k, i, b, pp, pos, count = 0;
+	qboolean ok;
+
+	Com_Memset( t, 0, sizeof( *t ) );
+	if ( !sar.active || !sar.scene || sar.type != IPL_REFLECTIONEFFECTTYPE_CONVOLUTION )
+		return qfalse;
+	duration = Com_Clamp( 0.02f, SPH_EARLY_BINS * SA_TEST_BIN_MS * 0.001f, duration );
+	irSize = (int)ceilf( duration * sa.audio.samplingRate );
+	{
+		vec3_t right;
+		VectorNegate( axis[1], right );
+		listener.origin = SA_Position( listenerOrigin );
+		listener.right = SA_Direction( right );
+		listener.up = SA_Direction( axis[2] );
+		listener.ahead = SA_Direction( axis[0] );
+	}
+	Snd_Lock( &sar.simLock );
+	ok = SA_TestSim( &sim, 3, duration, SA_Position( source ), listener );
+	Snd_Unlock( &sar.simLock );
+	if ( !ok )
+		return qfalse;
+	SA_TestResponse( &sim, 0, &p );
+	Com_Memset( &res, 0, sizeof( res ) );
+	res.type = sar.type;
+	res.irSize = irSize;
+	res.numChannels = SPH_EARLY_CHANNELS;
+	if ( !p.ir || sa.ReflectionCreate( sa.context, &sar.audio, &res, &effect ) != IPL_STATUS_SUCCESS ) {
+		SA_TestSimFree( &sim );
+		return qfalse;
+	}
+	ok = qtrue;
+	Com_Memset( acc, 0, sizeof( acc ) );
+	Com_Memset( ir, 0, sizeof( ir ) );
+	Com_Memset( par, 0, sizeof( par ) );
+	Com_Memset( field, 0, sizeof( field ) );
+	for ( c = 0; c < SA_MAX_CHANNELS; c++ )
+		ok &= ( acc[c] = calloc( n, sizeof( float ) ) ) != NULL;
+	for ( c = 0; c < SPH_EARLY_CHANNELS; c++ ) {
+		ok &= ( ir[c] = calloc( irSize, sizeof( float ) ) ) != NULL;
+		for ( b = 0; b < SND_BANDS; b++ )
+			ok &= ( field[c][b] = calloc( SPH_ENERGY_BINS, sizeof( float ) ) ) != NULL;
+	}
+	for ( pp = 0; pp < 2; pp++ )
+		for ( b = 0; b < SND_BANDS; b++ )
+			ok &= ( par[pp][b] = calloc( irSize, sizeof( float ) ) ) != NULL;
+	mono = calloc( n, sizeof( float ) );
+	Com_Memset( &r, 0, sizeof( r ) );
+	if ( !ok || !mono || !SA_ReconInitAt( &r, duration, 3 ) ) {
+		ok = qfalse;
+		goto done;
+	}
+
+	// the response, channel by channel
+	inData[0] = mono;
+	in.numChannels = 1;
+	in.numSamples = n;
+	in.data = inData;
+	amb.numSamples = n;
+	amb.numChannels = p.numChannels = SPH_EARLY_CHANNELS;
+	amb.data = acc;
+	p.irSize = irSize;
+	for ( pos = -2 * n; pos < irSize; pos += n ) {
+		Com_Memset( mono, 0, n * sizeof( float ) );
+		if ( pos == 0 )
+			mono[0] = 1.0f;
+		sa.ReflectionApply( effect, &p, &in, &amb, NULL );
+		for ( c = 0; c < SPH_EARLY_CHANNELS; c++ )
+			for ( i = 0; pos >= 0 && i < n && pos + i < irSize; i++ )
+				ir[c][pos + i] = acc[c][i];
+	}
+	t->bins = MIN( SPH_EARLY_BINS, irSize / binSize );
+	t->binSeconds = (float)binSize / sa.audio.samplingRate;
+
+	// the shapes: a field of 1 in channel 0's band b, even or odd bins; the
+	// reconstructor's other channels take the same noise (the round trip checks)
+	for ( i = 0; i < SPH_ENERGY_BINS; i++ ) {
+		ones[0][i] = ( i & 1 ) ? 0.0f : 1.0f;
+		ones[1][i] = ( i & 1 ) ? 1.0f : 0.0f;
+	}
+	for ( pp = 0; pp < 2; pp++ ) {
+		for ( b = 0; b < SND_BANDS; b++ ) {
+			IPLReconstructorInputs rin;
+			IPLReconstructorSharedInputs rsh;
+			IPLReconstructorOutputs rout;
+			r.fieldReset( r.field );
+			for ( i = 0; i < r.bins && i < t->bins; i++ )
+				r.fieldBand( r.field, 0, b )[i] = ones[pp][i] * TR_Y00;
+			rin.energyField = r.field;
+			rsh.duration = r.duration;
+			rsh.order = 3;
+			rout.impulseResponse = r.response;
+			r.reconstruct( r.rec, 1, &rin, &rsh, &rout );
+			Com_Memcpy( par[pp][b], r.irChannel( r.response, 0 ), MIN( irSize, r.irSamples( r.response ) ) * sizeof( float ) );
+		}
+	}
+
+	// the round trip: each channel decaying in each band, of its own sign and size
+	{
+		IPLReconstructorInputs rin;
+		IPLReconstructorSharedInputs rsh;
+		IPLReconstructorOutputs rout;
+		r.fieldReset( r.field );
+		for ( c = 0; c < SPH_EARLY_CHANNELS; c++ ) {
+			const float g = ( c == 0 ? 1.0f : 0.5f / ( 1 + ( c % 5 ) ) ) * ( ( c * 7 ) % 3 == 1 ? -1.0f : 1.0f );
+			for ( b = 0; b < SND_BANDS; b++ ) {
+				float *e = r.fieldBand( r.field, c, b );
+				for ( i = 0; i < r.bins && i < t->bins; i++ ) {
+					field[c][b][i] = 0.1f * g * powf( 10.0f, -6.0f * i * t->binSeconds / ( 0.3f + 0.2f * b ) );
+					e[i] = field[c][b][i] * TR_Y00;
+				}
+			}
+		}
+		rin.energyField = r.field;
+		rsh.duration = r.duration;
+		rsh.order = 3;
+		rout.impulseResponse = r.response;
+		r.reconstruct( r.rec, 1, &rin, &rsh, &rout );
+		for ( c = 0; c < SPH_EARLY_CHANNELS; c++ ) {
+			const float *x = r.irChannel( r.response, c );
+			float top = 0.0f;
+			if ( SA_FitBins( par, x, MIN( irSize, r.irSamples( r.response ) ), binSize, t->bins, c ? back : w0, qtrue ) < 0.0 ) {
+				ok = qfalse;
+				goto done;
+			}
+			for ( b = 0; b < SND_BANDS; b++ )
+				for ( i = 0; i < t->bins; i++ )
+					back[b][i] = c ? back[b][i] * w0[b][i] : w0[b][i] * w0[b][i];
+			for ( b = 0; b < SND_BANDS; b++ )
+				for ( i = 0; i < t->bins - 1; i++ )
+					top = MAX( top, fabsf( field[c][b][i] ) );
+			for ( b = 0; b < SND_BANDS; b++ ) {
+				for ( i = 0; i < t->bins - 1; i++ ) {		// the reconstructor fades the last bin
+					double d;
+					if ( fabsf( field[c][b][i] ) < top * 1e-4f )
+						continue;
+					d = 10.0 * log10( MAX( back[b][i] / field[c][b][i], 1e-30f ) );
+					sum += d * d;
+					worst = MAX( worst, fabs( d ) );
+					count++;
+				}
+			}
+		}
+		t->roundTripRms = count ? (float)sqrt( sum / count ) : 0.0f;
+		t->roundTripMax = (float)worst;
+	}
+
+	// each channel of the response, the air put back
+	for ( c = 0; c < SPH_EARLY_CHANNELS; c++ ) {
+		const double left = SA_FitBins( par, ir[c], irSize, binSize, t->bins, c ? back : w0, qtrue );
+		if ( left < 0.0 ) {
+			ok = qfalse;
+			goto done;
+		}
+		if ( c == 0 )
+			t->fitResidual = (float)left;
+		for ( b = 0; b < SND_BANDS; b++ )
+			for ( i = 0; i < t->bins; i++ )
+				energy[c][b][i] = ( c ? back[b][i] * w0[b][i] : w0[b][i] * w0[b][i] ) * expf( -air[b] * SND_SPEED_OF_SOUND * ( i + 0.5f ) * t->binSeconds );
+	}
+	// into the game's world axes, orthonormal as the tracer's
+	SA_EngineMatrix( M, 3 );
+	for ( c = 0; c < SPH_EARLY_CHANNELS; c++ )
+		for ( b = 0; b < SND_BANDS; b++ )
+			for ( i = 0; i < t->bins; i++ ) {
+				float v = 0.0f;
+				for ( k = 0; k < SPH_EARLY_CHANNELS; k++ )
+					v += M[c * SPH_EARLY_CHANNELS + k] * scale * energy[k][b][i];
+				t->energy[c][b][i] = v;
+			}
+
+done:
+	if ( effect )
+		sa.ReflectionRelease( &effect );
+	SA_ReconFree( &r );
+	for ( c = 0; c < SA_MAX_CHANNELS; c++ )
+		free( acc[c] );
+	for ( c = 0; c < SPH_EARLY_CHANNELS; c++ ) {
+		free( ir[c] );
+		for ( b = 0; b < SND_BANDS; b++ )
+			free( field[c][b] );
+	}
+	for ( pp = 0; pp < 2; pp++ )
+		for ( b = 0; b < SND_BANDS; b++ )
+			free( par[pp][b] );
+	free( mono );
 	SA_TestSimFree( &sim );
 	return ok;
 }
