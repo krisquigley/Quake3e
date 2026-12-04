@@ -247,7 +247,6 @@ import hashlib
 import json
 import math
 import os
-import platform
 import re
 import shutil
 import struct
@@ -267,7 +266,7 @@ from air import iso9613_db_per_m  # noqa: E402  (tools/audio, beside the engine'
 import nearfield  # noqa: E402  (tools/audio: the near-field shelves the cooker writes)
 import hrtf_tables  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, headless_video_driver, host_build  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(HERE, "golden.json")
 BASEGAME = "baseq3"     # the game data's folder under basepath (--basegame)
 
@@ -543,44 +542,6 @@ def tables_digest(path):
         if cid != "NOTE":
             h.update(cid.encode("ascii") + str(value.shape).encode("ascii") + value.tobytes())
     return h.hexdigest()
-
-
-def host_build():
-    """(name, client binary) of the Makefile's release build for this host.
-
-    Mirrors the Makefile's PLATFORM, ARCH and ARCHEXT, so the default --engine
-    and the golden table share one name, e.g. linux-x86_64 or darwin-aarch64.
-    """
-    machine = platform.machine().lower()
-    arch = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64", "i386": "x86", "i686": "x86"}.get(
-        machine, "arm" if machine.startswith("arm") else machine)
-    if sys.platform == "darwin":
-        plat, ext = "darwin", "." + arch
-    elif sys.platform in ("win32", "cygwin", "msys"):
-        plat, ext = "mingw64", {"x86_64": ".x64"}.get(arch, "") + ".exe"
-    else:
-        plat = sys.platform.rstrip("0123456789")
-        ext = {"x86_64": ".x64", "x86": ""}.get(arch, "." + arch)
-    name = f"{plat}-{arch}"
-    return name, os.path.join(REPO, "build", "release-" + name, "quake3e" + ext)
-
-
-# engine output when SDL's offscreen video driver is missing (the SDL bundled
-# for macOS has none) or cannot create an OpenGL context
-OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
-
-
-def choose_video_driver(args, work):
-    """"offscreen" where it works, else None (SDL's default driver, a window)."""
-    args.video_driver = "offscreen"
-    home = os.path.join(work, "video-probe")
-    os.makedirs(home, exist_ok=True)
-    out = run_engine(args, home, ["+quit"])
-    if any(s in out for s in OFFSCREEN_FAILED):
-        print("note: SDL has no working offscreen video driver here; "
-              "using its default driver, so each run opens a 320x240 window")
-        return None
-    return "offscreen"
 
 
 def run_engine(args, home, extra, audio_device=False, timeout=None):
@@ -1019,7 +980,7 @@ def test_door(args, work, results, variant):
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     out = run_engine(args, home, VARIANTS[variant] + [
-        "+set", "s_occlusion", "1", "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+set", "s_occlusion", "1", "+set", "com_maxfps", "125",
         "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500",
         f"+s_occlusionTest {POSITIONAL_SOUND} door.wav " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE),
         "+quit"])
@@ -2004,7 +1965,7 @@ def test_imagesource_door(args, work, results):
     cmds.append("s_info")
     out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
         "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
-        "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+set", "com_maxfps", "125",
         "+devmap", DOOR_MAP] + exec_script(home, "door", cmds) + ["+quit"])
     paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
                        r"(\d+) paths, (\d+) of them off movers", out)
@@ -2988,7 +2949,7 @@ def test_level_key(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + extra + [
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", mapname, "+wait 250", "+s_levelKeyTest", "+quit"])
         m = re.search(r"levelkeytest: (\S+) -> (\S+): " + ", ".join(f"{u} (\\S+)" for u in LEVEL_KEY_USERS), out)
         if not m:
@@ -3013,7 +2974,7 @@ def test_speakers(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + [
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", mapname, "+wait 250", "+s_mapSpeakers check", "+quit"])
         head = re.search(r"mapspeakers: maps/(\S+)\.bsp: (\d+) looping speakers", out)
         now = re.search(r"mapspeakers: loops now: (\d+) from S_AddRealLoopingSound, (\d+) of them matched; "
@@ -3092,7 +3053,7 @@ def test_speaker_kinds(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + [
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", mapname, "+wait 250", "+s_mapSpeakers check", "+quit"])
         counts = re.search(r"mapspeakers: (\d+) one-shot speakers, (\d+) global speakers", out)
         one = re.search(r"mapspeakers: check one-shots: of (\d+) speakers, (\d+) wide at their origin, (\d+) with "
@@ -3156,7 +3117,7 @@ def test_global_speakers_end_to_end(args, work, results):
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     # in a script, so that each setting comes before its tests (the command line's +set all run at startup)
-    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125"]
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125"]
                      + exec_script(home, "globals", [
                          f"devmap {mapname}", "wait 250",
                          "set s_globalSpeakersLocal 0", f"s_localSoundTest {narration}", f"s_localSoundTest {atmosphere}",
@@ -3287,7 +3248,7 @@ def test_lead(args, work, results):
             out = run_engine(args, home, [
                 *load_args, "+set", "s_volume", "0",
                 "+set", "s_spatialThread", str(thread), "+set", "s_spatialMixAhead", "%g" % ahead,
-                "+set", "com_maxfps", str(LEAD_FPS), "+set", "com_maxfpsUnfocused", str(LEAD_FPS),
+                "+set", "com_maxfps", str(LEAD_FPS),
                 "+set", "sv_maxclients", "12"] + script + ["+quit"],
                 audio_device=True, timeout=args.lead_seconds + LEAD_WARMUP + 300)
             wall = time.time() - start
@@ -3367,7 +3328,7 @@ def test_pull(args, work, results, golden):
                                             f"wait {2 * PULL_FPS}", "s_info", "quit"])
         out = run_engine(args, home, VARIANTS[variant] + [
             "+set", "s_spatialDriver", "pull", "+set", "s_spatialPeriod", str(period),
-            "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+            "+set", "com_maxfps", str(PULL_FPS)] + script + ["+quit"])
         blocks = out.split("----- Sound Info -----")[1:]
         mixer = [re.search(r"mixer: the device callback, period (\d+) frames \(([0-9.]+) ms\), block (\d+)", b) for b in blocks]
         calls = [re.search(r"callback: (\d+) calls, mean (\d+) us \(([0-9.]+)% of the period\); since the last s_info, "
@@ -3412,8 +3373,7 @@ def test_pull(args, work, results, golden):
         script = exec_script(home, "late", [f"devmap {OCCLUSION_MAP}", f"wait {PULL_FPS}", "set s_spatialTestLateCallback 12000",
                                             f"wait {4 * PULL_FPS}", "s_info", f"wait {2 * PULL_FPS}", "s_info", "quit"])
         out = run_engine(args, home, VARIANTS[variant] + [
-            "+set", "s_spatialDriver", driver, "+set", "com_maxfps", str(PULL_FPS),
-            "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+            "+set", "s_spatialDriver", driver, "+set", "com_maxfps", str(PULL_FPS)] + script + ["+quit"])
         switched = len(re.findall(r"the device callback ran late \d+ times", out))
         info = out.split("----- Sound Info -----")[-1]
         if falls:
@@ -3435,7 +3395,7 @@ def test_pull(args, work, results, golden):
                                                  f"wait {2 * PULL_FPS}", "s_info", "quit"])
             out = run_engine(args, home, VARIANTS[REFL_VARIANT] + [
                 "+set", "s_spatialDriver", "auto", "+set", "s_reflectionSources", "24", "+set", "s_reflectionBlock", str(block),
-                "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+                "+set", "com_maxfps", str(PULL_FPS)] + script + ["+quit"])
             info = out.split("----- Sound Info -----")[-1]
             if block == 0:
                 ahead, detail = mixing_ahead(out)
@@ -3590,6 +3550,7 @@ def test_demo(args, work, results, golden):
 
 def main():
     global BASEGAME, POSITIONAL_SOUND
+    # this host's own build, not find_engine's search: the golden tables are kept per build
     build, engine = host_build()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--engine", default=engine, help=f"client binary (default: this host's release build, {engine})")
@@ -3639,7 +3600,10 @@ def main():
     print(f"build: {build} (golden table)")
     if BASEGAME == "baseq3":
         args.basepath = retail_base(args.basepath, work)
-    args.video_driver = choose_video_driver(args, work)
+    # offscreen where it works, else SDL's default driver: a 320x240 window
+    # for each run (run_engine keeps it out of fullscreen) (#304)
+    args.video_driver = headless_video_driver(args.engine, args.basepath, os.path.join(work, "video-probe"),
+                                              ["+set", "fs_basegame", BASEGAME] if BASEGAME != "baseq3" else [])
 
     if args.steamaudio:
         if not os.path.exists(args.steamaudio):

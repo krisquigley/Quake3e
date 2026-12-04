@@ -40,10 +40,8 @@ Never pass timescale: the dedicated server runs bot AI once per host frame.
 """
 
 import argparse
-import glob
 import json
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -52,18 +50,8 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine  # noqa: E402  (tests/common: every harness starts the engine through it)
 HASH_FILE = "determinism.hash"
-
-
-def find_server():
-    names = ["quake3e.ded.exe", "quake3e.ded.x64.exe"] if platform.system() == "Windows" else []
-    for d in sorted(glob.glob(os.path.join(REPO, "build", "release-*"))) + \
-            sorted(glob.glob(os.path.join(REPO, "build", "debug-*"))):
-        for p in sorted(glob.glob(os.path.join(d, "quake3e.ded*"))):
-            if os.path.isfile(p) and os.access(p, os.X_OK) or os.path.basename(p) in names:
-                return p
-    return None
 
 
 DETAIL_KINDS = {"E": "entity", "C": "client", "S": "snapshot", "U": "update"}
@@ -166,7 +154,7 @@ def first_divergence(a, b, limit, skip=()):
 
 def main():
     ap = argparse.ArgumentParser(description="Check that repeated bot matches give identical game frames.")
-    ap.add_argument("--engine", help="dedicated server binary (default: build/release-*/quake3e.ded*)")
+    ap.add_argument("--engine", help="dedicated server binary (default: find_engine in tests/common/engine_launch.py)")
     ap.add_argument("--basepath", default="~/Downloads/q3a", help="game data folder containing baseq3/")
     ap.add_argument("--game", default="baseq3", help="mod (fs_game)")
     ap.add_argument("--map", default="q3dm6")
@@ -198,7 +186,7 @@ def main():
     ap.add_argument("--json", help="write a JSON report here")
     args = ap.parse_args()
 
-    args.engine = args.engine or find_server()
+    args.engine = args.engine or find_engine(dedicated=True)
     if not args.engine or not os.path.isfile(args.engine):
         print("No dedicated server binary; build with 'make release' or pass --engine.", file=sys.stderr)
         return 2
