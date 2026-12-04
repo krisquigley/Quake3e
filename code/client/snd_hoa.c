@@ -236,6 +236,7 @@ static void HOA_Shutdown( void ) {
 static qboolean HOA_Init( int rate, int frameSize ) {
 	const char *path = HD_Path();
 	const char *error;
+	int partition;
 
 	HOA_Shutdown();
 	if ( !path[0] ) {
@@ -258,8 +259,10 @@ static qboolean HOA_Init( int rate, int frameSize ) {
 		Com_Printf( "HRTF renderer hoa5: no near field (s_nearField): %s\n", error );
 	hoa.rate = rate;
 	hoa.block = frameSize;
-	Com_sprintf( hoa.desc, sizeof( hoa.desc ), "order-5 Ambisonics renderer, %s: %i channels, %i-tap decoder, %i samples late, %i Hz, %i-frame blocks",
-		COM_SkipPath( (char *)path ), HOA_CHANNELS, hoa.dec.taps, hoa.dec.latency, rate, frameSize );
+	partition = AMB_Partition( hoa.dec.taps, hoa.dec.channels, frameSize );
+	Com_sprintf( hoa.desc, sizeof( hoa.desc ), "order-5 Ambisonics renderer, %s: %i channels, %i-tap decoder (%s), %i samples late, %i Hz, %i-frame blocks",
+		COM_SkipPath( (char *)path ), HOA_CHANNELS, hoa.dec.taps,
+		partition ? va( "FFT in %i-frame partitions", partition ) : "direct FIR", hoa.dec.latency, rate, frameSize );
 	Com_Printf( "%s\n", hoa.desc );
 	return qtrue;
 }

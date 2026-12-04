@@ -37,6 +37,9 @@ check extension_validation sh -c "gcc -O2 -fno-strict-aliasing -fsanitize=addres
 	&& ASAN_OPTIONS=detect_invalid_pointer_pairs=2 '$OUT/extension-test'"
 check bvh_simd sh -c "gcc -O2 -ffp-contract=off -Wall -DBVH_SCALAR_COPY -c tools/tests/bvh_simd.c -o '$OUT/bvh-scalar.o' \
 	&& gcc -O2 -ffp-contract=off -Wall tools/tests/bvh_simd.c '$OUT/bvh-scalar.o' -lm -o '$OUT/bvh-test' && '$OUT/bvh-test'"
+check amb_fft sh -c "gcc -O2 -ffp-contract=off -Wall -DFFT_SCALAR_COPY -c tools/tests/amb_fft.c -o '$OUT/fft-scalar.o' \
+	&& gcc -O2 -ffp-contract=off -Wall tools/tests/amb_fft.c '$OUT/fft-scalar.o' code/client/snd_sh.c -lm -o '$OUT/amb-fft-test' \
+	&& '$OUT/amb-fft-test'"
 check png_header_layout gcc -fsyntax-only tools/tests/png_header_layout.c
 check zlib_allocators sh -c "gcc -O2 -ffunction-sections -fdata-sections tools/tests/zlib_allocators.c \
 	-Wl,--gc-sections -o '$OUT/zlib-test' && '$OUT/zlib-test'"

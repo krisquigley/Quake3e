@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "snd_local.h"
 #include "snd_sp_surfaces.h"
+#include "../physics/phys_batch.h"	// PB_MAX_MAP_MATERIALS: the most surfaces the physics takes
 
 // the engine's one copy of json.h's functions (renderer2, which has its own, isn't built)
 #define JSON_IMPLEMENTATION
@@ -45,9 +46,11 @@ static int SPS_MaterialByName( const char *name ) {
 
 /*
 Reads a props file's surfaces into table. Returns why they can't be used,
-or NULL when they can (or the file has none). An entry whose sound is no
-class known here keeps its place, so that its surfaces stay its own as they
-are for the physics, and they keep the guess from their flags and name.
+or NULL when they can (or the file has none). More surfaces than the
+physics takes (PB_MAX_MAP_MATERIALS) are refused, as the physics refuses
+them. An entry whose sound is no class known here keeps its place, so that
+its surfaces stay its own as they are for the physics, and they keep the
+guess from their flags and name.
 */
 static const char *SPS_Parse( spSurfaceTable_t *table, const char *json, const char *end ) {
 	const char *v, *surfaces, *e;
@@ -67,7 +70,11 @@ static const char *SPS_Parse( spSurfaceTable_t *table, const char *json, const c
 		return "its surfaces are not a list";
 
 	n = JSON_ArrayGetIndex( surfaces, end, NULL, 0 );
+	if ( n > PB_MAX_MAP_MATERIALS )
+		return va( "%i surfaces, more than the %i the physics takes", n, PB_MAX_MAP_MATERIALS );
 	table->entry = calloc( MAX( n, 1 ), sizeof( *table->entry ) );
+	if ( !table->entry )
+		return "no memory for its surfaces";
 	for ( e = JSON_ArrayGetFirstValue( surfaces, end ), i = 0; e && i < n; e = JSON_ArrayGetNextValue( e, end ), i++ ) {
 		spSurfaceEntry_t *s = &table->entry[i];
 		const char *shader, *material, *sound;
@@ -188,8 +195,8 @@ void SP_PrintSurfaceMaterials( const char *bspName ) {
 			Com_Printf( "  %s: %s, %s, %i surface%s\n", s->shader, spg_acoustics[s->material].name, from,
 				s->numSurfaces, s->numSurfaces == 1 ? "" : "s" );
 		}
-		// and what the geometry the reflections use (SP_LoadMapGeometry) is made of
-		geom = SP_LoadMapGeometry( bspName );
+		// and what the geometry the reflections use (SP_LoadMapGeometry) is made of, with the same table
+		geom = SP_LoadMapGeometryWith( bspName, &table );
 		if ( geom ) {
 			int count[SP_NUM_MATERIALS], total;
 			char made[256];
