@@ -566,6 +566,19 @@ typedef struct {
 	float	duration;
 } sphEnergyTest_t;
 qboolean	SPH_ReflectionsEnergyTest( const vec3_t listener, vec3_t axis[3], const vec3_t source, sphEnergyTest_t *t );
+// #344: Steam Audio's order-3 early part over duration s as an energy field,
+// each of its 16 terms per band per bin in the tracer's convention (real
+// orthonormal SH, ACN, the game's world axes), over a unit source's at 1 m
+#define SPH_EARLY_CHANNELS	16
+#define SPH_EARLY_BINS		40
+typedef struct {
+	int		bins;
+	float	binSeconds;
+	float	energy[SPH_EARLY_CHANNELS][SND_BANDS][SPH_EARLY_BINS];
+	float	fitResidual;				// of channel 0
+	float	roundTripRms, roundTripMax;	// dB, every channel
+} sphEarlyField_t;
+qboolean	SPH_ReflectionsEarlyField( const vec3_t listener, vec3_t axis[3], const vec3_t source, float duration, sphEarlyField_t *t );
 
 // Optional requests from the active backend to the device layer, read by
 // SNDDMA_Init. Zero means "no preference". Drivers may ignore them.

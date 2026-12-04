@@ -189,6 +189,36 @@ qboolean SP_MoverScenePlace( spMoverScene_t *ms, const spPoseSet_t *poses ) {
 
 
 /*
+The early part's order-3 field (#344), its terms summed over the first
+SP_FIELD_EARLY3_BINS bins, per band, over channel 0's (so term 0 is 1, and
+terms 1 to 3, Y Z X, are the energy's mean direction over sqrt(3)), with
+the energy in dB: the tracer's and Steam Audio's alike, in the tracer's
+convention (world axes)
+*/
+#define SP_FIELD_EARLY3_BINS	10
+
+static void SP_FieldEarly3Print( const char *who, const float *terms[SND_BANDS][16] ) {
+	int b, c;
+	for ( b = 0; b < SND_BANDS; b++ ) {
+		char line[512];
+		int len = 0;
+		float sum[16];
+		for ( c = 0; c < 16; c++ ) {
+			int k;
+			sum[c] = 0.0f;
+			for ( k = 0; k < SP_FIELD_EARLY3_BINS; k++ )
+				sum[c] += terms[b][c][k];
+		}
+		line[0] = '\0';
+		for ( c = 0; c < 16; c++ )
+			len += Com_sprintf( line + len, sizeof( line ) - len, " %.4f", sum[0] > 0.0f ? sum[c] / sum[0] : 0.0f );
+		Com_Printf( "reflectiontest: %s early order 3 band %i: %.2f dB:%s\n", who, b,
+			sum[0] > 0.0f ? 10.0f * log10f( sum[0] / TR_Y00 ) : -300.0f, line );
+	}
+}
+
+
+/*
 ================
 SP_FieldTest
 
@@ -295,6 +325,14 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 		energy[b] = omni[b];
 	}
 	SP_FieldPrint( "tracer", energy, fields[0].bins, TR_BIN_SECONDS );
+	if ( order == 3 && fields[0].bins >= SP_FIELD_EARLY3_BINS ) {
+		const float *terms[SND_BANDS][16];
+		int c;
+		for ( b = 0; b < SND_BANDS; b++ )
+			for ( c = 0; c < 16; c++ )
+				terms[b][c] = &TR_FIELD( &fields[0], c, b, 0 );
+		SP_FieldEarly3Print( "tracer", terms );
+	}
 
 	// with the movers (#273), as the rooms' fields trace them: one source on
 	// each thread count, against the world's alone
@@ -353,4 +391,22 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 		Com_Printf( "reflectiontest: steamaudio: no response\n" );
 	}
 	free( sa );
+	if ( order == 3 ) {
+		// its order-3 early part, against the tracer's (#344)
+		sphEarlyField_t *ef = malloc( sizeof( *ef ) );
+		if ( ef && SPH_ReflectionsEarlyField( listener, axis, source, ( SP_FIELD_EARLY3_BINS + 2 ) * TR_BIN_SECONDS, ef )
+			&& ef->bins >= SP_FIELD_EARLY3_BINS ) {
+			const float *terms[SND_BANDS][16];
+			int c;
+			Com_Printf( "reflectiontest: steamaudio early order 3: fitted, %.2f%% of channel 0's energy left; round trip %.2f dB RMS, %.2f dB at most\n",
+				ef->fitResidual * 100.0f, ef->roundTripRms, ef->roundTripMax );
+			for ( b = 0; b < SND_BANDS; b++ )
+				for ( c = 0; c < 16; c++ )
+					terms[b][c] = ef->energy[c][b];
+			SP_FieldEarly3Print( "steamaudio", terms );
+		} else {
+			Com_Printf( "reflectiontest: steamaudio early order 3: no response\n" );
+		}
+		free( ef );
+	}
 }

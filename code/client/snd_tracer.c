@@ -185,6 +185,16 @@ static void TR_Harmonics( const vec3_t d, int order, float *y ) {
 	y[6] = 0.31539157f * ( 3.0f * z * z - 1.0f );
 	y[7] = 1.09254843f * x * z;
 	y[8] = 0.54627422f * ( x * x - yy * yy );
+	if ( order < 3 )
+		return;
+	// order 3 (#344): the early fill's direction
+	y[9] = 0.59004359f * yy * ( 3.0f * x * x - yy * yy );
+	y[10] = 2.89061144f * x * yy * z;
+	y[11] = 0.45704580f * yy * ( 5.0f * z * z - 1.0f );
+	y[12] = 0.37317633f * z * ( 5.0f * z * z - 3.0f );
+	y[13] = 0.45704580f * x * ( 5.0f * z * z - 1.0f );
+	y[14] = 1.44530572f * z * ( x * x - yy * yy );
+	y[15] = 0.59004359f * x * ( x * x - 3.0f * yy * yy );
 }
 
 

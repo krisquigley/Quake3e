@@ -84,6 +84,9 @@ What the level is made of sets how much each surface absorbs and scatters: stone
   - **The early fill** ([`s_reflectionFill`](#s_reflectionfill), #212), with the engine's reverb. The image sources play only specular paths off one or two faces. Steam Audio's early response carries much more: higher orders and the walls' diffuse share. The fill plays that energy:
     - **Its source:** the engine's tracer (`snd_tracer.c`, #188), over the first [`s_reflectionEarlyTime`](#s_reflectionearlytime). It leaves out the specular paths the image sources play. It traces on the sound worker that the reverb's rooms use (#253), every [`s_reflectionInterval`](#s_reflectioninterval) ms of sound, and at once for a new sound position: the mix asks the worker for it without a lock, and a room estimate in progress stops after the room in hand to let it go first.
     - **How it plays:** as sparse noise from all round, about 140 taps for each sound position, with no added latency. At most [`s_reflectionFillMaxTaps`](#s_reflectionfillmaxtaps) play in a block, the loudest positions'.
+    - **Its direction** ([`s_reflectionFillDirection`](#s_reflectionfilldirection)): from all round by default. At 1 (#253, #291) the tracer traces the field at order 1 too, and each tap leans toward its band's and 10 ms bin's mean direction. At 2 (#344) the tracer traces the fill's bins at order 3, and each tap comes from one of the 24 points of a spherical 7-design, drawn (stratified by the tap's rank in its bin) from that bin's order-3 distribution of energy, clipped at zero; with [`s_hrtfRenderer`](#s_hrtfrenderer) `hoa5` the taps play through one band filter per point and are encoded at order 3 onto hoa5's bus, turned to where the listener faces every block, gliding over a block. The taps themselves are the decorrelated signals: each is its own sparse noise at its own time, so no decorrelation filter is needed. Without hoa5 it plays on the image sources' order-3 early bus when they have one (HRTF tables with an order-3 decoder), and as 1 otherwise.
+      - **Against Steam Audio's order-3 early part**, at the field test's places on q3dm1, q3dm6, q3dm7 and q3dm17: the tracer's energy in the first 100 ms is within −0.45 to +0.33 dB of Steam Audio's (mean −0.04); the mean directions are 9° apart (median), and the shape of orders 2 and 3 correlates at 0.98 (median, 0.81 at the least). At the ears (0–100 ms, against Steam Audio at order 3 through MagLS, as the fill is calibrated): the energy per band is as 0's and 1's, about 1–3 dB under Steam Audio's, and the interaural cross-correlation is a little nearer Steam Audio's than at 1.
+      - **Cost:** the order-3 terms take 16 floats a band and bin, over the early part's bins only (the rest of the field stays at order 1); a trace costs about 5% more (on `four`, 3.6 to 3.8 ms with the `reflections` profile, 9.0 to 9.5 ms with `reflections-high`), and the sound worker is as busy. The render costs about twice 1's: 93–108 µs a block against 47–54.
     - **The reverb:** it then starts at the end of the early part, lowered by its own decay over the delay, so it is as before from there on.
     - **Against no fill** (at tone 1, the `imagesource` group's check since #340, the same to 0.1 dB on linux-x86_64 and darwin-aarch64): with a click at q3dm1's spawns 0 and 3, the fill raises the first 10 ms by 5.6 and 2.5 dB and the first 20 ms by 5.9 and 7.5 dB; 10–20 ms has no energy at all without it. It lowers the first 100 ms by 4.0 and 2.8 dB, because the reverb then waits for the early part's end, and without the fill it carries more from 20 to 100 ms than the fill does. From 100 to 500 ms it changes them by +0.4 dB.
     - **Measured against Steam Audio** (at [`s_reflectionEarlyTone`](#s_reflectionearlytone) 1): with an impulse at six places on q3dm1 and q3dm6, the first 100 ms came within −5.3 to −0.1 dB of Steam Audio's (−8.8 to −0.1 without the fill), and the first 10 ms within −4.5 to −0.2 dB (−11.8 to −5.6). At three places 10–20 ms stayed 9–12 dB under Steam Audio's: its reconstructor ramps each 10 ms bin's amplitude in from the bin before, which carries part of a strong bin into the next (8–9 dB of the gap where checked, #229). The fill plays the energy in the bin where it arrived.
@@ -118,11 +121,12 @@ The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's
 
 ## Setting it up
 
-**The engine's own renderers need only HRTF tables.** These are the default `hoa5`, `voice`, the image sources and the engine's reverb.
-- `tools/audio/hrtf_cook.py` cooks the tables from a SOFA file. Python needs numpy, scipy and h5py; see [`tools/audio/README.md`](../tools/audio/README.md#hrtf_cookpy).
-- The set we use is SADIE II KU100 `D1_48K_24bit_256tap_FIR_SOFA.sofa` (University of York, Apache 2.0, https://zenodo.org/records/12092466).
-- Point [`s_hrtfData`](#s_hrtfdata) at the cooked `.hrtf` file.
-- With these and no Steam Audio, the `hrtf` profile plays HRTF and occlusion, and the `reflections` profiles add the engine's reflections: the image sources, the early fill and the reverb (the defaults since #340).
+**The engine's own renderers need only HRTF tables, and the engine ships them.** These are the default `hoa5`, `voice`, the image sources and the engine's reverb.
+- **The shipped tables:** `data/hrtf/sadie2-d1-48k.hrtf`, SADIE II KU100 `D1_48K_24bit_256tap_FIR_SOFA.sofa` (University of York, Apache 2.0, https://zenodo.org/records/12092466) cooked by `tools/audio/hrtf_cook.py` with its defaults (#340). Its licence and notice are beside it (`LICENSE.txt`, `NOTICE`).
+- **Installed by the build:** the Makefile, CMake, the MSVC 2017 project and `make-macosx-app.sh` copy `data/hrtf` into `baseq3/hrtf/` beside the binary (in the app bundle, `Contents/MacOS/baseq3/hrtf/`).
+- **Found by default:** [`s_hrtfData`](#s_hrtfdata) is `hrtf/sadie2-d1-48k.hrtf`. The default is read from `baseq3/` beside the binary first, so a pk3 can't stand in for it, then through the game's file system; another relative path the other way round. So it is found whatever `fs_basepath` is. If it is missing, `hoa5` and `voice` can't start, the sound pans in stereo, and the start-up lines say where the engine looked.
+- **Other tables:** `tools/audio/hrtf_cook.py` cooks them from a SOFA file. Python needs numpy, scipy and h5py; see [`tools/audio/README.md`](../tools/audio/README.md#hrtf_cookpy). Point `s_hrtfData` at the cooked `.hrtf` file.
+- With the shipped tables and no Steam Audio, the `hrtf` profile plays HRTF and occlusion, and the `reflections` profiles add the engine's reflections: the image sources, the early fill and the reverb (the defaults since #340).
 
 **Steam Audio is optional.** It plays the `steamaudio` renderer, and its own reflections and pathing when asked for (`s_reflectionEngine steamaudio`, `s_pathingEngine steamaudio`). It is being removed (#340).
 - **Library:** it is in the Steam Audio 4.8.1 SDK (`steamaudio_4.8.1.zip`, see [`code/steamaudio/README.md`](../code/steamaudio/README.md)), and is loaded at run time from [`s_steamAudioLib`](#s_steamaudiolib). Without it the engine still runs. The SDK has no library for Linux arm64 or Windows arm64.
@@ -136,11 +140,11 @@ The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's
 
 ```
 python3 tests/audio/run_audio_tests.py --only positional \
-    --basepath <q3a> --hrtf-data <D1.hrtf> --steamaudio <libphonon> --hrtf-file <D1.sofa>
+    --basepath <q3a> --steamaudio <libphonon> --hrtf-file <D1.sofa>
 ```
 
 - **Groups:** `positional`, `motion`, `distance`, `occlusion`, `reflection`, `field`, `imagesource`, `pathing`, `width`, `speakers`, `cost`, `demo`, `pull`, `latency` and `lead`. The docstring at the top of the script says what each checks.
-- **Inputs:** it needs the retail `pak0.pk3` to `pak8.pk3` (`--basepath` or `Q3_BASEPATH`). Each other input adds variants: Steam Audio (`--steamaudio`), a SOFA file (`--hrtf-file`) and the cooked tables (`--hrtf-data`). The goldens are for SADIE II's `D1_48K_24bit_256tap_FIR_SOFA.sofa` as downloaded: a copy cooked by `hrtf_cook.py` renders differently, and the `hrtf-file` golden (the file's MD5) fails with it (#280).
+- **Inputs:** it needs the retail `pak0.pk3` to `pak8.pk3` (`--basepath` or `Q3_BASEPATH`). Each other input adds variants: Steam Audio (`--steamaudio`) and a SOFA file (`--hrtf-file`). The engine's renderers play the tables of `--hrtf-data`, by default the shipped `data/hrtf/sadie2-d1-48k.hrtf`, so every build's goldens are of the same bytes (an empty value runs without them). The other variants play with no tables, as their goldens were recorded. The goldens are for SADIE II's `D1_48K_24bit_256tap_FIR_SOFA.sofa` as downloaded: a copy cooked by `hrtf_cook.py` renders differently, and the `hrtf-file` golden (the file's MD5) fails with it (#280).
 - **Goldens:** hashes of the renders that are repeatable, kept per build in `tests/audio/golden.json` (`linux-x86_64` and `darwin-aarch64`). `--update-golden` records them. A change that alters them is re-recorded on each build. [`CLAUDE.md`](../CLAUDE.md#tests) says who records which.
 
 `s_spatialTest`, `s_spatialSweepTest`, `s_occlusionTest`, `s_reflectionTest`, `s_imageSourceTest` and the other `s_*Test` commands render the cases the harness checks, and can be run from the console.
@@ -212,9 +216,9 @@ Debugging tool that plays a simple sine wave tone to test the sound system.
 
 #### `s_hrtfData`
 
-Default (empty); archived, latched.
+Default `hrtf/sadie2-d1-48k.hrtf`; archived, latched.
 
-Spatial backend: HRTF tables for s_hrtfRenderer voice and hoa5, written by tools/audio/hrtf_cook.py from a SOFA file (&lt;in.sofa> &lt;out.hrtf>): a full path, or a path in the game's file system. Requires snd_restart.
+Spatial backend: HRTF tables for s_hrtfRenderer voice and hoa5, the reflections' decoders and wide sources: a full path, or a path in the game's file system, also looked for under baseq3/ beside the engine's binary. The default (hrtf/sadie2-d1-48k.hrtf) is SADIE II's D1 at 48 kHz, which the build installs (data/hrtf, Apache 2.0). Cook others with tools/audio/hrtf_cook.py &lt;in.sofa> &lt;out.hrtf>; empty, there are none, and voice and hoa5 can't start. Requires snd_restart.
 
 ### `code/client/snd_main.c`
 
@@ -566,9 +570,9 @@ Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesourc
 
 #### `s_reflectionFillDirection`
 
-Default `0`; archived; 0 to 1, integer.
+Default `0`; archived; 0 to 2, integer.
 
-Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). 0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace: from 0 to 1 the taps glide to their directions over a block, from 1 to 0 they step back to all round in the next block, with no glide (#310).
+Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). 0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace: from 0 to 1 the taps glide to their directions over a block, from 1 to 0 they step back to all round in the next block, with no glide (#310). 2: the field is traced at order 3 over the early part, and each tap comes from a direction drawn from that band's and bin's order-3 distribution of energy, rendered at order 3 onto hoa5's bus (s_hrtfRenderer hoa5) or the image sources' order-3 early bus, and turned to the listener every block (#344); without either bus it plays as 1. Takes effect at the next trace, the taps gliding to their new directions over a block.
 
 #### `s_reflectionFillMaxTaps`
 

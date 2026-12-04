@@ -61,7 +61,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_IMAGE_SETTLE		0.01f		// s: a tap's split rings this long on silence before the tap is skipped
 #define SP_IMAGE_SEARCH		3			// a source's pairs of faces (order 2) are searched every this many updates
 #define SP_IMAGE_KEEP		2.0f		// a playing tap ranks as this much louder, so the taps at the limit don't swap back and forth
-#define SP_IMAGE_POLL_MS	1			// between updates, the worker looks for new sounds this often (#212)
 
 typedef struct {
 	qboolean	used;
@@ -133,6 +132,8 @@ typedef struct {
 	int64_t		placeUs;
 	int			placeUsMax;
 	isPlaced_t	placed;			// the latest
+	int			wakes;			// the worker's wakes, work or not (#336)
+	int			sinceMs;		// Sys_Milliseconds when these began
 } spImageWorkStats_t;
 
 static struct {
@@ -153,6 +154,7 @@ static struct {
 	int				fullBlocks;		// blocks with every image voice in use
 	int				stolen;			// image voices given up for a louder sound
 	int				lapsed;			// claims whose voice had gone to another sound (#226)
+	qboolean		taken;			// an image voice was taken for a sound this block: the request that names it wakes the worker (#336)
 	int				lostId[SP_IMAGE_VOICES];	// the id each had when it was last given up: its sound sees it was displaced
 	// in the blocks where a send found no image voice free: the sends' loudness, and that of those with one
 	double			loudAll, loudHeld;
@@ -176,7 +178,13 @@ static struct {
 	sndThread_t		thread;
 	qboolean		threadRunning;
 	sndAtomic_t		quit;
-	isLevel_t		*level;			// worker-owned
+	sndSignal_t		wake;			// posted for a new sound, a new level and quit (#336)
+	sndAtomic_t		asked;			// 1: a request naming a new sound is published and not yet taken; only the ask that sets it posts
+	sndMutex_t		workLock;		// held for each pass of the worker's, and to change capture
+	qboolean		capture;		// video capture: the render side makes the passes, in step with the mix (#347)
+	int				captureLast;	// then: sp_mixtime of the last update of every voice's paths
+	qboolean		captureDue;		// and the next pass is one
+	isLevel_t		*level;			// worker-owned, or the render side's under capture
 	spImageRequest_t	req;		// the latest taken
 	qboolean		haveReq;
 	int				validIds[SP_IMAGE_VOICES];
@@ -303,61 +311,113 @@ static qboolean SP_ImageNewSound( void ) {
 
 
 /*
+One pass of the worker's: the level the game side set, the render side's
+latest request, and, when an update of every voice's paths is due or the
+request names a new sound, the paths published. Returns whether it made
+the update that was due. The worker's, under workLock, or the render
+side's under capture (SP_ImageCapturePass), when the worker makes none.
+*/
+static qboolean SP_ImagePass( qboolean due ) {
+	const spImageRequest_t *req;
+	isLevel_t *old = NULL;
+
+	Snd_Lock( &sp_img.lock );
+	if ( sp_img.levelPending ) {
+		old = sp_img.level;
+		sp_img.level = sp_img.pendingLevel;
+		sp_img.pendingLevel = NULL;
+		sp_img.levelPending = qfalse;
+		sp_img.levelGenNext++;
+		Com_Memset( sp_img.validIds, 0, sizeof( sp_img.validIds ) );
+	}
+	Snd_Unlock( &sp_img.lock );
+	IS_FreeLevel( &old );
+
+	// cleared before the take, so a request published after it posts
+	// again; one published between the two is taken now, and its post
+	// costs one idle pass at most. An exchange, as SP_WorkerTakeAsk's:
+	// it reads the render side's last set, so the take sees the request
+	// published before it
+	Snd_AtomicExchange( &sp_img.asked, 0 );
+	req = SP_TripleTake( &sp_img.reqLink );
+	if ( req ) {
+		sp_img.req = *req;
+		sp_img.haveReq = qtrue;
+	}
+	if ( !sp_img.haveReq || ( !due && !( sp_img.level && SP_ImageNewSound() ) ) )
+		return qfalse;
+	if ( sp_img.level ) {
+		SP_ImageValidate( !due );
+	} else {
+		// no level: every path fades out
+		spImageResult_t *out = SP_TripleBack( &sp_img.resLink );
+		Com_Memcpy( out->ids, sp_img.req.ids, sizeof( out->ids ) );
+		Com_Memset( out->valid, 0, sizeof( out->valid ) );
+		Com_Memset( out->checked, 0, sizeof( out->checked ) );		// not counted as paths going
+		out->levelGen = sp_img.levelGenNext;
+		SP_TriplePublish( &sp_img.resLink );
+	}
+	return due;
+}
+
+
+/*
 Every s_imageSourceInterval ms the worker checks every voice's paths. In
-between it looks for new sounds every SP_IMAGE_POLL_MS and finds theirs at
-once, so a sound's early reflections aren't held back for up to an interval
-(#212): those shorter than the wait would miss its attack.
+between it waits on its signal, which the render side posts once it has
+published a request that names a new sound (#336). It finds that sound's
+paths at once, so a sound's early reflections aren't held back for up to an
+interval (#212): those shorter than the wait would miss its attack.
+
+Under video capture it makes no pass: the render side makes them, in step
+with the mix (SP_ImageCapturePass).
 */
 static void SP_ImageThread( void ) {
 	int last = Sys_Milliseconds();
 	qboolean due = qtrue;
+	Snd_ThreadPreciseWaits();		// its timeout is the next update
 	while ( !Snd_AtomicGet( &sp_img.quit ) ) {
-		const spImageRequest_t *req;
-		isLevel_t *old = NULL;
 		int interval, now, left;
 
 		Snd_Lock( &sp_img.lock );
-		if ( sp_img.levelPending ) {
-			old = sp_img.level;
-			sp_img.level = sp_img.pendingLevel;
-			sp_img.pendingLevel = NULL;
-			sp_img.levelPending = qfalse;
-			sp_img.levelGenNext++;
-			Com_Memset( sp_img.validIds, 0, sizeof( sp_img.validIds ) );
-		}
+		sp_img.stats.wakes++;
 		interval = sp_img.intervalMs;
 		Snd_Unlock( &sp_img.lock );
-		IS_FreeLevel( &old );
-
-		req = SP_TripleTake( &sp_img.reqLink );
-		if ( req ) {
-			sp_img.req = *req;
-			sp_img.haveReq = qtrue;
-		}
-		now = Sys_Milliseconds();
-		if ( now - last >= interval )
-			due = qtrue;
-		if ( sp_img.haveReq && ( due || ( sp_img.level && SP_ImageNewSound() ) ) ) {
-			if ( due )
+		Snd_Lock( &sp_img.workLock );
+		if ( !sp_img.capture ) {
+			now = Sys_Milliseconds();
+			if ( now - last >= interval )
+				due = qtrue;
+			if ( SP_ImagePass( due ) ) {
 				last = now;
-			if ( sp_img.level ) {
-				SP_ImageValidate( !due );
-			} else {
-				// no level: every path fades out
-				spImageResult_t *out = SP_TripleBack( &sp_img.resLink );
-				Com_Memcpy( out->ids, sp_img.req.ids, sizeof( out->ids ) );
-				Com_Memset( out->valid, 0, sizeof( out->valid ) );
-				Com_Memset( out->checked, 0, sizeof( out->checked ) );		// not counted as paths going
-				out->levelGen = sp_img.levelGenNext;
-				SP_TriplePublish( &sp_img.resLink );
+				due = qfalse;
 			}
-			due = qfalse;
 		}
-		// look for new sounds often only while there's a level (the image
-		// sources are wanted); otherwise sleep to the next update. Windows may
-		// round a 1 ms sleep up to its timer's period
+		Snd_Unlock( &sp_img.workLock );
+		// to the next update, unless a new sound, a new level or quit comes
+		// first; a wake with none of them finds nothing new and waits again
 		left = interval - ( Sys_Milliseconds() - last );
-		Snd_SleepMs( sp_img.level ? SP_IMAGE_POLL_MS : MAX( left, 1 ) );
+		Snd_SignalWait( &sp_img.wake, MAX( left, 1 ) );
+	}
+}
+
+
+/*
+Under video capture, the worker's pass on the render side, at the start of
+each block: it takes the request the last block published, and its paths
+apply in this block. Updates are due every s_imageSourceInterval ms of
+sp_mixtime, from the first block of the capture, so a capture sees the same
+paths at the same blocks every time (#347).
+*/
+static void SP_ImageCapturePass( void ) {
+	int interval;
+	Snd_Lock( &sp_img.lock );
+	interval = (int)( (int64_t)sp_img.intervalMs * sp_img.rate / 1000 );
+	Snd_Unlock( &sp_img.lock );
+	if ( sp_mixtime - sp_img.captureLast >= interval )
+		sp_img.captureDue = qtrue;
+	if ( SP_ImagePass( sp_img.captureDue ) ) {
+		sp_img.captureLast = sp_mixtime;
+		sp_img.captureDue = qfalse;
 	}
 }
 
@@ -398,6 +458,7 @@ qboolean SP_ImageInit( int rate, float window ) {
 	sp_img.fullBlocks = 0;
 	sp_img.stolen = 0;
 	sp_img.lapsed = 0;
+	sp_img.taken = qfalse;
 	sp_img.loudAll = sp_img.loudHeld = 0.0;
 	Com_Memset( sp_img.lostId, 0, sizeof( sp_img.lostId ) );
 	SP_TripleInit( &sp_img.reqLink, &sp_img.reqBufs[0], &sp_img.reqBufs[1], &sp_img.reqBufs[2] );
@@ -410,6 +471,7 @@ qboolean SP_ImageInit( int rate, float window ) {
 	Com_Memset( sp_img.validIds, 0, sizeof( sp_img.validIds ) );
 	Com_Memset( &sp_img.query, 0, sizeof( sp_img.query ) );
 	Com_Memset( &sp_img.stats, 0, sizeof( sp_img.stats ) );
+	sp_img.stats.sinceMs = Sys_Milliseconds();
 	sp_img.settings.order = 1;
 	sp_img.settings.window = window * SP_IMAGE_SPEED;
 	sp_img.settings.fromEmission = qtrue;
@@ -423,12 +485,23 @@ qboolean SP_ImageInit( int rate, float window ) {
 	sp_img.syncLevel = NULL;
 	Com_Memset( &sp_img.syncQuery, 0, sizeof( sp_img.syncQuery ) );
 
+	if ( !Snd_SignalInit( &sp_img.wake ) ) {
+		Com_Printf( S_COLOR_YELLOW "image sources: couldn't create the worker's wake signal\n" );
+		free( sp_img.lines );
+		sp_img.lines = NULL;
+		return qfalse;
+	}
 	Snd_MutexInit( &sp_img.lock );
+	Snd_MutexInit( &sp_img.workLock );
+	sp_img.capture = qfalse;
 	Snd_AtomicSet( &sp_img.quit, 0 );
+	Snd_AtomicSet( &sp_img.asked, 0 );
 	sp_img.threadRunning = Snd_ThreadStart( &sp_img.thread, SP_ImageThread );
 	if ( !sp_img.threadRunning ) {
 		Com_Printf( S_COLOR_YELLOW "image sources: couldn't start the worker thread\n" );
 		Snd_MutexDestroy( &sp_img.lock );
+		Snd_MutexDestroy( &sp_img.workLock );
+		Snd_SignalDestroy( &sp_img.wake );
 		free( sp_img.lines );
 		sp_img.lines = NULL;
 		return qfalse;
@@ -442,9 +515,12 @@ void SP_ImageShutdown( void ) {
 	if ( !sp_img.active )
 		return;
 	Snd_AtomicSet( &sp_img.quit, 1 );
+	Snd_SignalPost( &sp_img.wake );		// it needn't wait out its timeout
 	Snd_ThreadJoin( &sp_img.thread );
 	sp_img.threadRunning = qfalse;
 	Snd_MutexDestroy( &sp_img.lock );
+	Snd_MutexDestroy( &sp_img.workLock );
+	Snd_SignalDestroy( &sp_img.wake );
 	IS_FreeLevel( &sp_img.level );
 	IS_FreeLevel( &sp_img.pendingLevel );
 	IS_FreeQuery( &sp_img.query );
@@ -474,6 +550,7 @@ void SP_ImageSetLevel( const spGeometry_t *geom, float minArea ) {
 	sp_img.levelPending = qtrue;
 	Q_strncpyz( sp_img.levelDesc, level ? va( "%s: %s", geom->name, IS_DescribeLevel( level ) ) : "no level", sizeof( sp_img.levelDesc ) );
 	Snd_Unlock( &sp_img.lock );
+	Snd_SignalPost( &sp_img.wake );		// the worker takes it now, not at its next update
 	if ( level )
 		Com_Printf( "image sources: %s\n", sp_img.levelDesc );
 }
@@ -495,19 +572,52 @@ float SP_ImageWindow( void ) {
 }
 
 
+/*
+Video capture starts or stops (#347). While it runs the worker makes no
+pass, and the render side makes them in step with the mix
+(SP_ImageCapturePass). The capture starts the worker's state afresh, so it
+doesn't depend on when live play's passes fell: no request, every sound
+new, the search rotation from its start, an update due at the first block,
+and no request or answer left in the links. The level stays, and a level
+set and not yet taken is taken at the first block. Game side, with the
+render side stopped (SP_StopThread): it waits for a pass under way.
+*/
+void SP_ImageSetCapture( qboolean capture ) {
+	if ( !sp_img.active )
+		return;
+	Snd_Lock( &sp_img.workLock );
+	if ( capture && !sp_img.capture ) {
+		SP_TripleTake( &sp_img.reqLink );
+		SP_TripleTake( &sp_img.resLink );
+		Snd_AtomicSet( &sp_img.asked, 0 );
+		sp_img.haveReq = qfalse;
+		Com_Memset( sp_img.validIds, 0, sizeof( sp_img.validIds ) );
+		sp_img.searchPhase = 0;
+		sp_img.captureDue = qtrue;
+		sp_img.captureLast = sp_mixtime;
+	}
+	sp_img.capture = capture;
+	Snd_Unlock( &sp_img.workLock );
+	if ( !capture )
+		Snd_SignalPost( &sp_img.wake );		// the worker takes up its passes now
+}
+
+
 // for s_info: the level, the worker's cost since the last call, the render side's
 void SP_ImageDescribe( const spStats_t *st ) {
 	spImageWorkStats_t ws;
 	isSettings_t s;
-	int interval;
+	int interval, now;
 
 	if ( !sp_img.active ) {
 		Com_Printf( "image sources: off\n" );
 		return;
 	}
 	Snd_Lock( &sp_img.lock );
+	now = Sys_Milliseconds();
 	ws = sp_img.stats;
 	Com_Memset( &sp_img.stats, 0, sizeof( sp_img.stats ) );
+	sp_img.stats.sinceMs = now;
 	s = sp_img.settings;
 	interval = sp_img.intervalMs;
 	Com_Printf( "image sources: %s\n", sp_img.levelDesc );
@@ -521,6 +631,11 @@ void SP_ImageDescribe( const spStats_t *st ) {
 			ws.updates, ws.quick, (double)ws.us / ws.updates, ws.usMax, (double)ws.counts.sources / ws.updates,
 			(double)ws.counts.candidates / ws.updates, (double)ws.counts.pairs / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
 			(double)ws.counts.valid / ws.updates, (double)ws.counts.dropped / ws.updates );
+	if ( now - ws.sinceMs >= 1000 )		// a shorter window (just after snd_restart) gives no rate worth reading
+		Com_Printf( "image sources: the worker woke %i times since the last s_info, %.0f a second\n",
+			ws.wakes, ws.wakes * 1000.0 / ( now - ws.sinceMs ) );
+	else
+		Com_Printf( "image sources: the worker woke %i times since the last s_info\n", ws.wakes );
 	if ( ws.updates && ( ws.placed.movers || ws.moved ) )
 		Com_Printf( "image sources: movers: %i placed with %i faces that reflect and %i triangles; placed anew in %i validations, mean %.0f us (longest %i us); "
 			"%.1f paths a validation off their faces\n",
@@ -737,6 +852,7 @@ void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean
 		v->gain = fresh ? level : 0.0f;
 		v->age = fresh ? 0 : -1;
 		v->takenAt = sp_mixtime;
+		sp_img.taken = qtrue;
 		sp->image = i + 1;
 		sp->imageId = v->id;
 	}
@@ -1196,6 +1312,8 @@ void SP_MixImages( srBus_t *hoaBus ) {
 		}
 		SP_ImageApplyResult( r );
 	} else {
+		if ( sp_img.capture )
+			SP_ImageCapturePass();		// this block's pass, on this thread (#347)
 		res = SP_TripleTake( &sp_img.resLink );
 		if ( res )
 			SP_ImageApplyResult( res );
@@ -1379,6 +1497,14 @@ void SP_MixImages( srBus_t *hoaBus ) {
 	}
 	Com_Memcpy( &req->poses, &sp_moverPoses, SP_POSESET_BYTES( &sp_moverPoses ) );
 	SP_TriplePublish( &sp_img.reqLink );
+	if ( sp_img.taken && !sp_img.capture ) {
+		// after the request that names the new sound; only the ask that sets
+		// the flag posts, as the sound worker's do (SP_WorkerAsk): while it's
+		// set, the worker hasn't taken a request since, and will take this one
+		if ( !Snd_AtomicExchange( &sp_img.asked, 1 ) )
+			Snd_SignalPost( &sp_img.wake );		// callback-safe: no lock, no allocation
+	}
+	sp_img.taken = qfalse;		// under capture, the next block's pass finds the new sound
 
 	sp_stats.imageUs += Sys_Microseconds() - start;
 	sp_stats.imageBlocks++;
