@@ -212,7 +212,7 @@ typedef struct {
 // side's path search (#87)
 typedef struct {
 	qboolean	used;
-	int			opens;				// times it has opened (#302)
+	unsigned	opens;				// times it has opened (#302)
 	qboolean	playing;			// its engine paths play or fade
 	vec3_t		origin;
 	int			lastPathFed;		// sp_mixtime of the last block with pathing input

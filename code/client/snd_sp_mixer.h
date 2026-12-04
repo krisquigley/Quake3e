@@ -35,7 +35,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // a sound position in the reflection simulation (SP_ReflSlot)
 typedef struct {
 	qboolean	used;
-	int			opens;				// times it has opened: each new count is another sound's (#302)
+	unsigned	opens;				// times it has opened: each new count is another sound's (#302); wraps
 	vec3_t		origin;
 	vec3_t		sumPos;				// this block's voices, weighted by level
 	float		sumWeight;

@@ -567,7 +567,7 @@ static const char *SP_PathGraphName( const char *bspName ) {
 static int		sp_pathSearches, sp_pathsFound;		// since the start, for s_info
 static int64_t	sp_pathSearchUs;
 static int		sp_pathSearchMaxUs;		// the longest one
-static int		sp_pathPutOff;			// due searches the budget put off a frame
+static int		sp_pathPutOff;			// searches the budget put off a frame, of those the cap allowed
 
 static qboolean SP_EnginePathing( void ) {
 	return s_pathing->integer && !Q_stricmp( s_pathingEngine->string, "engine" );
@@ -665,12 +665,14 @@ fades the paths of the others. In live play a frame starts no more searches
 once its searches have taken SP_PATH_BUDGET_US (#302): the cap of four met
 the slowest searches in frames of 0.6 to 1.9 ms, while a frame's four take
 0.3 to 0.5 ms at 79 to 133 us each (#302's benchmark). The first always runs,
-and the rest wait a frame. Video capture keeps the cap alone, so its sound
-stays repeatable. A slot opened again for another sound is searched at once,
-whenever its last search was (#302). Main thread, under the mixer's lock.
+and the rest wait a frame, the next frame starting at the first of them, so
+that a slot put off is served before the others come round again. Video
+capture keeps the cap alone, so its sound stays repeatable. A slot opened
+again for another sound is searched at once, whenever its last search was
+(#302). Main thread, under the mixer's lock.
 */
 static int		sp_gamePathSearched[SP_REFL_SLOTS];	// game side: render clock of each slot's last search
-static int		sp_gamePathOpens[SP_REFL_SLOTS];	// and its opens then: a slot opened since for another sound is searched at once (#302)
+static unsigned	sp_gamePathOpens[SP_REFL_SLOTS];	// and its opens then: a slot opened since for another sound is searched at once (#302)
 
 static void SP_PathSearch( void ) {
 	static int next;
@@ -682,7 +684,7 @@ static void SP_PathSearch( void ) {
 	const qboolean live = !CL_VideoRecording();
 	pthPath_t paths[PTH_MAX_PATHS];
 	spCmd_t cmd;
-	int i, k, searched = 0;
+	int i, k, searched = 0, putOff = 0, firstPutOff = -1;
 	int64_t spent = 0;
 
 	if ( on ) {
@@ -714,7 +716,10 @@ static void SP_PathSearch( void ) {
 			&& mixtime - sp_gamePathSearched[s] < interval && mixtime - sp_gamePathSearched[s] >= 0 ) )
 			continue;
 		if ( live && spent >= SP_PATH_BUDGET_US ) {
-			sp_pathPutOff++;
+			if ( firstPutOff < 0 )
+				firstPutOff = s;
+			if ( searched + putOff < SP_PATH_SEARCHES )
+				putOff++;		// the cap would have let it run
 			continue;
 		}
 		{
@@ -739,7 +744,8 @@ static void SP_PathSearch( void ) {
 		sp_gamePathOpens[s] = slot->opens;
 		searched++;
 	}
-	next = ( next + 1 ) % SP_REFL_SLOTS;
+	sp_pathPutOff += putOff;
+	next = firstPutOff >= 0 ? firstPutOff : ( next + 1 ) % SP_REFL_SLOTS;
 }
 
 // the slots' path voices, on this mix's renderer and bus
