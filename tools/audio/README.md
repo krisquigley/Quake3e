@@ -137,6 +137,25 @@ The launcher's "Smooth the HRTF file" option (on by default) cooks the chosen SO
 
 ### Tables for the engine's renderers (.hrtf)
 
+**The shipped tables** (#340): `data/hrtf/sadie2-d1-48k.hrtf` is SADIE II D1's
+`D1_48K_24bit_256tap_FIR_SOFA.sofa` as downloaded (Zenodo 12092466, V2-2),
+cooked with the defaults. It is `s_hrtfData`'s default, the build installs
+it into `baseq3/hrtf/`, and the audio harness plays it (`--hrtf-data`'s
+default), so every build's goldens are of the same bytes. When the cooker or
+the table format changes what it makes, cook it again and record the goldens
+that play it on each build:
+
+```
+python3 tools/audio/hrtf_cook.py D1_48K_24bit_256tap_FIR_SOFA.sofa data/hrtf/sadie2-d1-48k.hrtf
+python3 tests/audio/check_shipped_hrtf.py <a fresh cook>   # what CI checks
+```
+
+Update the cook date in `data/hrtf/NOTICE` with it. The file is about
+10.6 MB, and git keeps each version. The HRIRs and the decoders go through
+the platform's FFT, BLAS and LAPACK, so a cook on another machine can
+differ from the shipped file in their last bits (#343); CI's check allows
+that, and the shipped file is what every build plays.
+
 The measured directions, their minimum-phase HRIRs with no delay (128 taps,
 `--taps`), the per-ear delays, and a triangulation of the directions
 (`hrtf_grid.py`) with a lookup table. Four or more directions on one circle,
@@ -442,7 +461,10 @@ byte copy of the original with new HRIR values, so it keeps that attribute;
 the processing is recorded in `<cooked file>.txt` beside it, because Steam
 Audio 4.8.1's SOFA reader refuses a file whose attributes were rewritten
 (h5py) or which was written anew (netCDF4). A `.hrtf` file carries the same
-notice and licence text in its `NOTE` chunk. Cite the dataset when using it:
+notice and licence text in its `NOTE` chunk. The shipped tables have the
+record's `LICENSE.txt` and a `NOTICE` (copyright, what was changed, the
+citation) beside them in `data/hrtf`, and the build installs all three; keep
+them together. Cite the dataset when using it:
 Armstrong, C., Thresh, L., Murphy, D. and Kearney, G. (2018). A perceptual
 evaluation of individual and non-individual HRTFs: a case study of the
 SADIE II database. Applied Sciences 8(11), 2029,

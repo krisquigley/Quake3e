@@ -40,3 +40,4 @@ jobs:
           make -j$(sysctl -n hw.logicalcpu) release
           make -j$(sysctl -n hw.logicalcpu) qvm-pk3
           ls build/release-darwin-aarch64/ build/release-darwin-aarch64/baseq3/
+          ls -l build/release-darwin-aarch64/baseq3/hrtf/sadie2-d1-48k.hrtf

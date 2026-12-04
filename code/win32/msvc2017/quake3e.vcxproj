@@ -516,4 +516,12 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <!-- the HRTF tables s_hrtfData names by default, with their licence and notice
+       (data/hrtf: SADIE II D1, Apache 2.0, #340), into baseq3\hrtf\ beside the client -->
+  <ItemGroup>
+    <HrtfData Include="..\..\..\data\hrtf\sadie2-d1-48k.hrtf;..\..\..\data\hrtf\LICENSE.txt;..\..\..\data\hrtf\NOTICE" />
+  </ItemGroup>
+  <Target Name="CopyHrtfData" AfterTargets="Build">
+    <Copy SourceFiles="@(HrtfData)" DestinationFolder="$(OutDir)baseq3\hrtf" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

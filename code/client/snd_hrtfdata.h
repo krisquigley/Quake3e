@@ -29,6 +29,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "../qcommon/q_shared.h"
 
+// s_hrtfData's default: the tables shipped with the engine (data/hrtf,
+// SADIE II D1 at 48 kHz, Apache 2.0; #340), which the build copies into its
+// baseq3/hrtf/
+#define HD_DEFAULT	"hrtf/sadie2-d1-48k.hrtf"
+
 #define HD_FLOAT	1		// chunk types
 #define HD_INT		2
 
