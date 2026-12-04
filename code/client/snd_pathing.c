@@ -158,6 +158,14 @@ static struct {
 	int			*fading;			// pairs of directed links gliding open or shut
 	int			numFading, maxFading;
 	int			*via;				// per probe: the link the search reached it by; -1 from an end
+
+	// the listener's ends (PTH_Ends), kept for the searches that follow with
+	// the listener where it was: a frame's searches all share it (#302). The
+	// movers posed again drop them, as they change what the ends see
+	qboolean	listenerKept;
+	vec3_t		listenerAt;
+	int			numListenerEnds;
+	pthEnd_t	listenerEnds[PTH_MAX_ENDS];
 	pthMoverStats_t	stats;
 } pth;
 
@@ -693,13 +701,19 @@ static qboolean PTH_Taut( const vec3_t listener, const vec3_t source, int node, 
 
 int PTH_FindPaths( const vec3_t listener, const vec3_t source, pthPath_t *paths, int max ) {
 	const float cosAlt = cosf( DEG2RAD( PTH_ALT_ANGLE ) );
-	pthEnd_t fromSource[PTH_MAX_ENDS], fromListener[PTH_MAX_ENDS];
+	pthEnd_t fromSource[PTH_MAX_ENDS];
+	const pthEnd_t *fromListener = pth.listenerEnds;
 	int numSource, numListener, found = 0, i, e;
 	float best = 0.0f;
 
 	if ( !pth.ready || max <= 0 )
 		return 0;
-	numListener = PTH_Ends( listener, fromListener );
+	if ( !pth.listenerKept || !VectorCompare( listener, pth.listenerAt ) ) {
+		pth.numListenerEnds = PTH_Ends( listener, pth.listenerEnds );
+		VectorCopy( listener, pth.listenerAt );
+		pth.listenerKept = qtrue;
+	}
+	numListener = pth.numListenerEnds;
 	numSource = numListener ? PTH_Ends( source, fromSource ) : 0;
 	if ( !numSource )
 		return 0;
@@ -951,6 +965,7 @@ void PTH_UpdateMovers( const spPoseSet_t *poses, float seconds ) {
 	int i;
 
 	pth.numPosed = 0;
+	pth.listenerKept = qfalse;		// the ends saw the movers as they were
 	if ( !pth.ready )
 		return;
 	if ( !poses || poses->numModels != CM_NumInlineModels() ) {
