@@ -354,7 +354,7 @@ typedef struct {
 
 extern spMover_t	sp_movers[SP_MAX_MOVERS];
 extern int			sp_numMovers;
-void SP_UpdateMovers( void );
+int SP_UpdateMovers( void );		// returns the brush entities in the snapshot, those left out included
 void SP_MoverPoses( spPoseSet_t *out );
 float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OCCL_BANDS] );
 qboolean SP_OcclOff( spOcclState_t *os, qboolean headLocked );
