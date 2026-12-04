@@ -1202,11 +1202,12 @@ static void SP_SyncSettings( void ) {
 		// the early fill (#212): over the engine's tail, with the image sources
 		s.fill = s_reflectionFill->integer && s.reflTail && s.imageDest && SP_FillActive();
 		s.fillMaxTaps = s_reflectionFillMaxTaps->integer;
+		s.fillOrder3 = s_reflectionFillDirection->integer == 2;		// #344
 		// the early part's tone and strength, the image sources' and the fill's (#275)
 		SP_EarlyGains( s_reflectionEarlyTone->value, s_reflectionEarlyLevel->value, s.earlyGain );
 		// 1 leaves out the specular paths the image sources play; 2 plays the whole field
 		SP_FillSetSettings( s_reflectionRays->integer, s_reflectionBounces->integer, s_reflectionFill->integer == 2 ? 0 : s_imageSourceOrder->integer,
-			s_reflectionFillDirection->integer != 0 );
+			s_reflectionFillDirection->integer );
 		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
 			// with the reflections off (the pan and hrtf profiles) there's
@@ -3106,10 +3107,10 @@ static void S_Spatial_OcclusionTest_f( void ) {
 ================
 S_Spatial_ReflectionTest_f
 
-s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>
+s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz> [listener yaw]
 
 Needs a loaded map and reflections. Renders <sound> at source position s
-heard from l (facing +x) three times, each followed by time for the reverb
+heard from l (facing +x, or turned left by the yaw in degrees, #344) three times, each followed by time for the reverb
 to ring out: direct only, direct plus reflections, reflections only.
 Simulates synchronously, so the output is repeatable. Also prints the
 energy fields (#17, SP_FieldTest): the engine's tracer's, and Steam Audio's
@@ -3144,11 +3145,12 @@ static void S_Spatial_ReflectionTest_f( void ) {
 	qboolean hadImages;
 	static spFillField_t fillField;
 	qboolean fill = qfalse;
+	qboolean fillBus = qfalse;		// the fill at order 3 on the test's hoa5 bus (#344)
 	static spPoseSet_t poses;
 	int segment, total, p, i;
 
 	if ( Cmd_Argc() < 9 ) {
-		Com_Printf( "usage: s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz>\n" );
+		Com_Printf( "usage: s_reflectionTest <sound> <output.wav> <lx> <ly> <lz> <sx> <sy> <sz> [listener yaw]\n" );
 		return;
 	}
 	if ( !sp_started || ( !sp_reflActive && !sp_tailActive ) ) {
@@ -3175,7 +3177,13 @@ static void S_Spatial_ReflectionTest_f( void ) {
 
 	Com_Memset( &listener, 0, sizeof( listener ) );
 	listener.entnum = ENTITYNUM_NONE;
-	listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
+	if ( Cmd_Argc() > 9 ) {
+		vec3_t angles = { 0.0f, 0.0f, 0.0f };
+		angles[YAW] = atof( Cmd_Argv( 9 ) );
+		AnglesToAxis( angles, listener.axis );
+	} else {
+		listener.axis[0][0] = listener.axis[1][1] = listener.axis[2][2] = 1.0f;
+	}
 	for ( i = 0; i < 3; i++ ) {
 		listener.origin[i] = atof( Cmd_Argv( 3 + i ) );
 		source[i] = atof( Cmd_Argv( 6 + i ) );
@@ -3245,6 +3253,9 @@ static void S_Spatial_ReflectionTest_f( void ) {
 				Com_Printf( "reflectiontest: early fill band %i (dB per 10 ms):%s\n", b, line );
 			}
 			Com_Printf( "reflectiontest: early fill, the tail starting %.0f ms later\n", SP_FillTailDelay() * 1000.0f );
+			fillBus = sp_rs.fillOrder3 && sp_rs.imageDest == SP_IMAGE_HOA5 && sp_renderer == &sr_hoa5;
+			if ( sp_rs.fillOrder3 )
+				Com_Printf( "reflectiontest: early fill at order 3 on %s\n", fillBus ? "hoa5's bus" : sp_rs.imageDest == SP_IMAGE_EARLY3 ? "the order-3 early bus" : "no bus: as s_reflectionFillDirection 1" );
 		}
 	}
 
@@ -3305,17 +3316,29 @@ static void S_Spatial_ReflectionTest_f( void ) {
 		}
 
 		for ( b = 0; b < segment; b += sp_block ) {
+			float mono[SP_MAX_BLOCK];
+			int n = 0;
 			out = buf + ( p * segment + b ) * 2;
 			sp_listener = listener;		// the taps are rendered from it
 			SP_MixVoice( sfx, &phase, 1.0, qfalse, &sp, NULL, out );
 			if ( sp_imageSend )
 				SP_MixImages( sp_rs.imageDest == SP_IMAGE_HOA5 ? bus : NULL );
-			SP_MixBus( bus, out );
 			if ( p > 0 ) {
-				float mono[SP_MAX_BLOCK], l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
-				const int n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
+				n = SP_Read( sfx, &sendPhase, 1.0, qfalse, mono, NULL );
 				for ( i = 0; i < sp_block; i++ )
 					mono[i] *= sp.reflTarget;
+				if ( fillBus ) {
+					// the order-3 fill onto the bus before it is decoded, as the mix has it (#344)
+					float *ch[SND_SH_CHANNELS( 3 )];
+					for ( i = 0; i < SND_SH_CHANNELS( 3 ); i++ )
+						ch[i] = AMB_BusInput( HOA_FarBus( bus ), i );
+					SP_FillSend( slot, qtrue, n > 0 ? mono : NULL );
+					SP_FillMixBus( ch, sp_hrtfGain, listener.axis );
+				}
+			}
+			SP_MixBus( bus, out );
+			if ( p > 0 ) {
+				float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 				if ( tail ) {
 					float field[RVB_OUTPUTS][SP_MAX_BLOCK], *fieldp[RVB_OUTPUTS];
 					for ( i = 0; i < RVB_OUTPUTS; i++ ) {
@@ -3323,7 +3346,8 @@ static void S_Spatial_ReflectionTest_f( void ) {
 						fieldp[i] = field[i];
 					}
 					if ( fill ) {
-						SP_FillSend( slot, qtrue, n > 0 ? mono : NULL );
+						if ( !fillBus )
+							SP_FillSend( slot, qtrue, n > 0 ? mono : NULL );
 						RVB_Process( tail, SP_FillTailIn( slot, n > 0 ? mono : NULL ), sp_block, fieldp );
 					} else {
 						RVB_Process( tail, n > 0 ? mono : NULL, sp_block, fieldp );
@@ -3333,8 +3357,17 @@ static void S_Spatial_ReflectionTest_f( void ) {
 						for ( k = 0; k < sp_block; k++ )
 							field[i][k] *= coupling;
 					}
-					if ( fill )
+					if ( fillBus ) {
+						SP_FillAdvance();
+					} else if ( fill && sp_rs.fillOrder3 && sp_imageSend && sp_rs.imageDest == SP_IMAGE_EARLY3 ) {
+						float *early[SND_SH_CHANNELS( 3 )];
+						for ( i = 0; i < SND_SH_CHANNELS( 3 ); i++ )
+							early[i] = sp_imageEarly[i];
+						SP_FillMixBus( early, 1.0f, NULL );
+						SP_FillAdvance();
+					} else if ( fill ) {
 						SP_FillMix( fieldp );
+					}
 					SP_TailsOut( &refl, fieldp, l, r );
 					if ( sp_imageSend )
 						SP_TailImagesOut( &refl, listener.axis, l, r );
@@ -4794,11 +4827,14 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		"(each takes about 140); 0 for no limit. The loudest positions play; one over the limit fades out over a block, and a new one starts only where there is room. "
 		"The engine's tail starts after the early part for every position, its fill playing or not, so a position over the limit has the image sources alone until then. Takes effect at once." );
 	s_reflectionFillDirection = Cvar_Get( "s_reflectionFillDirection", "0", CVAR_ARCHIVE_ND );
-	Cvar_CheckRange( s_reflectionFillDirection, "0", "1", CV_INTEGER );
+	Cvar_CheckRange( s_reflectionFillDirection, "0", "2", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionFillDirection, "Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). "
 		"0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, "
 		"so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace: from 0 to 1 the taps glide to their directions over a block, "
-		"from 1 to 0 they step back to all round in the next block, with no glide (#310)." );
+		"from 1 to 0 they step back to all round in the next block, with no glide (#310). "
+		"2: the field is traced at order 3 over the early part, and each tap comes from a direction drawn from that band's and bin's order-3 distribution of energy, "
+		"rendered at order 3 onto hoa5's bus (s_hrtfRenderer hoa5) or the image sources' order-3 early bus, and turned to the listener every block (#344); "
+		"without either bus it plays as 1. Takes effect at the next trace, the taps gliding to their new directions over a block." );
 	// 0.1 and 0 by default, chosen by ear on q3dm1 (#275)
 	s_reflectionEarlyTone = Cvar_Get( "s_reflectionEarlyTone", "0.1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionEarlyTone, "0.1", "1", CV_FLOAT );

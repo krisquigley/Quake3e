@@ -49,7 +49,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_bvh.h"
 
 #define TR_BIN_SECONDS		0.01f		// Steam Audio's EnergyField::kBinDuration
-#define TR_MAX_ORDER		2
+#define TR_MAX_ORDER		3			// 3 for the early fill's direction (#344)
 #define TR_MAX_CHANNELS		( ( TR_MAX_ORDER + 1 ) * ( TR_MAX_ORDER + 1 ) )
 #define TR_SPECULAR_EXP		100.0f		// the specular lobe's exponent, Steam Audio's
 #define TR_SURFACE_OFFSET	0.01f		// m: a hit point is moved this far off its surface
