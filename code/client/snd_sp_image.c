@@ -61,7 +61,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_IMAGE_SETTLE		0.01f		// s: a tap's split rings this long on silence before the tap is skipped
 #define SP_IMAGE_SEARCH		3			// a source's pairs of faces (order 2) are searched every this many updates
 #define SP_IMAGE_KEEP		2.0f		// a playing tap ranks as this much louder, so the taps at the limit don't swap back and forth
-#define SP_IMAGE_POLL_MS	1			// between updates, the worker looks for new sounds this often (#212)
 
 typedef struct {
 	qboolean	used;
@@ -155,6 +154,7 @@ static struct {
 	int				fullBlocks;		// blocks with every image voice in use
 	int				stolen;			// image voices given up for a louder sound
 	int				lapsed;			// claims whose voice had gone to another sound (#226)
+	qboolean		taken;			// an image voice was taken for a sound this block: the request that names it wakes the worker (#336)
 	int				lostId[SP_IMAGE_VOICES];	// the id each had when it was last given up: its sound sees it was displaced
 	// in the blocks where a send found no image voice free: the sends' loudness, and that of those with one
 	double			loudAll, loudHeld;
@@ -178,6 +178,7 @@ static struct {
 	sndThread_t		thread;
 	qboolean		threadRunning;
 	sndAtomic_t		quit;
+	sndSignal_t		wake;			// posted for a new sound, a new level and quit (#336)
 	isLevel_t		*level;			// worker-owned
 	spImageRequest_t	req;		// the latest taken
 	qboolean		haveReq;
@@ -306,9 +307,10 @@ static qboolean SP_ImageNewSound( void ) {
 
 /*
 Every s_imageSourceInterval ms the worker checks every voice's paths. In
-between it looks for new sounds every SP_IMAGE_POLL_MS and finds theirs at
-once, so a sound's early reflections aren't held back for up to an interval
-(#212): those shorter than the wait would miss its attack.
+between it waits on its signal, which the render side posts once it has
+published a request that names a new sound (#336). It finds that sound's
+paths at once, so a sound's early reflections aren't held back for up to an
+interval (#212): those shorter than the wait would miss its attack.
 */
 static void SP_ImageThread( void ) {
 	int last = Sys_Milliseconds();
@@ -356,11 +358,10 @@ static void SP_ImageThread( void ) {
 			}
 			due = qfalse;
 		}
-		// look for new sounds often only while there's a level (the image
-		// sources are wanted); otherwise sleep to the next update. Windows may
-		// round a 1 ms sleep up to its timer's period
+		// to the next update, unless a new sound, a new level or quit comes
+		// first; a wake with none of them finds nothing new and waits again
 		left = interval - ( Sys_Milliseconds() - last );
-		Snd_SleepMs( sp_img.level ? SP_IMAGE_POLL_MS : MAX( left, 1 ) );
+		Snd_SignalWait( &sp_img.wake, MAX( left, 1 ) );
 	}
 }
 
@@ -401,6 +402,7 @@ qboolean SP_ImageInit( int rate, float window ) {
 	sp_img.fullBlocks = 0;
 	sp_img.stolen = 0;
 	sp_img.lapsed = 0;
+	sp_img.taken = qfalse;
 	sp_img.loudAll = sp_img.loudHeld = 0.0;
 	Com_Memset( sp_img.lostId, 0, sizeof( sp_img.lostId ) );
 	SP_TripleInit( &sp_img.reqLink, &sp_img.reqBufs[0], &sp_img.reqBufs[1], &sp_img.reqBufs[2] );
@@ -427,12 +429,19 @@ qboolean SP_ImageInit( int rate, float window ) {
 	sp_img.syncLevel = NULL;
 	Com_Memset( &sp_img.syncQuery, 0, sizeof( sp_img.syncQuery ) );
 
+	if ( !Snd_SignalInit( &sp_img.wake ) ) {
+		Com_Printf( S_COLOR_YELLOW "image sources: couldn't create the worker's wake signal\n" );
+		free( sp_img.lines );
+		sp_img.lines = NULL;
+		return qfalse;
+	}
 	Snd_MutexInit( &sp_img.lock );
 	Snd_AtomicSet( &sp_img.quit, 0 );
 	sp_img.threadRunning = Snd_ThreadStart( &sp_img.thread, SP_ImageThread );
 	if ( !sp_img.threadRunning ) {
 		Com_Printf( S_COLOR_YELLOW "image sources: couldn't start the worker thread\n" );
 		Snd_MutexDestroy( &sp_img.lock );
+		Snd_SignalDestroy( &sp_img.wake );
 		free( sp_img.lines );
 		sp_img.lines = NULL;
 		return qfalse;
@@ -446,9 +455,11 @@ void SP_ImageShutdown( void ) {
 	if ( !sp_img.active )
 		return;
 	Snd_AtomicSet( &sp_img.quit, 1 );
+	Snd_SignalPost( &sp_img.wake );		// it needn't wait out its timeout
 	Snd_ThreadJoin( &sp_img.thread );
 	sp_img.threadRunning = qfalse;
 	Snd_MutexDestroy( &sp_img.lock );
+	Snd_SignalDestroy( &sp_img.wake );
 	IS_FreeLevel( &sp_img.level );
 	IS_FreeLevel( &sp_img.pendingLevel );
 	IS_FreeQuery( &sp_img.query );
@@ -478,6 +489,7 @@ void SP_ImageSetLevel( const spGeometry_t *geom, float minArea ) {
 	sp_img.levelPending = qtrue;
 	Q_strncpyz( sp_img.levelDesc, level ? va( "%s: %s", geom->name, IS_DescribeLevel( level ) ) : "no level", sizeof( sp_img.levelDesc ) );
 	Snd_Unlock( &sp_img.lock );
+	Snd_SignalPost( &sp_img.wake );		// the worker takes it now, not at its next update
 	if ( level )
 		Com_Printf( "image sources: %s\n", sp_img.levelDesc );
 }
@@ -746,6 +758,7 @@ void SP_ImageSendBlock( spSpatial_t *sp, const float *src, float level, qboolean
 		v->gain = fresh ? level : 0.0f;
 		v->age = fresh ? 0 : -1;
 		v->takenAt = sp_mixtime;
+		sp_img.taken = qtrue;
 		sp->image = i + 1;
 		sp->imageId = v->id;
 	}
@@ -1388,6 +1401,11 @@ void SP_MixImages( srBus_t *hoaBus ) {
 	}
 	Com_Memcpy( &req->poses, &sp_moverPoses, SP_POSESET_BYTES( &sp_moverPoses ) );
 	SP_TriplePublish( &sp_img.reqLink );
+	if ( sp_img.taken ) {
+		// after the request that names the new sound, as the lane posts after its block
+		Snd_SignalPost( &sp_img.wake );		// callback-safe: no lock, no allocation
+		sp_img.taken = qfalse;
+	}
 
 	sp_stats.imageUs += Sys_Microseconds() - start;
 	sp_stats.imageBlocks++;
