@@ -6,7 +6,7 @@ SET(CNAME "quake3e")
 SET(DNAME "quake3e.ded")
 
 SET(RENDERER_PREFIX ${CNAME})
-SET(RENDERER_DEFAULT opengl) # valid options: opengl, vulkan
+SET(RENDERER_DEFAULT vulkan) # valid options: opengl, vulkan; falls back to OpenGL when Vulkan can't start (#317)
 
 OPTION(USE_SDL "" ON)
 OPTION(USE_CURL "" ON)

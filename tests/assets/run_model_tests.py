@@ -648,8 +648,8 @@ def test_load(args, work, results):
             results.append({"case": case, "pass": False, "detail": "unknown renderer"})
             continue
         home = stage(args, work, case.replace("/", "-"), cooked, models if with_models else None)
-        cmd = harness.engine_cmd(args, engine, home) + [
-            "+set", "cl_renderer", renderer, "+set", "r_mode", "-1", "+set", "r_customwidth", "640",
+        cmd = harness.engine_cmd(args, engine, home, renderer) + [
+            "+set", "r_mode", "-1", "+set", "r_customwidth", "640",
             "+set", "r_customheight", "480", "+set", "com_maxfps", "125", "+set", "cg_drawGun", "0",
             "+set", "cg_draw2D", "0", "+map", MAP, "+exec", "kqshot.cfg"]
         env, video = harness.headless_client(args, engine, os.path.join(work, "video-probe"))

@@ -51,8 +51,13 @@ USE_OPENGL_API   = 1
 USE_VULKAN_API   = 1
 USE_RENDERER_DLOPEN = 1
 
-# valid options: opengl, vulkan
+# valid options: opengl, vulkan. Vulkan where the build makes it (#317): a
+# build that loads its renderer falls back to OpenGL when Vulkan can't start
+ifeq ($(USE_VULKAN),0)
 RENDERER_DEFAULT = opengl
+else
+RENDERER_DEFAULT = vulkan
+endif
 
 CNAME            = quake3e
 DNAME            = quake3e.ded

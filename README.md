@@ -71,6 +71,8 @@ Option ids for `--set` are in `tools/launcher/features.json`. For a headless cli
 
 ## Vulkan renderer
 
+The default renderer in builds that load their renderers (`make`, CMake): where Vulkan can't start, for want of a driver or of MoltenVK on macOS, the engine says why and uses the OpenGL renderer (#317).
+
 Based on [Quake-III-Arena-Kenny-Edition](https://github.com/kennyalive/Quake-III-Arena-Kenny-Edition) with many additions:
 
 * high-quality per-pixel dynamic lighting
