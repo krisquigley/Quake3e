@@ -13,7 +13,7 @@ Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
 | Asset cook | `tests/assets --only cook` with q3map2 and bspc at their pinned commits, on Ubuntu (#184) |
 | Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln` (client with OpenGL), the dedicated server, then the Vulkan renderer and client; `tests/launcher` |
 | Windows MinGW x64 | `make release USE_SDL=0` under MSYS2 |
-| macOS arm64 clang | `make release` and `make qvm-pk3`; on pushes to main and by hand (`workflow_dispatch`) only, and not blocking: macOS runners are scarce |
+| macOS arm64 clang | `make release` and `make qvm-pk3`, in its own workflow, `.github/workflows/macos.yml`: on pushes to main and by hand (`workflow_dispatch`) only, because macOS runners are scarce (#314) |
 
 When a job fails, its JSON and text results are kept as an artifact of the run.
 
