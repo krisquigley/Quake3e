@@ -47,10 +47,12 @@ works is found once per run (headless_video_driver): the client is started
 with it and +quit. Offscreen works if the engine says SDL started it
 (OFFSCREEN_STARTED) and nothing failed after; it doesn't if the engine says
 the driver is missing or can't make an OpenGL context (OFFSCREEN_FAILED).
-With neither, the probe ended before the renderer started, or the client
-doesn't use SDL (Windows' MSVC build, the native win32 client, ignores
-SDL_VIDEODRIVER): a window on Windows, offscreen elsewhere, and a note. So
-where offscreen works, as on Linux, nothing changes.
+With neither, the probe ended before the renderer started (a wrong
+basepath, say), or the client doesn't use SDL (Windows' MSVC build, the
+native win32 client, ignores SDL_VIDEODRIVER). That gives a note, and on
+Windows and macOS, where offscreen can't work (WINDOW_PLATFORMS), a window,
+so a client that fails then fails where the probe did, not at GLimp_Init;
+elsewhere offscreen. So where offscreen works, as on Linux, nothing changes.
 """
 
 import glob
@@ -71,6 +73,9 @@ NOT_ENGINE = (".so", ".dll", ".dylib", ".pdb", ".lib", ".exp", ".ilk", ".map")
 # SDL bundled for macOS has none) or can't make an OpenGL context
 OFFSCREEN_STARTED = 'SDL using driver "offscreen"'
 OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
+# where a probe that shows neither still means a window: Windows' MSVC build
+# ignores SDL_VIDEODRIVER, and the SDL bundled for macOS has no offscreen driver
+WINDOW_PLATFORMS = ("win32", "darwin")
 
 _video_drivers = {}     # (binary, basepath, extra): the headless client's driver, once per run
 
@@ -165,7 +170,7 @@ def headless_video_driver(binary, basepath, homepath, extra=(), timeout=60):
             driver = "offscreen"
         else:
             # no SDL video (the native win32 client), or the probe ended before the renderer started
-            driver = None if sys.platform == "win32" else "offscreen"
+            driver = None if sys.platform in WINDOW_PLATFORMS else "offscreen"
             print(f"note: starting {binary} with +quit didn't show whether SDL's offscreen video driver works; "
                   f"headless clients use {driver or 'a window'}", flush=True)
         _video_drivers[key] = driver
