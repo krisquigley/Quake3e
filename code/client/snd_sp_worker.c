@@ -46,7 +46,12 @@ static struct {
 	spJob_t		*head, *tail;
 	spJob_t		*kept;			// the kept jobs, in the order kept
 	qboolean	keptLast;		// the worker's: the job it ran last was a kept one
-	sndAtomic_t	asked;			// the jobs asked for and not yet taken (SP_WorkerSetAsk): SP_WorkerAsked's, with no lock
+	// the jobs asked for and not yet taken (SP_WorkerSetAsk): SP_WorkerAsked's,
+	// with no lock. Never reset, SP_WorkerStart included: every ask is taken
+	// through SP_WorkerTakeAsk, which brings it back to 0. A job's asked
+	// cleared any other way leaves it raised, and SP_WorkerServe then takes the
+	// lock between every part of a job for nothing (#310)
+	sndAtomic_t	asked;
 	// plain, not atomic: written only on the worker, inKept around each run
 	// and servedUs by SP_WorkerServe inside a posted job's run (SP_WorkerJobClock
 	// says why its reads elsewhere are safe)
