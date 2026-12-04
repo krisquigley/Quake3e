@@ -43,6 +43,10 @@ check amb_fft sh -c "gcc -O2 -ffp-contract=off -Wall -DFFT_SCALAR_COPY -c tools/
 check tracer_parts sh -c "gcc -O2 -ffp-contract=off -Wall tools/tests/tracer_parts.c code/client/snd_tracer.c \
 	code/client/snd_sp_bvh.c code/qcommon/q_shared.c code/qcommon/q_math.c -lm -pthread -o '$OUT/tracer-parts-test' \
 	&& '$OUT/tracer-parts-test'"
+# the same fixed hashes with the other compiler and no optimisation (#352)
+check tracer_parts_clang_O0 sh -c "clang -O0 -ffp-contract=off -Wall tools/tests/tracer_parts.c code/client/snd_tracer.c \
+	code/client/snd_sp_bvh.c code/qcommon/q_shared.c code/qcommon/q_math.c -lm -pthread -o '$OUT/tracer-parts-clang' \
+	&& '$OUT/tracer-parts-clang'"
 check png_header_layout gcc -fsyntax-only tools/tests/png_header_layout.c
 check zlib_allocators sh -c "gcc -O2 -ffunction-sections -fdata-sections tools/tests/zlib_allocators.c \
 	-Wl,--gc-sections -o '$OUT/zlib-test' && '$OUT/zlib-test'"

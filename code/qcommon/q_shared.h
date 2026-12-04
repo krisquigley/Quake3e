@@ -679,6 +679,7 @@ float DM_Cos( float f );
 float DM_Atan2( float y, float x );
 float DM_Sqrt( float f );
 float DM_Acos( float c );
+float DM_Exp( float f );
 void DM_AngleVectors( const vec3_t angles, vec3_t forward, vec3_t right, vec3_t up );
 #endif
 

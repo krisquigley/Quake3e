@@ -12,7 +12,13 @@
  *
  * At order 3 too (#344, the early fill's order-3 field): the same parts
  * check, and its terms of orders 0 and 1 must be the order-1 field's bit for
- * bit. Its hash is printed, for setting beside another platform's.
+ * bit.
+ *
+ * The hashes of an order-1 field (a second, the room's) and of the order-3
+ * one (the early part) must be TR_HASH_ORDER1 and TR_HASH_ORDER3 on every
+ * platform and compiler, at -ffp-contract=off (#352): the tracer's sines,
+ * cosines and exp are the engine's deterministic ones. A change to the tracer
+ * that moves them updates both here.
  */
 #include "../../code/client/snd_tracer.h"
 #include <stdio.h>
@@ -22,7 +28,11 @@
 void QDECL Com_Printf( const char *fmt, ... ) { (void)fmt; }
 void QDECL Com_Error( errorParm_t level, const char *fmt, ... ) { (void)level; (void)fmt; abort(); }
 
+#define TR_HASH_ORDER1	0x042f5506u
+#define TR_HASH_ORDER3	0x97f6b4f9u
+
 static int failed;
+
 static int checkOrder = 1;		// the fields' order for Check
 
 // a box of eight corners, twelve triangles, of one material
@@ -52,6 +62,22 @@ static double FieldSum( const trField_t *f ) {
 	for ( i = 0; i < FieldFloats( f ); i++ )
 		sum += f->data[i];
 	return sum;
+}
+
+static unsigned FieldHash( const trField_t *f ) {
+	unsigned hash = 2166136261u, u;
+	size_t i;
+	for ( i = 0; i < FieldFloats( f ); i++ ) {
+		memcpy( &u, &f->data[i], sizeof( u ) );
+		hash = ( hash ^ u ) * 16777619u;
+	}
+	return hash;
+}
+
+static void CheckHash( const char *what, unsigned hash, unsigned want ) {
+	printf( "%s the %s field's hash %08x (want %08x)\n", hash == want ? "pass" : "FAIL", what, hash, want );
+	if ( hash != want )
+		failed = 1;
 }
 
 // the trace in parts of part rays, on threads, against the whole on one thread
@@ -140,8 +166,6 @@ int main( void ) {
 	{
 		trField_t f1, f3;
 		trSettings_t set;
-		unsigned hash = 2166136261u;
-		size_t i;
 		int ok;
 		memset( &set, 0, sizeof( set ) );
 		set.rays = 2048;
@@ -164,14 +188,21 @@ int main( void ) {
 		TR_TraceOver( scene, over, &set, listener, sources, 1, &f3, NULL );
 		// channels 0 to 3 lead both layouts: [channel][band][bin]
 		ok = f1.bins == f3.bins && !memcmp( f1.data, f3.data, (size_t)4 * SND_BANDS * f1.bins * sizeof( float ) ) && FieldSum( &f1 ) > 0.0;
-		for ( i = 0; i < FieldFloats( &f3 ); i++ ) {
-			unsigned u;
-			memcpy( &u, &f3.data[i], sizeof( u ) );
-			hash = ( hash ^ u ) * 16777619u;
-		}
-		printf( "%s order 3's orders 0 and 1 are the order-1 field's bit for bit; the order-3 field's hash %08x\n", ok ? "pass" : "FAIL", hash );
+		printf( "%s order 3's orders 0 and 1 are the order-1 field's bit for bit\n", ok ? "pass" : "FAIL" );
 		if ( !ok )
 			failed = 1;
+		CheckHash( "order-3 (0.1 s, specular from the first bounce)", FieldHash( &f3 ), TR_HASH_ORDER3 );
+		TR_FieldFree( &f1 );
+		// the room's: order 1, a second, specular from the start
+		set.order = 1;
+		set.duration = 1.0f;
+		set.specularFrom = 0;
+		if ( !TR_FieldAlloc( &f1, 1, set.duration ) ) {
+			printf( "FAIL order 1: out of memory\n" );
+			return 1;
+		}
+		TR_TraceOver( scene, over, &set, listener, sources, 1, &f1, NULL );
+		CheckHash( "order-1 (1 s)", FieldHash( &f1 ), TR_HASH_ORDER1 );
 		TR_FieldFree( &f1 );
 		TR_FieldFree( &f3 );
 	}
