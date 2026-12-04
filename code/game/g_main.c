@@ -401,12 +401,6 @@ void G_UpdateCvars( void ) {
 
 /*
 ============
-G_InitGame
-
-============
-*/
-/*
-============
 G_SetRelevance
 
 trap_SetRelevance_KQ (docs/game-api/game.md): chooses the engine's network
@@ -470,6 +464,12 @@ static void G_InitRelevance( void ) {
 		G_SetRelevance( line, params ) ? "accepted" : "refused" );
 }
 
+/*
+============
+G_InitGame
+
+============
+*/
 void G_InitGame( int levelTime, int randomSeed, int restart ) {
 	int					i;
 

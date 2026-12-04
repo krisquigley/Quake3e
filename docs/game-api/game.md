@@ -264,8 +264,8 @@ Each forwards to the same-named function on `botlib_export->ai` (or `->aas` / th
 | 700 | `G_TRAP_GETVALUE` | (discovered through the `//trap_GetValue` cvar) | `char *value`, `int size`, `const char *key` | `qboolean` | Checked (`value`, `size`). `SV_GetValue`; see [README.md](README.md#extension-discovery-trap_getvalue). |
 | 1000 | `G_DETERMINISTIC_MATH` | `trap_DeterministicMath_KQ` | `int enable` | `qboolean`, the previous setting | Opt-in to bit-identical maths on every platform for `TRAP_SIN`, `TRAP_COS`, `TRAP_ATAN2`, `TRAP_SQRT` and `G_ANGLEVECTORS`. Off by default and whenever the module is loaded or unloaded; also on while `com_deterministic` is set. Sin and cos return NaN beyond ±1.6e6 radians. Explicitly numbered. |
 | 1001 | `G_PHYSICS_BATCH` | `trap_PhysicsBatch_KQ` (only advertised when the engine is built with physics, `USE_JOLT`) | `const void *cmds`, `int cmdBytes`, `void *results`, `int resultBytes` | `int`, the number of commands run | Checked (`cmds`, `results`). Runs a buffer of physics commands, in order, against this module's own Jolt world and writes one result record per command. Stops before a command whose result would not fit. The world is created on first use and destroyed when the module unloads, along with its 64 save slots. A malformed command (bad size, unknown op, bad slot) stops the module with `ERR_DROP`. The wire format is `code/physics/phys_batch.h`; `code/game/bg_physics.c` has a builder and a self test. Explicitly numbered. |
-
 | 1003 | `G_SET_RELEVANCE` | `trap_SetRelevance_KQ` | `const char *provider`, `const char *params` | `qboolean`: `qtrue` if the provider is now in use | Chooses the server's network relevance provider for this map, overriding the cvar `sv_relevance`. Only during `GAME_INIT`; see [Choosing the relevance provider](#choosing-the-relevance-provider-trap_setrelevance_kq). A refused call returns `qfalse` and changes nothing. Explicitly numbered. |
+
 `SVF_SELF_PORTAL2_Q3E` is a flag, not a syscall; see [README.md](README.md#keys-that-exist-today).
 
 ### Choosing the relevance provider (`trap_SetRelevance_KQ`)
@@ -280,7 +280,7 @@ Discover the number with `trap_GetValue( buf, size, "trap_SetRelevance_KQ" )` as
 
 | `provider` | What each client's snapshot carries | `params` |
 |---|---|---|
-| `bsp` | The entities in the client's PVS and connected areas, as always | none (`""` or NULL) |
+| `bsp` | The entities in the client's PVS and connected areas, as always | none: `""`, NULL or only spaces |
 | `everyone` | Every linked entity, and every area | none |
 | `interest` | The same entities as `bsp`, but only some of them get a new state each game frame, by priority; the rest keep the state the client last got (#170) | optional, below |
 
@@ -301,4 +301,5 @@ Rules:
 - **Refused calls change nothing.** An unknown provider, parameters for `bsp` or `everyone`, an unknown, repeated, malformed or out-of-range `interest` parameter: `qfalse`, and the provider in use (and any earlier choice in the same `GAME_INIT`) stays. A successful call replaces an earlier one.
 - **The choice lasts until the module shuts down**: a map change, the server stopping, or `map_restart`. `map_restart` shuts the module down and runs `GAME_INIT` again, so a game that wants its provider after a restart calls again there; without a call, the provider `sv_relevance` chose at map load comes back. The cvar itself is never changed.
 - **The game's own visibility calls stay on BSP** whatever the provider: `trap_InPVS`, `trap_InPVSIgnorePortals`, `trap_AreasConnected` and `trap_AdjustAreaPortalState` (decision 4 on #42). So do traces and entity clipping: a provider never changes which entities are linked.
-- Prints a warning to the server console when refusing, and `Network relevance: <provider>, chosen by the game` when accepted.
+- Prints a warning to the server console when refusing (except for a NULL `provider`, refused silently), and `Network relevance: <provider>, chosen by the game` when accepted, with the parameters as the engine read them.
+- Spaces and tabs around and between `interest` parameters are ignored.

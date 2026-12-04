@@ -779,6 +779,12 @@ void SV_InitRelevance( void ) {
 	const char *name;
 	int i;
 
+	// a new module chooses afresh, even if the last one's shutdown failed
+	// before SV_EndGameRelevance
+	sv_relevanceByGame = qfalse;
+	sv_intGame.budget = sv_intGame.nearDist = sv_intGame.events = -1;
+	sv_intGame.weights[0] = '\0';
+
 	// a latched change takes effect here
 	sv_relevanceName = Cvar_Get( "sv_relevance", "bsp", CVAR_LATCH );
 	name = sv_relevanceName->string;
@@ -941,7 +947,7 @@ qboolean SV_SetGameRelevance( const char *provider, const char *params, qboolean
 		return qfalse;
 	}
 	if ( !provider ) {
-		return qfalse;
+		return qfalse;		// silently, as documented
 	}
 	if ( !params ) {
 		params = "";
@@ -978,9 +984,29 @@ qboolean SV_SetGameRelevance( const char *provider, const char *params, qboolean
 	sv_intGame = parsed;
 	sv_relevance = chosen;
 	sv_relevanceByGame = qtrue;
-	Com_Printf( "Network relevance: %s, chosen by the game%s%s\n", chosen->name,
-		parsed.budget >= 0 || parsed.nearDist >= 0 || parsed.events >= 0 || parsed.weights[0] ? " with " : "",
-		chosen == &sv_relevanceInterest ? params : "" );
+	{
+		// the parameters as read, in a fixed form
+		char desc[MAX_STRING_CHARS] = "";
+		if ( parsed.budget >= 0 ) {
+			Q_strcat( desc, sizeof( desc ), va( " budget=%i", parsed.budget ) );
+		}
+		if ( parsed.nearDist >= 0 ) {
+			Q_strcat( desc, sizeof( desc ), va( " near=%i", parsed.nearDist ) );
+		}
+		if ( parsed.events >= 0 ) {
+			Q_strcat( desc, sizeof( desc ), va( " events=%i", parsed.events ) );
+		}
+		if ( parsed.weights[0] ) {
+			char *c;
+			Q_strcat( desc, sizeof( desc ), va( " weights=%s", parsed.weights ) );
+			for ( c = strstr( desc, "weights=" ); *c; c++ ) {
+				if ( *c == ' ' ) {
+					*c = ',';
+				}
+			}
+		}
+		Com_Printf( "Network relevance: %s, chosen by the game%s%s\n", chosen->name, desc[0] ? " with" : "", desc );
+	}
 	SV_ClearRelevance();
 	return qtrue;
 }

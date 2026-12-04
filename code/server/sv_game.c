@@ -1101,11 +1101,11 @@ void SV_ShutdownGameProgs( void ) {
 	if ( !gvm ) {
 		return;
 	}
+	sv_gameInitRunning = qfalse;	// even after an error inside GAME_INIT
 	VM_Call( gvm, 1, GAME_SHUTDOWN, qfalse );
 	VM_Free( gvm );
 	gvm = NULL;
 	FS_VM_CloseFiles( H_QAGAME );
-	sv_gameInitRunning = qfalse;
 	SV_EndGameRelevance();
 
 	CM_ClearMap();
@@ -1152,6 +1152,7 @@ void SV_RestartGameProgs( void ) {
 	if ( !gvm ) {
 		return;
 	}
+	sv_gameInitRunning = qfalse;
 	VM_Call( gvm, 1, GAME_SHUTDOWN, qtrue );
 	// the module's relevance choice ends with it; GAME_INIT may choose again
 	SV_EndGameRelevance();

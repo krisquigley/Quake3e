@@ -41,7 +41,8 @@ Groups (--only <group>):
                q3dm14 for each provider: chosen by the game, with sv_relevance
                set to another one, it gives the same frames, snapshots and R
                lines as sv_relevance choosing it (interest with budget=4,
-               against sv_interestBudget 64). Skipped without the QVM pk3.
+               against sv_interestBudget 64). Skipped without the QVM pk3
+               beside --engine (exit status 2 with --only optin).
 
     make release
     tests/relevance/run_relevance.py [--basepath ~/Downloads/q3a] [--against <main build>/quake3e.ded.x64]
@@ -50,7 +51,6 @@ Needs retail baseq3 (pak0.pk3). Exit status 0 pass, 1 fail, 2 setup missing.
 """
 
 import argparse
-import glob
 import os
 import re
 import shutil
@@ -224,15 +224,18 @@ def check_determinism(args, work):
 OPTIN = re.compile(r"(g_relevance|relevance_optin): trap_SetRelevance_KQ\( \"([^\"]*)\", \"([^\"]*)\" \) (\w+)")
 
 
-def qvm_pk3():
-    found = sorted(glob.glob(os.path.join(REPO, "build", "release-*", "baseq3", "zz-quake3e-game.pk3")))
-    return found[-1] if found else None
+def qvm_pk3(engine):
+    """The QVM pk3 built beside the engine (make qvm-pk3)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(engine)), "baseq3", "zz-quake3e-game.pk3")
+    return path if os.path.isfile(path) else None
 
 
 def check_optin(args, work):
-    pk3 = qvm_pk3()
+    pk3 = qvm_pk3(args.engine)
     if not pk3:
-        print("skip optin: no build/release-*/baseq3/zz-quake3e-game.pk3 (make qvm-pk3)")
+        print(f"skip optin: no baseq3/zz-quake3e-game.pk3 beside {args.engine} (make qvm-pk3)")
+        if args.only == "optin":
+            sys.exit(2)     # setup missing
         return
 
     def run(label, extra, cfg):
@@ -279,6 +282,15 @@ def check_optin(args, work):
     report(seen == want, "optin/lifetime",
            f"views after map, map_restart (interest budget=3), map_restart (none), map, map: {seen}")
 
+    # with sv_relevance interest too, the game's parameters end with the module:
+    # map_restart without a choice is back to sv_interestBudget
+    out = run("optin-lifetime-interest", ["+set", "sv_relevance", "interest", "+set", "sv_interestBudget", "64",
+                                          "+set", "g_relevance", "interest budget=3"],
+              "wait 20\nrelevance_test\nset g_relevance \"\"\nmap_restart 0\nwait 20\nrelevance_test\nquit\n")
+    budgets = [i.group(5) for i in INTEREST.finditer(out) if i.group(1) == "0"]
+    report(budgets == ["3", "64"], "optin/lifetime-interest",
+           f"interest budgets after map (budget=3), map_restart (none): {budgets}")
+
     script = os.path.join(REPO, "tests", "determinism", "run_determinism.py")
     base = [sys.executable, script, "--engine", args.engine, "--basepath", args.basepath, "--map", "q3dm14",
             "--snapshots", "--pk3", pk3, "--no-seed-check", "--against", args.engine]
@@ -290,7 +302,11 @@ def check_optin(args, work):
                           "--against-set", "sv_relevance", "bsp", "--against-set", "sv_interestBudget", "64",
                           "--against-set", "g_relevance", "interest budget=4"])]
     for name, extra in runs:
-        r = subprocess.run(base + extra, capture_output=True, text=True)
+        try:
+            r = subprocess.run(base + extra, capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            report(False, f"optin/snapshots-{name}", "TIMEOUT")
+            continue
         lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "FAIL", "WARNING"))]
         report(r.returncode == 0 and any(l.startswith("PASS: against") for l in lines),
                f"optin/snapshots-{name}", "; ".join(lines) or r.stdout[-300:])
