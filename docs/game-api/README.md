@@ -151,6 +151,7 @@ Server game, `SV_GetValue` (`code/server/sv_game.c`):
 | `trap_Cvar_SetDescription_Q3E` | `582` (`G_CVAR_SETDESCRIPTION`) | Syscall: set a cvar's console description |
 | `trap_DeterministicMath_KQ` | `1000` (`G_DETERMINISTIC_MATH`) | Syscall: opt in to bit-identical maths ([game.md](game.md#extensions)) |
 | `trap_PhysicsBatch_KQ` | `1001` (`G_PHYSICS_BATCH`), only in engines built with physics | Syscall: run a batch of rigid-body physics commands ([game.md](game.md#extensions)) |
+| `trap_SetRelevance_KQ` | `1003` (`G_SET_RELEVANCE`) | Syscall: choose the network relevance provider for this map, during `GAME_INIT` ([game.md](game.md#choosing-the-relevance-provider-trap_setrelevance_kq)) |
 
 Client game, `CL_GetValue` (`code/client/cl_cgame.c`):
 

@@ -71,7 +71,7 @@ tests/assets/run_asset_tests.py                 # load, bots and stale need pak0
 tests/renderer/run_screenshot_tests.py          # goldens per machine, in ~/.cache
 tests/benchmark/run_timedemo.py                 # baseline per machine
 tests/determinism/run_determinism.py
-tests/relevance/run_relevance.py              # bsp, everyone and interest providers
+tests/relevance/run_relevance.py              # bsp, everyone and interest providers; optin (#171) needs qvm-pk3
 tests/compat/run_compat.py
 tests/bots/run_bot_speed.py
 tests/physics/run_qvm_physics.py
