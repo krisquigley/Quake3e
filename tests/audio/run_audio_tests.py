@@ -310,6 +310,12 @@ PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own
 PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no Steam Audio (#87, --hrtf-data)
 ENGINE_PATH_VARIANTS = (PATH_ENGINE_VARIANT, PATHS_VARIANT)
 NOT_GOLDEN = REFL_VARIANTS + (REFL3_VARIANT, REFL3_SA_VARIANT, PATH_ENGINE_VARIANT)  # ray tracing is randomised
+# the image sources' checks run on their own thread every
+# s_imageSourceInterval ms of wall-clock time (snd_sp_image.c), so they land
+# in a capture's mix blocks at blocks that vary from run to run, where the
+# tail's rooms are made at fixed blocks (snd_sp_room.c): the capture isn't
+# the same twice, with the fill or without it (#340)
+NOT_GOLDEN += (REFL_DEFAULT_VARIANT,)
 REFLECTION_TEST_ONLY = (REFL3_SA_VARIANT,)   # not captured by the demo test
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
 REFL_BORROW_ROUNDS = 4               # s_reflectionBorrowTest's simulations (#105)
