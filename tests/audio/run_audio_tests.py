@@ -1997,7 +1997,7 @@ def test_imagesource_gate(args, work, results):
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS["spatial-hoa5"] + [
             "+set", "s_reflections", str(refl), "+set", "s_reflectionEarly", "imagesource",
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", OCCLUSION_MAP, "+wait 250", "+echo " + IS_GATE_MARK, "+s_info", "+quit"])
         info = out.rsplit(IS_GATE_MARK, 1)[1] if IS_GATE_MARK in out else ""
         early = re.search(r"^early reflections: (.*)$", info, re.M)
