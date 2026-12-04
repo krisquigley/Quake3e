@@ -55,9 +55,10 @@ so a client that fails then fails where the probe did, not at GLimp_Init;
 elsewhere offscreen. So where offscreen works, as on Linux, nothing changes.
 
 tests/assets/run_asset_tests.py copies these rules (engine_command's
-settings, engine_env's, host_build, find_engine and the headless probe)
-rather than importing them, because tests/assets is MIT licensed and stands
-alone (#41): a change here goes there too.
+settings, engine_env's, host_build, find_engine, the headless probe and the
+Vulkan skip's marker and note) rather than importing them, because
+tests/assets is MIT licensed and stands alone (#41): a change here goes
+there too.
 """
 
 import glob
@@ -197,3 +198,18 @@ def headless_client(binary, basepath, homepath, extra=(), window=None, **variabl
         settings += ["+set", "r_mode", "-1", "+set", "r_customwidth", str(window[0]),
                      "+set", "r_customheight", str(window[1])]
     return engine_env(**variables), settings
+
+
+# the line the engine prints when it loads OpenGL because Vulkan can't start
+# here (CL_VULKAN_FALLBACK in code/client/cl_main.c, #317): no MoltenVK on
+# macOS (#294), or no Vulkan driver or device anywhere. The lines before it
+# say why, so the note points there. A harness skips a Vulkan case that
+# prints it, because what ran was OpenGL (#311). Change the two together
+VULKAN_FALLBACK = "Vulkan can't start here: using the OpenGL renderer"
+VULKAN_FALLBACK_NOTE = "Vulkan can't start here, so the engine used OpenGL: its log says why (tests/README.md)"
+
+
+def vulkan_missing(output):
+    """VULKAN_FALLBACK_NOTE when the engine's output says Vulkan can't start
+    here and it loaded OpenGL instead, else None."""
+    return VULKAN_FALLBACK_NOTE if VULKAN_FALLBACK in output else None
