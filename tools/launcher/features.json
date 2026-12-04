@@ -83,7 +83,7 @@
           "set": "s_hrtfFile", "probe": "s_hrtfFile", "modes": ["play", "menu", "connect"], "cooked_by": "hrtf_cook",
           "also_cooks": [ { "cooker": "hrtf_tables", "set": "s_hrtfData", "when": { "hrtf_renderer": ["voice", "hoa5"] } },
                           { "cooker": "hrtf_tables", "set": "s_hrtfData", "when": { "reflection_decoder": ["magls"], "sound_profile": ["reflections-low", "reflections", "reflections-high"] } },
-                          { "cooker": "hrtf_tables", "set": "s_hrtfData", "when": { "reflection_engine": ["engine"], "sound_profile": ["reflections-low", "reflections", "reflections-high"] } },
+                          { "cooker": "hrtf_tables", "set": "s_hrtfData", "when": { "reflection_setup": ["custom"], "reflection_engine": ["engine"], "sound_profile": ["reflections-low", "reflections", "reflections-high"] } },
                           { "cooker": "hrtf_tables", "set": "s_hrtfData", "when": { "reflection_setup": ["engine", "imagesource"], "sound_profile": ["reflections-low", "reflections", "reflections-high"] } } ],
           "when": { "sound_profile": ["hrtf", "reflections-low", "reflections", "reflections-high"] },
           "help": "Full-sphere HRTF; empty uses Steam Audio's built-in one (nothing below -45 degrees)." },

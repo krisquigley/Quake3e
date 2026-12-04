@@ -2193,6 +2193,8 @@ def test_imagesource_gate(args, work, results):
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS["spatial-hoa5"] + [
             "+set", "s_reflections", str(refl), "+set", "s_reflectionEarly", "imagesource",
+            # the image sources alone, as before the engine's tail became the default (#340)
+            "+set", "s_reflectionEngine", "steamaudio",
             "+set", "com_maxfps", "125",
             "+devmap", OCCLUSION_MAP, "+wait 250", "+echo " + IS_GATE_MARK, "+s_info", "+quit"])
         info = out.rsplit(IS_GATE_MARK, 1)[1] if IS_GATE_MARK in out else ""
@@ -3701,7 +3703,7 @@ def test_lead(args, work, results):
         load, load_args = "HRTF, reflections, occlusion, pathing", VARIANTS[REFL_VARIANT] + [
             "+set", "s_occlusion", "1", "+set", "s_pathing", "1"]
     else:
-        load, load_args = "stereo pan, no Steam Audio", ["+set", "s_backend", "spatial"]
+        load, load_args = "stereo pan, no Steam Audio", ["+set", "s_backend", "spatial", "+set", "s_reflections", "0"]
     print(f"lead test ({LEAD_MAP}, {len(LEAD_BOTS)} bots, {LEAD_FPS} fps, {args.lead_seconds} s per setting; {load})")
     report = []
     for thread in LEAD_THREADS:
@@ -4136,7 +4138,7 @@ def main():
     # reflections don't change the direct path these test
     # spatial-paths differs from spatial-hoa5 only by its pathing, which the
     # direct-sound tests don't run: it has the demo and the pathing test;
-    # the engine's tails (spatial-refl-engine, -field) likewise by their reflections: the demo and the reflection test
+    # the engine's tails (spatial-refl-engine, -field, -default) likewise by their reflections: the demo and the reflection test
     direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT) + ENGINE_TAIL_VARIANTS + NOT_GOLDEN]
     if args.only in (None, "positional"):
         for variant in direct_variants:
