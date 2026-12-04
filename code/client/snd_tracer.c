@@ -37,6 +37,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * first hit on passing that near the listener or a source. The ray
  * then goes on, diffusely (cosine-weighted) with the scattering's
  * probability and specularly otherwise, from a generator seeded per ray.
+ *
+ * The directions' sines and cosines and the air's exp are the engine's
+ * deterministic DM_Sin, DM_Cos and DM_Exp, not libm's (#352): libm's differ
+ * between C libraries, and clang fuses sinf and cosf into a sincos that
+ * differs again, so the field is the same bits on every platform and compiler
+ * (with -ffp-contract=off, as the engine builds).
  */
 
 #include "snd_tracer.h"
@@ -232,7 +238,7 @@ static ID_INLINE float TR_Pow100( float x ) {
 static void TR_Diffuse( const vec3_t n, unsigned *rng, vec3_t out ) {
 	const float u1 = TR_Random( rng ), u2 = TR_Random( rng );
 	const float r = sqrtf( u1 ), phi = 2.0f * M_PI * u2;
-	const float a = r * cosf( phi ), b = r * sinf( phi ), c = sqrtf( MAX( 0.0f, 1.0f - u1 ) );
+	const float a = r * DM_Cos( phi ), b = r * DM_Sin( phi ), c = sqrtf( MAX( 0.0f, 1.0f - u1 ) );
 	vec3_t t, s;
 	PerpendicularVector( t, n );
 	CrossProduct( n, t, s );
@@ -328,8 +334,8 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 	vec3_t dir, start;
 	int bounce, b, k;
 
-	dir[0] = rad * cosf( phi );
-	dir[1] = rad * sinf( phi );
+	dir[0] = rad * DM_Cos( phi );
+	dir[1] = rad * DM_Sin( phi );
 	dir[2] = z;
 	TR_Harmonics( dir, set->order, harm );
 	VectorCopy( w->listener, start );
@@ -412,7 +418,7 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 			brdf = scat * cosS / M_PI + ( spec > 0.0f && bounce >= set->specularFrom ? ( 1.0f - scat ) * lobeNorm * TR_Pow100( spec ) : 0.0f );
 			e = scalar * brdf / ( 4.0f * M_PI * d * d );
 			for ( b = 0; b < SND_BANDS; b++ ) {
-				const float air = set->air[b] > 0.0f ? expf( -set->air[b] * delay * SND_SPEED_OF_SOUND ) : 1.0f;
+				const float air = set->air[b] > 0.0f ? DM_Exp( -set->air[b] * delay * SND_SPEED_OF_SOUND ) : 1.0f;
 				const float eb = e * refl[b] * carried[b] * air;
 				for ( c = 0; c < w->channels; c++ )
 					f[( c * SND_BANDS + b ) * w->bins + bin] += harm[c] * eb;
