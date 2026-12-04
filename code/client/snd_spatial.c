@@ -561,9 +561,13 @@ static const char *SP_PathGraphName( const char *bspName ) {
 
 #define SP_PATH_BAKE_MS		2		// main thread's time per frame for baking the graph
 #define SP_PATH_SEARCHES	4		// slots searched per frame, at most
+// and in live play, no more started once a frame's have taken this long (#302)
+#define SP_PATH_BUDGET_US	500
 
 static int		sp_pathSearches, sp_pathsFound;		// since the start, for s_info
 static int64_t	sp_pathSearchUs;
+static int		sp_pathSearchMaxUs;		// the longest one
+static int		sp_pathPutOff;			// due searches the budget put off a frame
 
 static qboolean SP_EnginePathing( void ) {
 	return s_pathing->integer && !Q_stricmp( s_pathingEngine->string, "engine" );
@@ -657,7 +661,12 @@ static void SP_PathUpdateLevel( void ) {
 /*
 Searches the paths of the slots with pathing input, each every
 s_reflectionInterval ms of sound and at most SP_PATH_SEARCHES a frame, and
-fades the paths of the others. Main thread, under the mixer's lock.
+fades the paths of the others. In live play a frame starts no more searches
+once its searches have taken SP_PATH_BUDGET_US (#302): the cap of four met
+the slowest searches in frames of 0.6 to 1.9 ms, while a frame's four take
+0.3 to 0.5 ms at 79 to 133 us each (#302's benchmark). The first always runs,
+and the rest wait a frame. Video capture keeps the cap alone, so its sound
+stays repeatable. Main thread, under the mixer's lock.
 */
 static int		sp_gamePathSearched[SP_REFL_SLOTS];	// game side: render clock of each slot's last search
 
@@ -668,9 +677,11 @@ static void SP_PathSearch( void ) {
 	const int hold = dma.speed;		// a second after a slot's last pathing input
 	const int interval = s_reflectionInterval->integer * dma.speed / 1000;
 	const qboolean on = SP_EnginePathing() && PTH_Ready() && !Q_stricmp( sp_pathKey, SP_LevelKey() );
+	const qboolean live = !CL_VideoRecording();
 	pthPath_t paths[PTH_MAX_PATHS];
 	spCmd_t cmd;
 	int i, k, searched = 0;
+	int64_t spent = 0;
 
 	if ( on ) {
 		// the doors and platforms, as the occlusion poses them (#277), on the
@@ -699,10 +710,18 @@ static void SP_PathSearch( void ) {
 		}
 		if ( searched >= SP_PATH_SEARCHES || ( mixtime - sp_gamePathSearched[s] < interval && mixtime - sp_gamePathSearched[s] >= 0 ) )
 			continue;
+		if ( live && spent >= SP_PATH_BUDGET_US ) {
+			sp_pathPutOff++;
+			continue;
+		}
 		{
 			const int64_t t0 = Sys_Microseconds();
 			const int found = PTH_FindPaths( sp_gameListener.origin, slot->origin, paths, PTH_MAX_PATHS );
-			sp_pathSearchUs += Sys_Microseconds() - t0;
+			const int64_t us = Sys_Microseconds() - t0;
+			spent += us;
+			sp_pathSearchUs += us;
+			if ( us > sp_pathSearchMaxUs )
+				sp_pathSearchMaxUs = (int)us;
 			cmd.u.paths.n = found;
 			for ( k = 0; k < found; k++ ) {
 				VectorCopy( paths[k].arrival, cmd.u.paths.arrival[k] );
@@ -2163,9 +2182,10 @@ static void S_Spatial_SoundInfo( void ) {
 			int i, playing = 0;
 			for ( i = 0; i < SP_REFL_SLOTS; i++ )
 				playing += SP_SlotView()->slots[i].playing;
-			Com_Printf( "pathing: the engine's, %s: %s, %i positions with paths; %i searches (%.0f us each on the main thread), %i paths found\n",
+			Com_Printf( "pathing: the engine's, %s: %s, %i positions with paths; %i searches (%.0f us each on the main thread), %i paths found; "
+				"the longest search %i us, %i put off a frame by the time budget\n",
 				sp_pathMap[0] ? sp_pathMap : "no level", PTH_Describe(), playing, sp_pathSearches,
-				sp_pathSearches ? (double)sp_pathSearchUs / sp_pathSearches : 0.0, sp_pathsFound );
+				sp_pathSearches ? (double)sp_pathSearchUs / sp_pathSearches : 0.0, sp_pathsFound, sp_pathSearchMaxUs, sp_pathPutOff );
 			{
 				const pthMoverStats_t *ms = PTH_MoverStats();
 				Com_Printf( "pathing: movers (#277): %i blocking, %i links they can cover, %i shut; %i updates (%.1f us each, %i traces); "
