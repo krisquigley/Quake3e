@@ -354,6 +354,10 @@ typedef struct {
 // the bytes of set that hold its poses
 #define SP_POSESET_BYTES( set )	( (size_t)( (byte *)&(set)->pose[(set)->num] - (byte *)(set) ) )
 
+// does the inline model index, posed as a mover, block sound? The one home of
+// that rule (snd_sp_occlusion.c, #277): solid, and not a trigger. Main thread.
+qboolean	SP_MoverBlocksSound( int index );
+
 // a direction of the model in the world
 static ID_INLINE void SP_PoseDir( const spPose_t *p, const vec3_t in, vec3_t out ) {
 	vec3_t t;

@@ -2168,7 +2168,7 @@ static void S_Spatial_SoundInfo( void ) {
 				sp_pathSearches ? (double)sp_pathSearchUs / sp_pathSearches : 0.0, sp_pathsFound );
 			{
 				const pthMoverStats_t *ms = PTH_MoverStats();
-				Com_Printf( "pathing: movers (#277): %i solid, %i links they can cover, %i shut; %i updates (%.1f us each, %i traces); "
+				Com_Printf( "pathing: movers (#277): %i blocking, %i links they can cover, %i shut; %i updates (%.1f us each, %i traces); "
 					"%i calls, %.1f us each, %i at most\n", ms->movers, ms->candidates, ms->closed, ms->updates,
 					ms->updates ? (double)ms->updateUs / ms->updates : 0.0, ms->tests, ms->calls,
 					ms->calls ? (double)ms->us / ms->calls : 0.0, (int)ms->maxUs );

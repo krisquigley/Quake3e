@@ -47,9 +47,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   screen attenuation from each corner's detour lost 15 to 32 dB more than
  *   Steam Audio: the probes stand off the edges, so the detours are not an
  *   edge's.
- * - Movers (#277). A solid mover's links are those whose segment passes
- *   through the box it has been in (grown by PTH_SWEPT_MARGIN when it leaves
- *   it, and those links found again); a trigger isn't solid and has none.
+ * - Movers (#277). A mover that blocks sound (SP_MoverBlocksSound: solid,
+ *   and not a trigger such as a jump pad) has as its links those whose
+ *   segment passes through the box it has been in (grown by PTH_SWEPT_MARGIN
+ *   when it leaves it, and those links found again); any other has none.
  *   When it moves, each of its links is traced against it, in its own frame
  *   as CM_TransformedBoxTrace traces: covered, the link is closed. A link's
  *   openness then glides over PTH_LINK_FADE; the search leaves out a link at
@@ -98,7 +99,7 @@ typedef struct {
 
 // a door, platform or other brush entity, by its inline model (#277)
 typedef struct {
-	int			state;				// 0 not seen yet, 1 solid (watched), -1 not solid: covers nothing
+	int			state;				// 0 not seen yet, 1 blocks sound (watched), -1 doesn't: covers nothing
 	qboolean	haveSwept;
 	vec3_t		sweptMin, sweptMax;	// the box it is watched in: where it has been, and PTH_SWEPT_MARGIN
 	int			*pairs;				// the links it can cover, 4 ints each: the two directed links, the two probes
@@ -108,7 +109,7 @@ typedef struct {
 	spPose_t	traced;				// that pose
 } pthMover_t;
 
-// a solid mover as posed now
+// a mover that blocks sound, as posed now
 typedef struct {
 	clipHandle_t	model;
 	spPose_t		pose;
@@ -881,7 +882,7 @@ static void PTH_Watch( const spPose_t *pose ) {
 	int k;
 
 	if ( !mv->state ) {
-		mv->state = ( CM_ModelBrushes( model, CONTENTS_SOLID, NULL, 0 ) + CM_ModelPatches( model, CONTENTS_SOLID, NULL, 0 ) ) ? 1 : -1;
+		mv->state = SP_MoverBlocksSound( pose->model ) ? 1 : -1;
 		if ( mv->state > 0 )
 			pth.stats.movers++;
 	}
@@ -1030,6 +1031,6 @@ void PTH_MoverTest( const spPoseSet_t *standing, const vec3_t listener, const ve
 	PTH_MoverReport( "raised", listener, source );
 	PTH_MoverUpdate( standing, 10.0f, "back as they stand" );
 	PTH_MoverReport( "back as they stand", listener, source );
-	Com_Printf( "pathingdoortest: %i poses, %i solid movers, %i links they can cover; the movers' calls %i us at most\n",
+	Com_Printf( "pathingdoortest: %i poses, %i blocking movers, %i links they can cover; the movers' calls %i us at most\n",
 		standing->num, st->movers, st->candidates, (int)st->maxUs );
 }

@@ -95,7 +95,7 @@ int			PTH_FindPaths( const vec3_t listener, const vec3_t source, pthPath_t *path
 void		PTH_UpdateMovers( const spPoseSet_t *poses, float seconds );
 
 typedef struct {
-	int		movers;			// solid movers seen this level (triggers aren't solid)
+	int		movers;			// movers seen this level that block sound (SP_MoverBlocksSound)
 	int		candidates;		// links they can cover, each pair once
 	int		closed;			// links covered now, each pair once
 	int		updates;		// a mover's links traced again, as it moved or first showed
