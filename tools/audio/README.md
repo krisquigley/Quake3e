@@ -139,8 +139,13 @@ The launcher's "Smooth the HRTF file" option (on by default) cooks the chosen SO
 
 The measured directions, their minimum-phase HRIRs with no delay (128 taps,
 `--taps`), the per-ear delays, and a triangulation of the directions
-(`hrtf_grid.py`) with a lookup table. A renderer plays direction d (a unit
-vector in the listener's frame: forward, left, up) as follows:
+(`hrtf_grid.py`) with a lookup table. Four or more directions on one circle,
+such as two azimuths at two elevations of a grid, can be split into
+triangles more than one way; each such group is split from its
+lowest-indexed direction, so the same set gives the same tables whatever
+its rounding or platform (#320; `tests/audio/run_cooker_tests.py`). A
+renderer plays direction d (a unit vector in the listener's frame: forward,
+left, up) as follows:
 
 1. Start from the cell table's triangle for d (cell row `floor(elevation +
    90)`, 179 at the top; column `floor(azimuth)` with azimuth from 0 to 360
@@ -310,9 +315,9 @@ SADIE II at 48 kHz, 1/3-octave smoothing, 128 taps:
 |---|---|---|
 | Directions, triangles | 8,802, 17,600 | 2,818, 5,632 |
 | ITD at the measured directions: RMS / max | 1.6 / 5.2 us | 1.2 / 5.2 us |
-| ITD outliers | 0 | 40: 29 at -75 degrees elevation, 8 at -65, 3 at -81 |
-| Leave-one-out ITD error, RMS / max: triangle / nearest | 1.8 / 5 us, 6.8 / 68 us | 38.5 / 620 us, 47.4 / 727 us |
-| Leave-one-ring-out ITD error, RMS / max: triangle / nearest | 8.1 / 42 us, 34.5 / 104 us | 53.7 / 573 us, 68.8 / 711 us |
+| ITD outliers | 0 | 39: 28 at -75 degrees elevation, 8 at -65, 3 at -81 |
+| Leave-one-out ITD error, RMS / max: triangle / nearest | 1.8 / 5 us, 6.8 / 68 us | 38.4 / 620 us, 47.4 / 727 us |
+| Leave-one-ring-out ITD error, RMS / max: triangle / nearest | 8.1 / 42 us, 34.5 / 104 us | 53.9 / 573 us, 68.8 / 711 us |
 | Leave-one-ring-out spectral distortion, mean: triangle / nearest | 0.85 dB, 1.12 dB | 1.23 dB, 1.81 dB |
 | Energy past 128 taps, worst direction | -32.9 dB | -25.3 dB |
 | Decoder ITD error, RMS / max: order 1, 3, 5 | 175 / 438, 14.0 / 36, 8.2 / 31 us | 204 / 831, 68.8 / 641, 56.2 / 578 us |
@@ -419,8 +424,8 @@ SADIE II D1 (8,802 directions):
 
 | Limits | Kept | Every dropped direction: SD mean / 95% | ITD error RMS / max | Tables |
 |---|---|---|---|---|
-| 1 dB, 10 µs | 426 | 0.47 / 0.84 dB | 3.1 / 7.8 µs | 0.8 MB (10.6 MB whole) |
-| 1.5 dB, 20 µs | 212 | 0.74 / 1.22 dB | 5.9 / 18.2 µs | |
+| 1 dB, 10 µs | 424 | 0.47 / 0.85 dB | 3.0 / 7.8 µs | 0.8 MB (10.6 MB whole) |
+| 1.5 dB, 20 µs | 212 | 0.74 / 1.22 dB | 5.4 / 18.2 µs | |
 
 The harness's placement checks pass with both kinds of table, in both
 renderers.

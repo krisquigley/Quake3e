@@ -31,7 +31,7 @@ directions measured 0.2 dB worse at the measured ones.
 """
 
 import numpy as np
-from scipy.spatial import ConvexHull, cKDTree
+from scipy.spatial import cKDTree
 
 import hrtf_dsp as dsp
 import hrtf_grid as grid
@@ -140,7 +140,7 @@ def decimate(dirs, bare, delay, itd, rate, sd_limit, itd_limit, seed=0):
     rounds = 0
     while True:
         idx = np.where(kept)[0]
-        start, nbr = neighbours(ConvexHull(dirs[idx]).simplices, len(idx))
+        start, nbr = neighbours(grid.triangulate(dirs[idx])[0], len(idx))
         blocked = fixed[idx].copy()
         chosen = []
         for t in rng.permutation(len(idx)):

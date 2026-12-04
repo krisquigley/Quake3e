@@ -60,6 +60,11 @@ import hrtf_magls as magls
 
 SOFA_MARGIN = 2     # samples before the earliest ear's start in a .sofa output
 TAPS = 128          # HRIR length in a .hrtf output
+# SOFA source positions are read to this many decimals (degrees, metres), so
+# that copies of a set that differ only by float rounding cook the same
+# tables: SADIE II D1's 2020 and 2024 releases differ by 3e-14 degrees in 72
+# azimuths, which moved the last bit of some TINV values (#320)
+POSITION_DECIMALS = 9
 
 
 class Source:
@@ -74,7 +79,7 @@ class Source:
                 sys.exit(f"{path}: convention {convention!r}, expected SimpleFreeFieldHRIR")
             self.ir = f["Data.IR"][:].astype(np.float64)
             self.rate = float(np.ravel(f["Data.SamplingRate"][:])[0])
-            self.pos = f["SourcePosition"][:].astype(np.float64)
+            self.pos = np.round(f["SourcePosition"][:].astype(np.float64), POSITION_DECIMALS)
             licence = f.attrs.get("License", b"")
             self.licence = licence.decode("utf-8", "replace") if isinstance(licence, bytes) else str(licence)
         if self.ir.ndim != 3 or self.ir.shape[1] != 2:

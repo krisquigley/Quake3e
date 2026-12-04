@@ -5,6 +5,15 @@ between them (Gamper 2013), and the lookup the engine's renderers use.
 - Triangles: the convex hull of the unit direction vectors (a spherical
   Delaunay triangulation), counter-clockwise seen from outside, with the
   triangle across the edge opposite each vertex.
+- Ties: a flat facet of the hull, four or more directions on one circle
+  (two azimuths at two elevations of a measurement grid), has more than one
+  Delaunay triangulation, and Qhull picks one by the last bits of the
+  vectors, so the same grid rounded differently, or on another platform,
+  gave other triangles (#320). Each flat facet is split instead into a fan
+  from its lowest-indexed direction (in a quad, the diagonal through it),
+  and the triangles are listed in order of their directions' indices. No
+  floating-point comparison decides either, so the tables don't depend on
+  rounding; only finding the flat facets does (FLAT).
 - Weights: for direction d in a triangle with directions a, b, c, the
   solution g of d = g0 a + g1 b + g2 c is g = inv d, with inv the inverse of
   the matrix [a b c] (one per triangle, in the file). d lies in the triangle
@@ -24,6 +33,10 @@ INSIDE = 1e-4       # tolerance of the inside test; float32 tables need more tha
 MAX_WALK = 256      # steps before the walk gives up
 AZ_CELLS = 360
 EL_CELLS = 180
+# Two triangles of the hull are one flat facet when the far vertex of one is
+# this close to the other's plane, over the squared length of their shared
+# edge. SADIE II D1's flat edges measure at most 1e-13, its others at least 8e-6.
+FLAT = 1e-9
 
 
 def unit_vectors(pos):
@@ -55,6 +68,82 @@ def cell_centres():
     return unit_vectors(np.stack([az.ravel(), el.ravel()], axis=1))
 
 
+def flat_facets(dirs, tris, across):
+    """Labels of the hull's flat facets: triangles joined across flat edges
+    (FLAT) share one. across[t, j] is the triangle across the edge opposite
+    vertex j of triangle t."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    a = dirs[tris[:, 0]]
+    normal = np.cross(dirs[tris[:, 1]] - a, dirs[tris[:, 2]] - a)
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    pairs = []
+    for j in range(3):
+        e0, e1 = tris[:, (j + 1) % 3], tris[:, (j + 2) % 3]
+        far = tris[across[:, j]].sum(axis=1) - e0 - e1
+        off = np.abs(((dirs[far] - a) * normal).sum(axis=1))
+        flat = off <= FLAT * ((dirs[e0] - dirs[e1]) ** 2).sum(axis=1)
+        pairs.append(np.stack([np.flatnonzero(flat), across[flat, j]], axis=1))
+    pairs = np.concatenate(pairs)
+    joined = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(tris),) * 2)
+    return connected_components(joined, directed=False)[1]
+
+
+def fan(dirs, verts):
+    """A flat facet's vertices (on one circle, in increasing order) split into
+    a fan of triangles from the first, the lowest-indexed."""
+    p = dirs[verts]
+    centre = p.mean(axis=0)
+    u = p[0] - centre
+    v = np.cross(np.cross(p[1] - p[0], p[2] - p[0]), u)
+    order = np.argsort(np.arctan2((p - centre) @ v, (p - centre) @ u))   # round the circle
+    ring = np.roll(np.asarray(verts)[order], -int(np.flatnonzero(order == 0)[0]))
+    return np.stack([np.full(len(ring) - 2, ring[0]), ring[1:-1], ring[2:]], axis=1)
+
+
+def across_edges(tris):
+    """The triangle across the edge opposite each vertex of each triangle;
+    tris are counter-clockwise seen from outside, a closed surface."""
+    n = int(tris.max()) + 1
+    j = np.arange(3)
+    tail, head = tris[:, (j + 1) % 3], tris[:, (j + 2) % 3]     # edge opposite vertex j
+    keys = (tail * n + head).ravel()
+    order = np.argsort(keys)
+    found = np.searchsorted(keys[order], (head * n + tail).ravel())
+    found = np.minimum(found, len(keys) - 1)
+    if not np.array_equal(keys[order][found], (head * n + tail).ravel()):
+        raise ValueError("the triangles are not a closed surface")
+    return (order[found] // 3).reshape(tris.shape)
+
+
+def triangulate(dirs):
+    """Triangles of the convex hull of unit vectors dirs, counter-clockwise
+    seen from outside, each flat facet split by the fixed rule (see the
+    module's notes) and listed in order; and the triangle across the edge
+    opposite each vertex."""
+    from scipy.spatial import ConvexHull
+    hull = ConvexHull(dirs)
+    tris = hull.simplices.copy()
+    if len(np.unique(tris)) != len(dirs):
+        raise ValueError("%d directions are inside the hull (repeated or not unit length)"
+                         % (len(dirs) - len(np.unique(tris))))
+    label = flat_facets(dirs, tris, hull.neighbors)
+    facets = np.flatnonzero(np.bincount(label) > 1)
+    for f in facets:
+        members = np.flatnonzero(label == f)
+        verts = np.unique(tris[members])
+        if len(verts) != len(members) + 2:
+            raise ValueError("a flat facet of %d triangles has %d vertices" % (len(members), len(verts)))
+        tris[members] = fan(dirs, verts)   # in the facet's plane, so its outward normal still holds
+    a = dirs[tris[:, 0]]
+    turn = (np.cross(dirs[tris[:, 1]] - a, dirs[tris[:, 2]] - a) * hull.equations[:, :3]).sum(axis=1)
+    tris[turn < 0] = tris[turn < 0][:, [0, 2, 1]]
+    # each triangle from its lowest index, keeping its turn; then in order
+    tris = np.take_along_axis(tris, (np.argmin(tris, axis=1)[:, None] + np.arange(3)) % 3, axis=1)
+    tris = tris[np.lexsort(tris.T[::-1])]
+    return tris, across_edges(tris)
+
+
 class Grid:
     """Triangles (tris), neighbours (nbr), inverse matrices (inv) and the
     cell table (cells) of a set of directions."""
@@ -65,19 +154,10 @@ class Grid:
     @classmethod
     def build(cls, dirs):
         """Triangulates unit vectors dirs; refuses a set that does not surround the listener."""
-        from scipy.spatial import ConvexHull, cKDTree  # building only: reading a file needs numpy alone
-        hull = ConvexHull(dirs)
-        tris, nbr = hull.simplices.copy(), hull.neighbors.copy()
-        if len(np.unique(tris)) != len(dirs):
-            raise ValueError("%d directions are inside the hull (repeated or not unit length)"
-                             % (len(dirs) - len(np.unique(tris))))
+        from scipy.spatial import cKDTree  # building only: reading a file needs numpy alone
+        tris, nbr = triangulate(dirs)
         m = np.stack([dirs[tris[:, 0]], dirs[tris[:, 1]], dirs[tris[:, 2]]], axis=-1)
-        det = np.linalg.det(m)
-        flip = det < 0
-        tris[flip] = tris[flip][:, [0, 2, 1]]
-        nbr[flip] = nbr[flip][:, [0, 2, 1]]
-        m[flip] = m[flip][:, :, [0, 2, 1]]
-        if np.abs(det).min() < 1e-12:
+        if np.linalg.det(m).min() < 1e-12:
             raise ValueError("a triangle of the hull passes through the listener: "
                              "the directions do not surround it")
         grid = cls(tris.astype(np.int32), nbr.astype(np.int32), np.linalg.inv(m))
