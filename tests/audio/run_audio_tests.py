@@ -114,11 +114,12 @@ driver opens a 320x240 window for each run. Checks:
               A one-sample click over the engine's tail checks that a new
               sound's attack keeps its reflections (#212): its image sources'
               first 10 ms must be heard, not faded in. Then the early fill
-              (#212): a click at the same places through Steam Audio's
-              order-1 reflections and through the engine's tail with the
-              image sources, with s_reflectionFill 1 and 0. The fill must
-              bring the first 100 ms near Steam Audio's and raise the first
-              20 ms, and leave the tail after the early part as it was. With
+              (#212): a click at the same places through the engine's tail
+              with the image sources, with s_reflectionFill 1 and 0. The
+              fill must raise the first 10 and 20 ms, lower the first 100
+              ms a little (the tail waits for the early part's end), within
+              limits measured on both builds (#340), and leave the tail
+              after the early part as it was. With
               s_reflectionFillDirection 1 (#253), at places beside q3dm1's
               spawns whose field comes from one side, the fill's interaural
               level difference must move toward that side and its interaural
@@ -1845,26 +1846,31 @@ def test_imagesource_ab(args, work, results):
                             "mean %+.2f dB over %d spawns (within %.1f)" % (mean, len(v), IS_AB_LATE_MEAN_DB))
 
 
-IS_FILL_SA_DB = 4.0                  # with the fill, the first 100 ms against Steam Audio's, within (measured -5.3 to -0.1 dB at six places, -1.1 and -0.1 here)
-IS_FILL_RAISE_DB = 3.0               # the fill raises the first 20 ms by at least this (measured 9 to 27 dB)
+# the fill against no fill at q3dm1's spawns 0 and 3, at CALIBRATED_TONES, measured on
+# linux-x86_64 and darwin-aarch64 (#340): the same to 0.1 dB on both builds
+IS_FILL_FIRST10_DB = 1.0             # the fill raises the first 10 ms by at least this (measured +5.6 and +2.5)
+IS_FILL_RAISE_DB = 3.0               # the fill raises the first 20 ms by at least this (measured +5.9 and +7.5)
+# the first 100 ms with the fill over without it: the tail waits for the early
+# part's end with the fill (SP_FillTailDelay), and without it carries more
+# from 20 to 100 ms than the fill does, so the fill lowers it (measured -4.0 and -2.8)
+IS_FILL_100_DB = (-6.0, 0.0)
 IS_FILL_LATE_DB = 1.0                # the tail from 100 to 500 ms with the fill against without it, within (measured +0.1 to +0.2)
 
 
 def test_imagesource_fill(args, work, results):
     """The early fill (#212): a click's first 100 ms in 10 ms bins, the engine's
-    tail and image sources with and without it, against Steam Audio's. It
-    runs at CALIBRATED_TONES: the defaults move the fill's level against
-    Steam Audio's and the reverb against its own without the fill, by ear."""
-    if REFL_MAGLS_VARIANT not in VARIANTS or REFL_ENGINE_VARIANT not in VARIANTS:
-        results.add("early fill", "SKIP", "needs --steamaudio and --hrtf-data")
+    tail and image sources with the fill against without it (#340; until then
+    against Steam Audio's). It runs at CALIBRATED_TONES: the defaults move the
+    fill's level and the reverb against their own without the fill, by ear."""
+    if REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("early fill", "SKIP", "needs --hrtf-data")
         return
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
     if len(spawns) <= max(REFL_SPAWNS):
         results.add("early fill", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
         return
     print("early fill")
-    runs = {"sa": VARIANTS[REFL_MAGLS_VARIANT] + ["+set", "s_reflectionBlock", "0", "+set", "s_hrtfRenderer", "hoa5"],
-            "fill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
+    runs = {"fill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
             "nofill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "0"]}
     energy = {}
     for tag, extra in runs.items():
@@ -1894,15 +1900,18 @@ def test_imagesource_fill(args, work, results):
     db = lambda a, b: 10 * np.log10(a / b) if a > 0 and b > 0 else float("nan")
     for i in REFL_SPAWNS:
         where = f"early fill: spawn {i}"
-        sa, on, off = (np.array(energy[(t, i)]) for t in ("sa", "fill", "nofill"))
-        bins = " ".join("%+.1f" % db(on[k], sa[k]) for k in range(10))
-        d = db(on[:10].sum(), sa[:10].sum())
-        results.add(f"{where}: the first 100 ms near Steam Audio's", "PASS" if abs(d) <= IS_FILL_SA_DB else "FAIL",
-                    "%+.1f dB (within %.0f), without the fill %+.1f; per 10 ms with it: %s" % (d, IS_FILL_SA_DB, db(off[:10].sum(), sa[:10].sum()), bins))
+        on, off = (np.array(energy[(t, i)]) for t in ("fill", "nofill"))
+        # a bin with nothing in it without the fill (10 to 20 ms at both places) prints nan
+        bins = " ".join("%+.1f" % db(on[k], off[k]) for k in range(10))
+        r10 = db(on[0], off[0])
+        results.add(f"{where}: it raises the first 10 ms", "PASS" if r10 >= IS_FILL_FIRST10_DB else "FAIL",
+                    "%+.1f dB (at least %+.0f)" % (r10, IS_FILL_FIRST10_DB))
         r = db(on[:2].sum(), off[:2].sum())
         results.add(f"{where}: it raises the first 20 ms", "PASS" if r >= IS_FILL_RAISE_DB else "FAIL",
-                    "%+.1f dB (at least %+.0f); against Steam Audio's %+.1f with it, %+.1f without" % (
-                        r, IS_FILL_RAISE_DB, db(on[:2].sum(), sa[:2].sum()), db(off[:2].sum(), sa[:2].sum())))
+                    "%+.1f dB (at least %+.0f)" % (r, IS_FILL_RAISE_DB))
+        d = db(on[:10].sum(), off[:10].sum())
+        results.add(f"{where}: the first 100 ms with the tail waiting for it", "PASS" if IS_FILL_100_DB[0] <= d <= IS_FILL_100_DB[1] else "FAIL",
+                    "%+.1f dB with the fill (%+.0f to %+.0f); per 10 ms: %s" % (d, *IS_FILL_100_DB, bins))
         late = db(on[10:].sum(), off[10:].sum())
         results.add(f"{where}: the tail after the early part stays", "PASS" if abs(late) <= IS_FILL_LATE_DB else "FAIL",
                     "100 to 500 ms %+.2f dB with the fill (within %.1f)" % (late, IS_FILL_LATE_DB))
