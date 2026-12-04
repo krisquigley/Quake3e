@@ -35,8 +35,8 @@ Groups:
                the C library's sin and cos).
 
 Needs the engine (make release) and retail data (--basepath, default
-~/Downloads/q3a); the client runs headless (SDL_VIDEODRIVER=offscreen) with
-sound off. Never pass timescale (nothing here depends on time anyway).
+~/Downloads/q3a); the client runs headless where SDL's offscreen video driver
+works (else in a small window, as on macOS: #304), with sound off. Never pass timescale (nothing here depends on time anyway).
 Exit status 0 pass, 1 fail, 2 setup missing.
 """
 
@@ -56,7 +56,7 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
 GOLDEN = os.path.join(REPO, "tests", "collision", "golden.json")
 KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "tempcapsule", "geometry", "all"]
 QUERY_KINDS = ["point", "box", "capsule", "position", "model", "rotated", "contents", "tempbox", "tempcapsule"]
@@ -137,17 +137,18 @@ def client_hash(server, client, args, home, mapname, log):
     os.makedirs(shome, exist_ok=True)
     os.makedirs(chome, exist_ok=True)
     port = free_port()
+    # the client's video driver, found before the server starts
+    env, video = headless_client(client, args.basepath, os.path.join(home, "video-probe"), window=(320, 240))
     scmd = base_cmd(server, args, shome) + ["+set", "dedicated", "1", "+set", "net_ip", "127.0.0.1",
                                             "+set", "net_port", str(port), "+map", mapname]
     slog = open(log + ".server", "w")
     sp = subprocess.Popen(scmd, stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT, env=engine_env())
     try:
         time.sleep(2)
-        env = engine_env(SDL_VIDEODRIVER="offscreen")
         ccmd = base_cmd(client, args, chome) + [
             "+set", "r_mode", "-2", "+set", "com_maxfps", "125",
             "+set", "activeAction", f"col_hash {args.seed} {args.count}; quit",
-            "+connect", f"127.0.0.1:{port}"]
+            "+connect", f"127.0.0.1:{port}"] + video
         text, status = run(ccmd, log, args.timeout, env)
     finally:
         sp.terminate()

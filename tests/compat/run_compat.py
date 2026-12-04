@@ -17,7 +17,9 @@ With --ours (default when it has been built), the baseq3 cases are repeated
 with this repo's own QVMs (build/*/baseq3/zz-quake3e-game.pk3, from
 'make qvm-pk3').
 
-Clients run with SDL_VIDEODRIVER=offscreen, so they need a GPU but no display.
+Clients run headless with SDL's offscreen video driver, so they need a GPU
+but no display; where that driver doesn't work (the SDL bundled for macOS has
+none) each opens a window instead (#304).
 Each case uses its own temporary home folder. Exit status 0 when every case
 passes, 1 otherwise, 2 on a setup error. Never pass timescale.
 """
@@ -35,7 +37,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
 
 # lines that mean something went wrong (the engine prints these for VM faults,
 # bad syscalls, ERR_DROP / ERR_FATAL and crashes)
@@ -92,7 +94,8 @@ def run_case(case, args, workdir):
     cmd += case["args"]
     env = engine_env()
     if not case["server"]:
-        env["SDL_VIDEODRIVER"] = "offscreen"
+        env, video = headless_client(engine, os.path.expanduser(args.basepath), os.path.join(workdir, "video-probe"))
+        cmd += video
     log_path = os.path.join(home, "console.log")
     start = time.time()
     with open(log_path, "w") as log:

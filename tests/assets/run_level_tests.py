@@ -293,8 +293,8 @@ def test_load(args, work, results):
             "+set", "cl_renderer", renderer, "+set", "r_mode", "-1", "+set", "r_customwidth", "640",
             "+set", "r_customheight", "480", "+set", "com_maxfps", "125", "+set", "cg_drawGun", "0",
             "+set", "cg_draw2D", "0", "+set", "cg_fov", "90", "+devmap", level, "+exec", "kqshot.cfg"]
-        env = dict(os.environ, SDL_VIDEODRIVER="offscreen")
-        text, timed_out, status = harness.run_engine(cmd, os.path.join(home, "console.log"), args.timeout, env=env,
+        env, video = harness.headless_client(args, engine, os.path.join(work, "video-probe"))
+        text, timed_out, status = harness.run_engine(cmd + video, os.path.join(home, "console.log"), args.timeout, env=env,
                                                      stop=lambda line: "ERROR:" in line)
         problems = harness.engine_errors(text)
         if timed_out:
@@ -336,9 +336,6 @@ def test_load(args, work, results):
                         "log": os.path.join(home, "console.log")})
 
 
-# the engine's output when SDL's offscreen video driver is missing (the SDL
-# bundled for macOS has none) or can't make an OpenGL context
-OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
 # s_surfaceMaterials (code/client/snd_sp_surfaces.c): a header per map, then a line per shader
 SOUND_HEAD = re.compile(r"^s_surfaceMaterials: maps/(\S+)\.bsp: (?:(\d+) surface entries in|no) ")
 SOUND_GEOMETRY = re.compile(r"^s_surfaceMaterials: maps/(\S+)\.bsp: the sound geometry's \d+ triangles: (.*)$")
@@ -402,14 +399,9 @@ def test_sound(args, work, results):
         "+set", "r_customwidth", "320", "+set", "r_customheight", "240", "+set", "r_fullscreen", "0",
         "+set", "in_nograb", "1", "+set", "s_volume", "0", "+exec", "kqsound.cfg"]
     log = os.path.join(home, "console.log")
-    for video in ("offscreen", None):
-        env = dict(os.environ, SDL_AUDIODRIVER="dummy")
-        if video:
-            env["SDL_VIDEODRIVER"] = video
-        text, timed_out, status = harness.run_engine(cmd, log, args.timeout, env=env,
-                                                     stop=lambda line: "ERROR:" in line)
-        if not any(s in text for s in OFFSCREEN_FAILED):
-            break       # else SDL's default video driver: a window, for the moment the run takes
+    env, video = harness.headless_client(args, engine, os.path.join(work, "video-probe"), SDL_AUDIODRIVER="dummy")
+    text, timed_out, status = harness.run_engine(cmd + video, log, args.timeout, env=env,
+                                                 stop=lambda line: "ERROR:" in line)
     problems = harness.engine_errors(text)
     if timed_out:
         problems.append(f"timed out after {args.timeout} s")

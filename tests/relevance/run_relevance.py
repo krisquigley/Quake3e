@@ -15,7 +15,8 @@ Groups (--only <group>):
                every ranked entity is updated within some frames with a
                snapshot every frame, 2nd or 3rd, save, run, restore, run
                gives the same state), and the budget cuts.
-  client       a real client (headless, SDL_VIDEODRIVER=offscreen) on the
+  client       a real client (headless where SDL's offscreen video driver
+               works, else a small window, as on macOS: #304) on the
                loopback network, 20 s on q3dm17 with four bots, sv_relevance
                interest and budget 1, so most entities keep old states: it
                enters the game, gets its snapshots, and neither side reports
@@ -50,7 +51,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, headless_client  # noqa: E402  (tests/common: every harness starts the engine through it)
 DOOR_MAPS = ["q3dm2", "q3dm8", "q3dm12", "q3dm14"]
 PORTALS = re.compile(r"relevance_test: portals (\S+)(.*)")
 VIEW = re.compile(r"relevance_test: view (\S+) client (\d+) relevant (\d+) of (\d+) linked")
@@ -134,6 +135,8 @@ def check_client(args, work):
         "+set", "sv_pure", "0", "+set", "dedicated", "1", "+set", "net_ip", "127.0.0.1", "+set", "net_port", str(port),
         "+set", "developer", "1", "+set", "sv_relevance", "interest", "+set", "sv_interestBudget", "1",
         "+map", "q3dm17", "+addbot", "sarge", "3", "+addbot", "doom", "3", "+addbot", "major", "3", "+addbot", "keel", "3"]
+    # the client's video driver, found before the server starts
+    cenv, video = headless_client(client, args.basepath, os.path.join(work, "video-probe"), window=(320, 240))
     slog_path = os.path.join(work, "client-server.log")
     slog = open(slog_path, "w")
     sp = subprocess.Popen(scmd, stdin=subprocess.DEVNULL, stdout=slog, stderr=subprocess.STDOUT, env=engine_env())
@@ -142,10 +145,10 @@ def check_client(args, work):
         ccmd = engine_command(client, args.basepath, chome) + [
             "+set", "sv_pure", "0", "+set", "s_initsound", "0", "+set", "r_mode", "-2", "+set", "com_maxfps", "125",
             "+set", "developer", "1", "+set", "cl_shownet", "1",
-            "+set", "activeAction", "wait 2500; quit", "+connect", f"127.0.0.1:{port}"]
+            "+set", "activeAction", "wait 2500; quit", "+connect", f"127.0.0.1:{port}"] + video
         try:
             r = subprocess.run(ccmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                               timeout=90, env=engine_env(SDL_VIDEODRIVER="offscreen"))
+                               timeout=90, env=cenv)
             out = r.stdout + r.stderr
         except subprocess.TimeoutExpired:
             out = "TIMEOUT"
