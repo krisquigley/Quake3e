@@ -287,6 +287,7 @@
     <ClCompile Include="..\..\client\cl_parse.c" />
     <ClCompile Include="..\..\client\cl_scrn.c" />
     <ClCompile Include="..\..\client\cl_ui.c" />
+    <ClCompile Include="..\..\client\cl_vulkan.c" />
     <ClCompile Include="..\..\client\snd_adpcm.c" />
     <ClCompile Include="..\..\client\snd_codec.c" />
     <ClCompile Include="..\..\client\snd_codec_ogg.c" />
@@ -469,6 +470,7 @@
     <ClInclude Include="..\..\qcommon\vm_optimize.h" />
     <ClInclude Include="..\..\renderer\qgl.h" />
     <ClInclude Include="..\..\renderercommon\tr_public.h" />
+    <ClInclude Include="..\..\renderercommon\vk_portability.h" />
     <ClInclude Include="..\..\renderercommon\tr_types.h" />
     <ClInclude Include="..\..\server\server.h" />
     <ClInclude Include="..\..\ui\ui_public.h" />

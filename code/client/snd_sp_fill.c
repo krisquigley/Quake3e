@@ -568,8 +568,6 @@ qboolean SP_FillInit( int rate, float window ) {
 		sp_fill.s[i].quiet = sp_fill.s[i].quietBefore = sp_fill.lineLen;		// calloc'd: silent
 	for ( i = 0; i < SND_BANDS * 4; i++ )
 		PTH_InitSplit( &sp_fill.split[0][0] + i, (float)rate );
-	for ( i = 0; i < SND_BANDS; i++ )
-		sp_fill.early[i] = 1.0f;		// SP_EarlyGains' at the defaults
 	SP_TripleInit( &sp_fill.reqLink, &sp_fill.reqBufs[0], &sp_fill.reqBufs[1], &sp_fill.reqBufs[2] );
 	SP_TripleInit( &sp_fill.resLink, &sp_fill.resBufs[0], &sp_fill.resBufs[1], &sp_fill.resBufs[2] );
 	sp_fill.settings.rays = 2048;
@@ -872,6 +870,9 @@ void SP_FillSend( int slot, qboolean used, const float *in ) {
 		}
 		for ( i = 0; i < SND_BANDS * 4; i++ )
 			( &sp_fill.split[0][0] )[i].lp1 = ( &sp_fill.split[0][0] )[i].lp2 = 0.0f;
+		// the bands start silent, so at the early part's tone and strength
+		// as they are now, with nothing to glide from (#275)
+		Com_Memcpy( sp_fill.early, sp_rs.earlyGain, sizeof( sp_fill.early ) );
 		sp_fill.ring = 0;
 		sp_fill.sinceTick = 0;
 		sp_fill.running = qtrue;

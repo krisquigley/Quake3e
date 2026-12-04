@@ -259,6 +259,7 @@
     <ClInclude Include="..\..\renderervk\tr_common.h" />
     <ClInclude Include="..\..\renderervk\tr_local.h" />
     <ClInclude Include="..\..\renderercommon\tr_public.h" />
+    <ClInclude Include="..\..\renderercommon\vk_portability.h" />
     <ClInclude Include="..\..\renderercommon\tr_image_load.h" />
     <ClInclude Include="..\..\renderercommon\tr_local_common.h" />
     <ClInclude Include="..\..\renderercommon\tr_shader_common.h" />

@@ -296,6 +296,10 @@ REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder
 REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17) with the estimate's rooms, no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
 REFL_FIELD_VARIANT = "spatial-refl-field"    # that tail with its rooms from the tracer's fields (#216), the default (#267); repeatable too
 ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT)
+# The engine's early part and reverb at the tones they were calibrated at
+# against Steam Audio's (#261, #275). Their defaults are duller, chosen by
+# ear (#275); a check of that calibration runs at these instead
+CALIBRATED_TONES = ["+set", "s_reflectionEarlyTone", "1", "+set", "s_reflectionTailHighDecay", "1"]
 REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT) + ENGINE_TAIL_VARIANTS  # decoded by the tables' MagLS decoders
 REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
 PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
@@ -308,6 +312,13 @@ REFL_BORROW_ROUNDS = 4               # s_reflectionBorrowTest's simulations (#10
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
 REFL_T60 = (0.2, 3.0)                # seconds
 REFL_MAX_HF_CORR = 0.75              # ear correlation of the tail above 1 kHz (diffuse field)
+# Expected to fail on this build while the engine says it runs this tracer
+# (#135): Steam Audio 4.8.1's arm64 build decodes the tail with a SOFA HRTF
+# at 0.80-0.83. The same input passes through the MagLS decoder, with Steam
+# Audio's own HRTF, and on the library's x86-64 slice with either tracer.
+# arm64's slice has no Embree, so it always runs the built-in tracer; one
+# that gains Embree, or a tail back under the limit, is checked as anywhere
+REFL_DIFFUSE_XFAIL = ("darwin-aarch64", "built-in ray tracer")
 REFL_COHERENCE_RANGE = (100.0, 8000.0)  # Hz: the tail's coherence against the tables' COHR (MagLS decoder)
 REFL_COHERENCE_RMS = 0.35            # RMS difference over the ERB bands: 0.25-0.28 at SA_DIFFUSE_GAIN 1, 0.37-0.76 at 0.5 or less
 # Run to run, and the lane against no lane (separate simulations of
@@ -1162,7 +1173,7 @@ def band_coherence(x, rate, bands, seg=4096):
     return np.array(out)
 
 
-def test_reflections(args, work, results, variant):
+def test_reflections(args, work, results, variant, build):
     print(f"reflection test ({variant})")
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
     if len(spawns) <= max(REFL_SPAWNS):
@@ -1217,8 +1228,13 @@ def test_reflections(args, work, results, variant):
             else:
                 results.add(f"[{variant}] {where}: tail coherence against the tables' diffuse field", "INFO", detail)
         if variant not in REFL_MAGLS_VARIANTS + (REFL3_SA_VARIANT,):    # REFL3_SA_VARIANT's is checked against order 1's
-            ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR,
-               "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR))
+            detail = "ear correlation above 1 kHz %.2f (max %.2f)" % (corr, REFL_MAX_HF_CORR)
+            xfail_build, xfail_tracer = REFL_DIFFUSE_XFAIL
+            if corr > REFL_MAX_HF_CORR and build == xfail_build and xfail_tracer in out:
+                results.add(f"[{variant}] {where}: tail is diffuse", "XFAIL",
+                            detail + f" (expected on {xfail_build} with the {xfail_tracer}: Steam Audio's arm64 decode, #135)")
+            else:
+                ok(f"{where}: tail is diffuse", corr <= REFL_MAX_HF_CORR, detail)
         same, detail = same_decay(*(os.path.join(home, "baseq3", f"refl-{i}-{run}.wav") for run in (1, 2)))
         ok(f"{where}: repeatable", same, "second run " + detail)
 
@@ -1823,7 +1839,10 @@ IS_FILL_LATE_DB = 1.0                # the tail from 100 to 500 ms with the fill
 
 def test_imagesource_fill(args, work, results):
     """The early fill (#212): a click's first 100 ms in 10 ms bins, the engine's
-    tail and image sources with and without it, against Steam Audio's."""
+    tail and image sources with and without it, against Steam Audio's. At
+    the calibrated tones (CALIBRATED_TONES): the fill's level against Steam
+    Audio's, and the reverb's against its own without the fill, are what
+    the tones' defaults move by ear."""
     if REFL_MAGLS_VARIANT not in VARIANTS or REFL_ENGINE_VARIANT not in VARIANTS:
         results.add("early fill", "SKIP", "needs --steamaudio and --hrtf-data")
         return
@@ -1833,8 +1852,8 @@ def test_imagesource_fill(args, work, results):
         return
     print("early fill")
     runs = {"sa": VARIANTS[REFL_MAGLS_VARIANT] + ["+set", "s_reflectionBlock", "0", "+set", "s_hrtfRenderer", "hoa5"],
-            "fill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
-            "nofill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "0"]}
+            "fill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
+            "nofill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "0"]}
     energy = {}
     for tag, extra in runs.items():
         home = os.path.join(work, "fill-" + tag)
@@ -4117,7 +4136,7 @@ def main():
     refl_variants = [v for v in REFL_VARIANTS if v in VARIANTS]
     if args.only in (None, "reflection"):
         for variant in refl_variants + [v for v in (REFL3_SA_VARIANT, REFL3_VARIANT) + ENGINE_TAIL_VARIANTS if v in VARIANTS]:
-            test_reflections(args, work, results, variant)
+            test_reflections(args, work, results, variant, build)
         if REFL_VARIANT in VARIANTS and REFL3_SA_VARIANT in VARIANTS:
             test_steam_decoder_order3(work, results, build)
             test_steam_decoder_sides(args, work, results)

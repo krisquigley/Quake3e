@@ -47,7 +47,7 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env, find_engine  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine, vulkan_missing  # noqa: E402  (tests/common: every harness starts the engine through it)
 DEFAULT_BASELINES = os.path.join(os.path.expanduser("~"), ".cache", "quake3e-tests", "benchmarks")
 RENDERERS = ("opengl", "vulkan")
 FPS_LINE = re.compile(r"^(\d+) frames, ([\d.]+) seconds: ([\d.]+) fps", re.M)
@@ -94,7 +94,9 @@ def run_timedemo(args, renderer, home):
     with open(log_path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     plays_done = [(int(m.group(1)), float(m.group(3))) for m in FPS_LINE.finditer(text)]
-    if len(plays_done) < plays:
+    # Vulkan can't start here and the engine loaded OpenGL: no result for
+    # Vulkan (main skips it, #311, #317)
+    if len(plays_done) < plays or vulkan_missing(text):
         return None, 0, gpu_string(text), log_path
     measured = plays_done[1:]  # the first playback is the warm-up
     frames = sum(n for n, _ in measured)
@@ -159,7 +161,7 @@ def main():
     print(f"{os.path.relpath(args.engine, REPO)}: timedemo {args.demo} at {args.width}x{args.height}, "
           f"{args.runs} runs of {args.loops} playbacks per renderer, threshold {args.threshold:g}%, host {host}")
 
-    ok, setup_error = True, False
+    ok, setup_error, skipped = True, False, []
     report = {"engine": args.engine, "demo": args.demo, "width": args.width, "height": args.height,
               "runs": args.runs, "loops": args.loops, "threshold": args.threshold, "host": host, "baseline_file": baseline_path,
               "renderers": {}, "result": None}
@@ -176,6 +178,13 @@ def main():
                 fps.append(value)
         rep = report["renderers"][r] = {"gpu": gpu, "fps": fps}
         if failed_log:
+            with open(failed_log, encoding="utf-8", errors="replace") as f:
+                note = vulkan_missing(f.read())
+            if note:        # Vulkan can't start here (#311, #317)
+                print(f"SKIP: {r}: {note}")
+                rep.update(result="skip", note=note)
+                skipped.append(r)
+                continue
             print(f"FAIL: {r}: no timedemo result (see {failed_log})")
             rep["result"] = "fail"
             ok = False
@@ -223,7 +232,7 @@ def main():
         with open(baseline_path, "w") as f:
             json.dump(baselines, f, indent=1, sort_keys=True)
         print(f"Baseline saved to {baseline_path}")
-    report["result"] = "fail" if not ok else "error" if setup_error else "pass"
+    report["result"] = "fail" if not ok else "error" if setup_error else "skip" if len(skipped) == len(renderers) else "pass"
     if args.json:
         with open(args.json, "w") as f:
             json.dump(report, f, indent=1)
@@ -236,7 +245,7 @@ def main():
         return 1
     if setup_error:
         return 2
-    print("PASS")
+    print("SKIP" if len(skipped) == len(renderers) else "PASS")
     return 0
 
 

@@ -128,18 +128,18 @@ The build uses the SDL2 bundled in `code/libsdl/macosx`, and copies it beside th
 
 Build with: `make`
 
-As on Linux, the renderers are libraries beside the engine binary, `quake3e_opengl_<arch>.dylib` and `quake3e_vulkan_<arch>.dylib`, and `cl_renderer` picks one (`opengl` by default). Copy the resulting binary and libraries together from the created `build` directory. `make USE_RENDERER_DLOPEN=0` links one renderer into the engine instead (`RENDERER_DEFAULT`).
+As on Linux, the renderers are libraries beside the engine binary, `quake3e_opengl_<arch>.dylib` and `quake3e_vulkan_<arch>.dylib`, and `cl_renderer` picks one (`opengl` by default). Copy the resulting binary and libraries together from the created `build` directory. `make USE_RENDERER_DLOPEN=0` links one renderer into the engine instead (`RENDERER_DEFAULT`). The app bundle (`make-macosx-ub2.sh`) is built that way, with OpenGL whatever `RENDERER_DEFAULT` is: a bundle with Vulkan linked in would have no OpenGL to fall back to (#317).
 
 A macOS build folder from before #294 has objects built for a linked-in renderer, so the renderer libraries fail to link in it (undefined symbols such as `_Com_Error`): run `make clean` in it once.
 
 The Vulkan renderer runs on MoltenVK, which macOS doesn't come with. Any one of these will do:
 
 * `brew install molten-vk`; the engine also looks in `/opt/homebrew/lib`, where Homebrew puts it on Apple silicon
-* `libMoltenVK.dylib` from a [MoltenVK release](https://github.com/KhronosGroup/MoltenVK/releases) (`MoltenVK-macos.tar`, in `MoltenVK/MoltenVK/dynamic/dylib/macOS`), put beside the engine binary (beside the file itself, not beside a symlink to it)
+* `libMoltenVK.dylib` from a [MoltenVK release](https://github.com/KhronosGroup/MoltenVK/releases) (`MoltenVK-macos.tar`, in `MoltenVK/MoltenVK/dynamic/dylib/macOS`), put beside the engine binary (beside the file itself, not beside a symlink to it). `make MOLTENVK=<path to libMoltenVK.dylib>` puts it there, with its Apache 2.0 licence as `libMoltenVK-LICENSE.txt`. The licence is by default the release's own `MoltenVK/LICENSE`; for another copy of MoltenVK, name its licence with `MOLTENVK_LICENSE=<path>`.
 * the LunarG Vulkan SDK, installed system-wide so that its loader is in `/usr/local/lib`
 * any copy of `libMoltenVK.dylib` or of the loader, named by the `SDL_VULKAN_LIBRARY` environment variable
 
-Then start the engine with `+set cl_renderer vulkan`. If it finds no MoltenVK, the console says so.
+Then start the engine with `+set cl_renderer vulkan`. If it finds no MoltenVK, the console says so, and the engine uses OpenGL instead (#317).
 
 ---
 
@@ -181,6 +181,8 @@ Several Makefile options are available for linux/mingw/macos builds:
 `USE_RENDERER_DLOPEN=1` - do not link single renderer into client binary, compile all enabled renderers as dynamic libraries and allow to switch them on the fly via `\cl_renderer` cvar, enabled by default
 
 `RENDERER_DEFAULT=opengl` - set default value for `\cl_renderer` cvar or use selected renderer for static build for `USE_RENDERER_DLOPEN=0`, valid options are `opengl`, `vulkan`
+
+`MOLTENVK=<path to libMoltenVK.dylib>` - macOS only: copy MoltenVK beside the engine binary for the Vulkan renderer, with its licence (`MOLTENVK_LICENSE`, see above); unset by default
 
 `USE_SYSTEM_JPEG=0` - use current system JPEG library, disabled by default
 

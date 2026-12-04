@@ -320,6 +320,35 @@ def read_tga(path):
 
 
 RENDERER_LINES = {"opengl": "GL_RENDERER:", "vulkan": "VK_RENDERER:"}
+# the line the engine prints when it loads OpenGL because Vulkan can't start
+# here (#317), and the note a vulkan case is skipped with then (#311); as in
+# tests/common/engine_launch.py
+VULKAN_FALLBACK = "Vulkan can't start here: using the OpenGL renderer"
+VULKAN_FALLBACK_NOTE = "Vulkan can't start here, so the engine used OpenGL: its log says why (tests/README.md)"
+
+
+def vulkan_skip(case, text, log):
+    """A skipped result for a case whose engine loaded OpenGL because Vulkan
+    can't start here (VULKAN_FALLBACK), else None."""
+    if VULKAN_FALLBACK not in text:
+        return None
+    return {"case": case, "pass": True, "skip": True, "detail": VULKAN_FALLBACK_NOTE, "log": log}
+
+
+def report(args, results, start):
+    """Prints each result and the summary, writes --json, and returns the
+    exit status: 1 if a case failed. A skipped case (vulkan_skip) doesn't fail."""
+    for r in results:
+        print(f"{'skip' if r.get('skip') else 'pass' if r['pass'] else 'FAIL'} {r['case']}: {r['detail']}")
+    failed = [r for r in results if not r["pass"]]
+    skipped = sum(1 for r in results if r.get("skip"))
+    print(f"{'FAILED' if failed else 'all passed'} ({len(results)} checks"
+          + (f", {skipped} skipped" if skipped else "") + f", {time.time() - start:.0f} s)")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump({"build": build_key(), "results": results}, f, indent=2)
+            f.write("\n")
+    return 1 if failed else 0
 
 
 def test_load(args, work, results):
@@ -344,6 +373,10 @@ def test_load(args, work, results):
         env, video = headless_client(args, engine, os.path.join(work, "video-probe"))
         text, timed_out, status = run_engine(cmd + video, os.path.join(home, "console.log"), args.timeout, env=env,
                                              stop=lambda line: "ERROR:" in line)
+        skip = vulkan_skip(case, text, os.path.join(home, "console.log"))
+        if skip:
+            results.append(skip)
+            continue
         problems = engine_errors(text)
         if timed_out:
             problems.append(f"timed out after {args.timeout} s")
@@ -543,15 +576,7 @@ def main():
         else:
             shutil.rmtree(work, ignore_errors=True)
 
-    for r in results:
-        print(f"{'pass' if r['pass'] else 'FAIL'} {r['case']}: {r['detail']}")
-    failed = [r for r in results if not r["pass"]]
-    print(f"{'FAILED' if failed else 'all passed'} ({len(results)} checks, {time.time() - start:.0f} s)")
-    if args.json:
-        with open(args.json, "w", encoding="utf-8") as f:
-            json.dump({"build": build_key(), "results": results}, f, indent=2)
-            f.write("\n")
-    return 1 if failed else 0
+    return report(args, results, start)
 
 
 if __name__ == "__main__":
