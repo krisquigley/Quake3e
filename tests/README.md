@@ -70,13 +70,15 @@ tests/audio/run_audio_tests.py --hrtf-data D1.hrtf --steamaudio libphonon.so --h
 tests/assets/run_asset_tests.py                 # load, bots and stale need pak0; cook doesn't
 tests/renderer/run_screenshot_tests.py          # goldens per machine, in ~/.cache
 tests/benchmark/run_timedemo.py                 # baseline per machine
-tests/determinism/run_determinism.py
+tests/determinism/run_determinism.py              # CPMA: --game cpma --bots arQon,rat --sv-fps 40 --skill 5
 tests/relevance/run_relevance.py              # bsp, everyone and interest providers; optin (#171) needs qvm-pk3
 tests/compat/run_compat.py
 tests/bots/run_bot_speed.py
 tests/physics/run_qvm_physics.py
 tests/skeleton/run_qvm_skeleton.py
 ```
+
+`run_determinism.py` stops with a setup error (exit 2) when a bot it asked for isn't in the game. CPMA's bots are defined for skill 5 only; at the default skill 4 they fail to load, and the empty map gives the same frames whatever the seed, which is how the different-seed check came to fail on CPMA (#323).
 
 The audio groups that need maps or the retail sounds stay local too:
 
