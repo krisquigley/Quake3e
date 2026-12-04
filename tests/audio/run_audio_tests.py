@@ -296,6 +296,10 @@ REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder
 REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17) with the estimate's rooms, no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
 REFL_FIELD_VARIANT = "spatial-refl-field"    # that tail with its rooms from the tracer's fields (#216), the default (#267); repeatable too
 ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT)
+# The engine's early part and reverb at the tones they were calibrated at
+# against Steam Audio's (#261, #275). Their defaults are duller, chosen by
+# ear (#275); a check of that calibration runs at these instead
+CALIBRATED_TONES = ["+set", "s_reflectionEarlyTone", "1", "+set", "s_reflectionTailHighDecay", "1"]
 REFL_MAGLS_VARIANTS = (REFL_MAGLS_VARIANT, REFL3_VARIANT) + ENGINE_TAIL_VARIANTS  # decoded by the tables' MagLS decoders
 REFL_ORDER_TOLERANCE = 1e-5          # the order-3 split against single effects, relative to the peak
 PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own pathing (#87)
@@ -1770,7 +1774,10 @@ IS_FILL_LATE_DB = 1.0                # the tail from 100 to 500 ms with the fill
 
 def test_imagesource_fill(args, work, results):
     """The early fill (#212): a click's first 100 ms in 10 ms bins, the engine's
-    tail and image sources with and without it, against Steam Audio's."""
+    tail and image sources with and without it, against Steam Audio's. At
+    the calibrated tones (CALIBRATED_TONES): the fill's level against Steam
+    Audio's, and the reverb's against its own without the fill, are what
+    the tones' defaults move by ear."""
     if REFL_MAGLS_VARIANT not in VARIANTS or REFL_ENGINE_VARIANT not in VARIANTS:
         results.add("early fill", "SKIP", "needs --steamaudio and --hrtf-data")
         return
@@ -1780,8 +1787,8 @@ def test_imagesource_fill(args, work, results):
         return
     print("early fill")
     runs = {"sa": VARIANTS[REFL_MAGLS_VARIANT] + ["+set", "s_reflectionBlock", "0", "+set", "s_hrtfRenderer", "hoa5"],
-            "fill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
-            "nofill": VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "0"]}
+            "fill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
+            "nofill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "0"]}
     energy = {}
     for tag, extra in runs.items():
         home = os.path.join(work, "fill-" + tag)
