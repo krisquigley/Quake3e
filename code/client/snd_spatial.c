@@ -4712,12 +4712,13 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" field    - the engine's ray tracer's energy field at the position, with s_reflectionRays, s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. "
 		"About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)\n"
 		"Takes effect at once: each position's room is made again." );
-	// 1 and 0: the tail as calibrated against Steam Audio's, until a listen (#261)
-	s_reflectionTailHighDecay = Cvar_Get( "s_reflectionTailHighDecay", "1", CVAR_ARCHIVE_ND );
+	// 0.2 and 0 by default, chosen by ear on q3dm1 (#275); 1 and 0 are the tail
+	// as calibrated against Steam Audio's (#261)
+	s_reflectionTailHighDecay = Cvar_Get( "s_reflectionTailHighDecay", "0.2", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionTailHighDecay, "0.1", "1", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionTailHighDecay, "Spatial backend, with s_reflectionEngine engine: the late reverb's tone (#261). Its decay time above 8 kHz as a share of the room's; "
 		"from 800 Hz to 8 kHz the share's square root, and below 800 Hz as the room gives, as air and soft surfaces take more of the highs. "
-		"Each band starts as loud and dies sooner, so lower is duller. 1 (the default) is the room's. With either s_reflectionTail; the image sources and the early fill have their own, s_reflectionEarlyTone. Takes effect at once." );
+		"Each band starts as loud and dies sooner, so lower is duller. 1 is the room's; 0.2 (the default) was chosen by ear (#275). With either s_reflectionTail; the image sources and the early fill have their own, s_reflectionEarlyTone. Takes effect at once." );
 	s_reflectionTailLevel = Cvar_Get( "s_reflectionTailLevel", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionTailLevel, "-12", "12", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionTailLevel, "Spatial backend, with s_reflectionEngine engine: the late reverb's strength (#261), its level in dB, apart from its length. "
@@ -4785,11 +4786,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		"0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, "
 		"so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace: from 0 to 1 the taps glide to their directions over a block, "
 		"from 1 to 0 they step back to all round in the next block, with no glide (#310)." );
-	s_reflectionEarlyTone = Cvar_Get( "s_reflectionEarlyTone", "1", CVAR_ARCHIVE_ND );
+	// 0.1 and 0 by default, chosen by ear on q3dm1 (#275)
+	s_reflectionEarlyTone = Cvar_Get( "s_reflectionEarlyTone", "0.1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionEarlyTone, "0.1", "1", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionEarlyTone, "Spatial backend: the tone of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275): "
 		"their energy above 8 kHz as a share of what the surfaces and the air leave, 800 Hz to 8 kHz getting its square root and below 800 Hz unchanged, so lower is duller "
-		"(0.5: -3 dB above 8 kHz and -1.5 dB from 800 Hz to 8 kHz). 1 (default) is the room's. Steam Audio's own early reflections don't change. Takes effect at once." );
+		"(0.5: -3 dB above 8 kHz and -1.5 dB from 800 Hz to 8 kHz). 1 is the room's; 0.1 (default, -10 dB and -5 dB) was chosen by ear (#275). Steam Audio's own early reflections don't change. Takes effect at once." );
 	s_reflectionEarlyLevel = Cvar_Get( "s_reflectionEarlyLevel", "0", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionEarlyLevel, "-12", "12", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionEarlyLevel, "Spatial backend: the strength in dB of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275), "
