@@ -664,20 +664,32 @@ the mixer's lock.
 
 Video capture starts the render clock wherever live play left it, which
 depends on how long the engine and the level took to start: input fed, or a
-search made, before the capture started counts as none (a slot that has never
-had pathing input reads 0, which a clock under a second takes as recent), and
-the rotation starts afresh, so the capture's searches don't depend on that
-time (#284). Live play keeps its schedule.
+search made, before the capture started counts as none, and the rotation
+starts afresh, so the capture's searches don't depend on that time (#284).
+Live play keeps its schedule. A slot that has had no pathing input since it
+opened has none to search for (havePathFed): its lastPathFed of 0 is a real
+clock value too, as snd_restart starts the clock at 0 again (#318).
 
 That holds for a capture started with the demo, as the tests do (+demo
 +video), before any slot is in use. A capture started in the middle of play
 still takes over what live play left: the slots in use, their path voices,
 and the paths pushed by the frame the capture starts in, which searches
 before sp_capturing is set.
+
+The doors' and platforms' fade steps by the game's clock, which steps by the
+fixed frame time during capture. Its first step after the capture starts is
+none, as #284 does for the searches, so it doesn't take the time since a
+frame of live play (#318). That too holds for a capture started with the
+demo, which has no frame with the graph between: one started in the middle
+of play has taken the step of the frame it starts in from live play's clock.
 */
 static int		sp_gamePathSearched[SP_REFL_SLOTS];	// game side: render clock of each slot's last search
 static unsigned	sp_gamePathOpens[SP_REFL_SLOTS];	// and its opens then: a slot opened since for another sound is searched at once (#302)
 static int		sp_gamePathNext;					// game side: the slot the next frame's searches start from
+static int		sp_gameMoverClock;					// game side: cls.realtime of the movers' last fade step
+static qboolean	sp_gameMoverClockSet;				// sp_gameMoverClock is set: its next step is none without it
+static int		sp_captureMoverSteps;				// the movers' fade steps since the capture started, for s_info
+static double	sp_captureMoverSeconds;				// and the time they stepped, in all
 
 // a render clock from before the capture started (SP_PathSearch)
 static qboolean SP_BeforeCapture( int t ) {
@@ -696,11 +708,15 @@ static void SP_PathSearch( void ) {
 
 	if ( on ) {
 		// the doors and platforms, as the occlusion poses them (#277), on the
-		// game's clock, which steps by the fixed frame time during capture
+		// game's clock
 		static spPoseSet_t poses;
-		static int last;
-		const float seconds = last ? Com_Clamp( 0.0f, 1.0f, ( cls.realtime - last ) * 0.001f ) : 0.0f;
-		last = cls.realtime;
+		const float seconds = sp_gameMoverClockSet ? Com_Clamp( 0.0f, 1.0f, ( cls.realtime - sp_gameMoverClock ) * 0.001f ) : 0.0f;
+		sp_gameMoverClock = cls.realtime;
+		sp_gameMoverClockSet = qtrue;
+		if ( sp_capturing ) {
+			sp_captureMoverSteps++;
+			sp_captureMoverSeconds += seconds;
+		}
 		if ( s_occlusionMovers->integer )
 			SP_MoverPoses( &poses );
 		PTH_UpdateMovers( s_occlusionMovers->integer ? &poses : NULL, seconds );
@@ -711,7 +727,7 @@ static void SP_PathSearch( void ) {
 		const int s = ( sp_gamePathNext + i ) % SP_REFL_SLOTS;
 		const spSlotState_t *slot = &view->slots[s];
 		const int since = mixtime - sp_gamePathSearched[s];
-		const qboolean wanted = on && slot->used && mixtime - slot->lastPathFed < hold && !SP_BeforeCapture( slot->lastPathFed );
+		const qboolean wanted = on && slot->used && slot->havePathFed && mixtime - slot->lastPathFed < hold && !SP_BeforeCapture( slot->lastPathFed );
 		cmd.u.paths.slot = s;
 		if ( !wanted ) {
 			if ( slot->playing ) {
@@ -2008,6 +2024,9 @@ static void S_Spatial_Update( int msec ) {
 			sp_capturing = qtrue;
 			sp_captureFrame = Snd_AtomicGet( &sp_pubMixtime );
 			sp_gamePathNext = 0;		// the path searches' rotation starts afresh (SP_PathSearch)
+			sp_gameMoverClockSet = qfalse;		// and the movers' fade takes no step from live play's clock
+			sp_captureMoverSteps = 0;
+			sp_captureMoverSeconds = 0.0;
 		}
 		SPH_ReflectionsSetSync( qtrue );
 		if ( t ) t = Sys_Microseconds();
@@ -2216,6 +2235,8 @@ static void S_Spatial_SoundInfo( void ) {
 					ms->updates ? (double)ms->updateUs / ms->updates : 0.0, ms->tests, ms->calls,
 					ms->calls ? (double)ms->us / ms->calls : 0.0, (int)ms->maxUs );
 			}
+			if ( sp_captureMoverSteps )
+				Com_Printf( "pathing: the movers' fade in the last capture: %i steps, %.3f s\n", sp_captureMoverSteps, sp_captureMoverSeconds );
 		}
 		if ( sp_tailActive ) {
 			Com_Printf( "reflections: the engine's late tail (#17), decoded by %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer )
@@ -4767,7 +4788,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_CheckRange( s_reflectionFillDirection, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionFillDirection, "Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). "
 		"0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, "
-		"so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace." );
+		"so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace: from 0 to 1 the taps glide to their directions over a block, "
+		"from 1 to 0 they step back to all round in the next block, with no glide (#310)." );
 	s_reflectionEarlyTone = Cvar_Get( "s_reflectionEarlyTone", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionEarlyTone, "0.1", "1", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionEarlyTone, "Spatial backend: the tone of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275): "
@@ -5024,6 +5046,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
 	Com_Memset( sp_gamePathOpens, 0, sizeof( sp_gamePathOpens ) );
 	sp_gamePathNext = 0;
+	sp_gameMoverClockSet = qfalse;
+	sp_captureMoverSteps = 0;
+	sp_captureMoverSeconds = 0.0;
 	SP_PathVoicesInit();
 	// the engine's late tail (#17): its tails now, with the mixer thread stopped
 	sp_tailActive = SP_TailReflections();

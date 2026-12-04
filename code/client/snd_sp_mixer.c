@@ -231,6 +231,7 @@ static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
 	free->fed = qfalse;
 	free->sumWeight = 0.0f;
 	free->lastFed = sp_mixtime;
+	free->havePathFed = qfalse;		// a new sound's: the last one's pathing input isn't its (#318)
 	VectorCopy( origin, free->origin );
 	if ( sp_lane )
 		SP_LaneReset( sp_lane, free - sp_refl, SPH_PathsReset( free - sp_refl ) );		// the lane resets its effects (#14)
@@ -270,6 +271,7 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 		for ( i = 0; i < sp_block; i++ )
 			slot->pathIn[i] += src[i] * ( p0 + dp * i );
 		slot->lastPathFed = sp_mixtime;
+		slot->havePathFed = qtrue;
 	}
 	VectorMA( slot->sumPos, sp->reflTarget + 1e-6f, sp->origin, slot->sumPos );
 	slot->sumWeight += sp->reflTarget + 1e-6f;
@@ -1729,6 +1731,7 @@ static void SP_PublishSlots( void ) {
 		v->slots[i].playing = PTHV_Playing( &slot->paths );
 		VectorCopy( slot->origin, v->slots[i].origin );
 		v->slots[i].lastPathFed = slot->lastPathFed;
+		v->slots[i].havePathFed = slot->havePathFed;
 	}
 	SP_TriplePublish( &sp_slotLink );
 }
@@ -1811,9 +1814,31 @@ void SP_Drain( void ) {
 }
 
 
-// the clocks wrapped (SP_GetSoundtime): everything stops, mixing restarts at t
+/*
+The clocks wrapped (SP_GetSoundtime, after about 6 hours of live play at
+48 kHz): everything stops, mixing restarts at t. The reflection slots'
+times move with the clock (#318): a slot frees once sp_mixtime - lastFed
+passes its hold, which, from a time near the old clock's end, it wouldn't
+for another 6 hours, and the path search takes lastPathFed against the
+clock in the same way. A time keeps its age, up to SP_RESTART_AGE, which
+is longer than any hold: so a slot unused through many restarts stays
+within reach of the clock without overflowing it.
+*/
+#define SP_RESTART_AGE	60		// seconds
+
+static int SP_RestartTime( int time, int t ) {
+	const int age = sp_mixtime - time;
+	return t - MIN( MAX( age, 0 ), SP_RESTART_AGE * dma.speed );
+}
+
 void SP_RenderRestart( int t ) {
+	int i;
 	SP_StopAllVoices();
+	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
+		sp_refl[i].lastFed = SP_RestartTime( sp_refl[i].lastFed, t );
+		sp_refl[i].lastPathFed = SP_RestartTime( sp_refl[i].lastPathFed, t );
+	}
+	sp_snapTime = SP_RestartTime( sp_snapTime, t );
 	sp_clickLeft = 0;
 	sp_mixtime = t;
 	sp_stageStart = sp_stageEnd = 0;

@@ -13,7 +13,7 @@ Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
 | Asset cook | `tests/assets --only cook` with q3map2 and bspc at their pinned commits, on Ubuntu (#184) |
 | Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln` (client with OpenGL), the dedicated server, then the Vulkan renderer and client; `tests/launcher` |
 | Windows MinGW x64 | `make release USE_SDL=0` under MSYS2 |
-| macOS arm64 clang | `make release` and `make qvm-pk3`; on pushes to main and by hand (`workflow_dispatch`) only, and not blocking: macOS runners are scarce |
+| macOS arm64 clang | `make release` and `make qvm-pk3`, in its own workflow, `.github/workflows/macos.yml`: on pushes to main and by hand (`workflow_dispatch`) only, because macOS runners are scarce (#314) |
 
 When a job fails, its JSON and text results are kept as an artifact of the run.
 
@@ -107,8 +107,8 @@ The command sets `in_mouse 0` on every platform, so the engine never grabs the m
 A client that needs no display starts through `headless_client(binary, basepath, homepath, ...)` in the same file (#304). It gets SDL's `offscreen` video driver where that works, as on Linux. The SDL bundled for macOS has no offscreen driver, so there the client opens a window instead: behind the others, as above, out of fullscreen (`r_fullscreen 0`; the engine's default is 1), and small where the harness asks. Whether offscreen works is found once per run, by starting the client with it and `+quit`:
 - the engine says SDL started the driver (`SDL using driver "offscreen"`), and nothing failed after: offscreen;
 - the engine says the driver is missing or can't make an OpenGL context: a window;
-- neither: the probe ended before the renderer started, or the client doesn't use SDL, like the MSVC build's native win32 client. That gives a window on Windows and offscreen elsewhere, with a note.
+- neither: the probe ended before the renderer started (a wrong `--basepath`, say), or the client doesn't use SDL, like the MSVC build's native win32 client. That gives a note, and on Windows and macOS, where offscreen can't work, a window, so a client that fails then fails where the probe did, not at `GLimp_Init`. Elsewhere it gives offscreen.
 
-`run_audio_tests.py` uses the same probe through `headless_video_driver`, and `tests/assets` mirrors both in `run_asset_tests.py`. `tests/benchmark` and `tests/renderer` keep their own `--video-driver` option: offscreen on Linux, a window elsewhere.
+`run_audio_tests.py` uses the same probe through `headless_video_driver`. `tests/assets` copies both, with `find_engine` and the command's settings, in `run_asset_tests.py`, because it is MIT licensed and stands alone, so a change to `engine_launch.py` goes there too. `tests/benchmark` and `tests/renderer` keep their own `--video-driver` option: offscreen on Linux, a window elsewhere.
 
 A harness that isn't given an engine runs `find_engine()` from the same file: the client, or with `dedicated=True` the dedicated server. It looks in this host's own release build first (`host_build()`, the Makefile's name for it, such as `darwin-aarch64`), then in the other `build/release-*` folders, then in `build/debug-*`. `run_audio_tests.py` runs exactly `host_build()`'s client, because its goldens are kept per build. `tests/assets` mirrors `find_engine`.

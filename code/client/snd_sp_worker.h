@@ -57,7 +57,7 @@ struct spJob_s {
 	void		( *run )( spJob_t *job );	// the work
 	sndAtomic_t	done;						// set once run has returned
 	spJob_t		*next;						// the worker's queue, or its kept jobs
-	sndAtomic_t	asked;						// a kept job: asked for, and not started since
+	sndAtomic_t	asked;						// a kept job: asked for, and not started since. The worker's alone: SP_WorkerRelease a job, never clear or memset it, while it may be asked for (#310)
 	qboolean	kept;						// game side: on the worker's list of kept jobs
 };
 

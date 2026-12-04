@@ -216,6 +216,7 @@ typedef struct {
 	qboolean	playing;			// its engine paths play or fade
 	vec3_t		origin;
 	int			lastPathFed;		// sp_mixtime of the last block with pathing input
+	qboolean	havePathFed;		// lastPathFed is set: 0 is a real clock value too (#318)
 } spSlotState_t;
 
 typedef struct {

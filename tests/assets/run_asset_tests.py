@@ -203,6 +203,7 @@ def engine_cmd(args, engine, home):
 # make an OpenGL context; as in tests/common/engine_launch.py
 OFFSCREEN_STARTED = 'SDL using driver "offscreen"'
 OFFSCREEN_FAILED = ("offscreen not available", "could not load OpenGL subsystem")
+WINDOW_PLATFORMS = ("win32", "darwin")     # where a probe that shows neither still means a window
 _video_drivers = {}     # (engine, basepath): the headless client's driver, once per run
 
 
@@ -225,7 +226,7 @@ def headless_video_driver(args, engine, home):
             driver = "offscreen"
         else:
             # no SDL video (the native win32 client), or the probe ended before the renderer started
-            driver = None if sys.platform == "win32" else "offscreen"
+            driver = None if sys.platform in WINDOW_PLATFORMS else "offscreen"
             print(f"note: starting {engine} with +quit didn't show whether SDL's offscreen video driver works; "
                   f"headless clients use {driver or 'a window'}", flush=True)
         _video_drivers[key] = driver
