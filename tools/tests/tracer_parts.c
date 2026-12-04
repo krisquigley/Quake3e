@@ -9,6 +9,10 @@
  * one thread and on several, with a second scene over the first (the movers)
  * and with a ray count that ends inside a chunk. Parts that start elsewhere
  * must trace each ray once: the same energy, to rounding.
+ *
+ * At order 3 too (#344, the early fill's order-3 field): the same parts
+ * check, and its terms of orders 0 and 1 must be the order-1 field's bit for
+ * bit. Its hash is printed, for setting beside another platform's.
  */
 #include "../../code/client/snd_tracer.h"
 #include <stdio.h>
@@ -19,6 +23,7 @@ void QDECL Com_Printf( const char *fmt, ... ) { (void)fmt; }
 void QDECL Com_Error( errorParm_t level, const char *fmt, ... ) { (void)level; (void)fmt; abort(); }
 
 static int failed;
+static int checkOrder = 1;		// the fields' order for Check
 
 // a box of eight corners, twelve triangles, of one material
 static int AddBox( vec3_t *verts, int (*tris)[3], int *mats, int numVerts, int numTris, const vec3_t lo, const vec3_t hi, int mat ) {
@@ -61,7 +66,7 @@ static void Check( const char *what, const trScene_t *scene, const trScene_t *ov
 	set.rays = rays;
 	set.bounces = 8;
 	set.duration = 1.0f;
-	set.order = 1;
+	set.order = checkOrder;
 	set.minDistance = 1.0f;
 	set.air[0] = TR_AIR_LOW;
 	set.air[1] = TR_AIR_MID;
@@ -128,6 +133,48 @@ int main( void ) {
 	Check( "2000 rays, the last chunk short, in parts of 96, three threads, two sources", scene, over, 2000, 96, 3, listener, sources, 2, qtrue );
 	Check( "2048 rays without the movers in parts of 32, one thread", scene, NULL, 2048, 32, 1, listener, sources, 1, qtrue );
 	Check( "2048 rays in parts of 100, off the chunks: each ray once", scene, over, 2048, 100, 2, listener, sources, 2, qfalse );
+
+	// order 3 (#344)
+	checkOrder = 3;
+	Check( "order 3, 2048 rays in parts of 256, four threads", scene, over, 2048, 256, 4, listener, sources, 2, qtrue );
+	{
+		trField_t f1, f3;
+		trSettings_t set;
+		unsigned hash = 2166136261u;
+		size_t i;
+		int ok;
+		memset( &set, 0, sizeof( set ) );
+		set.rays = 2048;
+		set.bounces = 8;
+		set.duration = 0.1f;		// the early part
+		set.minDistance = 1.0f;
+		set.air[0] = TR_AIR_LOW;
+		set.air[1] = TR_AIR_MID;
+		set.air[2] = TR_AIR_HIGH;
+		set.seed = 0x5eed2u;
+		set.specularFrom = 1;		// as the fill traces it
+		set.threads = 3;
+		set.order = 1;
+		if ( !TR_FieldAlloc( &f1, 1, set.duration ) || !TR_FieldAlloc( &f3, 3, set.duration ) ) {
+			printf( "FAIL order 3: out of memory\n" );
+			return 1;
+		}
+		TR_TraceOver( scene, over, &set, listener, sources, 1, &f1, NULL );
+		set.order = 3;
+		TR_TraceOver( scene, over, &set, listener, sources, 1, &f3, NULL );
+		// channels 0 to 3 lead both layouts: [channel][band][bin]
+		ok = f1.bins == f3.bins && !memcmp( f1.data, f3.data, (size_t)4 * SND_BANDS * f1.bins * sizeof( float ) ) && FieldSum( &f1 ) > 0.0;
+		for ( i = 0; i < FieldFloats( &f3 ); i++ ) {
+			unsigned u;
+			memcpy( &u, &f3.data[i], sizeof( u ) );
+			hash = ( hash ^ u ) * 16777619u;
+		}
+		printf( "%s order 3's orders 0 and 1 are the order-1 field's bit for bit; the order-3 field's hash %08x\n", ok ? "pass" : "FAIL", hash );
+		if ( !ok )
+			failed = 1;
+		TR_FieldFree( &f1 );
+		TR_FieldFree( &f3 );
+	}
 
 	TR_FreeScene( &scene );
 	TR_FreeScene( &over );

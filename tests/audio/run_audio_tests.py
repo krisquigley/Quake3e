@@ -124,6 +124,12 @@ driver opens a 320x240 window for each run. Checks:
               spawns whose field comes from one side, the fill's interaural
               level difference must move toward that side and its interaural
               cross-correlation rise, against the isotropic fill.
+              s_reflectionFillDirection 2 (#344), the fill at order 3 on
+              hoa5's bus, at the same places: it must render on the bus, keep
+              the isotropic fill's level per band, lean toward a lateral
+              field's side, and lean the other way with the listener turned
+              round; the tracer's order-3 fields must be the same on any
+              number of threads.
               s_imageSourceTest air (#218): one tap off a floor, with
               s_airAbsorption off and on; its loss per band must follow ISO
               9613-1 at the tap's path length (500 and 1,000 units).
@@ -1275,6 +1281,135 @@ def test_reflection_borrow(args, work, results):
     results.add(f"[{REFL_VARIANT}] borrowing: a slot waiting for its first simulation is kept through silence",
                 "PASS" if kept and kept.group(2) == "yes" else "FAIL",
                 f"{kept.group(1)} silent blocks: {kept.group(2)}" if kept else "missing output")
+
+
+# the early fill at order 3 (#344), at test_imagesource_fill_direction's places;
+# the limits from linux-x86_64 (FILL3_LIMITS' key), the other builds' to come
+# the median over the places of each band's energy over the fill's part against
+# s_reflectionFillDirection 0's, within (linux: -0.33 / -0.74 / -0.66 dB)
+FILL3_LEVEL_DB = 1.5
+# per build: at each lateral place the ILD toward the field's side over 0's,
+# at least, and with the listener turned round, toward the other side at least
+# (dB; linux: +1.01 to +2.97, and -0.71 to -2.94)
+FILL3_LIMITS = {
+    "linux-x86_64": (0.5, 0.25),
+}
+
+
+def test_imagesource_fill_order3(args, work, results):
+    """The early fill at order 3 (#344): s_reflectionFillDirection 2 traces
+    the fill's field at order 3 and draws each tap's direction from it, on
+    hoa5's bus. At test_imagesource_fill_direction's places, against 0 (the
+    isotropic fill) and 1 (#291), with the listener facing +x and turned
+    round (s_reflectionTest's yaw 180): the fill must play on the bus, keep
+    0's level per band (the median over the places), and at places whose
+    field comes from one side lean toward it, then the other way when the
+    listener turns round. With s_reflectionOrder 3, s_reflectionTest's
+    tracer runs at order 3 too, which must give the same fields on any
+    number of threads."""
+    if REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("early fill order 3", "SKIP", "needs --hrtf-data")
+        return
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if len(spawns) <= max(REFL_SPAWNS):
+        results.add("early fill order 3", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
+        return
+    build = host_build()[0]
+    ild_min, turn_min = FILL3_LIMITS.get(build, (0.0, 0.0))
+    print("early fill order 3")
+    places = [(i, dy) for i in REFL_SPAWNS for dy in IS_FILLDIR_OFFSETS]
+    base = VARIANTS[REFL_ENGINE_VARIANT] + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
+                                            "+set", "s_reflectionOrder", "3"]
+    renders, lateral, rate, logs = {}, {}, 48000, {}
+    for mode in (0, 1, 2):
+        home = os.path.join(work, f"fill3-{mode}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        write_click(home)
+        cmds = []
+        for i, dy in places:
+            x, y, z = spawns[i]
+            pos = (x, y + dy, z + EYE_HEIGHT, x + IS_AB_AHEAD[0], y + dy, z + EYE_HEIGHT)
+            for yaw in ((0, 180) if mode != 1 else (0,)):
+                cmds.append(f"s_reflectionTest {IS_CLICK} fill3-{i}-{dy}-{yaw}.wav " + " ".join("%g" % v for v in pos) + f" {yaw}")
+        out = run_engine(args, home, base + ["+set", "s_reflectionFillDirection", str(mode), "+map", OCCLUSION_MAP]
+                         + exec_script(home, "fill3", cmds) + ["+quit"])
+        logs[mode] = out
+        # each render's lines come before its "wrote <file>"
+        lines = []
+        for line in out.splitlines():
+            d = re.match(r"reflectiontest: early fill direction band 1: ([-\d.]+) ([-\d.]+) ([-\d.]+)", line)
+            w = re.match(r"reflectiontest: wrote fill3-(\d+)-(-?\d+)-0\.wav", line)
+            if d:
+                lines = [float(d[2])]
+            elif w:
+                if mode == 2 and lines:
+                    lateral[(int(w[1]), int(w[2]))] = lines[0]
+                lines = []
+        for i, dy in places:
+            for yaw in (0, 180):
+                path = os.path.join(home, "baseq3", f"fill3-{i}-{dy}-{yaw}.wav")
+                if not os.path.exists(path):
+                    continue
+                audio, rate = read_wav(path)
+                seg = len(audio) // 3
+                refl = audio[seg:2 * seg].astype(np.float64) - audio[:seg].astype(np.float64)
+                a, b = int(IS_FILLDIR_WINDOW[0] * rate), int(IS_FILLDIR_WINDOW[1] * rate)
+                renders[(mode, i, dy, yaw)] = refl[a:b]
+
+    out = logs[2]
+    on_bus = len(re.findall(r"reflectiontest: early fill at order 3 on hoa5's bus", out))
+    terms = len(re.findall(r"reflectiontest: early fill order 3 band 0:", out))
+    results.add("early fill order 3: on hoa5's bus, its field at order 3", "PASS" if on_bus and on_bus == terms else "FAIL",
+                "%d renders with a field on the bus, %d fields at order 3" % (on_bus, terms))
+    heads = [m.groupdict() for m in FIELD_RE.finditer(out)]
+    orders = re.findall(r"^reflectiontest: tracer: \d+ rays, \d+ bounces, [\d.]+ s, order (\d+)", out, re.M)
+    results.add("early fill order 3: the tracer's order-3 fields the same on any number of threads",
+                "PASS" if heads and all(h["same"] == "yes" for h in heads) and set(orders) == {"3"} else "FAIL",
+                "%d places at order %s" % (len(heads), "/".join(sorted(set(orders)))))
+
+    def energy(r):
+        return [float(band_energy(r[:, 0], rate, lo, hi) + band_energy(r[:, 1], rate, lo, hi))
+                for lo, hi in ((0.0, 800.0), (800.0, 8000.0), (8000.0, rate / 2.0))]
+    level, rows, side = [], [], []
+    for i, dy in places:
+        keys = [(m, i, dy, 0) for m in (0, 1, 2)] + [(m, i, dy, 180) for m in (0, 2)]
+        if any(k not in renders for k in keys) or min((renders[k] ** 2).sum(axis=0).min() for k in keys) <= 0:
+            continue
+        e0, e2 = energy(renders[(0, i, dy, 0)]), energy(renders[(2, i, dy, 0)])
+        level.append([10 * np.log10(b / a) for a, b in zip(e0, e2)])
+        ild = {k: 10 * np.log10((renders[k][:, 0] ** 2).sum() / (renders[k][:, 1] ** 2).sum()) for k in keys}
+        y = lateral.get((i, dy), 0.0)
+        lean = lambda m, yaw: (ild[(m, i, dy, yaw)] - ild[(0, i, dy, yaw)]) * (1 if y > 0 else -1)
+        rows.append("spawn %d %+d: field y %+.2f, ILD toward it over 0's: 1 %+.2f, 2 %+.2f, 2 turned round %+.2f dB; IACC 0/1/2 %.2f/%.2f/%.2f" % (
+            i, dy, y, lean(1, 0), lean(2, 0), lean(2, 180), *(iacc(renders[(m, i, dy, 0)][:, 0], renders[(m, i, dy, 0)][:, 1], rate) for m in (0, 1, 2))))
+        if abs(y) >= IS_FILLDIR_MIN_LATERAL:
+            side.append((i, dy, y, lean(2, 0), lean(2, 180)))
+    print("  " + "\n  ".join(rows))
+    if not level:
+        results.add("early fill order 3", "FAIL", "no renders; engine log:\n" + out[-2000:])
+        return
+    if len(level) < len(places):
+        results.add("early fill order 3: every place rendered", "FAIL", "%d of %d places with all five renders" % (len(level), len(places)))
+    med = np.median(np.array(level), axis=0)
+    results.add("early fill order 3: its level per band, as the isotropic fill's",
+                "PASS" if all(abs(v) <= FILL3_LEVEL_DB for v in med) else "FAIL",
+                "the median over %d places %s dB against s_reflectionFillDirection 0 (within %.1f); each place's mid band %s" % (
+                    len(level), " / ".join("%+.2f" % v for v in med), FILL3_LEVEL_DB, ", ".join("%+.1f" % l[1] for l in level)))
+    if not side:
+        results.add("early fill order 3: places with a lateral field", "FAIL", f"none at least {IS_FILLDIR_MIN_LATERAL} to a side")
+        return
+    detail = "; ".join("spawn %d %+d (y %+.2f): %+.2f dB toward it, turned round %+.2f" % s for s in side)
+    results.add("early fill order 3: the ILD moves toward the field's side",
+                "PASS" if min(s[3] for s in side) >= ild_min else "FAIL",
+                "%d places with |y| >= %.2f, the least %+.2f dB (at least %+.1f, %s): %s" % (
+                    len(side), IS_FILLDIR_MIN_LATERAL, min(s[3] for s in side), ild_min, build, detail))
+    results.add("early fill order 3: turned round, the ILD moves the other way",
+                "PASS" if max(s[4] for s in side) <= -turn_min else "FAIL",
+                "the most %+.2f dB toward the field's side with the listener facing -x (at most %+.2f, %s)" % (
+                    max(s[4] for s in side), -turn_min, build))
+    rows_info = "; ".join(rows)
+    results.add("early fill order 3: per place", "INFO", rows_info)
 
 
 def test_steam_decoder_order3(work, results, build):
@@ -4185,6 +4320,7 @@ def main():
         test_imagesource_ab(args, work, results)
         test_imagesource_fill(args, work, results)
         test_imagesource_fill_direction(args, work, results)
+        test_imagesource_fill_order3(args, work, results)
         test_imagesource_door(args, work, results)
     if args.only in (None, "pathing"):
         for variant in refl_variants + [v for v in ENGINE_PATH_VARIANTS if v in VARIANTS]:
