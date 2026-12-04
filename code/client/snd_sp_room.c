@@ -116,6 +116,13 @@ typedef struct {
 	int						estimates;
 	int						behind;			// its rays that first met a triangle from behind
 	int64_t					us;				// the job's time on its thread
+	// out, for s_spatialProfile (#348): its time apart, by SP_WorkerJobClock
+	int64_t					roomUs;			// its rooms' (the model's Estimate)
+	int64_t					heardUs;		// its couplings' (the model's Heard)
+	int						roomMaxUs;		// its longest room
+	spRoomCost_t			cost;			// its rooms' parts, added up
+	int64_t					wallUs;			// start to end, with the early fill's traces it served
+	int64_t					postedAt;		// when it was posted, Sys_Microseconds
 } spRoomJob_t;
 
 static spRoomScene_t	*sp_roomScene;				// the job's, or the next job's
@@ -139,6 +146,34 @@ static int			sp_roomBehind;					// rays that first met a triangle from behind (m
 static spPoseSet_t	sp_roomPoses;					// the movers' when the couplings were last measured again
 static int			sp_roomMoved;					// jobs that placed the movers anew
 static int64_t		sp_roomPlaceUs;					// their time placing them
+
+// for s_spatialProfile (#348), since the last s_info; main thread. When each
+// slot fell due for a new room or a coupling, 0 for neither: SP_RoomUpdate
+// marks them every frame, a job out or not, so a slot's delay counts its wait
+// for the job in flight too. A coupling that a mover's move made due counts
+// from the job that found it
+#define SP_ROOM_DELAY_BIN_MS	5
+#define SP_ROOM_DELAY_BINS		200			// 1 s; longer delays fall in the last
+#define SP_ROOM_JOB_BINS		5			// jobs' own times: under 10, 25, 50 and 75 ms, and longer
+static const int	sp_roomJobBinMs[SP_ROOM_JOB_BINS - 1] = { 10, 25, 50, 75 };
+typedef struct {
+	int			count;
+	int64_t		us;
+	int			maxUs;
+	int			bins[SP_ROOM_DELAY_BINS];
+} spRoomDelay_t;
+static int64_t		sp_roomDueAt[SP_REFL_SLOTS];
+static int64_t		sp_heardDueAt[SP_REFL_SLOTS];
+static struct {
+	int				jobs, rooms, couplings;
+	int64_t			jobUs, roomUs, heardUs, placeUs, servedUs;
+	int				roomMaxUs, servedMaxUs;
+	int				jobBins[SP_ROOM_JOB_BINS];
+	spRoomCost_t	cost;
+	// the longest job, and what it held
+	int				jobMaxUs, jobMaxRooms, jobMaxCouplings;
+	spRoomDelay_t	roomDelay, heardDelay;
+} sp_roomProf;
 
 
 // =======================================================================
@@ -264,9 +299,12 @@ static void SP_RoomTrace( void *ctx, const vec3_t start, const vec3_t end, rmHit
 
 static void SP_RoomEstimateModel( const spRoomScene_t *scene, const spRoomSettings_t *settings, const vec3_t origin, spRoom_t *out ) {
 	spRoomTraceCtx_t ctx = { scene, 0 };
+	const int64_t t0 = SP_WorkerJobClock();
 	rmRoom_t room;
 	int b;
 	RM_Estimate( origin, SP_RoomTrace, &ctx, &room );
+	Com_Memset( &out->cost, 0, sizeof( out->cost ) );
+	out->cost.pointsUs = SP_WorkerJobClock() - t0;
 	out->behind = ctx.behind;
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		out->params.decay[b] = room.decay[b];
@@ -336,22 +374,41 @@ static void SP_RoomParams( const spRoomModel_t *model, const spRoom_t *room, spR
 static void SP_RoomRunJob( spJob_t *job ) {
 	spRoomJob_t *j = (spRoomJob_t *)job;
 	const int64_t t0 = SP_WorkerJobClock();		// the early fill's runs inside it are the fill's (#293)
+	const int64_t wall0 = Sys_Microseconds();
+	int64_t t;
 	int i;
 	j->estimates = 0;
 	j->behind = 0;
+	j->roomUs = j->heardUs = 0;
+	j->roomMaxUs = 0;
+	Com_Memset( &j->cost, 0, sizeof( j->cost ) );
 	j->moved = SP_MoverScenePlace( &j->scene->movers, &j->poses );
 	j->placeUs = SP_WorkerJobClock() - t0;
 	for ( i = 0; i < j->count; i++ ) {
 		if ( i > 0 && j->settings.serve )
 			SP_WorkerServe();		// the early fill's trace, if it asked, between this job's parts
 		if ( j->item[i].newRoom ) {
+			const spRoomCost_t *c = &j->item[i].room.cost;
+			t = SP_WorkerJobClock();
 			j->model->Estimate( j->scene, &j->settings, j->item[i].at, &j->item[i].room );
+			t = SP_WorkerJobClock() - t;
+			j->roomUs += t;
+			j->roomMaxUs = MAX( j->roomMaxUs, (int)t );
+			j->cost.pointsUs += c->pointsUs;
+			j->cost.traceUs += c->traceUs;
+			j->cost.fitUs += c->fitUs;
+			j->cost.casts += c->casts;
+			j->cost.rays += c->rays;
+			j->cost.hits += c->hits;
 			j->estimates++;
 			j->behind += j->item[i].room.behind;
 		}
+		t = SP_WorkerJobClock();
 		j->item[i].coupling = j->model->Heard( j->scene, j->listener, &j->item[i].room );
+		j->heardUs += SP_WorkerJobClock() - t;
 	}
 	j->us = SP_WorkerJobClock() - t0;
+	j->wallUs = Sys_Microseconds() - wall0;
 }
 
 
@@ -373,6 +430,18 @@ static qboolean SP_RoomPosesMoved( const spPoseSet_t *a, const spPoseSet_t *b ) 
 				return qtrue;
 	}
 	return qfalse;
+}
+
+// whether slot s, in use at origin, needs a new room: it has none, or has
+// moved SP_ROOM_MOVE since its last
+static qboolean SP_RoomDue( int s, const vec3_t origin ) {
+	return !sp_roomKnown[s] || DistanceSquared( origin, sp_roomAt[s] ) >= SP_ROOM_MOVE * SP_ROOM_MOVE;
+}
+
+// whether slot s's coupling needs measuring again: it has a room, and the
+// listener has moved SP_ROOM_LISTENER_MOVE since its last
+static qboolean SP_RoomHeardDue( int s, const vec3_t listener ) {
+	return sp_roomKnown[s] && DistanceSquared( listener, sp_roomHeardFrom[s] ) >= SP_ROOM_LISTENER_MOVE * SP_ROOM_LISTENER_MOVE;
 }
 
 static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int couplings, int threads ) {
@@ -403,15 +472,14 @@ static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int coupli
 			sp_roomKnown[s] = qfalse;
 			continue;
 		}
-		if ( done < estimates && ( !sp_roomKnown[s] || DistanceSquared( slot->origin, sp_roomAt[s] ) >= SP_ROOM_MOVE * SP_ROOM_MOVE ) ) {
+		if ( done < estimates && SP_RoomDue( s, slot->origin ) ) {
 			// a new room, heard from where the listener is
 			j->item[j->count].slot = s;
 			j->item[j->count].newRoom = qtrue;
 			VectorCopy( slot->origin, j->item[j->count].at );
 			j->count++;
 			done++;
-		} else if ( sp_roomKnown[s] && heard < couplings
-			&& DistanceSquared( listener, sp_roomHeardFrom[s] ) >= SP_ROOM_LISTENER_MOVE * SP_ROOM_LISTENER_MOVE ) {
+		} else if ( heard < couplings && SP_RoomHeardDue( s, listener ) ) {
 			// the same room, heard from where the listener has moved to
 			j->item[j->count].slot = s;
 			j->item[j->count].newRoom = qfalse;
@@ -426,12 +494,80 @@ static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int coupli
 }
 
 
+// for s_spatialProfile: when each slot fell due (SP_RoomDue, SP_RoomHeardDue),
+// marked once until its room or coupling is sent
+static void SP_RoomMarkDue( const vec3_t listener, int64_t now ) {
+	const spSlotView_t *view = SP_SlotView();
+	int s;
+	for ( s = 0; s < SP_REFL_SLOTS; s++ ) {
+		const spSlotState_t *slot = &view->slots[s];
+		if ( !slot->used ) {
+			sp_roomDueAt[s] = sp_heardDueAt[s] = 0;
+			continue;
+		}
+		if ( !sp_roomDueAt[s] && SP_RoomDue( s, slot->origin ) )
+			sp_roomDueAt[s] = now;
+		if ( !sp_heardDueAt[s] && SP_RoomHeardDue( s, listener ) )
+			sp_heardDueAt[s] = now;
+	}
+}
+
+
+static void SP_RoomDelayAdd( spRoomDelay_t *d, int64_t us ) {
+	us = MAX( us, 0 );
+	d->count++;
+	d->us += us;
+	d->maxUs = MAX( d->maxUs, (int)us );
+	d->bins[MIN( us / ( SP_ROOM_DELAY_BIN_MS * 1000 ), SP_ROOM_DELAY_BINS - 1 )]++;
+}
+
+
+// a slot's room or coupling sent at now: its delay since it fell due, or since
+// the job was posted for one the job found due itself (*dueAt 0)
+static void SP_RoomDelaySent( spRoomDelay_t *d, int64_t *dueAt, int64_t posted, int64_t now ) {
+	SP_RoomDelayAdd( d, now - ( *dueAt ? *dueAt : posted ) );
+	*dueAt = 0;
+}
+
+
+static void SP_RoomProfileJob( const spRoomJob_t *j ) {
+	const int own = (int)j->us, served = (int)( j->wallUs - j->us );
+	int bin;
+	sp_roomProf.jobs++;
+	sp_roomProf.rooms += j->estimates;
+	sp_roomProf.couplings += j->count;		// every item measures its coupling
+	sp_roomProf.jobUs += j->us;
+	sp_roomProf.roomUs += j->roomUs;
+	sp_roomProf.heardUs += j->heardUs;
+	sp_roomProf.placeUs += j->placeUs;
+	sp_roomProf.servedUs += served;
+	sp_roomProf.servedMaxUs = MAX( sp_roomProf.servedMaxUs, served );
+	sp_roomProf.roomMaxUs = MAX( sp_roomProf.roomMaxUs, j->roomMaxUs );
+	sp_roomProf.cost.pointsUs += j->cost.pointsUs;
+	sp_roomProf.cost.traceUs += j->cost.traceUs;
+	sp_roomProf.cost.fitUs += j->cost.fitUs;
+	sp_roomProf.cost.casts += j->cost.casts;
+	sp_roomProf.cost.rays += j->cost.rays;
+	sp_roomProf.cost.hits += j->cost.hits;
+	for ( bin = 0; bin < SP_ROOM_JOB_BINS - 1 && own >= sp_roomJobBinMs[bin] * 1000; bin++ )
+		;
+	sp_roomProf.jobBins[bin]++;
+	if ( own > sp_roomProf.jobMaxUs ) {
+		sp_roomProf.jobMaxUs = own;
+		sp_roomProf.jobMaxRooms = j->estimates;
+		sp_roomProf.jobMaxCouplings = j->count;
+	}
+}
+
+
 // the job's results to the tail; a slot whose command doesn't fit is done again
 static void SP_RoomApply( void ) {
 	const spRoomJob_t *j = &sp_roomJob;
+	const int64_t now = Sys_Microseconds();
 	spCmd_t cmd;
 	int i;
 
+	SP_RoomProfileJob( j );
 	sp_roomEstimates += j->estimates;
 	sp_roomBehind += j->behind;
 	sp_roomMoved += j->moved;
@@ -455,7 +591,11 @@ static void SP_RoomApply( void ) {
 			VectorCopy( j->item[i].at, sp_roomAt[s] );
 			sp_roomOf[s] = j->item[i].room;
 			sp_roomKnown[s] = qtrue;
+			SP_RoomDelaySent( &sp_roomProf.roomDelay, &sp_roomDueAt[s], j->postedAt, now );
 		}
+		// a new room's coupling counts when one was due; a coupling alone always
+		if ( !j->item[i].newRoom || sp_heardDueAt[s] )
+			SP_RoomDelaySent( &sp_roomProf.heardDelay, &sp_heardDueAt[s], j->postedAt, now );
 		VectorCopy( j->listener, sp_roomHeardFrom[s] );
 	}
 }
@@ -474,6 +614,8 @@ static void SP_RoomSettle( void ) {
 
 void SP_RoomClear( void ) {
 	Com_Memset( sp_roomKnown, 0, sizeof( sp_roomKnown ) );
+	Com_Memset( sp_roomDueAt, 0, sizeof( sp_roomDueAt ) );
+	Com_Memset( sp_heardDueAt, 0, sizeof( sp_heardDueAt ) );
 	sp_roomLevel[0] = '\0';
 }
 
@@ -489,11 +631,13 @@ posts the next. level: the level loaded, as SP_LevelKey tells levels apart
 */
 void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 	const qboolean capture = CL_VideoRecording();
+	const int64_t now = Sys_Microseconds();
 
 	if ( Q_stricmp( level, sp_roomLevel ) ) {
 		SP_RoomClear();
 		Q_strncpyz( sp_roomLevel, level, sizeof( sp_roomLevel ) );
 	}
+	SP_RoomMarkDue( listener, now );
 	if ( sp_roomJobOut ) {
 		if ( !capture && !SP_WorkerDone( &sp_roomJob.job ) )
 			return;
@@ -508,6 +652,7 @@ void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 		// mode and the machine's cores
 		if ( SP_RoomCollect( listener, SP_REFL_SLOTS, SP_REFL_SLOTS, 1 ) ) {
 			sp_roomJob.settings.serve = qfalse;
+			sp_roomJob.postedAt = now;
 			SP_WorkerRun( &sp_roomJob.job );
 			SP_RoomApply();
 		}
@@ -515,6 +660,7 @@ void SP_RoomUpdate( const char *level, const vec3_t listener ) {
 	}
 	if ( SP_RoomCollect( listener, SP_ROOM_ESTIMATES, SP_ROOM_COUPLINGS, SP_ROOM_THREADS ) ) {
 		sp_roomJob.settings.serve = qtrue;		// without a worker it runs here, and serves nothing
+		sp_roomJob.postedAt = now;
 		SP_WorkerPost( &sp_roomJob.job );
 		sp_roomJobOut = !SP_WorkerDone( &sp_roomJob.job );
 		if ( !sp_roomJobOut )
@@ -618,6 +764,39 @@ void SP_RoomShutdown( void ) {
 }
 
 
+// a delay's line: how many, the mean, the bin 95% fall within, the longest
+static void SP_RoomPrintDelay( const char *what, const spRoomDelay_t *d ) {
+	int i, seen = 0;
+	for ( i = 0; i < SP_ROOM_DELAY_BINS - 1 && seen + d->bins[i] < 0.95 * d->count; i++ )
+		seen += d->bins[i];
+	Com_Printf( "  %s: %i, mean %.1f ms, 95%% within %s%i ms, longest %.1f ms\n", what, d->count,
+		d->count ? d->us / 1000.0 / d->count : 0.0, i == SP_ROOM_DELAY_BINS - 1 ? "over " : "",
+		( i + ( i < SP_ROOM_DELAY_BINS - 1 ) ) * SP_ROOM_DELAY_BIN_MS, d->maxUs / 1000.0 );
+}
+
+
+// s_spatialProfile's lines for the rooms since the last s_info (#348)
+static void SP_RoomPrintProfile( void ) {
+	const int jobs = MAX( sp_roomProf.jobs, 1 ), rooms = MAX( sp_roomProf.rooms, 1 ), couplings = MAX( sp_roomProf.couplings, 1 );
+	const spRoomCost_t *c = &sp_roomProf.cost;
+	const int rays = MAX( c->rays, 1 );
+	Com_Printf( "profile, rooms: %i jobs, own time mean %.2f ms, longest %.2f ms (%i rooms and %i couplings in it); "
+		"under 10, 25, 50 and 75 ms, and longer: %i %i %i %i %i\n", sp_roomProf.jobs, sp_roomProf.jobUs / 1000.0 / jobs,
+		sp_roomProf.jobMaxUs / 1000.0, sp_roomProf.jobMaxRooms, sp_roomProf.jobMaxCouplings, sp_roomProf.jobBins[0],
+		sp_roomProf.jobBins[1], sp_roomProf.jobBins[2], sp_roomProf.jobBins[3], sp_roomProf.jobBins[4] );
+	Com_Printf( "  rooms: %i, %.2f ms each, longest %.2f ms; points %.2f, trace %.2f, fit %.3f ms each; "
+		"%i rays each, %.2f hits and %.2f casts a ray, %.3f us a cast\n", sp_roomProf.rooms, sp_roomProf.roomUs / 1000.0 / rooms,
+		sp_roomProf.roomMaxUs / 1000.0, c->pointsUs / 1000.0 / rooms, c->traceUs / 1000.0 / rooms, c->fitUs / 1000.0 / rooms,
+		c->rays / rooms, (double)c->hits / rays, (double)c->casts / rays, c->casts ? (double)c->traceUs / c->casts : 0.0 );
+	Com_Printf( "  couplings: %i, %.0f us each; movers placed: %.0f us a job; the early fill's traces served inside the jobs: "
+		"%.1f ms in all, %.2f ms at most in one\n", sp_roomProf.couplings, (double)sp_roomProf.heardUs / couplings,
+		(double)sp_roomProf.placeUs / jobs, sp_roomProf.servedUs / 1000.0, sp_roomProf.servedMaxUs / 1000.0 );
+	Com_Printf( "  from falling due to sent:\n" );
+	SP_RoomPrintDelay( "new rooms", &sp_roomProf.roomDelay );
+	SP_RoomPrintDelay( "couplings", &sp_roomProf.heardDelay );
+}
+
+
 // for s_info
 void SP_RoomInfo( void ) {
 	Com_Printf( "rooms: %s, %s; %i estimated, %.2f ms each on average; %i rays met a surface from behind\n",
@@ -628,4 +807,7 @@ void SP_RoomInfo( void ) {
 	Com_Printf( "rooms: movers: %i triangles in inline models; placed anew for %i jobs, %.0f us each on average\n",
 		sp_roomScene ? SP_ModelTris( sp_roomScene->movers.models, NULL ) : 0, sp_roomMoved,
 		sp_roomMoved ? (double)sp_roomPlaceUs / sp_roomMoved : 0.0 );
+	if ( Cvar_VariableIntegerValue( "s_spatialProfile" ) )
+		SP_RoomPrintProfile();
+	Com_Memset( &sp_roomProf, 0, sizeof( sp_roomProf ) );
 }
