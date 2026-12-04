@@ -43,6 +43,7 @@ qboolean	SP_ImageActive( void );
 void		SP_ImageSetLevel( const spGeometry_t *geom, float minArea );
 void		SP_ImageSetSettings( const isSettings_t *settings, int intervalMs );
 float		SP_ImageWindow( void );		// seconds a tap may lag the direct sound
+void		SP_ImageSetCapture( qboolean capture );		// video capture: the passes in step with the mix (#347)
 void		SP_ImageDescribe( const spStats_t *st );
 // the tests: validity on the calling thread with level, every block, instead
 // of the worker's (with settings, or NULL for the live ones); level NULL

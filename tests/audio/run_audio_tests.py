@@ -267,12 +267,9 @@ ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT, REFL_DEFAULT_VA
 # ear (#275); a check of that calibration runs at these instead
 CALIBRATED_TONES = ["+set", "s_reflectionEarlyTone", "1", "+set", "s_reflectionTailHighDecay", "1"]
 PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing (#87, --hrtf-data)
-# the image sources' checks run on their own thread every
-# s_imageSourceInterval ms of wall-clock time (snd_sp_image.c), so they land
-# in a capture's mix blocks at blocks that vary from run to run, where the
-# tail's rooms are made at fixed blocks (snd_sp_room.c): the capture isn't
-# the same twice, with the fill or without it (#340)
-NOT_GOLDEN = (REFL_DEFAULT_VARIANT,)
+# every variant is golden: spatial-refl-default too, as under capture the
+# image sources' checks and the early fill's traces run in step with the
+# mix, as the tail's rooms do, not on their workers' clocks (#347)
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
 REFL_LEVEL_DB = (-20.0, 3.0)         # reflections relative to the direct sound, default s_reflectionGain
 REFL_T60 = (0.2, 3.0)                # seconds
@@ -307,8 +304,6 @@ IS_AB_REPEAT = 1e-4                  # the engine's tail with the image sources 
 IS_CLICK = "sound/test/click.wav"     # written by the A/B: one sample at full scale, then 100 ms of silence
 IS_CLICK_FIRST = 0.01                # s: the attack's window
 IS_CLICK_MIN_DB = -30.0              # the image sources' energy in it over the direct sound's, at least (#212: about -16; faded in, -45)
-AB_REFL_MIN_ENVELOPE_CORR = 0.75
-AB_REFL_MAX_LEVEL_DIFF_DB = 3.0
 EYE_HEIGHT = 26
 # q3dm2: a closed double door (inline models *1 and *2, 64x20x194 each, at
 # y -2526..-2506); the player is parked well away so it stays closed
@@ -3503,10 +3498,6 @@ def test_demo(args, work, results, golden):
                 peak = float(np.abs(a1).max())
                 results.add(f"demo {backend}: limiter keeps the peak below full scale",
                             "PASS" if peak <= LIMITER_CEILING + 1e-3 else "FAIL", "peak %.3f (ceiling %.2f)" % (peak, LIMITER_CEILING))
-            if backend in NOT_GOLDEN:
-                # randomised ray tracing: neither bit-exact nor golden
-                captures[backend] = (a1, rate)
-                continue
             if args.repeat:
                 _, _, d2, _ = capture_demo(args, work, backend, 2)
                 results.add(f"demo determinism {backend}", "PASS" if d1 == d2 else "FAIL",
@@ -3527,8 +3518,6 @@ def test_demo(args, work, results, golden):
         # stereo-pan variant is held to the tight A/B limits
         corr_min, level_max = (AB_HRTF_MIN_ENVELOPE_CORR, AB_HRTF_MAX_LEVEL_DIFF_DB) if other != "spatial" \
             else (AB_MIN_ENVELOPE_CORR, AB_MAX_LEVEL_DIFF_DB)
-        if other in NOT_GOLDEN:
-            corr_min, level_max = AB_REFL_MIN_ENVELOPE_CORR, AB_REFL_MAX_LEVEL_DIFF_DB
         ea, eb = envelope(a, ra), envelope(b, rb)
         m = min(len(ea), len(eb))
         corr = min(np.corrcoef(ea[:m, c], eb[:m, c])[0, 1] for c in range(2))
@@ -3628,7 +3617,7 @@ def main():
     # spatial-paths differs from spatial-hoa5 only by its pathing, which the
     # direct-sound tests don't run: it has the demo and the pathing test;
     # the engine's tails (spatial-refl-engine, -field, -default) likewise by their reflections: the demo and the reflection test
-    direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT) + ENGINE_TAIL_VARIANTS + NOT_GOLDEN]
+    direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT) + ENGINE_TAIL_VARIANTS]
     if args.only in (None, "positional"):
         test_default_tables(args, work, results)
         for variant in direct_variants:
