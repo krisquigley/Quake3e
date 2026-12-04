@@ -33,7 +33,9 @@ driver opens a 320x240 window for each run. Checks:
               coherence must follow the tables' diffuse field as MagLS's does;
               and that tail with its rooms from the engine's tracer
               ("spatial-refl-field", s_reflectionTail field, #216, the
-              default since #267).
+              default since #267). Both pin s_reflectionEarly none, the tail
+              alone; "spatial-refl-default" plays the reflections' defaults
+              (#340): that tail with the image sources and the early fill.
               Steam Audio's own decoder at order 3 ("spatial-refl3", #124)
               must be in use and keep order 1's early level and tail
               correlation, measured against "spatial-refl" on the same
@@ -295,7 +297,9 @@ REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflection
 REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder 3: Steam Audio's own decoder at order 3 (#124), the reflection test only
 REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17) with the estimate's rooms, no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
 REFL_FIELD_VARIANT = "spatial-refl-field"    # that tail with its rooms from the tracer's fields (#216), the default (#267); repeatable too
-ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT)
+# those two pin s_reflectionEarly none: the tail alone, as their goldens were recorded
+REFL_DEFAULT_VARIANT = "spatial-refl-default"  # the reflections' defaults (#340): the field tail, the image sources and the early fill
+ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT, REFL_DEFAULT_VARIANT)
 # The engine's early part and reverb at the tones they were calibrated at
 # against Steam Audio's (#261, #275). Their defaults are duller, chosen by
 # ear (#275); a check of that calibration runs at these instead
@@ -501,11 +505,14 @@ MIX_BLOCK = 256                            # s_spatialBlock, pinned for every ru
 DEVICE_FRAMES = 512                        # SP_DEVICE_FRAMES in snd_spatial.c
 
 # name -> extra engine arguments. "spatial" is pinned to stereo panning with
-# occlusion off, so it stays directly comparable with the classic mixer.
+# occlusion and reflections off, so it stays directly comparable with the
+# classic mixer: the engine's reflections, the default since #340, need no
+# library, so they would otherwise play.
 VARIANTS = {
     "base": ["+set", "s_backend", "base"],
     # the classic mixer hard-clips, so the limiter is off for the like-for-like comparison
-    "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0", "+set", "s_limiter", "0"],
+    "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0", "+set", "s_limiter", "0",
+                "+set", "s_reflections", "0"],
 }
 
 # s_spatialTest's placements (snd_spatial.c): forward, left, up
@@ -4013,6 +4020,8 @@ def main():
             return ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
                     "+set", "s_steamAudioLib", os.path.abspath(args.steamaudio), "+set", "s_hrtfRenderer", "steamaudio",
                     "+set", "s_reflectionDecoder", "steamaudio", "+set", "s_pathingEngine", "steamaudio",
+                    # Steam Audio's reflections, early part included, which are no longer the default (#340)
+                    "+set", "s_reflectionEngine", "steamaudio", "+set", "s_reflectionEarly", "steamaudio",
                     "+set", "s_hrtfFile", sofa, "+set", "s_reflections", str(reflections)]
         VARIANTS["spatial-hrtf"] = hrtf_variant("", 0)
         sofa = ""
@@ -4034,17 +4043,23 @@ def main():
         if not os.path.exists(args.hrtf_data):
             sys.exit(f"HRTF tables not found: {args.hrtf_data}")
         for variant, (renderer, _) in OWN_RENDERERS.items():
-            # Steam Audio's pathing, which without its library is none: the renderers alone
+            # no pathing and no reflections: the renderers alone
             VARIANTS[variant] = ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
-                                 "+set", "s_steamAudioLib", "", "+set", "s_reflections", "0", "+set", "s_pathingEngine", "steamaudio",
+                                 "+set", "s_steamAudioLib", "", "+set", "s_reflections", "0", "+set", "s_pathing", "0",
                                  "+set", "s_hrtfRenderer", renderer, "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
         # Steam-free: the engine's renderer and its own pathing, deterministic, so it has goldens
         VARIANTS[PATHS_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_pathing", "1", "+set", "s_pathingEngine", "engine"]
         # Steam-free reflections: the engine's late tail (#17), each variant
-        # naming its rooms' model, since the default is field (#267)
-        engine_tail = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
+        # naming its rooms' model, since the default is field (#267), and
+        # with no image sources, as their goldens were recorded before
+        # imagesource became the default (#340)
+        engine_tail = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine",
+                                                  "+set", "s_reflectionEarly", "none"]
         VARIANTS[REFL_ENGINE_VARIANT] = engine_tail + ["+set", "s_reflectionTail", "estimate"]
         VARIANTS[REFL_FIELD_VARIANT] = engine_tail + ["+set", "s_reflectionTail", "field"]
+        # the reflections as they are by default (#340), pinning none of their
+        # own cvars: the field tail, the image sources and the early fill
+        VARIANTS[REFL_DEFAULT_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1"]
 
     golden_file, golden = ({}, NoGolden()) if args.no_golden else load_golden(build)
     results = Results()

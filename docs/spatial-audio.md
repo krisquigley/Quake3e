@@ -11,7 +11,7 @@ A guide to the spatial sound backend (`s_backend spatial`): what each stage does
 | `classic` | the original Quake 3 mixer (`s_backend base`) |
 | `pan` | the new mixer, with stereo panning only |
 | `hrtf` | 3D positioning with an HRTF, and occlusion; no reflections |
-| `reflections-low`, `reflections`, `reflections-high` | the same, with reflections: Steam Audio's at, in turn, more rays, more bounces, longer responses, more sound positions and more frequent updates; or the engine's, with `s_reflectionEngine engine` |
+| `reflections-low`, `reflections`, `reflections-high` | the same, with reflections: the engine's (image sources, the early fill and the field tail, #340) at, in turn, more rays, more bounces, longer responses, more sound positions and more frequent updates; or Steam Audio's, with `s_reflectionEngine steamaudio` |
 
 The stages below are cvars on top of a profile. A latched cvar takes effect at the next `snd_restart`. `s_info` prints what is running: the renderer, the reflections, the output driver and its period, the latency below the callback where the driver reports it, and the underruns.
 
@@ -56,20 +56,22 @@ A sound blocked by walls also comes round them, and is heard from the doorway or
 
 [`s_reflections`](#s_reflections) turns on the reflections and the reverb of the level. [`s_reflectionEngine`](#s_reflectionengine) picks what makes them. [`s_reflectionGain`](#s_reflectiongain) sets their level.
 
+By default (#340) they are the engine's own and need no Steam Audio: the image sources and the early fill for the early part ([`s_reflectionEarly`](#s_reflectionearly) `imagesource`, [`s_reflectionFill`](#s_reflectionfill)), then the reverb, its rooms from the tracer's fields ([`s_reflectionTail`](#s_reflectiontail) `field`). That is the setting chosen by ear on #17, #261, #267 and #275. Steam Audio's reflections are still there, with `s_reflectionEngine steamaudio` and `s_reflectionEarly steamaudio`, until it is removed (#340). `s_reflectionEarly none` plays the engine's reverb with no image sources and no fill.
+
 What the level is made of sets how much each surface absorbs and scatters: stone, metal, wood, glass, tile, soft or fabric. A level cooked from a manifest (`tools/assets/cook_level.py`) can name the material of its surfaces by shader pattern, in its `surfaces` (#257). These are the same entries the physics takes, so a surface is one material for both, the first entry that matches it. Other surfaces, and every surface of a level without them (the retail maps), get a material guessed from the shader's flags and name. `s_surfaceMaterials` lists what each shader of the level gets, and from where.
 
-- **Steam Audio's** (the default) trace rays over the level's triangles ([`s_reflectionRays`](#s_reflectionrays), [`s_reflectionBounces`](#s_reflectionbounces)).
+- **Steam Audio's** (`steamaudio`) trace rays over the level's triangles ([`s_reflectionRays`](#s_reflectionrays), [`s_reflectionBounces`](#s_reflectionbounces)).
   - They do this every [`s_reflectionInterval`](#s_reflectioninterval) ms, for up to [`s_reflectionSources`](#s_reflectionsources) sound positions. Each response is [`s_reflectionDuration`](#s_reflectionduration) s long.
   - They are convolved in a lane of their own, off the device callback (#14), in blocks of [`s_reflectionBlock`](#s_reflectionblock) frames. That costs them the block plus a period of delay: 16 ms at 512 frames with a 256-frame period. Steam Audio's paths, the image sources and the engine's reverb stay in the mix block with no added delay. `s_reflectionBlock 0` convolves them in the mix block, as before.
   - They use Embree where the library has it ([`s_reflectionEmbree`](#s_reflectionembree)).
   - [`s_reflectionOrder 3`](#s_reflectionorder) renders the first [`s_reflectionEarlyTime`](#s_reflectionearlytime) s at order 3 (#12), for sharper directions.
   - [`s_reflectionDecoder`](#s_reflectiondecoder) `magls` (the default, #11) decodes them with the tables' MagLS decoder, rotated to the listener every block.
-- **The engine's** (`engine`, #17) are a late reverb for each sound position: a feedback delay network playing the room round it, from the level's triangles. They need no Steam Audio.
+- **The engine's** (`engine`, #17; the default, #340) are a late reverb for each sound position: a feedback delay network playing the room round it, from the level's triangles. They need no Steam Audio.
   - [`s_reflectionTail`](#s_reflectiontail) says where the room comes from: the engine's ray tracer's energy field there (`field`, #216; the default, chosen by ear, #267), or estimated from rays round the position (`estimate`).
   - The field's decays play as traced. It costs about 7 ms a room on the sound worker, against the estimate's 0.3 ms: 9 to 14% of a core on the `four` and `cpma65` demos, none of it on the audio callback.
   - [`s_reflectionDecayScale`](#s_reflectiondecayscale) sets the estimate's reverb length.
   - [`s_reflectionTailHighDecay`](#s_reflectiontailhighdecay) and [`s_reflectionTailLevel`](#s_reflectiontaillevel) set its tone and strength, with either room (#261): how much faster its highs die away than its lows, and its level in dB apart from its length. By default (chosen by ear, #275) above 8 kHz it dies away in a fifth of the room's time (`0.2`), at its calibrated level (`0`).
-- **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16) give the early reflections.
+- **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16; the default, #340) give the early reflections.
   - **What they are:** mirror images of each sound across the level's flat faces, played as delayed taps of the sound with no added latency.
   - **Validity:** each path is checked for a clear line on a thread of its own, every [`s_imageSourceInterval`](#s_imagesourceinterval) ms.
   - **A new sound's attack** (#212): its paths are found within a few ms of its start, not at the next check (1.3 ms on average on `four`, against 19 ms), and they start whole while what they read is still the silence before the sound, so the first reflections of a gunshot or a footstep are heard rather than faded in.
@@ -108,7 +110,7 @@ The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's
 `auto` uses SDL when the `SDL_AUDIODRIVER` environment variable names a driver other than the native one.
 
 [`s_spatialDriver`](#s_spatialdriver) picks how the mix reaches the device:
-- **In the device's callback.** `auto` renders there with SDL, PipeWire and Core Audio. [`s_spatialPeriod`](#s_spatialperiod) 0 picks the period: 128 frames (2.7 ms at 48 kHz), or 256 with Steam Audio's reflections. The mix block is made no larger than the period.
+- **In the device's callback.** `auto` renders there with SDL, PipeWire and Core Audio. [`s_spatialPeriod`](#s_spatialperiod) 0 picks the period: 128 frames (2.7 ms at 48 kHz), or 256 with Steam Audio's reflections (`s_reflectionEngine steamaudio`; the engine's, the default, keep 128). The mix block is made no larger than the period.
 - **Pushed ahead.** Otherwise the mix is pushed into the device's buffer ahead of playback ([`s_spatialMixAhead`](#s_spatialmixahead)), on a thread of its own ([`s_spatialThread`](#s_spatialthread)) or on the main thread. `auto` also falls back to push after the callback has run late repeatedly, or with `s_reflectionBlock 0` when Steam Audio's reflections are heavier than the `reflections` profile. In their lane, the default, they never are.
 
 `s_info` prints the driver, the period and the latency below the callback. For example: Core Audio on a MacBook's speakers, 926 frames (19.3 ms) at a 128-frame period. To measure from key press to sound with a microphone, use `s_latencyTest`; [`tools/audio/README.md`](../tools/audio/README.md#measuring-key-to-sound-latency-s_latencytest-7) has the procedure.
@@ -119,9 +121,9 @@ The cost differs a great deal. On macOS arm64, on the `four` demo, Steam Audio's
 - `tools/audio/hrtf_cook.py` cooks the tables from a SOFA file. Python needs numpy, scipy and h5py; see [`tools/audio/README.md`](../tools/audio/README.md#hrtf_cookpy).
 - The set we use is SADIE II KU100 `D1_48K_24bit_256tap_FIR_SOFA.sofa` (University of York, Apache 2.0, https://zenodo.org/records/12092466).
 - Point [`s_hrtfData`](#s_hrtfdata) at the cooked `.hrtf` file.
-- With these and no Steam Audio, the `hrtf` profile plays HRTF and occlusion. For reflections, add `s_reflections 1`, `s_reflectionEngine engine` and `s_reflectionEarly imagesource`.
+- With these and no Steam Audio, the `hrtf` profile plays HRTF and occlusion, and the `reflections` profiles add the engine's reflections: the image sources, the early fill and the reverb (the defaults since #340).
 
-**Steam Audio is optional.** It plays the `steamaudio` renderer, its own reflections and its own pathing.
+**Steam Audio is optional.** It plays the `steamaudio` renderer, and its own reflections and pathing when asked for (`s_reflectionEngine steamaudio`, `s_pathingEngine steamaudio`). It is being removed (#340).
 - **Library:** it is in the Steam Audio 4.8.1 SDK (`steamaudio_4.8.1.zip`, see [`code/steamaudio/README.md`](../code/steamaudio/README.md)), and is loaded at run time from [`s_steamAudioLib`](#s_steamaudiolib). Without it the engine still runs. The SDK has no library for Linux arm64 or Windows arm64.
 - **HRTF:** it takes its HRTF from a SOFA file ([`s_hrtfFile`](#s_hrtffile)). Leave that empty for its built-in HRTF, which has no data below about 45° down. The cooker also writes a `.sofa` copy for it, with smoothed spectra and no onset delay (1.70 ms less latency with SADIE II D1).
 
@@ -510,12 +512,13 @@ Spatial backend: seconds of each reflection response simulated. Requires snd_res
 
 #### `s_reflectionEarly`
 
-Default `steamaudio`; archived.
+Default `imagesource`; archived.
 
 Spatial backend, with s_reflections: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).
 
-- `steamaudio`: Steam Audio's reflections, convolved in blocks (default)
-- `imagesource`: the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 through the MagLS decoder (with Steam Audio's reflections, s_reflectionOrder 3 and s_reflectionDecoder magls). On top of Steam Audio's reflections as s_imageSourceHandOver says, or of the engine's tail (s_reflectionEngine engine). The level's faces are read only while this is set
+- `none`: no image sources: with the engine's tail, no early part apart from the tail's own start, and no early fill; with Steam Audio's reflections, its own early part
+- `steamaudio`: with Steam Audio's reflections, its own early part, convolved in blocks; with the engine's tail, as none
+- `imagesource`: the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 through the MagLS decoder (with Steam Audio's reflections, s_reflectionOrder 3 and s_reflectionDecoder magls). On top of Steam Audio's reflections as s_imageSourceHandOver says, or of the engine's tail (s_reflectionEngine engine). The level's faces are read only while this is set (default)
 
 Takes effect at once.
 
@@ -545,12 +548,12 @@ Spatial backend: trace reflections with Intel Embree (faster) instead of Steam A
 
 #### `s_reflectionEngine`
 
-Default `steamaudio`; archived, latched.
+Default `engine`; archived, latched.
 
 Spatial backend, with s_reflections: what makes the reflections and reverb.
 
-- `steamaudio`: Steam Audio's ray tracing and convolution (needs s_steamAudioLib) (default)
-- `engine`: the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, from the level's triangles (s_reflectionTail); needs no Steam Audio; its early reflections come from the image sources (s_reflectionEarly imagesource)
+- `steamaudio`: Steam Audio's ray tracing and convolution (needs s_steamAudioLib)
+- `engine`: the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, from the level's triangles (s_reflectionTail); needs no Steam Audio; its early reflections come from the image sources and the early fill (s_reflectionEarly imagesource, s_reflectionFill) (default)
 
 Requires snd_restart.
 
