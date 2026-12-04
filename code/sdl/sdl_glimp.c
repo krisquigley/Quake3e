@@ -568,6 +568,7 @@ static qboolean GLW_LoadVulkanLibrary( void )
 {
 	static const char *const names[] = { "libvulkan.1.dylib", "libMoltenVK.dylib" };
 	const char *dirs[] = { Sys_DefaultAppPath(), "/opt/homebrew/lib" };
+	const char *named = SDL_getenv( "SDL_VULKAN_LIBRARY" );
 	char path[ MAX_OSPATH ];
 	char error[ MAX_STRING_CHARS ];
 	int d, n;
@@ -579,7 +580,7 @@ static qboolean GLW_LoadVulkanLibrary( void )
 	Q_strncpyz( error, SDL_GetError(), sizeof( error ) );
 
 	// when SDL_VULKAN_LIBRARY names a library, that is the only one to try
-	if ( SDL_getenv( "SDL_VULKAN_LIBRARY" ) == NULL ) {
+	if ( named == NULL ) {
 		for ( d = 0; d < ARRAY_LEN( dirs ); d++ ) {
 			if ( dirs[ d ][ 0 ] == '\0' )
 				continue;
@@ -594,8 +595,14 @@ static qboolean GLW_LoadVulkanLibrary( void )
 	}
 
 	Com_Printf( S_COLOR_YELLOW "WARNING: no Vulkan library found (%s)\n", error );
-	Com_Printf( "On macOS the Vulkan renderer needs MoltenVK: install it with \"brew install molten-vk\", "
-		"put libMoltenVK.dylib in %s, or set SDL_VULKAN_LIBRARY to its path.\n", dirs[ 0 ] );
+	if ( named != NULL ) {
+		// the user named a library already: say that it is the one that failed
+		Com_Printf( "SDL_VULKAN_LIBRARY is set to \"%s\", which didn't load. On macOS the Vulkan renderer needs MoltenVK: "
+			"set it to libMoltenVK.dylib's path, or unset it to look in %s and %s.\n", named, dirs[ 0 ], dirs[ 1 ] );
+	} else {
+		Com_Printf( "On macOS the Vulkan renderer needs MoltenVK: install it with \"brew install molten-vk\", "
+			"put libMoltenVK.dylib in %s, or set SDL_VULKAN_LIBRARY to its path.\n", dirs[ 0 ] );
+	}
 	return qfalse;
 }
 #endif
