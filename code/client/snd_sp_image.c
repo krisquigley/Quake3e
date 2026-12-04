@@ -376,7 +376,7 @@ static void SP_ImageThread( void ) {
 	qboolean due = qtrue;
 	Snd_ThreadPreciseWaits();		// its timeout is the next update
 	while ( !Snd_AtomicGet( &sp_img.quit ) ) {
-		int interval, left;
+		int interval, now, left;
 
 		Snd_Lock( &sp_img.lock );
 		sp_img.stats.wakes++;
@@ -384,10 +384,11 @@ static void SP_ImageThread( void ) {
 		Snd_Unlock( &sp_img.lock );
 		Snd_Lock( &sp_img.workLock );
 		if ( !sp_img.capture ) {
-			if ( Sys_Milliseconds() - last >= interval )
+			now = Sys_Milliseconds();
+			if ( now - last >= interval )
 				due = qtrue;
 			if ( SP_ImagePass( due ) ) {
-				last = Sys_Milliseconds();
+				last = now;
 				due = qfalse;
 			}
 		}
