@@ -915,10 +915,10 @@ static int SP_ImageDest( const char **why ) {
 	*why = NULL;
 	if ( Q_stricmp( s_reflectionEarly->string, "imagesource" ) )
 		return SP_IMAGE_OFF;
-	if ( !SP_ImageAsked() ) {
-		*why = "they need s_reflections 1";
+	// s_reflections 0 turns every reflection off, the image sources' with
+	// them: nothing to warn about, now that imagesource is the default (#340)
+	if ( !SP_ImageAsked() )
 		return SP_IMAGE_OFF;
-	}
 	if ( !SP_ImageActive() ) {
 		*why = "they need s_hrtfRenderer hoa5, or MagLS tables (s_hrtfData) with Steam Audio's reflections at s_reflectionOrder 3 or with s_reflectionEngine engine";
 		return SP_IMAGE_OFF;
