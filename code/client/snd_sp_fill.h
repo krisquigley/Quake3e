@@ -60,6 +60,7 @@ void		SP_FillSetLevel( const spGeometry_t *geom );	// the tracer's scene, built 
 // and send each tap from a direction drawn from that (#344)
 void		SP_FillSetSettings( int rays, int bounces, int specularFrom, int direction );
 void		SP_FillUpdate( void );		// each frame: without the sound worker, the traces asked for run here (#253)
+void		SP_FillSetCapture( qboolean capture );		// video capture: the traces run on the game side (#347)
 void		SP_FillDescribe( const spStats_t *st );
 // s_reflectionTest: the fill's field at one place, traced now on this thread
 // with the live settings, the movers placed by poses (NULL: none); qfalse with no level

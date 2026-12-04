@@ -305,18 +305,60 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: microsoft/setup-msbuild@v3
-      - name: Build quake3e.sln (OpenGL), the dedicated server, then Vulkan
+      - name: Build quake3e.sln (the client and both renderer DLLs) and the dedicated server
         shell: cmd
         run: |
           echo ::add-matcher::.github/problem-matchers/msvc.json
           msbuild code\win32\msvc2017\quake3e.sln -t:quake3e -m -nologo -v:m -p:Configuration=Release -p:Platform=Win64 || exit /b 1
           msbuild code\win32\msvc2017\quake3e-ded.vcxproj -m -nologo -v:m -p:Configuration=Release -p:Platform=x64 || exit /b 1
-          msbuild code\win32\msvc2017\renderervk.vcxproj -m -nologo -v:m -p:Configuration=Release -p:Platform=x64 || exit /b 1
-          msbuild code\win32\msvc2017\quake3e.vcxproj -m -nologo -v:m -p:Configuration=Release -p:Platform=x64 || exit /b 1
-          dir code\win32\msvc2017\output\*.exe
+          dir code\win32\msvc2017\output\*.exe code\win32\msvc2017\output\*.dll
           dir code\win32\msvc2017\output\baseq3\hrtf\sadie2-d1-48k.hrtf || exit /b 1
+      # the runner has no GPU: the DLLs' names and exports, then the engine's
+      # choice of renderer where Vulkan can't start (#337)
+      - name: Renderer DLLs, and the fallback to OpenGL
+        run: |
+          python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch x86_64 \
+            --default vulkan --work "$RUNNER_TEMP/renderer-dlls"
       - name: Launcher (Windows paths and command line)
+        if: success() || failure()
         run: python tests/launcher/run_launcher_tests.py
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: msvc-results
+          path: |
+            ${{ runner.temp }}/renderer-dlls/**/qconsole.log
+            ${{ runner.temp }}/renderer-dlls/**/stdout.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # the other two platforms the MSVC projects build, built and checked but not
+  # run: the client, both renderer DLLs, their names and their exports (#337)
+  windows-msvc-build:
+    name: Windows MSVC ${{ matrix.platform }}, build only
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Win32
+            arch: x86
+          - platform: ARM64
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: microsoft/setup-msbuild@v3
+      - name: Build quake3e.sln (the client and both renderer DLLs)
+        shell: cmd
+        run: |
+          echo ::add-matcher::.github/problem-matchers/msvc.json
+          msbuild code\win32\msvc2017\quake3e.sln -t:quake3e -m -nologo -v:m -p:Configuration=Release -p:Platform=${{ matrix.platform }} || exit /b 1
+          dir code\win32\msvc2017\output\*.exe code\win32\msvc2017\output\*.dll
+      - name: Renderer DLLs (names, machine, GetRefAPI)
+        run: python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch ${{ matrix.arch }} --build-only
 
   windows-mingw:
     name: Windows MinGW x64

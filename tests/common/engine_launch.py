@@ -135,17 +135,20 @@ def find_engine(dedicated=False, root=None, configs=("release", "debug")):
 def engine_command(binary, basepath, homepath, renderer="opengl"):
     """[binary, fs_basepath, fs_homepath, fs_apppath, in_mouse,
     com_maxfpsUnfocused, cl_renderer]: the start of an engine command line,
-    for the caller to extend with its own settings."""
-    return [binary,
-            "+set", "fs_basepath", basepath,
-            "+set", "fs_homepath", homepath,
-            # an empty value would not clear it: the engine joins its arguments with spaces
-            "+set", "fs_apppath", os.path.join(homepath, NO_APP),
-            "+set", "in_mouse", "0",
-            # no unfocused cap: com_maxfps applies whether or not the window has the focus
-            "+set", "com_maxfpsUnfocused", "0",
-            # not the build's default (see above)
-            "+set", "cl_renderer", renderer]
+    for the caller to extend with its own settings. renderer=None leaves
+    cl_renderer at the build's default, for a test of that default."""
+    command = [binary,
+               "+set", "fs_basepath", basepath,
+               "+set", "fs_homepath", homepath,
+               # an empty value would not clear it: the engine joins its arguments with spaces
+               "+set", "fs_apppath", os.path.join(homepath, NO_APP),
+               "+set", "in_mouse", "0",
+               # no unfocused cap: com_maxfps applies whether or not the window has the focus
+               "+set", "com_maxfpsUnfocused", "0"]
+    if renderer is not None:
+        # not the build's default (see above)
+        command += ["+set", "cl_renderer", renderer]
+    return command
 
 
 def engine_env(**variables):
