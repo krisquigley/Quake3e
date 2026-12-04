@@ -1,0 +1,42 @@
+# Builds on macOS arm64, apart from ci.yml (#314). GitHub's macOS arm64
+# runners are scarce: a job often waits, and is cancelled if none comes within
+# about 15 minutes. In ci.yml that held up its run on main, and the runs of
+# the pushes after it, and a cancel turned the run red. Matt's side builds on
+# macOS locally.
+name: macOS
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+concurrency:
+  # one run at a time: a newer push replaces a run still waiting to start
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  macos-arm64:
+    name: macOS arm64 clang
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install packages
+        run: brew install sdl2
+      - name: Build
+        run: |
+          echo "::add-matcher::.github/problem-matchers/gcc.json"
+          make -j$(sysctl -n hw.logicalcpu) release
+          make -j$(sysctl -n hw.logicalcpu) qvm-pk3
+          ls build/release-darwin-aarch64/ build/release-darwin-aarch64/baseq3/

@@ -425,7 +425,7 @@ Spatial backend: most a sound can lose through walls, in dB (highest band; lower
 
 Default `1`; archived; 0 to 1, integer.
 
-Spatial backend: doors, platforms and other moving brushes block sound too.
+Spatial backend: doors, platforms and other moving brushes block sound too, and with the engine's pathing (s_pathingEngine engine) shut the paths round corners through them.
 
 #### `s_occlusionStrength`
 
@@ -564,7 +564,7 @@ Spatial backend: with s_reflectionEngine engine and s_reflectionEarly imagesourc
 
 Default `0`; archived; 0 to 1, integer.
 
-Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). 0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace.
+Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). 0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace: from 0 to 1 the taps glide to their directions over a block, from 1 to 0 they step back to all round in the next block, with no glide (#310).
 
 #### `s_reflectionFillMaxTaps`
 

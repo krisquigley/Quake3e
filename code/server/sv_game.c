@@ -360,11 +360,19 @@ void *GVM_ArgPtr( intptr_t intValue )
 // extension. Skeletons and animation poses from IQM models, so the server
 // knows where bones are; see code/skeleton/skel_batch.h.
 //
+// trap_SetRelevance_KQ( const char *provider, const char *params ): opt-in
+// extension, during GAME_INIT only. Chooses the network relevance provider
+// (bsp, everyone or interest) for this map instead of sv_relevance, until
+// the module shuts down; see SV_SetGameRelevance (sv_relevance.c).
+//
 // trap_DeterministicMath_KQ( int enable ): opt-in extension. While enabled
 // (or with com_deterministic 1), sin, cos, atan2, sqrt, acos and
 // AngleVectors give bit-identical results on every platform. Returns the
 // previous setting.
 #define SV_DETMATH VM_DeterministicMath( VM_GAME )
+
+// set while GAME_INIT runs: when trap_SetRelevance_KQ is allowed
+static qboolean sv_gameInitRunning;
 
 static qboolean SV_GetValue( char* value, int valueSize, const char* key )
 {
@@ -389,6 +397,12 @@ static qboolean SV_GetValue( char* value, int valueSize, const char* key )
 	if ( !Q_stricmp( key, "trap_SkeletonBatch_KQ_version" ) )
 	{
 		Com_sprintf( value, valueSize, "%i", SB_VERSION );
+		return qtrue;
+	}
+
+	if ( !Q_stricmp( key, "trap_SetRelevance_KQ" ) )
+	{
+		Com_sprintf( value, valueSize, "%i", G_SET_RELEVANCE );
 		return qtrue;
 	}
 
@@ -1032,6 +1046,11 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 	case G_SKELETON_BATCH:
 		return SkelVM_Batch( gvm, args[1], args[2], args[3], args[4] );
 
+	case G_SET_RELEVANCE:
+		// a null pointer is no provider, or no parameters
+		return SV_SetGameRelevance( args[1] ? (const char *)VMA(1) : NULL, args[2] ? (const char *)VMA(2) : NULL,
+			sv_gameInitRunning );
+
 	case G_CVAR_SETDESCRIPTION:
 		Cvar_SetDescription2( (const char*)VMA(1), (const char*)VMA(2) );
 		return 0;
@@ -1082,10 +1101,12 @@ void SV_ShutdownGameProgs( void ) {
 	if ( !gvm ) {
 		return;
 	}
+	sv_gameInitRunning = qfalse;	// even after an error inside GAME_INIT
 	VM_Call( gvm, 1, GAME_SHUTDOWN, qfalse );
 	VM_Free( gvm );
 	gvm = NULL;
 	FS_VM_CloseFiles( H_QAGAME );
+	SV_EndGameRelevance();
 
 	CM_ClearMap();
 }
@@ -1114,7 +1135,9 @@ static void SV_InitGameVM( qboolean restart ) {
 	
 	// use the current msec count for a random seed
 	// init for this gamestate
+	sv_gameInitRunning = qtrue;		// trap_SetRelevance_KQ may be called
 	VM_Call( gvm, 3, GAME_INIT, sv.time, Com_RandomSeed(), restart );
+	sv_gameInitRunning = qfalse;
 }
 
 
@@ -1129,7 +1152,10 @@ void SV_RestartGameProgs( void ) {
 	if ( !gvm ) {
 		return;
 	}
+	sv_gameInitRunning = qfalse;
 	VM_Call( gvm, 1, GAME_SHUTDOWN, qtrue );
+	// the module's relevance choice ends with it; GAME_INIT may choose again
+	SV_EndGameRelevance();
 
 	Hunk_AllocPreference( h_high );
 

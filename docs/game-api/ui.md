@@ -137,7 +137,7 @@ Numbers 109–111 are implicit: they follow `UI_CEIL` in the enum. They differ f
 
 | # | Name | GetValue key | Arguments | Returns | Behaviour |
 |---|---|---|---|---|---|
-| 109 | `UI_R_ADDREFENTITYTOSCENE2` | `trap_R_AddRefEntityToScene2` | `const refEntity_t *ent` | 0 | `shaderTime` read as integer milliseconds; see [cgame.md](cgame.md#extensions-112117-700-10001001) |
+| 109 | `UI_R_ADDREFENTITYTOSCENE2` | `trap_R_AddRefEntityToScene2` | `const refEntity_t *ent` | 0 | `shaderTime` read as integer milliseconds; see [cgame.md](cgame.md#extensions-112117-700-10001002) |
 | 110 | `UI_R_ADDLINEARLIGHTTOSCENE` | `trap_R_AddLinearLightToScene_Q3E` (only advertised if the renderer has it) | `const vec3_t start`, `const vec3_t end`, `float intensity`, `float r`, `float g`, `float b` | 0 | Line-segment dynamic light. Ignored if the renderer lacks it. |
 | 111 | `UI_CVAR_SETDESCRIPTION` | `trap_Cvar_SetDescription_Q3E` | `const char *name`, `const char *description` | 0 | `Cvar_SetDescription2` |
 | 700 | `UI_TRAP_GETVALUE` | — | `char *value`, `int size`, `const char *key` | `qboolean` | Checked (`value`, `size`). `UI_GetValue`; see [README.md](README.md#extension-discovery-trap_getvalue). |

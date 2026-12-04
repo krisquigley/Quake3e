@@ -1,11 +1,12 @@
-# Builds on every platform we ship, and the tests that need no retail Quake 3
-# data. Nothing here downloads, caches or uploads id's pak files: the tests
-# that need them stay local (tests/README.md).
+# Builds on Linux and Windows, and the tests that need no retail Quake 3 data;
+# macOS builds in macos.yml (#314). Nothing here downloads, caches or uploads
+# id's pak files: the tests that need them stay local (tests/README.md).
 name: CI
 
 on:
+  # PRs run for every change, so the checks main's ruleset requires always
+  # report; a docs-only PR skips every job below (a skipped job passes them)
   pull_request:
-    paths-ignore: ['**.md', 'docs/**']
   push:
     branches: [main]
     paths-ignore: ['**.md', 'docs/**']
@@ -31,10 +32,38 @@ env:
   STEAMAUDIO_LIB_SHA256: faf7c4d69e0f104366f6553cda38d3f946f761f7db223baf12663f6fbf2387da
 
 jobs:
+  # whether this PR changes anything besides Markdown and docs/: if not, every
+  # job below is skipped. Pushes to main are already filtered by paths-ignore.
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != pull_request ]; then
+            echo code=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}")
+          printf '%s\n' "$files"
+          if printf '%s\n' "$files" | grep -qvE '(\.md$|^docs/)'; then
+            echo code=true >> "$GITHUB_OUTPUT"
+          else
+            echo code=false >> "$GITHUB_OUTPUT"
+          fi
+
   # Linux gcc release build (warnings annotated on the PR), the QVMs, and the
   # tests that run the engine: audio without retail data, and tools/tests.
   linux:
     name: Linux gcc, engine tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -150,6 +179,8 @@ jobs:
   # deterministic maths and the rollback prototype.
   linux-native:
     name: Linux native tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -215,6 +246,8 @@ jobs:
   # it out (#184).
   assets:
     name: Asset cook
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -257,6 +290,8 @@ jobs:
 
   windows-msvc:
     name: Windows MSVC x64
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -276,6 +311,8 @@ jobs:
 
   windows-mingw:
     name: Windows MinGW x64
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
@@ -298,24 +335,3 @@ jobs:
           echo "::add-matcher::.github/problem-matchers/gcc.json"
           make -j$(nproc) release USE_SDL=0
           ls build/release-*/
-
-  # Not on PRs, and not blocking: macOS runners are scarce on this account
-  # (a run can wait an hour for one), and Matt's side builds on macOS locally.
-  macos-arm64:
-    name: macOS arm64 clang
-    if: github.event_name != 'pull_request'
-    runs-on: macos-15
-    timeout-minutes: 20
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - name: Install packages
-        run: brew install sdl2
-      - name: Build
-        run: |
-          echo "::add-matcher::.github/problem-matchers/gcc.json"
-          make -j$(sysctl -n hw.logicalcpu) release
-          make -j$(sysctl -n hw.logicalcpu) qvm-pk3
-          ls build/release-darwin-aarch64/ build/release-darwin-aarch64/baseq3/

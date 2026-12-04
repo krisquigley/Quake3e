@@ -126,33 +126,83 @@ void SP_MoverPoses( spPoseSet_t *out ) {
 }
 
 
+/*
+================
+SP_MoverBlocksSound
+
+Whether a mover blocks sound (#277): it does with solid brushes or patches,
+unless its entity is a trigger (classname trigger_*). The server marks every
+brush entity SOLID_BMODEL, so the jump pads and teleporters come in the
+snapshot with the doors, and their brushes are solid in the BSP
+(textures/common/trigger on q3dm6 and q3dm7); some have drawn sides too. But
+the game only touches them, and the cgame leaves them out of its solid list
+(CG_BuildSolidList). Neither the brush's shader nor its sides tell them from
+the doors: a caulked door's brushes are nodraw. The triggers are read from
+the entity lump once a level.
+
+The engine's pathing (snd_pathing.c) asks this; the occlusion, which traces
+every mover in sp_movers, doesn't yet.
+================
+*/
+static struct {
+	int		checksum, numModels;		// the level they were read for
+	byte	trigger[SP_MAX_MODELS];		// by inline model
+} sp_moverKinds;
+
+static void SP_ReadMoverKinds( void ) {
+	const char *p = CM_EntityString();
+	const char *tok;
+
+	Com_Memset( sp_moverKinds.trigger, 0, sizeof( sp_moverKinds.trigger ) );
+	sp_moverKinds.checksum = CM_Checksum();
+	sp_moverKinds.numModels = CM_NumInlineModels();
+	if ( !p )
+		return;
+	COM_BeginParseSession( "movers" );
+	for ( ;; ) {
+		char classname[MAX_QPATH] = "";
+		int model = 0;
+
+		tok = COM_Parse( &p );
+		if ( tok[0] != '{' )
+			break;
+		for ( ;; ) {
+			char key[MAX_TOKEN_CHARS];
+			tok = COM_Parse( &p );
+			if ( !tok[0] || tok[0] == '}' )
+				break;
+			Q_strncpyz( key, tok, sizeof( key ) );
+			tok = COM_Parse( &p );
+			if ( !Q_stricmp( key, "classname" ) )
+				Q_strncpyz( classname, tok, sizeof( classname ) );
+			else if ( !Q_stricmp( key, "model" ) && tok[0] == '*' )
+				model = atoi( tok + 1 );
+		}
+		if ( model > 0 && model < SP_MAX_MODELS && !Q_stricmpn( classname, "trigger_", 8 ) )
+			sp_moverKinds.trigger[model] = 1;
+		if ( !tok[0] )
+			break;
+	}
+}
+
+qboolean SP_MoverBlocksSound( int index ) {
+	clipHandle_t model;
+
+	if ( index <= 0 || index >= SP_MAX_MODELS || index >= CM_NumInlineModels() )
+		return qfalse;
+	if ( sp_moverKinds.checksum != CM_Checksum() || sp_moverKinds.numModels != CM_NumInlineModels() )
+		SP_ReadMoverKinds();
+	if ( sp_moverKinds.trigger[index] )
+		return qfalse;
+	model = CM_InlineModel( index );
+	return CM_ModelBrushes( model, CONTENTS_SOLID, NULL, 0 ) + CM_ModelPatches( model, CONTENTS_SOLID, NULL, 0 ) > 0;
+}
+
+
 static qboolean SP_Solid( const vec3_t p, const spMover_t *mover ) {
 	if ( mover )
 		return ( CM_TransformedPointContents( p, mover->model, mover->origin, mover->angles ) & CONTENTS_SOLID ) != 0;
 	return ( CM_PointContents( p, 0 ) & CONTENTS_SOLID ) != 0;
-}
-
-
-// does the segment a-b (grown by pad) touch the box?
-static qboolean SP_SegmentTouchesBox( const vec3_t a, const vec3_t b, float pad, const vec3_t mins, const vec3_t maxs ) {
-	float t0 = 0.0f, t1 = 1.0f;
-	int i;
-
-	for ( i = 0; i < 3; i++ ) {
-		const float lo = mins[i] - pad, hi = maxs[i] + pad, d = b[i] - a[i];
-		if ( fabsf( d ) < 1e-6f ) {
-			if ( a[i] < lo || a[i] > hi )
-				return qfalse;
-		} else {
-			float ta = ( lo - a[i] ) / d, tb = ( hi - a[i] ) / d;
-			if ( ta > tb ) { const float t = ta; ta = tb; tb = t; }
-			if ( ta > t0 ) t0 = ta;
-			if ( tb < t1 ) t1 = tb;
-			if ( t0 > t1 )
-				return qfalse;
-		}
-	}
-	return qtrue;
 }
 
 
@@ -233,7 +283,7 @@ static qboolean SP_RayLoss( const vec3_t start, const vec3_t end, const spMover_
 		vec3_t entry;
 		float thick;
 
-		if ( !SP_SegmentTouchesBox( start, end, 0.0f, movers[m]->absmin, movers[m]->absmax ) )
+		if ( !SND_SegmentTouchesBox( start, end, 0.0f, movers[m]->absmin, movers[m]->absmax ) )
 			continue;
 		CM_TransformedBoxTrace( &tr, start, end, vec3_origin, vec3_origin, movers[m]->model, CONTENTS_SOLID,
 			movers[m]->origin, movers[m]->angles, qfalse );
@@ -314,9 +364,9 @@ float SP_Occlusion( const vec3_t listener, const vec3_t source, float loss[SP_OC
 	if ( s_occlusionMovers->integer ) {
 		for ( i = 0; i < sp_numMovers; i++ ) {
 			const spMover_t *m = &sp_movers[i];
-			if ( !SP_SegmentTouchesBox( listener, source, SP_OCCL_RADIUS, m->absmin, m->absmax ) )
+			if ( !SND_SegmentTouchesBox( listener, source, SP_OCCL_RADIUS, m->absmin, m->absmax ) )
 				continue;
-			if ( SP_SegmentTouchesBox( source, source, 8.0f, m->absmin, m->absmax ) )
+			if ( SND_SoundFromMover( source, m->absmin, m->absmax ) )
 				continue;
 			movers[numMovers++] = m;
 		}

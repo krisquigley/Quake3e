@@ -264,5 +264,43 @@ Each forwards to the same-named function on `botlib_export->ai` (or `->aas` / th
 | 700 | `G_TRAP_GETVALUE` | (discovered through the `//trap_GetValue` cvar) | `char *value`, `int size`, `const char *key` | `qboolean` | Checked (`value`, `size`). `SV_GetValue`; see [README.md](README.md#extension-discovery-trap_getvalue). |
 | 1000 | `G_DETERMINISTIC_MATH` | `trap_DeterministicMath_KQ` | `int enable` | `qboolean`, the previous setting | Opt-in to bit-identical maths on every platform for `TRAP_SIN`, `TRAP_COS`, `TRAP_ATAN2`, `TRAP_SQRT` and `G_ANGLEVECTORS`. Off by default and whenever the module is loaded or unloaded; also on while `com_deterministic` is set. Sin and cos return NaN beyond ±1.6e6 radians. Explicitly numbered. |
 | 1001 | `G_PHYSICS_BATCH` | `trap_PhysicsBatch_KQ` (only advertised when the engine is built with physics, `USE_JOLT`) | `const void *cmds`, `int cmdBytes`, `void *results`, `int resultBytes` | `int`, the number of commands run | Checked (`cmds`, `results`). Runs a buffer of physics commands, in order, against this module's own Jolt world and writes one result record per command. Stops before a command whose result would not fit. The world is created on first use and destroyed when the module unloads, along with its 64 save slots. A malformed command (bad size, unknown op, bad slot) stops the module with `ERR_DROP`. The wire format is `code/physics/phys_batch.h`; `code/game/bg_physics.c` has a builder and a self test. Explicitly numbered. |
+| 1002 | `G_SKELETON_BATCH` | `trap_SkeletonBatch_KQ`; `trap_SkeletonBatch_KQ_version` gives the wire format's version (`SB_VERSION`, 1) | `const void *cmds`, `int cmdBytes`, `void *results`, `int resultBytes` | `int`, the number of commands run | Checked (`cmds`, `results`). Skeletons and animation poses from IQM models, the same in game and cgame (#47). Runs a buffer of commands in order (register a model, look up a joint, read an animation, pose joints in world space) and writes one result record per command. Stops before a command whose result would not fit. Each module has its own list of up to 64 models, freed when it unloads; poses keep no engine state. A malformed command (bad size, unknown op, bad model handle, joint or animation out of range, too many layers or joints) stops the module with `ERR_DROP`. The wire format is `code/skeleton/skel_batch.h`; `code/game/bg_skeleton.c` has a builder and a self test (`skeltest`, `cg_skeltest`). Explicitly numbered. |
+| 1003 | `G_SET_RELEVANCE` | `trap_SetRelevance_KQ` | `const char *provider`, `const char *params` | `qboolean`: `qtrue` if the provider is now in use | Chooses the server's network relevance provider for this map, overriding the cvar `sv_relevance`. Only during `GAME_INIT`; see [Choosing the relevance provider](#choosing-the-relevance-provider-trap_setrelevance_kq). A refused call returns `qfalse` and changes nothing. Explicitly numbered. |
 
 `SVF_SELF_PORTAL2_Q3E` is a flag, not a syscall; see [README.md](README.md#keys-that-exist-today).
+
+### Choosing the relevance provider (`trap_SetRelevance_KQ`)
+
+Network relevance decides which entities go into each client's snapshot. The server picks a provider when a map loads, from the cvar `sv_relevance` (`bsp` by default). A game module can choose instead:
+
+```c
+qboolean trap_SetRelevance_KQ( const char *provider, const char *params );	// 1003
+```
+
+Discover the number with `trap_GetValue( buf, size, "trap_SetRelevance_KQ" )` as for any extension ([policy.md](policy.md#how-to-add-an-extension), module side); a QVM calls it through a function pointer whose value is `~number`. `code/game/g_main.c` (`G_SetRelevance`) shows both.
+
+| `provider` | What each client's snapshot carries | `params` |
+|---|---|---|
+| `bsp` | The entities in the client's PVS and connected areas, as always | none: `""`, NULL or only spaces |
+| `everyone` | Every linked entity, and every area | none |
+| `interest` | The same entities as `bsp`, but only some of them get a new state each game frame, by priority; the rest keep the state the client last got (#170) | optional, below |
+
+`interest` parameters are words `name=value`, separated by spaces, each name at most once. Each replaces its server cvar for this map; a name left out keeps the cvar's value.
+
+| Name | Values | Replaces | Meaning |
+|---|---|---|---|
+| `budget` | 1 to 1024 | `sv_interestBudget` (64) | How many ranked entities per client get a new state each game frame |
+| `near` | 0 to 8192 | `sv_interestNear` (512) | Entities this close to a client, in its PVS, always get a new state |
+| `events` | 0 to 1024 | `sv_interestEvents` (13) | The first event `eType` (the game's `ET_EVENTS`): entities of this type and up always get a new state |
+| `weights` | 1 to 1000 each, up to 32, separated by commas | `sv_interestWeights` | The priority weight of each `eType` from 0 up; the last applies to every later type |
+
+Example: `trap_SetRelevance_KQ( "interest", "budget=32 near=256 weights=2,16,2,8" )`.
+
+Rules:
+
+- **Only during `GAME_INIT`.** At any other time the call returns `qfalse`. Call it before spawning entities; every provider links entities the same way, so entities linked earlier in `GAME_INIT` are unaffected either way.
+- **Refused calls change nothing.** An unknown provider, parameters for `bsp` or `everyone`, an unknown, repeated, malformed or out-of-range `interest` parameter: `qfalse`, and the provider in use (and any earlier choice in the same `GAME_INIT`) stays. A successful call replaces an earlier one.
+- **The choice lasts until the module shuts down**: a map change, the server stopping, or `map_restart`. `map_restart` shuts the module down and runs `GAME_INIT` again, so a game that wants its provider after a restart calls again there; without a call, the provider `sv_relevance` chose at map load comes back. The cvar itself is never changed.
+- **The game's own visibility calls stay on BSP** whatever the provider: `trap_InPVS`, `trap_InPVSIgnorePortals`, `trap_AreasConnected` and `trap_AdjustAreaPortalState` (decision 4 on #42). So do traces and entity clipping: a provider never changes which entities are linked.
+- Prints a warning to the server console when refusing (except for a NULL `provider`, refused silently), and `Network relevance: <provider>, chosen by the game` when accepted, with the parameters as the engine read them.
+- Spaces and tabs around and between `interest` parameters are ignored.

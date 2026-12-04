@@ -6,7 +6,7 @@ the same in every run.
 
     python3 tests/determinism/run_determinism.py
     python3 tests/determinism/run_determinism.py --map q3dm17 --bots sarge,doom,major --frames 4800
-    python3 tests/determinism/run_determinism.py --game cpma --bots arQon,rat --sv-fps 40
+    python3 tests/determinism/run_determinism.py --game cpma --bots arQon,rat --sv-fps 40 --skill 5
     python3 tests/determinism/run_determinism.py --snapshots --against <other build>/quake3e.ded.x64
 
 What the engine does (see com_deterministic and sv_snapshotHash):
@@ -18,6 +18,12 @@ What the engine does (see com_deterministic and sv_snapshotHash):
 
 By default a final run with a different seed checks that the hashes do change
 (otherwise the test would pass even if nothing were hashed).
+
+Every bot asked for must be in the game, or the run is a setup error: a bot
+that fails to load leaves the map empty, where every run, whatever its seed,
+gives the same frames. CPMA's bots (arQon, rat, aph) are defined for skill 5
+only; at any other skill botlib falls back to default_c.c, whose chat file
+CPMA can't load, so they need --skill 5 (#323).
 
 --snapshots (sv_snapshotHashDetail 2) also hashes each client's snapshot: the
 entity numbers and area bits network relevance chose to send it (S lines),
@@ -32,7 +38,11 @@ relevance API version 2 no R lines: whichever a run lacks is left out of the
 comparison, with a warning. --against-relevance <provider> runs the --against
 build with another provider (the same binary may be given): its snapshots must
 match, and the relevance state, which is the provider's own, isn't compared.
---set NAME VALUE sets a cvar in every run.
+--set NAME VALUE sets a cvar in every run, and --against-set NAME VALUE in the
+--against run only, after the others, so it can override them (for example
+sv_relevance, to check that a game module's own choice wins: #171).
+--pk3 FILE puts a pk3, such as this repo's QVMs (make qvm-pk3), in every
+run's mod folder.
 
 Exit status 0 when all runs match (and the different seed diverges), 1 when
 they don't, 2 on a setup error. A JSON report goes to --json if given.
@@ -87,6 +97,9 @@ def run_once(args, seed, workdir, label, engine=None, relevance=None):
     os.makedirs(home, exist_ok=True)
     gamedir = args.game
     hash_path = os.path.join(home, gamedir, HASH_FILE)
+    for pk3 in args.pk3 or []:
+        os.makedirs(os.path.join(home, gamedir), exist_ok=True)
+        shutil.copy(pk3, os.path.join(home, gamedir))
     cmd = engine_command(engine or args.engine, os.path.expanduser(args.basepath), home) + [
            "+set", "com_deterministic", "0" if args.control else "1",
            "+set", "com_seed", str(seed),
@@ -100,7 +113,7 @@ def run_once(args, seed, workdir, label, engine=None, relevance=None):
            "+set", "sv_snapshotHashDetail", "2" if args.snapshots else "1",
            "+set", "sv_relevance", relevance or args.relevance,
            "+set", "timelimit", "0", "+set", "fraglimit", "0"]
-    for name, value in args.set or []:
+    for name, value in (args.set or []) + (args.against_set or [] if label == "against" else []):
         cmd += ["+set", name, value]
     if args.game != "baseq3":
         cmd += ["+set", "fs_game", args.game]
@@ -133,6 +146,24 @@ def run_once(args, seed, workdir, label, engine=None, relevance=None):
     order, fr, det = read_frames(hash_path)
     return {"label": label, "seed": seed, "frames": len(order), "seconds": round(elapsed, 1),
             "exit": proc.returncode, "home": home, "order": order, "hashes": fr, "detail": det}
+
+
+def bots_missing(args, runs):
+    """Runs whose hashes hold fewer clients than the bots asked for, with the
+    console's bot errors."""
+    want = len([b for b in args.bots.split(",") if b])
+    bad = []
+    for r in runs:
+        clients = {k for d in r["detail"].values() for k in d if k.startswith("client ")}
+        if len(clients) < want:
+            errors = []
+            log = os.path.join(r["home"], "console.log")
+            if os.path.exists(log):
+                with open(log, encoding="ascii", errors="replace") as f:
+                    errors = [line.strip() for line in f
+                              if "BotAISetupClient failed" in line or "bots/" in line and "couldn't" in line]
+            bad.append((r, len(clients), errors))
+    return want, bad
 
 
 def first_divergence(a, b, limit, skip=()):
@@ -182,6 +213,9 @@ def main():
     ap.add_argument("--against-skip", action="append", metavar="KIND",
                     help="with --against-relevance, also leave this kind (e.g. update) out of that comparison")
     ap.add_argument("--set", nargs=2, action="append", metavar=("NAME", "VALUE"), help="set a cvar in every run")
+    ap.add_argument("--against-set", nargs=2, action="append", metavar=("NAME", "VALUE"),
+                    help="set a cvar in the --against run only, after --set and --relevance")
+    ap.add_argument("--pk3", action="append", metavar="FILE", help="copy this pk3 into every run's mod folder")
     ap.add_argument("--keep", action="store_true", help="keep the run folders (logs and hash files)")
     ap.add_argument("--json", help="write a JSON report here")
     args = ap.parse_args()
@@ -197,6 +231,10 @@ def main():
     if args.against and not os.path.isfile(args.against):
         print(f"No such binary: {args.against}", file=sys.stderr)
         return 2
+    for pk3 in args.pk3 or []:
+        if not os.path.isfile(pk3):
+            print(f"No such pk3: {pk3}", file=sys.stderr)
+            return 2
 
     workdir = tempfile.mkdtemp(prefix="q3det-")
     if "+" in workdir:
@@ -219,6 +257,19 @@ def main():
         # no '+' in labels: they become paths on the command line, where '+' starts a command
         other = run_once(args, args.seed + 1, workdir, f"seed{args.seed + 1}")
         print(f"  {other['label']}: {other['frames']} frames in {other['seconds']} s")
+
+    want, bad = bots_missing(args, runs + ([other] if other else []))
+    if bad:
+        sys.stdout.flush()
+        for r, n, errors in bad:
+            print(f"ERROR: {r['label']} has {n} of {want} bots in the game (see {r['home']}/console.log)",
+                  file=sys.stderr)
+            for line in errors[:6]:
+                print("    " + line, file=sys.stderr)
+        if args.game == "cpma" and args.skill != 5:
+            print("CPMA's bots are defined for skill 5 only: pass --skill 5.", file=sys.stderr)
+        print(f"Run folders: {workdir}")
+        return 2
 
     ok = True
     report = {"engine": args.engine, "game": args.game, "map": args.map, "bots": args.bots,
