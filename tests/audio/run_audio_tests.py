@@ -2224,7 +2224,7 @@ def test_pathing_door(args, work, results):
     home = os.path.join(work, "pathing-door")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
                      "+devmap", DOOR_MAP] + exec_script(home, "pathdoor", [
                          "wait 25", "noclip", "setviewpos %g %g %g 90" % DOOR_PLAYER, "wait 500",
                          "s_pathingDoorTest " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE),
@@ -2301,7 +2301,7 @@ def test_pathing_bobbing(args, work, results):
     home = os.path.join(work, "pathing-bobbing")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
                      "+devmap", BOB_MAP] + exec_script(home, "pathbob", [
                          "wait 25", "noclip", "setviewpos %g %g %g 0" % (spawn[0], spawn[1], spawn[2] + 40),
                          f"wait {BOB_SECONDS * 125}", "s_info", "quit"]))
@@ -2331,7 +2331,7 @@ def test_pathing_pads(args, work, results):
     home = os.path.join(work, "pathing-pads")
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
-    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125",
                      "+devmap", PAD_MAP] + exec_script(home, "pathpads", [
                          "wait 25", "noclip", "setviewpos %g %g %g 0" % above, "wait 100",
                          "s_pathingDoorTest " + " ".join("%g" % v for v in above + spawn), "quit"]))
