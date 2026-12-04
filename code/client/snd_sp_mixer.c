@@ -269,6 +269,7 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 		for ( i = 0; i < sp_block; i++ )
 			slot->pathIn[i] += src[i] * ( p0 + dp * i );
 		slot->lastPathFed = sp_mixtime;
+		slot->havePathFed = qtrue;
 	}
 	VectorMA( slot->sumPos, sp->reflTarget + 1e-6f, sp->origin, slot->sumPos );
 	slot->sumWeight += sp->reflTarget + 1e-6f;
@@ -1727,6 +1728,7 @@ static void SP_PublishSlots( void ) {
 		v->slots[i].playing = PTHV_Playing( &slot->paths );
 		VectorCopy( slot->origin, v->slots[i].origin );
 		v->slots[i].lastPathFed = slot->lastPathFed;
+		v->slots[i].havePathFed = slot->havePathFed;
 	}
 	SP_TriplePublish( &sp_slotLink );
 }

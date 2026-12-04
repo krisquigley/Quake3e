@@ -662,10 +662,11 @@ fades the paths of the others. Main thread, under the mixer's lock.
 
 Video capture starts the render clock wherever live play left it, which
 depends on how long the engine and the level took to start: input fed, or a
-search made, before the capture started counts as none (a slot that has never
-had pathing input reads 0, which a clock under a second takes as recent), and
-the rotation starts afresh, so the capture's searches don't depend on that
-time (#284). Live play keeps its schedule.
+search made, before the capture started counts as none, and the rotation
+starts afresh, so the capture's searches don't depend on that time (#284).
+Live play keeps its schedule. A slot that has never had pathing input has
+none to search for (havePathFed): its lastPathFed of 0 is a real clock value
+too, as snd_restart starts the clock at 0 again (#318).
 
 That holds for a capture started with the demo, as the tests do (+demo
 +video), before any slot is in use. A capture started in the middle of play
@@ -721,7 +722,7 @@ static void SP_PathSearch( void ) {
 		const int s = ( sp_gamePathNext + i ) % SP_REFL_SLOTS;
 		const spSlotState_t *slot = &view->slots[s];
 		const int since = mixtime - sp_gamePathSearched[s];
-		const qboolean wanted = on && slot->used && mixtime - slot->lastPathFed < hold && !SP_BeforeCapture( slot->lastPathFed );
+		const qboolean wanted = on && slot->used && slot->havePathFed && mixtime - slot->lastPathFed < hold && !SP_BeforeCapture( slot->lastPathFed );
 		cmd.u.paths.slot = s;
 		if ( !wanted ) {
 			if ( slot->playing ) {

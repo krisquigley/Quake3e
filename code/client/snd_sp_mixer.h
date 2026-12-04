@@ -44,6 +44,7 @@ typedef struct {
 	qboolean	pathFed;
 	float		pathIn[SP_MAX_BLOCK];	// the blocked part of the slot's sounds, for pathing
 	int			lastPathFed;		// sp_mixtime of the last block with pathing input
+	qboolean	havePathFed;		// lastPathFed is set: the clock starts at 0 again with snd_restart (#318)
 	// the engine's pathing (#87): the paths' voices (searched on the game side, played here)
 	pthVoices_t	paths;
 	// the engine's late tail (#17): made at init, with the room it plays
