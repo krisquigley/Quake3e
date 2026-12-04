@@ -655,6 +655,10 @@ def test_load(args, work, results):
         env, video = harness.headless_client(args, engine, os.path.join(work, "video-probe"))
         text, timed_out, status = harness.run_engine(cmd + video, os.path.join(home, "console.log"), args.timeout, env=env,
                                                      stop=lambda line: "ERROR:" in line)
+        skip = harness.vulkan_skip(case, text, os.path.join(home, "console.log"))
+        if skip:
+            results.append(skip)
+            continue
         problems = harness.engine_errors(text)
         if timed_out:
             problems.append(f"timed out after {args.timeout} s")
@@ -733,15 +737,7 @@ def main():
             print(f"work folder: {work}")
         else:
             shutil.rmtree(work, ignore_errors=True)
-    for r in results:
-        print(f"{'pass' if r['pass'] else 'FAIL'} {r['case']}: {r['detail']}")
-    failed = [r for r in results if not r["pass"]]
-    print(f"{'FAILED' if failed else 'all passed'} ({len(results)} checks, {time.time() - start:.0f} s)")
-    if args.json:
-        with open(args.json, "w", encoding="utf-8") as f:
-            json.dump({"build": harness.build_key(), "results": results}, f, indent=2)
-            f.write("\n")
-    return 1 if failed else 0
+    return harness.report(args, results, start)
 
 
 if __name__ == "__main__":

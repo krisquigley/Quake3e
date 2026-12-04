@@ -152,3 +152,37 @@ qboolean QVK_Init( void )
 
 	return qtrue;
 }
+
+
+/*
+** VKimp_LoadLibrary
+**
+** The Vulkan library alone, with no window, for CL_VulkanCanStart's check
+** before the renderer is chosen (#317): VK_GetInstanceProcAddr works until
+** VKimp_UnloadLibrary. qfalse, after a line saying why, when there is none.
+*/
+static qboolean vkLoadedForCheck; // VKimp_LoadLibrary loaded the library itself
+
+qboolean VKimp_LoadLibrary( void )
+{
+	vkLoadedForCheck = ( glw_state.VulkanLib == NULL );
+	if ( QVK_Init() )
+		return qtrue;
+
+	Com_Printf( S_COLOR_YELLOW "WARNING: no Vulkan library found\n" );
+	return qfalse;
+}
+
+
+/*
+** VKimp_UnloadLibrary
+**
+** Unloads the library only if VKimp_LoadLibrary loaded it. One the renderer
+** kept loaded across a restart (QVK_Shutdown( qfalse )) stays as it was.
+*/
+void VKimp_UnloadLibrary( void )
+{
+	if ( vkLoadedForCheck )
+		QVK_Shutdown( qtrue );
+	vkLoadedForCheck = qfalse;
+}

@@ -603,8 +603,7 @@ float SP_TailHeard( float share ) {
 The early part's gain per band, image sources and fill alike (#275): the
 tone (SP_BandTilt of tone, as amplitudes) and the strength in dB. Worked
 out on the game side when the settings change, so the render side only
-multiplies. 1 in each band at tone 1 and 0 dB, so the defaults change no
-sample.
+multiplies. 1 in each band at tone 1 and 0 dB, which change no sample.
 */
 void SP_EarlyGains( float tone, float levelDb, float gain[SND_BANDS] ) {
 	const float strength = powf( 10.0f, levelDb / 20.0f );

@@ -3172,6 +3172,7 @@ static void CL_ShutdownRef( refShutdownCode_t code ) {
 	if ( rendererLib ) {
 		Sys_UnloadLibrary( rendererLib );
 		rendererLib = NULL;
+		Cvar_Set( "cl_rendererLoaded", "" );
 	}
 #endif
 
@@ -3345,6 +3346,34 @@ static void CL_SetScaling( float factor, int captureWidth, int captureHeight ) {
 }
 
 
+#ifdef USE_RENDERER_DLOPEN
+// The line the engine prints when it loads OpenGL because Vulkan can't start
+// here. The test harnesses skip a Vulkan case that prints it (VULKAN_FALLBACK
+// in tests/common/engine_launch.py, and its copy in tests/assets): change
+// them together.
+#define CL_VULKAN_FALLBACK "Vulkan can't start here: using the OpenGL renderer"
+
+/*
+============
+CL_RendererThatCanStart
+
+The renderer to load for the one asked for: OpenGL in place of Vulkan when
+Vulkan can't start here (CL_VulkanCanStart, #317). cl_renderer keeps the
+choice, so the next start tries Vulkan again.
+============
+*/
+static const char *CL_RendererThatCanStart( const char *name ) {
+#if defined( USE_VULKAN_API ) && defined( USE_OPENGL_API )
+	if ( Q_stricmp( name, "vulkan" ) == 0 && !CL_VulkanCanStart() ) {
+		Com_Printf( S_COLOR_YELLOW "%s\n", CL_VULKAN_FALLBACK );
+		return "opengl";
+	}
+#endif
+	return name;
+}
+#endif
+
+
 /*
 ============
 CL_InitRef
@@ -3356,6 +3385,7 @@ static void CL_InitRef( void ) {
 #ifdef USE_RENDERER_DLOPEN
 	GetRefAPI_t		GetRefAPI;
 	char			dllName[ MAX_OSPATH ], *ospath;
+	const char		*renderer;
 #endif
 
 	CL_InitGLimp_Cvars();
@@ -3370,13 +3400,15 @@ static void CL_InitRef( void ) {
 #define REND_ARCH_STRING ARCH_STRING
 #endif
 
-	Com_sprintf( dllName, sizeof( dllName ), RENDERER_PREFIX "_%s_" REND_ARCH_STRING DLL_EXT, cl_renderer->string );
+	renderer = CL_RendererThatCanStart( cl_renderer->string );
+	Com_sprintf( dllName, sizeof( dllName ), RENDERER_PREFIX "_%s_" REND_ARCH_STRING DLL_EXT, renderer );
 	ospath = FS_BuildOSPath( Sys_DefaultBasePath(), dllName, NULL );
 	rendererLib = Sys_LoadLibrary( ospath );
 	if ( !rendererLib )
 	{
 		Cvar_ForceReset( "cl_renderer" );
-		Com_sprintf( dllName, sizeof( dllName ), RENDERER_PREFIX "_%s_" REND_ARCH_STRING DLL_EXT, cl_renderer->string );
+		renderer = CL_RendererThatCanStart( cl_renderer->string );
+		Com_sprintf( dllName, sizeof( dllName ), RENDERER_PREFIX "_%s_" REND_ARCH_STRING DLL_EXT, renderer );
 		ospath = FS_BuildOSPath( Sys_DefaultBasePath(), dllName, NULL );
 		rendererLib = Sys_LoadLibrary( ospath );
 		if ( !rendererLib )
@@ -3392,6 +3424,7 @@ static void CL_InitRef( void ) {
 		return;
 	}
 
+	Cvar_Set( "cl_rendererLoaded", renderer );
 	cl_renderer->modified = qfalse;
 #endif
 
@@ -3867,6 +3900,10 @@ static void CL_InitGLimp_Cvars( void )
 	if ( !isValidRenderer( cl_renderer->string ) ) {
 		Cvar_ForceReset( "cl_renderer" );
 	}
+
+	// set by CL_InitRef, cleared by CL_ShutdownRef
+	Cvar_SetDescription( Cvar_Get( "cl_rendererLoaded", "", CVAR_ROM ),
+		"The renderer loaded: opengl or vulkan. OpenGL when cl_renderer asks for Vulkan and Vulkan can't start here." );
 #endif
 }
 
