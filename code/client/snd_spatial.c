@@ -4678,7 +4678,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_CheckRange( s_reflectionFillDirection, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionFillDirection, "Spatial backend: with s_reflectionFill, whether the early fill leans toward where the room's early energy comes from (#253). "
 		"0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, "
-		"so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace." );
+		"so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace: from 0 to 1 the taps glide to their directions over a block, "
+		"from 1 to 0 they step back to all round in the next block, with no glide (#310)." );
 	s_reflectionEarlyTone = Cvar_Get( "s_reflectionEarlyTone", "1", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionEarlyTone, "0.1", "1", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionEarlyTone, "Spatial backend: the tone of the engine's early reflections, the image sources (s_reflectionEarly imagesource) and the early fill (s_reflectionFill) alike (#275): "
