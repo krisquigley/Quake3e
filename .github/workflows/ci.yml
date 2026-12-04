@@ -28,8 +28,6 @@ env:
   # pinned downloads: see tests/README.md for their licences
   SADIE_URL: https://zenodo.org/records/12092466/files/D1_HRIR_SOFA.zip?download=1
   SADIE_SHA256: 366321fa78f211bacc0ec6bea96701625b196a5db54ec16748b0eab0b9705f75
-  STEAMAUDIO_URL: https://github.com/ValveSoftware/steam-audio/releases/download/v4.8.1/steamaudio_4.8.1.zip
-  STEAMAUDIO_LIB_SHA256: faf7c4d69e0f104366f6553cda38d3f946f761f7db223baf12663f6fbf2387da
 
 jobs:
   # whether this PR changes anything besides Markdown and docs/: if not, every
@@ -119,10 +117,9 @@ jobs:
           else echo "tools/docs/cvar_reference.py not here yet (#149)"; fi
 
       # SADIE II D1 (Apache-2.0) from Zenodo, cooked with tools/audio/hrtf_cook.py:
-      # the .hrtf to check the shipped tables (data/hrtf) against, and the
-      # cooked .sofa for Steam Audio's variants. The audio tests play the
-      # shipped tables. Cached by the cooker's sources, so a change to the
-      # cooker cooks (and so tests it) again.
+      # the .hrtf to check the shipped tables (data/hrtf) against. The audio
+      # tests play the shipped tables. Cached by the cooker's sources, so a
+      # change to the cooker cooks (and so tests it) again.
       - name: Cache cooked HRTF
         id: hrtf
         uses: actions/cache@v6
@@ -137,34 +134,14 @@ jobs:
           echo "$SADIE_SHA256  $RUNNER_TEMP/sadie/D1.zip" | sha256sum -c -
           unzip -q -j "$RUNNER_TEMP/sadie/D1.zip" D1_HRIR_SOFA/D1_48K_24bit_256tap_FIR_SOFA.sofa -d "$RUNNER_TEMP/sadie"
           python3 tools/audio/hrtf_cook.py "$RUNNER_TEMP/sadie/D1_48K_24bit_256tap_FIR_SOFA.sofa" "$RUNNER_TEMP/hrtf/D1.hrtf" --report "$RUNNER_TEMP/hrtf/tables.json"
-          python3 tools/audio/hrtf_cook.py "$RUNNER_TEMP/sadie/D1_48K_24bit_256tap_FIR_SOFA.sofa" "$RUNNER_TEMP/hrtf/D1_cooked.sofa"
       # the shipped tables are what the cooker makes of SADIE's file (#340)
       - name: Shipped HRTF tables
         run: python3 tests/audio/check_shipped_hrtf.py "$RUNNER_TEMP/hrtf/D1.hrtf"
-
-      # Steam Audio 4.8.1 (Apache-2.0; bundles Intel IPP under Intel's
-      # Simplified Software License): only libphonon.so is kept.
-      - name: Cache Steam Audio
-        id: phonon
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/phonon
-          key: steamaudio-${{ env.STEAMAUDIO_LIB_SHA256 }}
-      - name: Fetch Steam Audio
-        if: steps.phonon.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/phonon"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/steamaudio.zip" "$STEAMAUDIO_URL"
-          unzip -q -j "$RUNNER_TEMP/steamaudio.zip" steamaudio/lib/linux-x64/libphonon.so -d "$RUNNER_TEMP/phonon"
-          echo "$STEAMAUDIO_LIB_SHA256  $RUNNER_TEMP/phonon/libphonon.so" | sha256sum -c -
-          rm "$RUNNER_TEMP/steamaudio.zip"
 
       - name: Audio tests (no retail data)
         run: |
           mkdir -p results
           xvfb-run -a python3 tests/audio/run_retail_free.py \
-            --hrtf-file "$RUNNER_TEMP/hrtf/D1_cooked.sofa" \
-            --steamaudio "$RUNNER_TEMP/phonon/libphonon.so" \
             --workdir "$RUNNER_TEMP/audio" --json results/audio.json
 
       - uses: actions/upload-artifact@v7

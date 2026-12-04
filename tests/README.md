@@ -38,8 +38,7 @@ The image-source A/B half skips itself when the data has no q3dm1. It runs these
 - **motion:** repeatable renders.
 - **width** and **cost:** reported.
 
-They run with the HRTF tables shipped in `data/hrtf` (#340), and with Steam
-Audio 4.8.1's `libphonon.so`.
+They run with the HRTF tables shipped in `data/hrtf` (#340).
 
 CI also cooks SADIE II D1 with `tools/audio/hrtf_cook.py`, and
 `tests/audio/check_shipped_hrtf.py` checks the shipped tables against that
@@ -63,8 +62,7 @@ goldens are only reported.
 
 Downloads, pinned by SHA-256 and cached:
 
-- **SADIE II D1:** from [Zenodo 12092466](https://zenodo.org/records/12092466), Apache-2.0 (University of York), for the cooker check and Steam Audio's SOFA file. The tests' tables are the shipped ones.
-- **Steam Audio 4.8.1:** from [its GitHub release](https://github.com/ValveSoftware/steam-audio/releases/tag/v4.8.1), Apache-2.0. Its binary bundles Intel IPP, under Intel's Simplified Software License.
+- **SADIE II D1:** from [Zenodo 12092466](https://zenodo.org/records/12092466), Apache-2.0 (University of York), for the cooker check. The tests' tables are the shipped ones.
 - **q3map2 and bspc:** built at their pinned commits by `tools/assets/build_maptools.py`. They are GPL tools that the cook only runs.
 
 ## What stays local
@@ -74,7 +72,7 @@ they are run by hand before a PR:
 
 ```sh
 make -j$(nproc) release qvm-pk3
-tests/audio/run_audio_tests.py --steamaudio libphonon.so --hrtf-file D1_48K_24bit_256tap_FIR_SOFA.sofa
+tests/audio/run_audio_tests.py
 tests/assets/run_asset_tests.py                 # load, bots and stale need pak0; cook doesn't
 tests/renderer/run_screenshot_tests.py          # goldens per machine, in ~/.cache
 tests/benchmark/run_timedemo.py                 # baseline per machine
@@ -90,7 +88,7 @@ tests/skeleton/run_qvm_skeleton.py
 
 The audio groups that need maps or the retail sounds stay local too:
 
-- the audio golden hashes. `spatial-sofa`'s are for SADIE's SOFA file as downloaded, so `--hrtf-file` takes that file here, not the cooked copy CI gives the retail-free run, which checks no goldens (#280). The engine's renderers' goldens are for the shipped tables, `--hrtf-data`'s default, so both builds play the same bytes (#340, #343);
+- the audio golden hashes. The engine's renderers' goldens are for the shipped tables, `--hrtf-data`'s default, so both builds play the same bytes (#340, #343);
 - `occlusion`, `reflection`, `pathing`, `speakers`, `demo`, `pull`, `latency` and `lead`;
 - the image-source A/B.
 
@@ -99,7 +97,7 @@ The audio groups that need maps or the retail sounds stay local too:
 ```sh
 make -j$(nproc) release qvm-pk3
 tools/tests/run_all.sh
-tests/audio/run_retail_free.py [--steamaudio libphonon.so --hrtf-file D1_cooked.sofa]
+tests/audio/run_retail_free.py
 tests/audio/check_shipped_hrtf.py <D1.hrtf>     # a fresh cook of SADIE II D1 (tools/audio/hrtf_cook.py)
 tests/physics/run_physics_tests.py && tests/skeleton/run_skeleton_tests.py && tests/detmath/run_detmath.py
 tests/rollback/run_rollback.py --seconds 30

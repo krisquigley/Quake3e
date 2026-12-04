@@ -33,7 +33,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 // where the taps go (spSettings_t.imageDest)
 #define SP_IMAGE_OFF		0
-#define SP_IMAGE_EARLY3		3			// the order-3 early reflections (s_reflectionOrder 3, MagLS), world frame
+#define SP_IMAGE_EARLY3		3			// the order-3 early reflections (the engine tail's early bus, MagLS), world frame
 #define SP_IMAGE_HOA5		5			// the order-5 bus of hoa5, the listener's frame
 
 // game side

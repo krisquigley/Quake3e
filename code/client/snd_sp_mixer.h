@@ -57,18 +57,13 @@ typedef struct {
 	float		couplingNow;		// gliding to it
 } spReflSlot_t;
 
-// a decode state of the reflections (SP_ReflectionsOut)
+// a decode state of the reflections (SP_TailsOut, SP_TailImagesOut)
 typedef struct {
-	ambBus_t	*bus;
-	float		R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];	// the last block's rotation
-	ambBus_t	*earlyBus;			// the early part at its own order (SPH_ReflectionsEarlyOrder)
-	float		earlyR[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];
+	ambBus_t	*bus;				// the tail's, at order 1
+	ambBus_t	*earlyBus;			// the image sources' early part, at order 3
+	float		earlyR[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS];	// the last block's rotation
 	qboolean	primed;
-	int			frames;				// the block it decodes: the render block, or the lane's (#14)
-	float		*work;				// SP_ReflectionsOutN's channels, frames each
-	// with the lane, the render side's decodes Steam Audio's paths (SP_PathsOut)
-	float		pathR[SND_SH_CHANNELS( 1 ) * SND_SH_CHANNELS( 1 )];
-	qboolean	pathPrimed;
+	int			frames;				// the block it decodes: the render block
 } spReflDecode_t;
 
 extern spChannel_t	sp_channels[MAX_CHANNELS];
@@ -92,13 +87,12 @@ extern ambDecoder_t		sp_reflDecoder;
 extern ambDecoder_t		sp_reflEarlyDecoder;
 extern spReflDecode_t	sp_reflDecode;
 void SP_NewReflDecode( spReflDecode_t *d );
-void SP_NewReflDecodeFrames( spReflDecode_t *d, int frames );
 void SP_FreeReflDecode( spReflDecode_t *d );
-void SP_ReflDecodeInit( qboolean tail );
+void SP_ReflDecodeInit( void );
 void SP_TailsInit( void );
 void SP_TailsFree( void );
 void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r );
-void			SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );	// the image sources (#16) over it, or over the lane
+void			SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );	// the image sources (#16) over it
 void SP_TailRoom( const spRoomParams_t *room, rvbParams_t *tail );
 float SP_TailHeard( float share );
 // a tone over the bands as an energy factor for band: high for the high
@@ -109,12 +103,6 @@ float SP_BandTilt( float high, int band );
 void SP_EarlyGains( float tone, float levelDb, float gain[SND_BANDS] );
 void SP_TailsRetune( void );
 void SP_ReflDecodeShutdown( void );
-// images: with the image sources' taps of the block (sp_imageEarly), when they go there
-void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images );
-// the same in d's block, with the settings given (the lane's, #14)
-void SP_ReflectionsOutN( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images, qboolean hrtf, qboolean magls );
-// with the lane, the render block's Steam Audio paths added into l and r
-void SP_PathsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r );
 float SP_Width( float radius, float dist );
 void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t origin, float masterVol, float radius,
 	qboolean headLocked, const spOccl_t *occl );

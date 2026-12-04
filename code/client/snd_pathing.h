@@ -44,8 +44,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_local.h"			// spPoseSet_t: the movers' poses (#229)
 #include "snd_acoustics.h"
 
-// linking two probes, also used by Steam Audio's bake (snd_steamaudio.c), so
-// the two graphs compare
+// linking two probes; Steam Audio's bake used the same until its removal
+// (#340), so the two graphs compared
 #define PTH_RADIUS		16.0f		// units round a probe where its rays start (0.5 m)
 #define PTH_SAMPLES		3			// points per probe: PTH_SAMPLES^2 rays per pair
 #define PTH_THRESHOLD	0.3f		// share of the rays that must get through

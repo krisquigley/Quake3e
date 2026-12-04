@@ -270,16 +270,6 @@ extern int	   sfxScratchIndex;
 qboolean S_Base_Init( soundInterface_t *si );
 qboolean S_Spatial_Init( soundInterface_t *si );
 
-// Steam Audio for the spatial backend (snd_steamaudio.c): the library and its
-// HRTF, for the steamaudio renderer and the reflections; blocks are frameSize
-// frames of mono input.
-qboolean	SPH_Init( const char *libName, const char *sofaPath, int rate, int frameSize );
-void		SPH_Shutdown( void );
-qboolean	SPH_Active( void );
-void		SPH_SetInterpolation( qboolean nearest );	// HRTF interpolation, nearest or bilinear
-const char	*SPH_Describe( void );
-// the binaural effect is a renderer: sr_steamAudio (snd_renderer.h)
-
 // level geometry for reflections (snd_geometry.c), in game coordinates
 typedef enum {
 	SP_MAT_STONE,			// default: concrete, brick, rock
@@ -292,8 +282,9 @@ typedef enum {
 	SP_NUM_MATERIALS
 } spMaterial_t;
 
-// a material's acoustic values, per band (SND_BANDS): Steam Audio's presets,
-// for its scene and for the engine's own room estimate (#17)
+// a material's acoustic values, per band (SND_BANDS), for the engine's room
+// estimate, tracer, image sources and fill (#17). They are Steam Audio's
+// presets, kept when it was removed (#340)
 typedef struct {
 	const char	*name;			// its sound class, as a level's materials name it (tools/assets/cook_level.py)
 	float	absorption[SND_BANDS];
@@ -436,8 +427,6 @@ typedef struct spGeometry_s {
 	int		numProbes;
 	float	probeSpacing;		// game units between neighbouring probes
 	int		levelChecksum;		// the collision map's (CM_Checksum) they were placed in: a bake for another build of the map is baked again (#237)
-	byte	*pathCache;			// an earlier bake of these probes, as saved to disk, or NULL
-	int		pathCacheSize;
 	// the inline models (#229), each a geometry of its own in its own frame,
 	// with faces and no visibility; models[0] (the world) and a model with no
 	// solid surfaces are NULL. Only the image sources and the early fill read them
@@ -463,122 +452,6 @@ spGeometry_t	*SP_CopyModels( const spGeometry_t *geom );
 // materials (NULL for none), which must hold SP_ModelTris' counts; returns
 // how many triangles
 int				SP_PlaceModels( const spGeometry_t *geom, const spPoseSet_t *poses, vec3_t *verts, int (*tris)[3], int *materials );
-
-// reflections through Steam Audio (snd_steamaudio.c). Each slot is one
-// sound position; the mixer feeds each slot's mono input per block and
-// gets one stereo reflection signal for all of them.
-typedef struct {
-	int			numSlots;			// sound positions simulated at once
-	float		duration;			// seconds of impulse response simulated
-	qboolean	convolution;		// convolve the whole response, or only the start (hybrid)
-	int			rays;
-	qboolean	embree;				// Intel Embree ray tracer instead of Steam Audio's own
-	int			order;				// Ambisonics order: 1, or 3 for the early part (#12)
-	float		earlyTime;			// seconds of the response at that order; the rest at order 1
-	int			frame;				// the lane's block (#14), a multiple of the render block; 0: the render block, no lane
-} sphReflSettings_t;
-
-qboolean	SPH_ReflectionsInit( const sphReflSettings_t *settings );
-void		SPH_ReflectionsSetLive( int bounces, int intervalMs );
-void		SPH_ReflectionsShutdown( void );
-qboolean	SPH_ReflectionsActive( void );
-const char	*SPH_ReflectionsDescribe( void );
-void		SPH_ReflectionsSetGeometry( spGeometry_t *geom );	// takes ownership; NULL = no level
-void		SPH_ReflectionsSetSync( qboolean sync );
-void		SPH_ReflectionsSimulate( void );
-void		SPH_ReflectionsUpdate( const vec3_t listener, vec3_t axis[3], const vec3_t *origins, const qboolean *active );
-void		SPH_ReflectionsReset( int slot );
-// the lane (#14): the reflection side runs on it, in blocks of
-// SPH_ReflectionsFrame, and the render side keeps Steam Audio's paths:
-// SPH_PathsReset gives a slot's new generation for the lane's
-// SPH_ReflectionsResetEffects; SPH_PathsProcess, SPH_PathsSetListener,
-// and SPH_PathsBus or SPH_PathsOutput each render block
-int			SPH_ReflectionsFrame( void );
-qboolean	SPH_ReflectionsSplit( void );
-void		SPH_ReflectionsSetLaneDelay( int frames );
-void		SPH_ReflectionsResetEffects( int slot, int gen );
-int			SPH_PathsReset( int slot );
-qboolean	SPH_PathsProcess( int slot, const float *pathMono );
-void		SPH_PathsSetListener( vec3_t axis[3] );
-qboolean	SPH_PathsBus( float *const *bus, float *pathL, float *pathR );
-void		SPH_PathsOutput( float *outL, float *outR, qboolean binaural );
-// pull rendering (#6): the render side runs on the device callback, so it
-// doesn't wait for the simulation's lock: it skips an update, or reuses the
-// slot's last simulation result, when the lock is held. Render side.
-void		SPH_SetRealtime( qboolean realtime );
-qboolean	SPH_ReflectionsProcess( int slot, const float *mono, const float *pathMono );
-qboolean	SPH_PathingReady( void );
-qboolean	SPH_PathingTakeCache( char *name, int nameSize, byte **data, int *size );	// a new bake to save
-void		SPH_PathingSetEnabled( qboolean enabled );
-qboolean	SPH_PathingArrival( int slot, vec3_t dir, float *spread, float *gain, float *eq );
-void		SPH_PathingSetRender( int mode );			// 0 ambisonic, 1 point source
-void		SPH_ReflectionsOutput( float *outL, float *outR, qboolean binaural );
-// the block's reflections as the engine's Ambisonics in the game's world
-// frame (snd_ambisonics.h), for its own decoder, and the paths rendered as
-// point sources; instead of SPH_ReflectionsOutput. Returns the order, or -1
-// when reflections are off.
-int			SPH_ReflectionsBus( float *const *bus, float *const *earlyBus, float *pathL, float *pathR );
-int			SPH_ReflectionsOrder( void );		// of SPH_ReflectionsBus's bus; -1 when reflections are off
-int			SPH_ReflectionsEarlyOrder( void );	// of its earlyBus; 0 when it has none
-// the image sources (#16) and Steam Audio's response: none, the response
-// after s_reflectionEarlyTime only, or the order-1 response whole
-#define SPH_IMAGES_OFF		0
-#define SPH_IMAGES_CUT		1
-#define SPH_IMAGES_KEEP		2
-void		SPH_ReflectionsSetImageSources( int mode );
-// s_reflectionOrderTest (#12): the order-3 split against single effects, and
-// the response's energy in orders 2 and 3 per bin
-#define SPH_ORDERTEST_BINS	300
-typedef struct {
-	float	earlySeconds;			// s_reflectionEarlyTime as used
-	float	peak;					// largest sample of the order-3 reference
-	float	diffLow;				// split at earlySeconds, orders 0-1, against order 1 throughout
-	float	diffHigh;				// split at earlySeconds, orders 2-3, against order 3 for earlySeconds
-	float	diffZero;				// split with no early part against order 1 throughout
-	float	diffFull;				// split with an early part the whole response against order 3 throughout
-	float	peakEarly;				// largest sample of orders 0-1 over the early time, from the main simulation
-	float	diffSims;				// orders 0-1 over the early time: the early simulation's against the main one's
-	int		bins;
-	float	binSeconds;
-	float	high[SPH_ORDERTEST_BINS];	// energy in orders 2 and 3, from an impulse
-	float	total[SPH_ORDERTEST_BINS];	// in all orders
-} sphOrderTest_t;
-qboolean	SPH_ReflectionsOrderTest( int slot, sphOrderTest_t *t );
-// s_reflectionTest (#17): Steam Audio's response from source to listener,
-// the energy field its omnidirectional channel was made from, per band
-// (SND_BANDS) per bin, over a unit source's at 1 m
-#define SPH_ENERGY_BINS		400
-typedef struct {
-	int		bins;
-	float	binSeconds;
-	float	energy[SND_BANDS][SPH_ENERGY_BINS];
-	float	reverbTimes[SND_BANDS];		// as Steam Audio reports them with the response
-	float	fitResidual;				// the share of the response's energy its fit leaves (SA_EnergyFit)
-	float	roundTripRms, roundTripMax;	// dB: the fit's round trip on a known field
-	int64_t	simUs;						// its simulation's time
-	int		sources, threads;			// the simulation's
-	// the simulation alone timed for 1, 4 and 32 sources, on the live
-	// simulator's threads and on TR_DefaultThreads (#198)
-#define SPH_TIMED_COUNTS	3
-	int64_t	timedUs[2][SPH_TIMED_COUNTS];	// 0 where it couldn't run
-	int		timedThreads[2];
-	int		rays, bounces, order;
-	float	duration;
-} sphEnergyTest_t;
-qboolean	SPH_ReflectionsEnergyTest( const vec3_t listener, vec3_t axis[3], const vec3_t source, sphEnergyTest_t *t );
-// #344: Steam Audio's order-3 early part over duration s as an energy field,
-// each of its 16 terms per band per bin in the tracer's convention (real
-// orthonormal SH, ACN, the game's world axes), over a unit source's at 1 m
-#define SPH_EARLY_CHANNELS	16
-#define SPH_EARLY_BINS		40
-typedef struct {
-	int		bins;
-	float	binSeconds;
-	float	energy[SPH_EARLY_CHANNELS][SND_BANDS][SPH_EARLY_BINS];
-	float	fitResidual;				// of channel 0
-	float	roundTripRms, roundTripMax;	// dB, every channel
-} sphEarlyField_t;
-qboolean	SPH_ReflectionsEarlyField( const vec3_t listener, vec3_t axis[3], const vec3_t source, float duration, sphEarlyField_t *t );
 
 // Optional requests from the active backend to the device layer, read by
 // SNDDMA_Init. Zero means "no preference". Drivers may ignore them.
