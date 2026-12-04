@@ -15,10 +15,13 @@ in stages and says how far it got:
 2. DLLs: each is a PE file for the right machine, and exports GetRefAPI,
    which CL_InitRef looks up;
 3. runs (not with --build-only): the engine with no cl_renderer, so the
-   build's default, and with cl_renderer vulkan. Each run's log must show:
+   build's default, and with the other renderer by name (cl_renderer opengl
+   when the default is vulkan, vulkan when it's opengl). Each run's log must
+   show:
    - the renderer it chose: OpenGL's or Vulkan's start-up in
-     code/win32/win_glimp.c. With Vulkan asked for, either #317's fallback
-     line and OpenGL, or Vulkan, where the machine has a driver;
+     code/win32/win_glimp.c. With OpenGL asked for, OpenGL with no fallback
+     line. With Vulkan asked for, either #317's fallback line and OpenGL, or
+     Vulkan, where the machine has a driver;
    - the renderer DLL loaded: CL_InitRef's "Initializing Renderer", then the
      DLL's own R_Init, with no "Failed to load renderer".
    What happened after that is reported, not checked: whether the runner can
@@ -33,7 +36,7 @@ code/win32/win_main.c). So the check reads the log as the engine runs, and
 stops the engine after an error, once the log has been quiet for a while, or
 at a timeout.
 
-    python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch x86_64 --default opengl
+    python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch x86_64 --default vulkan
     python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch arm64 --build-only
 """
 
@@ -221,7 +224,7 @@ def check_run(report, label, log, ended, wanted):
     elif wanted == "vulkan":
         report.check(fallback and chose == "opengl", "Vulkan can't start here, so OpenGL: '%s'" % VULKAN_FALLBACK)
     else:
-        report.check(chose == "opengl" and not fallback, "OpenGL, with no fallback")
+        report.check(chose == "opengl" and not fallback, "OpenGL's DLL started OpenGL directly, with no fallback line")
     if chose and STARTED[chose] in log:
         report.note([l for l in lines if l.startswith(STARTED[chose])][0].strip())
     elif chose:
@@ -261,10 +264,10 @@ def main():
     os.makedirs(work, exist_ok=True)
     base = make_base(work)
     engine = os.path.abspath(engine)
-    # the build's default, then Vulkan by name where the default isn't Vulkan
-    runs = [("no cl_renderer: the build's default, %s" % args.default, None, args.default)]
-    if args.default != "vulkan":
-        runs.append(("cl_renderer vulkan", "vulkan", "vulkan"))
+    # the build's default, then the other renderer by name
+    other = [r for r in RENDERERS if r != args.default][0]
+    runs = [("no cl_renderer: the build's default, %s" % args.default, None, args.default),
+            ("cl_renderer %s" % other, other, other)]
     for i, (label, asked, wanted) in enumerate(runs):
         log, ended = run_engine(engine, base, os.path.join(work, "home%d" % i), asked, args.timeout)
         check_run(report, label, log, ended, wanted)

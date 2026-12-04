@@ -65,7 +65,8 @@ Downloads, pinned by SHA-256 and cached:
 `tests/renderer/run_renderer_dlls.py` checks a Windows build that loads its renderers at run time (#337), in stages, and prints how far it got:
 - **Files:** the engine and both renderer DLLs are there, under the names `cl_main.c` asks for.
 - **DLLs:** each is a PE file for the build's machine, and exports `GetRefAPI`.
-- **Runs (x64 only):** the engine started with no `cl_renderer`, so with the build's default. If that default isn't Vulkan, a second run sets `cl_renderer vulkan`.
+- **Runs (x64 only):** the engine started with no `cl_renderer`, so with the build's default, then with the other renderer by name: `cl_renderer opengl` when the default is Vulkan, `cl_renderer vulkan` when it's OpenGL.
+  - With OpenGL asked for, the log must show the OpenGL DLL starting OpenGL directly, with no fallback line.
   - The game folder holds only a stub `default.cfg` (`fs_basegame ciboot`), so no retail data is needed.
   - CI's Windows runners have no GPU, so with Vulkan asked for, the log must show #317's fallback line, then the OpenGL DLL loading and running `R_Init`.
   - Whether OpenGL then starts in the runner's software OpenGL 1.1 is reported, not checked. So is how start-up ended. Without `ui.qvm` it ends at the UI, in an error dialog that waits for a click. The check stops the engine after an error, after 10 s with no new line, or at a timeout.
