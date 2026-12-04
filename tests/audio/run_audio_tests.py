@@ -1019,7 +1019,7 @@ def test_door(args, work, results, variant):
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     out = run_engine(args, home, VARIANTS[variant] + [
-        "+set", "s_occlusion", "1", "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+set", "s_occlusion", "1", "+set", "com_maxfps", "125",
         "+devmap", DOOR_MAP, "+wait 25", "+noclip", "+setviewpos %g %g %g 90" % DOOR_PLAYER, "+wait 500",
         f"+s_occlusionTest {POSITIONAL_SOUND} door.wav " + " ".join("%g" % v for v in DOOR_LISTENER + DOOR_SOURCE),
         "+quit"])
@@ -2004,7 +2004,7 @@ def test_imagesource_door(args, work, results):
     cmds.append("s_info")
     out = run_engine(args, home, VARIANTS[REFL_ENGINE_VARIANT] + [
         "+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1",
-        "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+        "+set", "com_maxfps", "125",
         "+devmap", DOOR_MAP] + exec_script(home, "door", cmds) + ["+quit"])
     paths = re.findall(r"reflectiontest: image sources: (\d+) movers placed with (\d+) faces that reflect and (\d+) triangles; "
                        r"(\d+) paths, (\d+) of them off movers", out)
@@ -2988,7 +2988,7 @@ def test_level_key(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + extra + [
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", mapname, "+wait 250", "+s_levelKeyTest", "+quit"])
         m = re.search(r"levelkeytest: (\S+) -> (\S+): " + ", ".join(f"{u} (\\S+)" for u in LEVEL_KEY_USERS), out)
         if not m:
@@ -3013,7 +3013,7 @@ def test_speakers(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + [
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", mapname, "+wait 250", "+s_mapSpeakers check", "+quit"])
         head = re.search(r"mapspeakers: maps/(\S+)\.bsp: (\d+) looping speakers", out)
         now = re.search(r"mapspeakers: loops now: (\d+) from S_AddRealLoopingSound, (\d+) of them matched; "
@@ -3092,7 +3092,7 @@ def test_speaker_kinds(args, work, results):
         shutil.rmtree(home, ignore_errors=True)
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS[variant] + [
-            "+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125",
+            "+set", "com_maxfps", "125",
             "+devmap", mapname, "+wait 250", "+s_mapSpeakers check", "+quit"])
         counts = re.search(r"mapspeakers: (\d+) one-shot speakers, (\d+) global speakers", out)
         one = re.search(r"mapspeakers: check one-shots: of (\d+) speakers, (\d+) wide at their origin, (\d+) with "
@@ -3156,7 +3156,7 @@ def test_global_speakers_end_to_end(args, work, results):
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     # in a script, so that each setting comes before its tests (the command line's +set all run at startup)
-    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125", "+set", "com_maxfpsUnfocused", "125"]
+    out = run_engine(args, home, VARIANTS[variant] + ["+set", "com_maxfps", "125"]
                      + exec_script(home, "globals", [
                          f"devmap {mapname}", "wait 250",
                          "set s_globalSpeakersLocal 0", f"s_localSoundTest {narration}", f"s_localSoundTest {atmosphere}",
@@ -3287,7 +3287,7 @@ def test_lead(args, work, results):
             out = run_engine(args, home, [
                 *load_args, "+set", "s_volume", "0",
                 "+set", "s_spatialThread", str(thread), "+set", "s_spatialMixAhead", "%g" % ahead,
-                "+set", "com_maxfps", str(LEAD_FPS), "+set", "com_maxfpsUnfocused", str(LEAD_FPS),
+                "+set", "com_maxfps", str(LEAD_FPS),
                 "+set", "sv_maxclients", "12"] + script + ["+quit"],
                 audio_device=True, timeout=args.lead_seconds + LEAD_WARMUP + 300)
             wall = time.time() - start
@@ -3367,7 +3367,7 @@ def test_pull(args, work, results, golden):
                                             f"wait {2 * PULL_FPS}", "s_info", "quit"])
         out = run_engine(args, home, VARIANTS[variant] + [
             "+set", "s_spatialDriver", "pull", "+set", "s_spatialPeriod", str(period),
-            "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+            "+set", "com_maxfps", str(PULL_FPS)] + script + ["+quit"])
         blocks = out.split("----- Sound Info -----")[1:]
         mixer = [re.search(r"mixer: the device callback, period (\d+) frames \(([0-9.]+) ms\), block (\d+)", b) for b in blocks]
         calls = [re.search(r"callback: (\d+) calls, mean (\d+) us \(([0-9.]+)% of the period\); since the last s_info, "
@@ -3412,8 +3412,7 @@ def test_pull(args, work, results, golden):
         script = exec_script(home, "late", [f"devmap {OCCLUSION_MAP}", f"wait {PULL_FPS}", "set s_spatialTestLateCallback 12000",
                                             f"wait {4 * PULL_FPS}", "s_info", f"wait {2 * PULL_FPS}", "s_info", "quit"])
         out = run_engine(args, home, VARIANTS[variant] + [
-            "+set", "s_spatialDriver", driver, "+set", "com_maxfps", str(PULL_FPS),
-            "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+            "+set", "s_spatialDriver", driver, "+set", "com_maxfps", str(PULL_FPS)] + script + ["+quit"])
         switched = len(re.findall(r"the device callback ran late \d+ times", out))
         info = out.split("----- Sound Info -----")[-1]
         if falls:
@@ -3435,7 +3434,7 @@ def test_pull(args, work, results, golden):
                                                  f"wait {2 * PULL_FPS}", "s_info", "quit"])
             out = run_engine(args, home, VARIANTS[REFL_VARIANT] + [
                 "+set", "s_spatialDriver", "auto", "+set", "s_reflectionSources", "24", "+set", "s_reflectionBlock", str(block),
-                "+set", "com_maxfps", str(PULL_FPS), "+set", "com_maxfpsUnfocused", str(PULL_FPS)] + script + ["+quit"])
+                "+set", "com_maxfps", str(PULL_FPS)] + script + ["+quit"])
             info = out.split("----- Sound Info -----")[-1]
             if block == 0:
                 ahead, detail = mixing_ahead(out)

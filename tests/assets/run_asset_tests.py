@@ -159,9 +159,12 @@ def stage_home(args, work, name, cooked):
 
 
 def engine_cmd(args, engine, home):
-    # in_mouse 0: the engine never takes the mouse (#270), as in tests/common/engine_launch.py
+    # in_mouse 0: the engine never takes the mouse (#270); com_maxfpsUnfocused 0: com_maxfps
+    # applies though the window has no focus, so the "wait" frames take the time they're sized for;
+    # both as in tests/common/engine_launch.py
     return [engine, "+set", "fs_basepath", args.basepath, "+set", "fs_homepath", home,
-            "+set", "sv_pure", "0", "+set", "net_enabled", "0", "+set", "s_initsound", "0", "+set", "in_mouse", "0"]
+            "+set", "sv_pure", "0", "+set", "net_enabled", "0", "+set", "s_initsound", "0", "+set", "in_mouse", "0",
+            "+set", "com_maxfpsUnfocused", "0"]
 
 
 def run_engine(cmd, log_path, timeout, env=None, stop=None, deadline=None):
