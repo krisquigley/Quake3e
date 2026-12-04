@@ -55,9 +55,10 @@ so a client that fails then fails where the probe did, not at GLimp_Init;
 elsewhere offscreen. So where offscreen works, as on Linux, nothing changes.
 
 tests/assets/run_asset_tests.py copies these rules (engine_command's
-settings, engine_env's, host_build, find_engine and the headless probe)
-rather than importing them, because tests/assets is MIT licensed and stands
-alone (#41): a change here goes there too.
+settings, engine_env's, host_build, find_engine, the headless probe and the
+Vulkan skip's marker and note) rather than importing them, because
+tests/assets is MIT licensed and stands alone (#41): a change here goes
+there too.
 """
 
 import glob
