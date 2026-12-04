@@ -164,7 +164,7 @@ static struct {
 	pthPosed_t	posed[SP_MAX_POSES];
 	int			numPosed;
 	float		*linkOpen;			// per directed link: 1 open .. 0 closed
-	byte		*linkCovered;		// per directed link: the movers covering it (at most SP_MAX_POSES, so a byte holds it)
+	byte		*linkCovered;		// per directed link: the movers covering it, posed now or not (at most SP_MAX_MODELS - 1, every inline model but the world, so a byte holds it)
 	byte		*linkFading;		// per directed link: its pair is in fading
 	int			*fading;			// pairs of directed links gliding open or shut
 	int			numFading, maxFading;
