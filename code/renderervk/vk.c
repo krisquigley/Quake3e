@@ -1,5 +1,6 @@
 #include "tr_local.h"
 #include "vk.h"
+#include "../renderercommon/vk_portability.h"
 
 // declared in vulkan_beta.h, which the bundled headers leave out
 #ifndef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
@@ -1335,10 +1336,7 @@ static void create_instance( void )
 		}
 
 		extension_names[ extension_count++ ] = ext;
-
-		if ( Q_stricmp( ext, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME ) == 0 ) {
-			flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-		}
+		flags |= VK_InstanceFlagFor( ext );
 
 		ri.Printf(PRINT_DEVELOPER, "instance extension: %s\n", ext);
 	}

@@ -274,7 +274,7 @@ def main():
             gpu = gpu_string(log)
             print(f"{r} run {n + 1}: {len(got)}/{len(frames)} screenshots in {secs:.1f} s ({gpu})")
             note = vulkan_missing(log)
-            if note:        # no Vulkan library (macOS without MoltenVK, #311), whether the engine stopped or went on with another
+            if note:        # Vulkan can't start here, and the engine loaded OpenGL (#311, #317)
                 print(f"SKIP: {r}: {note}")
                 rep.update(result="skip", note=note)
                 skipped.append(r)

@@ -624,4 +624,13 @@ void	VKimp_Init( glconfig_t *config );
 void	VKimp_Shutdown( qboolean unloadDLL );
 void	*VK_GetInstanceProcAddr( VkInstance instance, const char *name );
 qboolean VK_CreateSurface( VkInstance instance, VkSurfaceKHR* pSurface );
+// the library alone, for CL_VulkanCanStart (#317): VK_GetInstanceProcAddr
+// works between them; qfalse, after a line saying why, when there is none
+qboolean VKimp_LoadLibrary( void );
+void	VKimp_UnloadLibrary( void );
+
+//
+// cl_vulkan.c
+//
+qboolean CL_VulkanCanStart( void );
 #endif

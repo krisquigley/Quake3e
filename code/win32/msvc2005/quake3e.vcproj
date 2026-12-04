@@ -412,6 +412,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\client\cl_vulkan.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\qcommon\cm_load.c"
 				>
 			</File>
@@ -1094,6 +1098,10 @@
 			</File>
 			<File
 				RelativePath="..\..\renderercommon\tr_public.h"
+				>
+			</File>
+			<File
+				RelativePath="..\..\renderercommon\vk_portability.h"
 				>
 			</File>
 			<File

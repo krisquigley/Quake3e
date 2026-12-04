@@ -200,17 +200,16 @@ def headless_client(binary, basepath, homepath, extra=(), window=None, **variabl
     return engine_env(**variables), settings
 
 
-# the engine's warning when a macOS build finds no Vulkan library
-# (GLW_LoadVulkanLibrary in code/sdl/sdl_glimp.c, which only a macOS build
-# has): Vulkan there runs on MoltenVK (#294). The engine's next line says
-# where it looked and how to give it one, so the note points there. A harness
-# skips a Vulkan case with the note when the engine says so (#311); elsewhere
-# it never does, so nothing changes on Linux or Windows
-VULKAN_MISSING = "no Vulkan library found"
-VULKAN_MISSING_NOTE = "the engine found no MoltenVK: its log says where it looked, and how to give it one (tests/README.md)"
+# the line the engine prints when it loads OpenGL because Vulkan can't start
+# here (CL_VULKAN_FALLBACK in code/client/cl_main.c, #317): no MoltenVK on
+# macOS (#294), or no Vulkan driver or device anywhere. The lines before it
+# say why, so the note points there. A harness skips a Vulkan case that
+# prints it, because what ran was OpenGL (#311). Change the two together
+VULKAN_FALLBACK = "Vulkan can't start here: using the OpenGL renderer"
+VULKAN_FALLBACK_NOTE = "Vulkan can't start here, so the engine used OpenGL: its log says why (tests/README.md)"
 
 
 def vulkan_missing(output):
-    """VULKAN_MISSING_NOTE when the engine's output says it found no Vulkan
-    library (a macOS build without MoltenVK), else None."""
-    return VULKAN_MISSING_NOTE if VULKAN_MISSING in output else None
+    """VULKAN_FALLBACK_NOTE when the engine's output says Vulkan can't start
+    here and it loaded OpenGL instead, else None."""
+    return VULKAN_FALLBACK_NOTE if VULKAN_FALLBACK in output else None
