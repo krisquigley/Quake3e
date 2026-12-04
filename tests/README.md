@@ -11,7 +11,8 @@ Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
 | Linux gcc, engine tests | `make release` with gcc, with warnings annotated on the PR; `make qvm-pk3` (q3lcc); `tools/tests/run_all.sh`; `tests/audio/run_retail_free.py` |
 | Linux native tests | `tests/physics`, `tests/skeleton`, `tests/detmath`, `tests/rollback` (30 s of play per row); `tests/launcher`; the HRTF cooker's unit tests (`tests/audio/run_cooker_tests.py`) |
 | Asset cook | `tests/assets --only cook` with q3map2 and bspc at their pinned commits, on Ubuntu (#184) |
-| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln` (client with OpenGL), the dedicated server, then the Vulkan renderer and client; `tests/launcher` |
+| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln`: the client and both renderer DLLs; the dedicated server; `tests/renderer/run_renderer_dlls.py` (below); `tests/launcher` |
+| Windows MSVC Win32, ARM64, build only | the same solution for the other two platforms, and `run_renderer_dlls.py --build-only` |
 | Windows MinGW x64 | `make release USE_SDL=0` under MSYS2 |
 | macOS arm64 clang | `make release` and `make qvm-pk3`, in its own workflow, `.github/workflows/macos.yml`: on pushes to main and by hand (`workflow_dispatch`) only, because macOS runners are scarce (#314) |
 
@@ -58,6 +59,18 @@ Downloads, pinned by SHA-256 and cached:
 - **SADIE II D1:** from [Zenodo 12092466](https://zenodo.org/records/12092466), Apache-2.0 (University of York).
 - **Steam Audio 4.8.1:** from [its GitHub release](https://github.com/ValveSoftware/steam-audio/releases/tag/v4.8.1), Apache-2.0. Its binary bundles Intel IPP, under Intel's Simplified Software License.
 - **q3map2 and bspc:** built at their pinned commits by `tools/assets/build_maptools.py`. They are GPL tools that the cook only runs.
+
+### The MSVC build's renderer DLLs
+
+`tests/renderer/run_renderer_dlls.py` checks a Windows build that loads its renderers at run time (#337), in stages, and prints how far it got:
+- **Files:** the engine and both renderer DLLs are there, under the names `cl_main.c` asks for.
+- **DLLs:** each is a PE file for the build's machine, and exports `GetRefAPI`.
+- **Runs (x64 only):** the engine started with no `cl_renderer`, so with the build's default. If that default isn't Vulkan, a second run sets `cl_renderer vulkan`.
+  - The game folder holds only a stub `default.cfg` (`fs_basegame ciboot`), so no retail data is needed.
+  - CI's Windows runners have no GPU, so with Vulkan asked for, the log must show #317's fallback line, then the OpenGL DLL loading and running `R_Init`.
+  - Whether OpenGL then starts in the runner's software OpenGL 1.1 is reported, not checked. So is how start-up ended. Without `ui.qvm` it ends at the UI, in an error dialog that waits for a click. The check stops the engine after an error, after 10 s with no new line, or at a timeout.
+
+Nothing in CI starts Vulkan on Windows: nobody on the project has a Windows machine with a GPU to run it on.
 
 ## What stays local
 
