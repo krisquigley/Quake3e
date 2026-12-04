@@ -3371,6 +3371,34 @@ static const char *CL_RendererThatCanStart( const char *name ) {
 #endif
 	return name;
 }
+
+
+/*
+============
+CL_LoadRendererLibrary
+
+The renderer library dllName, from the default base path. On macOS, first
+from the binary's folder (Sys_DefaultAppPath): in an app bundle that is
+Contents/MacOS, where the bundle keeps its renderers, while the base path is
+the folder that holds the .app (#333). Outside a bundle the two are the same
+folder.
+============
+*/
+static void *CL_LoadRendererLibrary( const char *dllName ) {
+	const char *basePath = Sys_DefaultBasePath();
+#ifdef __APPLE__
+	const char *appPath = Sys_DefaultAppPath();
+	void *lib;
+
+	if ( appPath[0] != '\0' && strcmp( appPath, basePath ) != 0 ) {
+		lib = Sys_LoadLibrary( FS_BuildOSPath( appPath, dllName, NULL ) );
+		if ( lib ) {
+			return lib;
+		}
+	}
+#endif
+	return Sys_LoadLibrary( FS_BuildOSPath( basePath, dllName, NULL ) );
+}
 #endif
 
 
@@ -3384,7 +3412,7 @@ static void CL_InitRef( void ) {
 	refexport_t	*ret;
 #ifdef USE_RENDERER_DLOPEN
 	GetRefAPI_t		GetRefAPI;
-	char			dllName[ MAX_OSPATH ], *ospath;
+	char			dllName[ MAX_OSPATH ];
 	const char		*renderer;
 #endif
 
@@ -3402,15 +3430,13 @@ static void CL_InitRef( void ) {
 
 	renderer = CL_RendererThatCanStart( cl_renderer->string );
 	Com_sprintf( dllName, sizeof( dllName ), RENDERER_PREFIX "_%s_" REND_ARCH_STRING DLL_EXT, renderer );
-	ospath = FS_BuildOSPath( Sys_DefaultBasePath(), dllName, NULL );
-	rendererLib = Sys_LoadLibrary( ospath );
+	rendererLib = CL_LoadRendererLibrary( dllName );
 	if ( !rendererLib )
 	{
 		Cvar_ForceReset( "cl_renderer" );
 		renderer = CL_RendererThatCanStart( cl_renderer->string );
 		Com_sprintf( dllName, sizeof( dllName ), RENDERER_PREFIX "_%s_" REND_ARCH_STRING DLL_EXT, renderer );
-		ospath = FS_BuildOSPath( Sys_DefaultBasePath(), dllName, NULL );
-		rendererLib = Sys_LoadLibrary( ospath );
+		rendererLib = CL_LoadRendererLibrary( dllName );
 		if ( !rendererLib )
 		{
 			Com_Error( ERR_FATAL, "Failed to load renderer %s", dllName );

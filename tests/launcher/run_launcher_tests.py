@@ -140,6 +140,7 @@ class CommandLine(unittest.TestCase):
                  (dict(reflection_setup="steamaudio"), False),
                  (dict(reflection_setup="custom", reflection_early="imagesource"), True),
                  (dict(reflection_setup="custom", reflection_early="steamaudio"), False),
+                 (dict(reflection_setup="custom", reflection_early="none"), False),
                  (dict(sound_profile="hrtf", reflection_setup="engine"), False)]
         for values, shown in cases:
             st = state(**dict(dict(mode="play", sound_profile="reflections"), **values))

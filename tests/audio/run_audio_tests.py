@@ -33,7 +33,9 @@ driver opens a 320x240 window for each run. Checks:
               coherence must follow the tables' diffuse field as MagLS's does;
               and that tail with its rooms from the engine's tracer
               ("spatial-refl-field", s_reflectionTail field, #216, the
-              default since #267).
+              default since #267). Both pin s_reflectionEarly none, the tail
+              alone; "spatial-refl-default" plays the reflections' defaults
+              (#340): that tail with the image sources and the early fill.
               Steam Audio's own decoder at order 3 ("spatial-refl3", #124)
               must be in use and keep order 1's early level and tail
               correlation, measured against "spatial-refl" on the same
@@ -112,11 +114,12 @@ driver opens a 320x240 window for each run. Checks:
               A one-sample click over the engine's tail checks that a new
               sound's attack keeps its reflections (#212): its image sources'
               first 10 ms must be heard, not faded in. Then the early fill
-              (#212): a click at the same places through Steam Audio's
-              order-1 reflections and through the engine's tail with the
-              image sources, with s_reflectionFill 1 and 0. The fill must
-              bring the first 100 ms near Steam Audio's and raise the first
-              20 ms, and leave the tail after the early part as it was. With
+              (#212): a click at the same places through the engine's tail
+              with the image sources, with s_reflectionFill 1 and 0. The
+              fill must raise the first 10 and 20 ms, lower the first 100
+              ms a little (the tail waits for the early part's end), within
+              limits measured on both builds (#340), and leave the tail
+              after the early part as it was. With
               s_reflectionFillDirection 1 (#253), at places beside q3dm1's
               spawns whose field comes from one side, the fill's interaural
               level difference must move toward that side and its interaural
@@ -301,7 +304,9 @@ REFL3_VARIANT = "spatial-refl3-magls"       # spatial-refl-magls at s_reflection
 REFL3_SA_VARIANT = "spatial-refl3"           # spatial-refl at s_reflectionOrder 3: Steam Audio's own decoder at order 3 (#124), the reflection test only
 REFL_ENGINE_VARIANT = "spatial-refl-engine"  # the engine's late tail (#17) with the estimate's rooms, no Steam Audio (--hrtf-data); repeatable, so it has a demo golden
 REFL_FIELD_VARIANT = "spatial-refl-field"    # that tail with its rooms from the tracer's fields (#216), the default (#267); repeatable too
-ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT)
+# those two pin s_reflectionEarly none: the tail alone, as their goldens were recorded
+REFL_DEFAULT_VARIANT = "spatial-refl-default"  # the reflections' defaults (#340): the field tail, the image sources and the early fill
+ENGINE_TAIL_VARIANTS = (REFL_ENGINE_VARIANT, REFL_FIELD_VARIANT, REFL_DEFAULT_VARIANT)
 # The engine's early part and reverb at the tones they were calibrated at
 # against Steam Audio's (#261, #275). Their defaults are duller, chosen by
 # ear (#275); a check of that calibration runs at these instead
@@ -312,6 +317,12 @@ PATH_ENGINE_VARIANT = "spatial-refl-paths"  # spatial-refl with the engine's own
 PATHS_VARIANT = "spatial-paths"         # the engine's renderer and pathing, no Steam Audio (#87, --hrtf-data)
 ENGINE_PATH_VARIANTS = (PATH_ENGINE_VARIANT, PATHS_VARIANT)
 NOT_GOLDEN = REFL_VARIANTS + (REFL3_VARIANT, REFL3_SA_VARIANT, PATH_ENGINE_VARIANT)  # ray tracing is randomised
+# the image sources' checks run on their own thread every
+# s_imageSourceInterval ms of wall-clock time (snd_sp_image.c), so they land
+# in a capture's mix blocks at blocks that vary from run to run, where the
+# tail's rooms are made at fixed blocks (snd_sp_room.c): the capture isn't
+# the same twice, with the fill or without it (#340)
+NOT_GOLDEN += (REFL_DEFAULT_VARIANT,)
 REFLECTION_TEST_ONLY = (REFL3_SA_VARIANT,)   # not captured by the demo test
 REFL_SPAWNS = (0, 3)                 # q3dm1 spawn points with open space 128 units ahead
 REFL_BORROW_ROUNDS = 4               # s_reflectionBorrowTest's simulations (#105)
@@ -512,11 +523,14 @@ MIX_BLOCK = 256                            # s_spatialBlock, pinned for every ru
 DEVICE_FRAMES = 512                        # SP_DEVICE_FRAMES in snd_spatial.c
 
 # name -> extra engine arguments. "spatial" is pinned to stereo panning with
-# occlusion off, so it stays directly comparable with the classic mixer.
+# occlusion and reflections off, so it stays directly comparable with the
+# classic mixer: the engine's reflections, the default since #340, need no
+# library, so they would otherwise play.
 VARIANTS = {
     "base": ["+set", "s_backend", "base"],
     # the classic mixer hard-clips, so the limiter is off for the like-for-like comparison
-    "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0", "+set", "s_limiter", "0"],
+    "spatial": ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "0", "+set", "s_occlusion", "0", "+set", "s_limiter", "0",
+                "+set", "s_reflections", "0"],
 }
 
 # s_spatialTest's placements (snd_spatial.c): forward, left, up
@@ -1965,26 +1979,31 @@ def test_imagesource_ab(args, work, results):
                             "mean %+.2f dB over %d spawns (within %.1f)" % (mean, len(v), IS_AB_LATE_MEAN_DB))
 
 
-IS_FILL_SA_DB = 4.0                  # with the fill, the first 100 ms against Steam Audio's, within (measured -5.3 to -0.1 dB at six places, -1.1 and -0.1 here)
-IS_FILL_RAISE_DB = 3.0               # the fill raises the first 20 ms by at least this (measured 9 to 27 dB)
+# the fill against no fill at q3dm1's spawns 0 and 3, at CALIBRATED_TONES, measured on
+# linux-x86_64 and darwin-aarch64 (#340): the same to 0.1 dB on both builds
+IS_FILL_FIRST10_DB = 1.0             # the fill raises the first 10 ms by at least this (measured +5.6 and +2.5)
+IS_FILL_RAISE_DB = 3.0               # the fill raises the first 20 ms by at least this (measured +5.9 and +7.5)
+# the first 100 ms with the fill over without it: the tail waits for the early
+# part's end with the fill (SP_FillTailDelay), and without it carries more
+# from 20 to 100 ms than the fill does, so the fill lowers it (measured -4.0 and -2.8)
+IS_FILL_100_DB = (-6.0, 0.0)
 IS_FILL_LATE_DB = 1.0                # the tail from 100 to 500 ms with the fill against without it, within (measured +0.1 to +0.2)
 
 
 def test_imagesource_fill(args, work, results):
     """The early fill (#212): a click's first 100 ms in 10 ms bins, the engine's
-    tail and image sources with and without it, against Steam Audio's. It
-    runs at CALIBRATED_TONES: the defaults move the fill's level against
-    Steam Audio's and the reverb against its own without the fill, by ear."""
-    if REFL_MAGLS_VARIANT not in VARIANTS or REFL_ENGINE_VARIANT not in VARIANTS:
-        results.add("early fill", "SKIP", "needs --steamaudio and --hrtf-data")
+    tail and image sources with the fill against without it (#340; until then
+    against Steam Audio's). It runs at CALIBRATED_TONES: the defaults move the
+    fill's level and the reverb against their own without the fill, by ear."""
+    if REFL_ENGINE_VARIANT not in VARIANTS:
+        results.add("early fill", "SKIP", "needs --hrtf-data")
         return
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
     if len(spawns) <= max(REFL_SPAWNS):
         results.add("early fill", "SKIP", f"needs {OCCLUSION_MAP} (retail data); run tests/audio/run_audio_tests.py locally")
         return
     print("early fill")
-    runs = {"sa": VARIANTS[REFL_MAGLS_VARIANT] + ["+set", "s_reflectionBlock", "0", "+set", "s_hrtfRenderer", "hoa5"],
-            "fill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
+    runs = {"fill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "1"],
             "nofill": VARIANTS[REFL_ENGINE_VARIANT] + CALIBRATED_TONES + ["+set", "s_reflectionEarly", "imagesource", "+set", "s_reflectionFill", "0"]}
     energy = {}
     for tag, extra in runs.items():
@@ -2014,15 +2033,18 @@ def test_imagesource_fill(args, work, results):
     db = lambda a, b: 10 * np.log10(a / b) if a > 0 and b > 0 else float("nan")
     for i in REFL_SPAWNS:
         where = f"early fill: spawn {i}"
-        sa, on, off = (np.array(energy[(t, i)]) for t in ("sa", "fill", "nofill"))
-        bins = " ".join("%+.1f" % db(on[k], sa[k]) for k in range(10))
-        d = db(on[:10].sum(), sa[:10].sum())
-        results.add(f"{where}: the first 100 ms near Steam Audio's", "PASS" if abs(d) <= IS_FILL_SA_DB else "FAIL",
-                    "%+.1f dB (within %.0f), without the fill %+.1f; per 10 ms with it: %s" % (d, IS_FILL_SA_DB, db(off[:10].sum(), sa[:10].sum()), bins))
+        on, off = (np.array(energy[(t, i)]) for t in ("fill", "nofill"))
+        # a bin with nothing in it without the fill (10 to 20 ms at both places) prints nan
+        bins = " ".join("%+.1f" % db(on[k], off[k]) for k in range(10))
+        r10 = db(on[0], off[0])
+        results.add(f"{where}: it raises the first 10 ms", "PASS" if r10 >= IS_FILL_FIRST10_DB else "FAIL",
+                    "%+.1f dB (at least %+.0f)" % (r10, IS_FILL_FIRST10_DB))
         r = db(on[:2].sum(), off[:2].sum())
         results.add(f"{where}: it raises the first 20 ms", "PASS" if r >= IS_FILL_RAISE_DB else "FAIL",
-                    "%+.1f dB (at least %+.0f); against Steam Audio's %+.1f with it, %+.1f without" % (
-                        r, IS_FILL_RAISE_DB, db(on[:2].sum(), sa[:2].sum()), db(off[:2].sum(), sa[:2].sum())))
+                    "%+.1f dB (at least %+.0f)" % (r, IS_FILL_RAISE_DB))
+        d = db(on[:10].sum(), off[:10].sum())
+        results.add(f"{where}: the first 100 ms with the tail waiting for it", "PASS" if IS_FILL_100_DB[0] <= d <= IS_FILL_100_DB[1] else "FAIL",
+                    "%+.1f dB with the fill (%+.0f to %+.0f); per 10 ms: %s" % (d, *IS_FILL_100_DB, bins))
         late = db(on[10:].sum(), off[10:].sum())
         results.add(f"{where}: the tail after the early part stays", "PASS" if abs(late) <= IS_FILL_LATE_DB else "FAIL",
                     "100 to 500 ms %+.2f dB with the fill (within %.1f)" % (late, IS_FILL_LATE_DB))
@@ -2313,6 +2335,8 @@ def test_imagesource_gate(args, work, results):
         os.makedirs(home)
         out = run_engine(args, home, VARIANTS["spatial-hoa5"] + [
             "+set", "s_reflections", str(refl), "+set", "s_reflectionEarly", "imagesource",
+            # the image sources alone, as before the engine's tail became the default (#340)
+            "+set", "s_reflectionEngine", "steamaudio",
             "+set", "com_maxfps", "125",
             "+devmap", OCCLUSION_MAP, "+wait 250", "+echo " + IS_GATE_MARK, "+s_info", "+quit"])
         info = out.rsplit(IS_GATE_MARK, 1)[1] if IS_GATE_MARK in out else ""
@@ -3821,7 +3845,7 @@ def test_lead(args, work, results):
         load, load_args = "HRTF, reflections, occlusion, pathing", VARIANTS[REFL_VARIANT] + [
             "+set", "s_occlusion", "1", "+set", "s_pathing", "1"]
     else:
-        load, load_args = "stereo pan, no Steam Audio", ["+set", "s_backend", "spatial"]
+        load, load_args = "stereo pan, no Steam Audio", ["+set", "s_backend", "spatial", "+set", "s_reflections", "0"]
     print(f"lead test ({LEAD_MAP}, {len(LEAD_BOTS)} bots, {LEAD_FPS} fps, {args.lead_seconds} s per setting; {load})")
     report = []
     for thread in LEAD_THREADS:
@@ -4203,6 +4227,8 @@ def main():
             return ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
                     "+set", "s_steamAudioLib", os.path.abspath(args.steamaudio), "+set", "s_hrtfRenderer", "steamaudio",
                     "+set", "s_reflectionDecoder", "steamaudio", "+set", "s_pathingEngine", "steamaudio",
+                    # Steam Audio's reflections, early part included, which are no longer the default (#340)
+                    "+set", "s_reflectionEngine", "steamaudio", "+set", "s_reflectionEarly", "steamaudio",
                     "+set", "s_hrtfFile", sofa, "+set", "s_reflections", str(reflections)]
         VARIANTS["spatial-hrtf"] = hrtf_variant("", 0)
         sofa = ""
@@ -4224,17 +4250,23 @@ def main():
         if not os.path.exists(args.hrtf_data):
             sys.exit(f"HRTF tables not found: {args.hrtf_data}")
         for variant, (renderer, _) in OWN_RENDERERS.items():
-            # Steam Audio's pathing, which without its library is none: the renderers alone
+            # no pathing and no reflections: the renderers alone
             VARIANTS[variant] = ["+set", "s_backend", "spatial", "+set", "s_spatialHRTF", "1",
-                                 "+set", "s_steamAudioLib", "", "+set", "s_reflections", "0", "+set", "s_pathingEngine", "steamaudio",
+                                 "+set", "s_steamAudioLib", "", "+set", "s_reflections", "0", "+set", "s_pathing", "0",
                                  "+set", "s_hrtfRenderer", renderer, "+set", "s_hrtfData", os.path.abspath(args.hrtf_data)]
         # Steam-free: the engine's renderer and its own pathing, deterministic, so it has goldens
         VARIANTS[PATHS_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_pathing", "1", "+set", "s_pathingEngine", "engine"]
         # Steam-free reflections: the engine's late tail (#17), each variant
-        # naming its rooms' model, since the default is field (#267)
-        engine_tail = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine"]
+        # naming its rooms' model, since the default is field (#267), and
+        # with no image sources, as their goldens were recorded before
+        # imagesource became the default (#340)
+        engine_tail = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1", "+set", "s_reflectionEngine", "engine",
+                                                  "+set", "s_reflectionEarly", "none"]
         VARIANTS[REFL_ENGINE_VARIANT] = engine_tail + ["+set", "s_reflectionTail", "estimate"]
         VARIANTS[REFL_FIELD_VARIANT] = engine_tail + ["+set", "s_reflectionTail", "field"]
+        # the reflections as they are by default (#340), pinning none of their
+        # own cvars: the field tail, the image sources and the early fill
+        VARIANTS[REFL_DEFAULT_VARIANT] = VARIANTS["spatial-hoa5"] + ["+set", "s_reflections", "1"]
 
     golden_file, golden = ({}, NoGolden()) if args.no_golden else load_golden(build)
     results = Results()
@@ -4248,7 +4280,7 @@ def main():
     # reflections don't change the direct path these test
     # spatial-paths differs from spatial-hoa5 only by its pathing, which the
     # direct-sound tests don't run: it has the demo and the pathing test;
-    # the engine's tails (spatial-refl-engine, -field) likewise by their reflections: the demo and the reflection test
+    # the engine's tails (spatial-refl-engine, -field, -default) likewise by their reflections: the demo and the reflection test
     direct_variants = [v for v in VARIANTS if v not in ("base", PATHS_VARIANT) + ENGINE_TAIL_VARIANTS + NOT_GOLDEN]
     if args.only in (None, "positional"):
         for variant in direct_variants:

@@ -1210,7 +1210,10 @@ static void SP_SyncSettings( void ) {
 			s_reflectionFillDirection->integer );
 		s.imageHandOver = SP_ImageHandOver();
 		if ( s_reflectionEarly->modified ) {
-			if ( why )
+			// with the reflections off (the pan and hrtf profiles) there's
+			// nothing to warn about, now that imagesource is the default
+			// (#340); s_info still says why
+			if ( why && s_reflections->integer )
 				Com_Printf( S_COLOR_YELLOW "s_reflectionEarly imagesource: the image sources don't play (%s); early reflections: %s\n", why, SP_EarlyInstead() );
 			s_reflectionEarly->modified = qfalse;
 		}
@@ -4735,10 +4738,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" steamaudio - Steam Audio's decoder, with the HRTF of s_hrtfFile\n"
 		" magls      - the engine's MagLS decoder from s_hrtfData (tools/audio/hrtf_cook.py), rotated to the listener every block; Steam Audio's if the tables have none (default)\n"
 		"Takes effect at once." );
-	s_reflectionEngine = Cvar_Get( "s_reflectionEngine", "steamaudio", CVAR_ARCHIVE_ND | CVAR_LATCH );
+	// engine by default (#340): its tail, with the image sources and the
+	// early fill before it, chosen by ear on #17, #261, #267 and #275
+	s_reflectionEngine = Cvar_Get( "s_reflectionEngine", "engine", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_SetDescription( s_reflectionEngine, "Spatial backend, with s_reflections: what makes the reflections and reverb.\n"
-		" steamaudio - Steam Audio's ray tracing and convolution (needs s_steamAudioLib) (default)\n"
-		" engine     - the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, from the level's triangles (s_reflectionTail); needs no Steam Audio; its early reflections come from the image sources (s_reflectionEarly imagesource)\n"
+		" steamaudio - Steam Audio's ray tracing and convolution (needs s_steamAudioLib)\n"
+		" engine     - the engine's own late reverb (#17): a delay network for each sound position, playing the room round it, from the level's triangles (s_reflectionTail); needs no Steam Audio; its early reflections come from the image sources and the early fill (s_reflectionEarly imagesource, s_reflectionFill) (default)\n"
 		"Requires snd_restart." );
 	// 0.2: about Steam Audio's reverb in q3dm1's halls (#17)
 	s_reflectionDecayScale = Cvar_Get( "s_reflectionDecayScale", "0.2", CVAR_ARCHIVE_ND );
@@ -4782,10 +4787,12 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		" 256/512 - a lane of that block (512, the default, costs least); the reflections then play the block plus two device periods less a mix block later than the direct sound "
 		"(16 ms at 512 with a 256-frame period and mix block), and Steam Audio's paths, the image sources and the engine's tail stay in the mix block with no added delay\n"
 		"Requires snd_restart." );
-	s_reflectionEarly = Cvar_Get( "s_reflectionEarly", "steamaudio", CVAR_ARCHIVE_ND );
+	// imagesource by default (#340), with the engine's tail and early fill
+	s_reflectionEarly = Cvar_Get( "s_reflectionEarly", "imagesource", CVAR_ARCHIVE_ND );
 	Cvar_SetDescription( s_reflectionEarly, "Spatial backend, with s_reflections: what plays the early reflections, the first s_reflectionEarlyTime seconds after the sound starts (#16).\n"
-		" steamaudio  - Steam Audio's reflections, convolved in blocks (default)\n"
-		" imagesource - the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 through the MagLS decoder (with Steam Audio's reflections, s_reflectionOrder 3 and s_reflectionDecoder magls). On top of Steam Audio's reflections as s_imageSourceHandOver says, or of the engine's tail (s_reflectionEngine engine). The level's faces are read only while this is set\n"
+		" none        - no image sources: with the engine's tail, no early part apart from the tail's own start, and no early fill; with Steam Audio's reflections, its own early part\n"
+		" steamaudio  - with Steam Audio's reflections, its own early part, convolved in blocks; with the engine's tail, as none\n"
+		" imagesource - the engine's image sources: mirror images of each sound across the level's flat faces, checked for a clear path and played as delayed taps of the sound with no added latency, at order 5 with s_hrtfRenderer hoa5, else at order 3 through the MagLS decoder (with Steam Audio's reflections, s_reflectionOrder 3 and s_reflectionDecoder magls). On top of Steam Audio's reflections as s_imageSourceHandOver says, or of the engine's tail (s_reflectionEngine engine). The level's faces are read only while this is set (default)\n"
 		"Takes effect at once." );
 	s_imageSourceMaxPaths = Cvar_Get( "s_imageSourceMaxPaths", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_imageSourceMaxPaths, "0", va( "%i", IS_MAX_PATHS ), CV_INTEGER );
