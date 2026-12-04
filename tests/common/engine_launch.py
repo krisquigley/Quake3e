@@ -55,9 +55,10 @@ so a client that fails then fails where the probe did, not at GLimp_Init;
 elsewhere offscreen. So where offscreen works, as on Linux, nothing changes.
 
 tests/assets/run_asset_tests.py copies these rules (engine_command's
-settings, engine_env's, host_build, find_engine and the headless probe)
-rather than importing them, because tests/assets is MIT licensed and stands
-alone (#41): a change here goes there too.
+settings, engine_env's, host_build, find_engine, the headless probe and the
+Vulkan skip's marker and note) rather than importing them, because
+tests/assets is MIT licensed and stands alone (#41): a change here goes
+there too.
 """
 
 import glob
@@ -197,3 +198,19 @@ def headless_client(binary, basepath, homepath, extra=(), window=None, **variabl
         settings += ["+set", "r_mode", "-1", "+set", "r_customwidth", str(window[0]),
                      "+set", "r_customheight", str(window[1])]
     return engine_env(**variables), settings
+
+
+# the engine's warning when a macOS build finds no Vulkan library
+# (GLW_LoadVulkanLibrary in code/sdl/sdl_glimp.c, which only a macOS build
+# has): Vulkan there runs on MoltenVK (#294). The engine's next line says
+# where it looked and how to give it one, so the note points there. A harness
+# skips a Vulkan case with the note when the engine says so (#311); elsewhere
+# it never does, so nothing changes on Linux or Windows
+VULKAN_MISSING = "no Vulkan library found"
+VULKAN_MISSING_NOTE = "the engine found no MoltenVK: its log says where it looked, and how to give it one (tests/README.md)"
+
+
+def vulkan_missing(output):
+    """VULKAN_MISSING_NOTE when the engine's output says it found no Vulkan
+    library (a macOS build without MoltenVK), else None."""
+    return VULKAN_MISSING_NOTE if VULKAN_MISSING in output else None

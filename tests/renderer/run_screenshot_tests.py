@@ -52,7 +52,7 @@ import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tests", "common"))
-from engine_launch import engine_command, engine_env, find_engine  # noqa: E402  (tests/common: every harness starts the engine through it)
+from engine_launch import engine_command, engine_env, find_engine, vulkan_missing  # noqa: E402  (tests/common: every harness starts the engine through it)
 DEFAULT_GOLDEN = os.path.join(os.path.expanduser("~"), ".cache", "quake3e-tests", "golden")
 RENDERERS = ("opengl", "vulkan")
 
@@ -258,7 +258,7 @@ def main():
 
     print(f"{os.path.relpath(args.engine, REPO)}: demo {args.demo} at {args.width}x{args.height}, "
           f"frames {','.join(map(str, frames))}, tolerance {args.tolerance}, max {args.max_pixels} pixels")
-    ok = True
+    ok, skipped = True, []
     report = {"engine": args.engine, "demo": args.demo, "width": args.width, "height": args.height,
               "frames": frames, "tolerance": args.tolerance, "max_pixels": args.max_pixels,
               "golden_dir": golden_root, "renderers": {}, "result": None}
@@ -273,6 +273,12 @@ def main():
             got = [f for f in frames if os.path.isfile(os.path.join(shots, f"f{f:04d}.tga"))]
             gpu = gpu_string(log)
             print(f"{r} run {n + 1}: {len(got)}/{len(frames)} screenshots in {secs:.1f} s ({gpu})")
+            note = vulkan_missing(log)
+            if note:        # no Vulkan library (macOS without MoltenVK, #311), whether the engine stopped or went on with another
+                print(f"SKIP: {r}: {note}")
+                rep.update(result="skip", note=note)
+                skipped.append(r)
+                break
             if rc != 0 or len(got) != len(frames):
                 print(f"FAIL: {r} run {n + 1} exited with {rc} and took {len(got)} of {len(frames)} screenshots "
                       f"(see {home}/console.log)")
@@ -351,7 +357,7 @@ def main():
                 if run_no == 1 or not passed:
                     rep["frames"][name] = entry
 
-    report["result"] = "pass" if ok else "fail"
+    report["result"] = "fail" if not ok else "skip" if len(skipped) == len(renderers) else "pass"
     if args.json:
         with open(args.json, "w") as f:
             json.dump(report, f, indent=1)
@@ -359,7 +365,7 @@ def main():
         print(f"Run folder: {workdir}")
     else:
         shutil.rmtree(workdir, ignore_errors=True)
-    print("PASS" if ok else "FAIL")
+    print("FAIL" if not ok else "SKIP" if len(skipped) == len(renderers) else "PASS")
     return 0 if ok else 1
 
 
