@@ -317,6 +317,17 @@ static cvar_t	*sv_interestNear;
 static cvar_t	*sv_interestWeights;
 static cvar_t	*sv_interestEvents;
 
+// the parameters the game passed to trap_SetRelevance_KQ (SV_SetGameRelevance):
+// each one given replaces its cvar for the map; -1 or "" = the cvar's
+typedef struct {
+	int		budget;
+	int		nearDist;
+	int		events;
+	char	weights[MAX_STRING_CHARS];	// as sv_interestWeights: separated by spaces
+} interestParams_t;
+
+static interestParams_t	sv_intGame = { -1, -1, -1, "" };
+
 #define INT_BIT( set, n )		( ( set )[ ( n ) >> 3 ] & ( 1 << ( ( n ) & 7 ) ) )
 #define INT_SET( set, n )		( ( set )[ ( n ) >> 3 ] |= ( 1 << ( ( n ) & 7 ) ) )
 
@@ -358,12 +369,13 @@ static void SV_Interest_Clear( void ) {
 	Cvar_CheckRange( sv_interestEvents, "0", "1024", CV_INTEGER );
 	Cvar_SetDescription( sv_interestEvents, "With sv_relevance interest: the first event eType (the game's ET_EVENTS): entities of this type and up, and any with an event, are always updated. Read at map load." );
 
-	sv_intBudget = sv_interestBudget->integer;
-	sv_intEvents = sv_interestEvents->integer;
-	sv_intNearSq = (int64_t)sv_interestNear->integer * sv_interestNear->integer;
+	sv_intBudget = sv_intGame.budget >= 0 ? sv_intGame.budget : sv_interestBudget->integer;
+	sv_intEvents = sv_intGame.events >= 0 ? sv_intGame.events : sv_interestEvents->integer;
+	n = sv_intGame.nearDist >= 0 ? sv_intGame.nearDist : sv_interestNear->integer;
+	sv_intNearSq = (int64_t)n * n;
 	sv_intOverwritten = 0;
 
-	s = sv_interestWeights->string;
+	s = sv_intGame.weights[0] ? sv_intGame.weights : sv_interestWeights->string;
 	for ( i = 0; i < INT_MAX_TYPES; i++ ) {
 		const char *tok = COM_ParseExt( &s, qfalse );
 		if ( tok[0] ) {
@@ -748,6 +760,11 @@ static const svRelevance_t *sv_relevanceProviders[] = {
 const svRelevance_t	*sv_relevance = &sv_relevanceBSP;
 cvar_t				*sv_relevanceName;
 
+// the one sv_relevance chose at map load, and whether the game module has
+// replaced it with trap_SetRelevance_KQ (SV_SetGameRelevance)
+static const svRelevance_t	*sv_relevanceMap = &sv_relevanceBSP;
+static qboolean				sv_relevanceByGame;
+
 
 /*
 ===============
@@ -761,6 +778,12 @@ entity links.
 void SV_InitRelevance( void ) {
 	const char *name;
 	int i;
+
+	// a new module chooses afresh, even if the last one's shutdown failed
+	// before SV_EndGameRelevance
+	sv_relevanceByGame = qfalse;
+	sv_intGame.budget = sv_intGame.nearDist = sv_intGame.events = -1;
+	sv_intGame.weights[0] = '\0';
 
 	// a latched change takes effect here
 	sv_relevanceName = Cvar_Get( "sv_relevance", "bsp", CVAR_LATCH );
@@ -779,6 +802,234 @@ void SV_InitRelevance( void ) {
 	if ( sv_relevance != &sv_relevanceBSP ) {
 		Com_Printf( "Network relevance: %s\n", sv_relevance->name );
 	}
+	sv_relevanceMap = sv_relevance;
+	SV_ClearRelevance();
+}
+
+
+/*
+===============
+SV_Relevance_ParseInt
+
+A whole decimal number from min to max, and nothing else.
+===============
+*/
+static qboolean SV_Relevance_ParseInt( const char *s, int min, int max, int *out ) {
+	int n = 0, digits = 0;
+
+	for ( ; *s >= '0' && *s <= '9'; s++, digits++ ) {
+		if ( digits >= 9 ) {
+			return qfalse;		// beyond any range here, and int's
+		}
+		n = n * 10 + ( *s - '0' );
+	}
+	if ( !digits || *s || n < min || n > max ) {
+		return qfalse;
+	}
+	*out = n;
+	return qtrue;
+}
+
+
+/*
+===============
+SV_Relevance_ParseInterest
+
+trap_SetRelevance_KQ's parameters for interest: words "name=value"
+separated by spaces, each name at most once, any of
+
+  budget=N     1 to MAX_GENTITIES     sv_interestBudget
+  near=N       0 to 8192              sv_interestNear
+  events=N     0 to 1024              sv_interestEvents
+  weights=A,B  1 to 1000 each, at most INT_MAX_TYPES of them, separated by
+               commas                 sv_interestWeights
+
+A name left out keeps its cvar. Anything else fails, and *out is then
+not to be used.
+===============
+*/
+static qboolean SV_Relevance_ParseInterest( const char *params, interestParams_t *out ) {
+	char word[MAX_STRING_CHARS], num[16];
+	const char *p = params;
+	int len, n, i, count;
+
+	out->budget = out->nearDist = out->events = -1;
+	out->weights[0] = '\0';
+
+	while ( 1 ) {
+		const char *value;
+
+		while ( *p == ' ' || *p == '\t' ) {
+			p++;
+		}
+		if ( !*p ) {
+			return qtrue;
+		}
+		for ( len = 0; p[len] && p[len] != ' ' && p[len] != '\t'; len++ ) {
+			if ( len >= (int)sizeof( word ) - 1 ) {
+				return qfalse;
+			}
+			word[len] = p[len];
+		}
+		word[len] = '\0';
+		p += len;
+
+		value = strchr( word, '=' );
+		if ( !value ) {
+			return qfalse;
+		}
+		word[value - word] = '\0';
+		value++;
+
+		if ( !Q_stricmp( word, "budget" ) ) {
+			if ( out->budget >= 0 || !SV_Relevance_ParseInt( value, 1, MAX_GENTITIES, &out->budget ) ) {
+				return qfalse;
+			}
+		} else if ( !Q_stricmp( word, "near" ) ) {
+			if ( out->nearDist >= 0 || !SV_Relevance_ParseInt( value, 0, 8192, &out->nearDist ) ) {
+				return qfalse;
+			}
+		} else if ( !Q_stricmp( word, "events" ) ) {
+			if ( out->events >= 0 || !SV_Relevance_ParseInt( value, 0, 1024, &out->events ) ) {
+				return qfalse;
+			}
+		} else if ( !Q_stricmp( word, "weights" ) ) {
+			if ( out->weights[0] ) {
+				return qfalse;
+			}
+			for ( count = 0; ; count++ ) {
+				for ( i = 0; value[i] && value[i] != ','; i++ ) {
+					if ( i >= (int)sizeof( num ) - 1 ) {
+						return qfalse;
+					}
+					num[i] = value[i];
+				}
+				num[i] = '\0';
+				if ( count >= INT_MAX_TYPES || !SV_Relevance_ParseInt( num, 1, 1000, &n ) ) {
+					return qfalse;
+				}
+				Q_strcat( out->weights, sizeof( out->weights ), va( "%s%i", count ? " " : "", n ) );
+				if ( !value[i] ) {
+					break;
+				}
+				value += i + 1;
+			}
+		} else {
+			return qfalse;
+		}
+	}
+}
+
+
+/*
+===============
+SV_SetGameRelevance
+
+trap_SetRelevance_KQ( provider, params ): the game module chooses the
+provider for this map, replacing sv_relevance's choice, during GAME_INIT
+only. bsp and everyone take no parameters; interest takes those of
+SV_Relevance_ParseInterest. An unknown name, a bad parameter or a call
+outside GAME_INIT returns qfalse and changes nothing. The choice lasts
+until the module shuts down (SV_EndGameRelevance).
+
+Every provider links entities the BSP way (SV_LinkEntityBSP), so entities
+the game linked earlier in GAME_INIT stay as they are; the new provider
+starts with its state cleared.
+===============
+*/
+qboolean SV_SetGameRelevance( const char *provider, const char *params, qboolean inGameInit ) {
+	const svRelevance_t *chosen = NULL;
+	interestParams_t parsed;
+	int i;
+
+	if ( !inGameInit ) {
+		Com_Printf( S_COLOR_YELLOW "trap_SetRelevance_KQ: only during GAME_INIT\n" );
+		return qfalse;
+	}
+	if ( !provider ) {
+		return qfalse;		// silently, as documented
+	}
+	if ( !params ) {
+		params = "";
+	}
+
+	for ( i = 0; i < (int)ARRAY_LEN( sv_relevanceProviders ); i++ ) {
+		if ( !Q_stricmp( provider, sv_relevanceProviders[i]->name ) ) {
+			chosen = sv_relevanceProviders[i];
+			break;
+		}
+	}
+	if ( !chosen ) {
+		Com_Printf( S_COLOR_YELLOW "trap_SetRelevance_KQ: no provider \"%s\"\n", provider );
+		return qfalse;
+	}
+
+	if ( chosen == &sv_relevanceInterest ) {
+		if ( !SV_Relevance_ParseInterest( params, &parsed ) ) {
+			Com_Printf( S_COLOR_YELLOW "trap_SetRelevance_KQ: bad parameters for %s: \"%s\"\n", chosen->name, params );
+			return qfalse;
+		}
+	} else {
+		while ( *params == ' ' || *params == '\t' ) {
+			params++;
+		}
+		if ( *params ) {
+			Com_Printf( S_COLOR_YELLOW "trap_SetRelevance_KQ: %s takes no parameters: \"%s\"\n", chosen->name, params );
+			return qfalse;
+		}
+		parsed.budget = parsed.nearDist = parsed.events = -1;
+		parsed.weights[0] = '\0';
+	}
+
+	sv_intGame = parsed;
+	sv_relevance = chosen;
+	sv_relevanceByGame = qtrue;
+	{
+		// the parameters as read, in a fixed form
+		char desc[MAX_STRING_CHARS] = "";
+		if ( parsed.budget >= 0 ) {
+			Q_strcat( desc, sizeof( desc ), va( " budget=%i", parsed.budget ) );
+		}
+		if ( parsed.nearDist >= 0 ) {
+			Q_strcat( desc, sizeof( desc ), va( " near=%i", parsed.nearDist ) );
+		}
+		if ( parsed.events >= 0 ) {
+			Q_strcat( desc, sizeof( desc ), va( " events=%i", parsed.events ) );
+		}
+		if ( parsed.weights[0] ) {
+			char *c;
+			Q_strcat( desc, sizeof( desc ), va( " weights=%s", parsed.weights ) );
+			for ( c = strstr( desc, "weights=" ); *c; c++ ) {
+				if ( *c == ' ' ) {
+					*c = ',';
+				}
+			}
+		}
+		Com_Printf( "Network relevance: %s, chosen by the game%s%s\n", chosen->name, desc[0] ? " with" : "", desc );
+	}
+	SV_ClearRelevance();
+	return qtrue;
+}
+
+
+/*
+===============
+SV_EndGameRelevance
+
+The game module is shutting down (a map change, map_restart or the server
+stopping): its choice ends, and the provider sv_relevance chose at map load
+comes back, cleared. map_restart runs GAME_INIT again, where the game may
+choose again.
+===============
+*/
+void SV_EndGameRelevance( void ) {
+	if ( !sv_relevanceByGame ) {
+		return;
+	}
+	sv_relevanceByGame = qfalse;
+	sv_intGame.budget = sv_intGame.nearDist = sv_intGame.events = -1;
+	sv_intGame.weights[0] = '\0';
+	sv_relevance = sv_relevanceMap;
 	SV_ClearRelevance();
 }
 

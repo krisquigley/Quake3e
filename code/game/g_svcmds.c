@@ -467,6 +467,8 @@ ConsoleCommand
 
 =================
 */
+char	*ConcatArgs( int start );	// g_cmds.c
+
 qboolean	ConsoleCommand( void ) {
 	char	cmd[MAX_TOKEN_CHARS];
 
@@ -489,6 +491,17 @@ qboolean	ConsoleCommand( void ) {
 
 	if ( Q_stricmp( cmd, "phystest" ) == 0 ) {
 		BG_PhysicsSelfTest( G_PhysTestPrint, G_PhysTestTrace, G_PhysTestOutside );
+		return qtrue;
+	}
+
+	// relevance_optin <provider> [parameters]: trap_SetRelevance_KQ after
+	// GAME_INIT, which the engine must refuse (tests/relevance)
+	if ( Q_stricmp( cmd, "relevance_optin" ) == 0 ) {
+		char	provider[MAX_TOKEN_CHARS];
+
+		trap_Argv( 1, provider, sizeof( provider ) );
+		G_Printf( "relevance_optin: trap_SetRelevance_KQ( \"%s\", \"%s\" ) %s\n", provider, ConcatArgs( 2 ),
+			G_SetRelevance( provider, ConcatArgs( 2 ) ) ? "accepted" : "refused" );
 		return qtrue;
 	}
 
