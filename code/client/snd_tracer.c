@@ -261,7 +261,8 @@ static qboolean TR_PassesNear( const vec3_t start, const vec3_t dir, float len, 
  * The rays are traced in chunks of TR_CHUNK_RAYS, each into a field of its
  * own, and the chunks' fields are added to the result in the chunks' order.
  * Workers take chunks as they come free, but the sums are the same for any
- * number of them, so the field is too.
+ * number of them, so the field is too. A trace in parts (TR_TraceRays)
+ * whose parts start on chunks' starts adds the same chunks in the same order.
  */
 
 // what one trace shares between its workers
@@ -276,7 +277,8 @@ typedef struct {
 	float				direct[TR_MAX_SOURCES];		// m from the listener to each source
 	int					channels, bins;
 	int					size;			// floats of one source's field
-	int					numChunks;
+	int					firstRay, lastRay;	// the rays traced: firstRay to lastRay - 1 of set->rays
+	int					numChunks;		// the chunks up to lastRay's, the first counted from ray 0
 	sndAtomic_t			next;			// the next chunk to take
 	sndMutex_t			lock;			// over the rest
 	int					committed;		// the chunks added to fields so far
@@ -443,7 +445,6 @@ static void TR_Commit( trWork_t *w ) {
 static void TR_Work( void *arg ) {
 	trWorker_t *me = (trWorker_t *)arg;
 	trWork_t *w = me->work;
-	const int rays = w->set->rays;
 	trStats_t stats;		// its own, off the shared cache lines
 
 	Com_Memset( &stats, 0, sizeof( stats ) );
@@ -467,8 +468,8 @@ static void TR_Work( void *arg ) {
 				Snd_SleepMs( 0 );
 		}
 		Com_Memset( me->buf[s], 0, (size_t)w->numSources * w->size * sizeof( float ) );
-		last = MIN( rays, ( chunk + 1 ) * TR_CHUNK_RAYS );
-		for ( r = chunk * TR_CHUNK_RAYS; r < last; r++ )
+		last = MIN( w->lastRay, ( chunk + 1 ) * TR_CHUNK_RAYS );
+		for ( r = MAX( w->firstRay, chunk * TR_CHUNK_RAYS ); r < last; r++ )
 			TR_Ray( w, r, me->buf[s], &stats );
 
 		Snd_Lock( &w->lock );
@@ -494,16 +495,31 @@ void TR_Trace( const trScene_t *scene, const trSettings_t *set, const vec3_t lis
 
 void TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettings_t *set, const vec3_t listener,
 		const vec3_t *sources, int numSources, trField_t *fields, trStats_t *stats ) {
-	trWork_t w;
-	trWorker_t *workers;
-	int k, i, numWorkers;
+	trTrace_t *trace = TR_TraceStart( scene, over, set, listener, sources, numSources, fields );
+	TR_TraceRays( trace, 0, set->rays, stats );
+	TR_TraceEnd( &trace );
+}
+
+
+// a trace in parts: its work, and its workers with their chunks' fields, made once
+struct trTrace_s {
+	trWork_t	w;
+	trWorker_t	*workers;
+	int			numWorkers;		// those with their fields: at most this many trace a part
+	int			made;			// workers allocated, to free
+};
+
+
+trTrace_t *TR_TraceStart( const trScene_t *scene, const trScene_t *over, const trSettings_t *set, const vec3_t listener,
+		const vec3_t *sources, int numSources, trField_t *fields ) {
+	trTrace_t *t;
+	trWork_t *w;
+	int k, i, numChunks;
 
 	for ( k = 0; k < numSources; k++ )
 		TR_FieldClear( &fields[k] );
-	if ( stats )
-		Com_Memset( stats, 0, sizeof( *stats ) );
 	if ( !scene || numSources <= 0 || set->rays <= 0 )
-		return;
+		return NULL;
 	if ( numSources > TR_MAX_SOURCES ) {
 		Com_Printf( S_COLOR_YELLOW "TR_Trace: %i sources, at most %i traced\n", numSources, TR_MAX_SOURCES );
 		numSources = TR_MAX_SOURCES;
@@ -511,58 +527,83 @@ void TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettin
 	for ( k = 1; k < numSources; k++ ) {
 		if ( fields[k].channels != fields[0].channels || fields[k].bins != fields[0].bins ) {
 			Com_Printf( S_COLOR_YELLOW "TR_Trace: the fields differ in size\n" );
-			return;
+			return NULL;
 		}
 	}
 
-	Com_Memset( &w, 0, sizeof( w ) );
-	w.scene = scene;
-	w.over = over;
-	w.set = set;
-	w.listener = listener;
-	w.sources = sources;
-	w.numSources = numSources;
-	w.fields = fields;
+	t = calloc( 1, sizeof( *t ) );
+	if ( !t ) {
+		Com_Printf( S_COLOR_YELLOW "TR_Trace: out of memory\n" );
+		return NULL;
+	}
+	w = &t->w;
+	Snd_MutexInit( &w->lock );
+	w->scene = scene;
+	w->over = over;
+	w->set = set;
+	w->listener = listener;
+	w->sources = sources;
+	w->numSources = numSources;
+	w->fields = fields;
 	for ( k = 0; k < numSources; k++ )
-		w.direct[k] = Distance( listener, sources[k] ) / SND_UNITS_PER_METRE;
-	w.channels = fields[0].channels;
-	w.bins = fields[0].bins;
-	w.size = w.channels * SND_BANDS * w.bins;
-	w.numChunks = ( set->rays + TR_CHUNK_RAYS - 1 ) / TR_CHUNK_RAYS;
-	numWorkers = (int)Com_Clamp( 1, MIN( TR_MAX_THREADS, w.numChunks ), set->threads );
+		w->direct[k] = Distance( listener, sources[k] ) / SND_UNITS_PER_METRE;
+	w->channels = fields[0].channels;
+	w->bins = fields[0].bins;
+	w->size = w->channels * SND_BANDS * w->bins;
+	numChunks = ( set->rays + TR_CHUNK_RAYS - 1 ) / TR_CHUNK_RAYS;
+	t->made = (int)Com_Clamp( 1, MIN( TR_MAX_THREADS, numChunks ), set->threads );
 
-	w.done = calloc( w.numChunks, sizeof( *w.done ) );
-	w.doneSlot = calloc( w.numChunks, sizeof( *w.doneSlot ) );
-	workers = calloc( numWorkers, sizeof( *workers ) );
-	if ( !w.done || !w.doneSlot || !workers ) {
+	w->done = calloc( numChunks, sizeof( *w->done ) );
+	w->doneSlot = calloc( numChunks, sizeof( *w->doneSlot ) );
+	t->workers = calloc( t->made, sizeof( *t->workers ) );
+	if ( !w->done || !w->doneSlot || !t->workers ) {
 		Com_Printf( S_COLOR_YELLOW "TR_Trace: out of memory\n" );
-		free( w.done );
-		free( w.doneSlot );
-		free( workers );
-		return;
+		t->made = 0;
+		TR_TraceEnd( &t );
+		return NULL;
 	}
-	for ( i = 0; i < numWorkers; i++ ) {
-		workers[i].work = &w;
-		workers[i].slot[0] = workers[i].slot[1] = -1;
-		workers[i].buf[0] = malloc( (size_t)numSources * w.size * sizeof( float ) );
-		workers[i].buf[1] = malloc( (size_t)numSources * w.size * sizeof( float ) );
-		if ( !workers[i].buf[0] || !workers[i].buf[1] ) {
-			free( workers[i].buf[0] );
-			free( workers[i].buf[1] );
-			numWorkers = i;		// fewer workers
-			break;
-		}
+	for ( i = 0; i < t->made; i++ ) {
+		t->workers[i].work = w;
+		t->workers[i].slot[0] = t->workers[i].slot[1] = -1;
+		t->workers[i].buf[0] = malloc( (size_t)numSources * w->size * sizeof( float ) );
+		t->workers[i].buf[1] = malloc( (size_t)numSources * w->size * sizeof( float ) );
+		if ( !t->workers[i].buf[0] || !t->workers[i].buf[1] )
+			break;		// fewer workers
 	}
-	if ( numWorkers < 1 ) {
+	t->numWorkers = i;
+	if ( t->numWorkers < 1 ) {
 		Com_Printf( S_COLOR_YELLOW "TR_Trace: out of memory\n" );
-		free( w.done );
-		free( w.doneSlot );
-		free( workers );
-		return;
+		TR_TraceEnd( &t );
+		return NULL;
 	}
+	return t;
+}
+
+
+void TR_TraceRays( trTrace_t *t, int first, int last, trStats_t *stats ) {
+	trWork_t *w;
+	trWorker_t *workers;
+	int i, numWorkers, firstChunk;
+
+	if ( stats )
+		Com_Memset( stats, 0, sizeof( *stats ) );
+	if ( !t )
+		return;
+	w = &t->w;
+	workers = t->workers;
+	first = MAX( first, 0 );
+	last = MIN( last, w->set->rays );
+	if ( first >= last )
+		return;
+	w->firstRay = first;
+	w->lastRay = last;
+	w->numChunks = ( last + TR_CHUNK_RAYS - 1 ) / TR_CHUNK_RAYS;
+	firstChunk = first / TR_CHUNK_RAYS;
+	Snd_AtomicSet( &w->next, firstChunk );
+	w->committed = firstChunk;		// each part commits every chunk it takes: their fields are free again
+	numWorkers = MIN( t->numWorkers, w->numChunks - firstChunk );
 
 	// this thread is the first worker; any that don't start leave their chunks to the others
-	Snd_MutexInit( &w.lock );
 	for ( i = 1; i < numWorkers; i++ ) {
 		workers[i].task.func = TR_Work;
 		workers[i].task.arg = &workers[i];
@@ -573,25 +614,34 @@ void TR_TraceOver( const trScene_t *scene, const trScene_t *over, const trSettin
 		if ( workers[i].started )
 			Snd_ThreadJoin( &workers[i].thread );
 	}
-	Snd_MutexDestroy( &w.lock );
 
-	for ( i = 0; i < numWorkers; i++ ) {
-		if ( stats ) {
+	if ( stats ) {
+		stats->threads = 1;
+		for ( i = 0; i < numWorkers; i++ ) {
 			stats->casts += workers[i].stats.casts;
 			stats->hits += workers[i].stats.hits;
+			if ( i > 0 && workers[i].started )
+				stats->threads++;
 		}
-		free( workers[i].buf[0] );
-		free( workers[i].buf[1] );
 	}
-	if ( stats )
-		stats->threads = 1;
-	for ( i = 1; i < numWorkers; i++ ) {
-		if ( stats && workers[i].started )
-			stats->threads++;
+}
+
+
+void TR_TraceEnd( trTrace_t **trace ) {
+	trTrace_t *t = *trace;
+	int i;
+	if ( !t )
+		return;
+	for ( i = 0; i < t->made; i++ ) {
+		free( t->workers[i].buf[0] );
+		free( t->workers[i].buf[1] );
 	}
-	free( w.done );
-	free( w.doneSlot );
-	free( workers );
+	Snd_MutexDestroy( &t->w.lock );
+	free( t->w.done );
+	free( t->w.doneSlot );
+	free( t->workers );
+	free( t );
+	*trace = NULL;
 }
 
 

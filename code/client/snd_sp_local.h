@@ -380,11 +380,12 @@ typedef struct {
 	int			behind;				// the estimate's rays that started behind a surface, for s_info
 } spRoom_t;
 // what a model may trace with beyond the scene: the live reflections'
-// settings, copied into each job (#216)
+// settings, copied into each job (#216), and the job's own threads and serve
 typedef struct {
 	int			rays, bounces;		// s_reflectionRays, s_reflectionBounces
 	float		duration;			// s: s_reflectionDuration
 	int			threads;			// the tracer's, the calling thread included
+	qboolean	serve;				// on the sound worker: SP_WorkerServe between its parts, so a kept job asked for waits for one (#293)
 } spRoomSettings_t;
 typedef struct {
 	const char	*key;				// s_reflectionTail's value
