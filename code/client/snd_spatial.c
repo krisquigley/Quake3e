@@ -666,9 +666,11 @@ once its searches have taken SP_PATH_BUDGET_US (#302): the cap of four met
 the slowest searches in frames of 0.6 to 1.9 ms, while a frame's four take
 0.3 to 0.5 ms at 79 to 133 us each (#302's benchmark). The first always runs,
 and the rest wait a frame. Video capture keeps the cap alone, so its sound
-stays repeatable. Main thread, under the mixer's lock.
+stays repeatable. A slot opened again for another sound is searched at once,
+whenever its last search was (#302). Main thread, under the mixer's lock.
 */
 static int		sp_gamePathSearched[SP_REFL_SLOTS];	// game side: render clock of each slot's last search
+static int		sp_gamePathOpens[SP_REFL_SLOTS];	// and its opens then: a slot opened since for another sound is searched at once (#302)
 
 static void SP_PathSearch( void ) {
 	static int next;
@@ -708,7 +710,8 @@ static void SP_PathSearch( void ) {
 			}
 			continue;
 		}
-		if ( searched >= SP_PATH_SEARCHES || ( mixtime - sp_gamePathSearched[s] < interval && mixtime - sp_gamePathSearched[s] >= 0 ) )
+		if ( searched >= SP_PATH_SEARCHES || ( slot->opens == sp_gamePathOpens[s]
+			&& mixtime - sp_gamePathSearched[s] < interval && mixtime - sp_gamePathSearched[s] >= 0 ) )
 			continue;
 		if ( live && spent >= SP_PATH_BUDGET_US ) {
 			sp_pathPutOff++;
@@ -733,6 +736,7 @@ static void SP_PathSearch( void ) {
 			sp_pathsFound += found;
 		}
 		sp_gamePathSearched[s] = mixtime;
+		sp_gamePathOpens[s] = slot->opens;
 		searched++;
 	}
 	next = ( next + 1 ) % SP_REFL_SLOTS;
@@ -4995,6 +4999,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	}
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
+	Com_Memset( sp_gamePathOpens, 0, sizeof( sp_gamePathOpens ) );
 	SP_PathVoicesInit();
 	// the engine's late tail (#17): its tails now, with the mixer thread stopped
 	sp_tailActive = SP_TailReflections();
