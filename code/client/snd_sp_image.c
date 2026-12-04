@@ -133,6 +133,8 @@ typedef struct {
 	int64_t		placeUs;
 	int			placeUsMax;
 	isPlaced_t	placed;			// the latest
+	int			wakes;			// the worker's wakes, work or not (#336)
+	int			sinceMs;		// Sys_Milliseconds when these began
 } spImageWorkStats_t;
 
 static struct {
@@ -317,6 +319,7 @@ static void SP_ImageThread( void ) {
 		int interval, now, left;
 
 		Snd_Lock( &sp_img.lock );
+		sp_img.stats.wakes++;
 		if ( sp_img.levelPending ) {
 			old = sp_img.level;
 			sp_img.level = sp_img.pendingLevel;
@@ -410,6 +413,7 @@ qboolean SP_ImageInit( int rate, float window ) {
 	Com_Memset( sp_img.validIds, 0, sizeof( sp_img.validIds ) );
 	Com_Memset( &sp_img.query, 0, sizeof( sp_img.query ) );
 	Com_Memset( &sp_img.stats, 0, sizeof( sp_img.stats ) );
+	sp_img.stats.sinceMs = Sys_Milliseconds();
 	sp_img.settings.order = 1;
 	sp_img.settings.window = window * SP_IMAGE_SPEED;
 	sp_img.settings.fromEmission = qtrue;
@@ -499,15 +503,17 @@ float SP_ImageWindow( void ) {
 void SP_ImageDescribe( const spStats_t *st ) {
 	spImageWorkStats_t ws;
 	isSettings_t s;
-	int interval;
+	int interval, now;
 
 	if ( !sp_img.active ) {
 		Com_Printf( "image sources: off\n" );
 		return;
 	}
 	Snd_Lock( &sp_img.lock );
+	now = Sys_Milliseconds();
 	ws = sp_img.stats;
 	Com_Memset( &sp_img.stats, 0, sizeof( sp_img.stats ) );
+	sp_img.stats.sinceMs = now;
 	s = sp_img.settings;
 	interval = sp_img.intervalMs;
 	Com_Printf( "image sources: %s\n", sp_img.levelDesc );
@@ -521,6 +527,9 @@ void SP_ImageDescribe( const spStats_t *st ) {
 			ws.updates, ws.quick, (double)ws.us / ws.updates, ws.usMax, (double)ws.counts.sources / ws.updates,
 			(double)ws.counts.candidates / ws.updates, (double)ws.counts.pairs / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
 			(double)ws.counts.valid / ws.updates, (double)ws.counts.dropped / ws.updates );
+	if ( now > ws.sinceMs )
+		Com_Printf( "image sources: the worker woke %i times since the last s_info, %.0f a second\n",
+			ws.wakes, ws.wakes * 1000.0 / ( now - ws.sinceMs ) );
 	if ( ws.updates && ( ws.placed.movers || ws.moved ) )
 		Com_Printf( "image sources: movers: %i placed with %i faces that reflect and %i triangles; placed anew in %i validations, mean %.0f us (longest %i us); "
 			"%.1f paths a validation off their faces\n",
