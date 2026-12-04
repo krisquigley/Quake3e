@@ -36,7 +36,8 @@ Groups:
 
 Needs the engine (make release) and retail data (--basepath, default
 ~/Downloads/q3a); the client runs headless where SDL's offscreen video driver
-works (else in a small window, as on macOS: #304), with sound off. Never pass timescale (nothing here depends on time anyway).
+works (else in a small window, as on macOS: #304), with sound off. Never pass
+timescale (nothing here depends on time anyway).
 Exit status 0 pass, 1 fail, 2 setup missing.
 """
 

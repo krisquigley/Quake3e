@@ -520,7 +520,8 @@ typedef struct svRelevance_s {
 	void		(*RestoreState)( const void *buf );
 } svRelevance_t;
 
-// the provider chosen for the loaded map (sv_relevance, at map load)
+// the provider chosen for the loaded map (sv_relevance, at map load, or the
+// game module with trap_SetRelevance_KQ during GAME_INIT)
 extern const svRelevance_t	*sv_relevance;
 extern cvar_t				*sv_relevanceName;
 
@@ -528,6 +529,8 @@ qboolean	SV_LinkEntityBSP( svEntity_t *svEnt, const sharedEntity_t *gEnt );
 void		SV_InitRelevance( void );			// at map load, after the collision map
 void		SV_ClearRelevance( void );			// map_restart: the provider forgets its state
 void		SV_RelevanceFrame( void );			// after each GAME_RUN_FRAME
+qboolean	SV_SetGameRelevance( const char *provider, const char *params, qboolean inGameInit );	// trap_SetRelevance_KQ
+void		SV_EndGameRelevance( void );		// the game module shuts down: back to sv_relevance's choice
 void		SV_InterestSnapshotStates( int clientNum, clientSnapshot_t *frame );	// sv_relevance interest
 // area portals and the provider's state, for rollback (#49)
 int			SV_RelevanceStateSize( void );

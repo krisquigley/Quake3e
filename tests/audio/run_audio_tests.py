@@ -80,6 +80,11 @@ driver opens a 320x240 window for each run. Checks:
               cost is reported. Standing on a q3dm6 jump pad, which is solid
               in the BSP but a trigger, no link is shut. On q3dm19, whose
               bobbing platforms never stop, the movers' cost is reported.
+              A capture that follows a playback in the same engine (#318):
+              the movers' fade must take its first step under the capture
+              from the capture's clock, so the fade's time in all is the
+              capture's frames after the first; the retail demo has no door,
+              so its sound can't show it.
   imagesource The image sources (#16). s_imageSourceTest box builds shoebox rooms
               in code, each wall of another material: the faces must come out
               as the six walls, and the paths of orders 1 and 2 must be Allen
@@ -1922,11 +1927,21 @@ def test_imagesource_fill_direction(args, work, results):
             cmds.append(f"s_reflectionTest {IS_CLICK} filldir-{i}-{dy}.wav " + " ".join("%g" % v for v in pos))
         out = run_engine(args, home, base + ["+set", "s_reflectionFillDirection", str(on), "+map", OCCLUSION_MAP]
                          + exec_script(home, "filldir", cmds) + ["+quit"])
-        # each render's own lines come before its "wrote": the field's direction per band, with the option
-        chunks = re.split(r"(?=reflectiontest: wrote )", out)
-        dirs = [re.findall(r"reflectiontest: early fill direction band (\d): ([-\d.]+) ([-\d.]+) ([-\d.]+)", c) for c in chunks]
-        for n, (i, dy) in enumerate(places):
-            path = os.path.join(home, "baseq3", f"filldir-{i}-{dy}.wav")
+        # each render's own lines come before its "wrote <file>": the field's
+        # direction per band, band 0 first, with the option. Kept by that file,
+        # so a render that stops before its "wrote" lends its lines to no other
+        # place (#310)
+        dirs, lines = {}, []
+        for line in out.splitlines():
+            d = re.match(r"reflectiontest: early fill direction band (\d): ([-\d.]+) ([-\d.]+) ([-\d.]+)", line)
+            w = re.match(r"reflectiontest: wrote (\S+)", line)
+            if d:
+                lines = ([] if d[1] == "0" else lines) + [d.groups()]
+            elif w:
+                dirs[w[1]], lines = lines, []
+        for i, dy in places:
+            name = f"filldir-{i}-{dy}.wav"
+            path = os.path.join(home, "baseq3", name)
             if not os.path.exists(path):
                 continue
             audio, rate = read_wav(path)
@@ -1934,8 +1949,8 @@ def test_imagesource_fill_direction(args, work, results):
             refl = audio[seg:2 * seg].astype(np.float64) - audio[:seg].astype(np.float64)
             a, b = int(IS_FILLDIR_WINDOW[0] * rate), int(IS_FILLDIR_WINDOW[1] * rate)
             renders[(on, i, dy)] = refl[a:b]
-            if on and n < len(dirs):
-                mid = [d for d in dirs[n] if d[0] == "1"]
+            if on:
+                mid = [d for d in dirs.get(name, []) if d[0] == "1"]
                 if mid:
                     lateral[(i, dy)] = float(mid[0][2])
     if not lateral:
@@ -2625,6 +2640,52 @@ def test_pathing_demo(args, work, results, variant):
     desc = m.group(1).split("; ")[-1] if m else "no pathing test line"
     results.add(name, "PASS" if m and "loaded in" in desc and saved != 0 else "FAIL",
                 "%s: the demo's bake has checksum %08x; the local game: %s" % (mapname, saved & 0xffffffff, desc))
+
+
+CAPTURE_FPS = 50                        # cl_aviFrameRate of the demo captures
+CAPTURE_CLOCK_MARKER = "capture-clock: the live pass ends"
+
+
+def test_pathing_capture_clock(args, work, results, variant):
+    """#318: the movers' fade steps by the game's clock, and must take its
+    first step under a capture from the capture's own: none. A capture of a
+    demo started straight away has no live frame before it, so the demo
+    test can't tell; here the demo plays first (timedemo, as live play
+    would) and then again under capture in the same engine, so the fade's
+    clock was set by live play when the capture starts. Its steps under
+    the capture must then add up to the capture's frames after the first,
+    whatever the time between. The retail demo's map (q3dm6) has no door,
+    so its sound doesn't change with the fade: s_info reports the fade's
+    clock instead."""
+    print(f"pathing: the movers' clock in a capture after play ({variant})")
+    home = os.path.join(work, f"pathing-capture-clock-{variant}")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    name = f"[{variant}] pathing: a capture after play steps the movers' fade by its own clock from its first frame"
+    out = run_engine(args, home, VARIANTS[variant] + [
+        "+set", "cl_aviFrameRate", str(CAPTURE_FPS), "+set", "cl_aviMotionJpeg", "1",
+    ] + exec_script(home, "twice", [
+        'set finish "s_info; quit"',
+        'set second "s_info; echo %s; set timedemo 0; set nextdemo vstr finish; demo %s; video"' % (CAPTURE_CLOCK_MARKER, DEMO),
+        'set nextdemo "vstr second"',
+        "set timedemo 1",
+    ]) + ["+demo", DEMO])
+    # the live pass must have stepped the fade (its bake is sliced): else
+    # the clock was never set, and the check below would hold regardless
+    live, _, out = out.rpartition(CAPTURE_CLOCK_MARKER)
+    calls = re.findall(r"pathing: movers \(#277\):.*?; (\d+) calls", live)
+    if not calls or int(calls[-1]) == 0:
+        results.add(name, "FAIL", "the live pass never stepped the movers' fade (its graph not ready?): "
+                    + (f"{calls[-1]} calls" if calls else "no movers line in its s_info"))
+        return
+    m = re.search(r"pathing: the movers' fade in the last capture: (\d+) steps, ([\d.]+) s", out)
+    if not m:
+        results.add(name, "FAIL", "no movers' fade line in s_info; engine log:\n" + out[-2000:])
+        return
+    steps, seconds = int(m[1]), float(m[2])
+    expect = (steps - 1) / CAPTURE_FPS
+    results.add(name, "PASS" if steps > 1 and abs(seconds - expect) < 0.5 / CAPTURE_FPS else "FAIL",
+                f"{steps} steps, {seconds:.3f} s in all (the frames after the first: {expect:.3f} s)")
 
 
 def frames(x, size, hop):
@@ -4083,6 +4144,7 @@ def main():
             test_pathing(args, work, results, variant)
         if PATHS_VARIANT in VARIANTS:
             test_pathing_demo(args, work, results, PATHS_VARIANT)
+            test_pathing_capture_clock(args, work, results, PATHS_VARIANT)
             test_pathing_door(args, work, results)
             test_pathing_pads(args, work, results)
             test_pathing_bobbing(args, work, results)

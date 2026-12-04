@@ -35,6 +35,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // a sound position in the reflection simulation (SP_ReflSlot)
 typedef struct {
 	qboolean	used;
+	unsigned	opens;				// times it has opened: each new count is another sound's (#302); wraps
 	vec3_t		origin;
 	vec3_t		sumPos;				// this block's voices, weighted by level
 	float		sumWeight;
@@ -44,6 +45,7 @@ typedef struct {
 	qboolean	pathFed;
 	float		pathIn[SP_MAX_BLOCK];	// the blocked part of the slot's sounds, for pathing
 	int			lastPathFed;		// sp_mixtime of the last block with pathing input
+	qboolean	havePathFed;		// lastPathFed is set: the clock starts at 0 again with snd_restart (#318)
 	// the engine's pathing (#87): the paths' voices (searched on the game side, played here)
 	pthVoices_t	paths;
 	// the engine's late tail (#17): made at init, with the room it plays
