@@ -179,6 +179,7 @@ static struct {
 	qboolean		threadRunning;
 	sndAtomic_t		quit;
 	sndSignal_t		wake;			// posted for a new sound, a new level and quit (#336)
+	sndAtomic_t		asked;			// 1: a request naming a new sound is published and not yet taken; only the ask that sets it posts
 	isLevel_t		*level;			// worker-owned
 	spImageRequest_t	req;		// the latest taken
 	qboolean		haveReq;
@@ -335,6 +336,12 @@ static void SP_ImageThread( void ) {
 		Snd_Unlock( &sp_img.lock );
 		IS_FreeLevel( &old );
 
+		// cleared before the take, so a request published after it posts
+		// again; one published between the two is taken now, and its post
+		// costs one idle pass at most. An exchange, as SP_WorkerTakeAsk's:
+		// it reads the render side's last set, so the take sees the request
+		// published before it
+		Snd_AtomicExchange( &sp_img.asked, 0 );
 		req = SP_TripleTake( &sp_img.reqLink );
 		if ( req ) {
 			sp_img.req = *req;
@@ -438,6 +445,7 @@ qboolean SP_ImageInit( int rate, float window ) {
 	}
 	Snd_MutexInit( &sp_img.lock );
 	Snd_AtomicSet( &sp_img.quit, 0 );
+	Snd_AtomicSet( &sp_img.asked, 0 );
 	sp_img.threadRunning = Snd_ThreadStart( &sp_img.thread, SP_ImageThread );
 	if ( !sp_img.threadRunning ) {
 		Com_Printf( S_COLOR_YELLOW "image sources: couldn't start the worker thread\n" );
@@ -540,9 +548,11 @@ void SP_ImageDescribe( const spStats_t *st ) {
 			ws.updates, ws.quick, (double)ws.us / ws.updates, ws.usMax, (double)ws.counts.sources / ws.updates,
 			(double)ws.counts.candidates / ws.updates, (double)ws.counts.pairs / ws.updates, (double)ws.counts.inside / ws.updates, (double)ws.counts.legs / ws.updates,
 			(double)ws.counts.valid / ws.updates, (double)ws.counts.dropped / ws.updates );
-	if ( now > ws.sinceMs )
+	if ( now - ws.sinceMs >= 1000 )		// a shorter window (just after snd_restart) gives no rate worth reading
 		Com_Printf( "image sources: the worker woke %i times since the last s_info, %.0f a second\n",
 			ws.wakes, ws.wakes * 1000.0 / ( now - ws.sinceMs ) );
+	else
+		Com_Printf( "image sources: the worker woke %i times since the last s_info\n", ws.wakes );
 	if ( ws.updates && ( ws.placed.movers || ws.moved ) )
 		Com_Printf( "image sources: movers: %i placed with %i faces that reflect and %i triangles; placed anew in %i validations, mean %.0f us (longest %i us); "
 			"%.1f paths a validation off their faces\n",
@@ -1403,8 +1413,11 @@ void SP_MixImages( srBus_t *hoaBus ) {
 	Com_Memcpy( &req->poses, &sp_moverPoses, SP_POSESET_BYTES( &sp_moverPoses ) );
 	SP_TriplePublish( &sp_img.reqLink );
 	if ( sp_img.taken ) {
-		// after the request that names the new sound, as the lane posts after its block
-		Snd_SignalPost( &sp_img.wake );		// callback-safe: no lock, no allocation
+		// after the request that names the new sound; only the ask that sets
+		// the flag posts, as the sound worker's do (SP_WorkerAsk): while it's
+		// set, the worker hasn't taken a request since, and will take this one
+		if ( !Snd_AtomicExchange( &sp_img.asked, 1 ) )
+			Snd_SignalPost( &sp_img.wake );		// callback-safe: no lock, no allocation
 		sp_img.taken = qfalse;
 	}
 
