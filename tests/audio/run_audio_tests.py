@@ -80,6 +80,11 @@ driver opens a 320x240 window for each run. Checks:
               cost is reported. Standing on a q3dm6 jump pad, which is solid
               in the BSP but a trigger, no link is shut. On q3dm19, whose
               bobbing platforms never stop, the movers' cost is reported.
+              A capture that follows a playback in the same engine (#318):
+              the movers' fade must take its first step under the capture
+              from the capture's clock, so the fade's time in all is the
+              capture's frames after the first; the retail demo has no door,
+              so its sound can't show it.
   imagesource The image sources (#16). s_imageSourceTest box builds shoebox rooms
               in code, each wall of another material: the faces must come out
               as the six walls, and the paths of orders 1 and 2 must be Allen
@@ -2579,6 +2584,52 @@ def test_pathing_demo(args, work, results, variant):
                 "%s: the demo's bake has checksum %08x; the local game: %s" % (mapname, saved & 0xffffffff, desc))
 
 
+CAPTURE_FPS = 50                        # cl_aviFrameRate of the demo captures
+CAPTURE_CLOCK_MARKER = "capture-clock: the live pass ends"
+
+
+def test_pathing_capture_clock(args, work, results, variant):
+    """#318: the movers' fade steps by the game's clock, and must take its
+    first step under a capture from the capture's own: none. A capture of a
+    demo started straight away has no live frame before it, so the demo
+    test can't tell; here the demo plays first (timedemo, as live play
+    would) and then again under capture in the same engine, so the fade's
+    clock was set by live play when the capture starts. Its steps under
+    the capture must then add up to the capture's frames after the first,
+    whatever the time between. The retail demo's map (q3dm6) has no door,
+    so its sound doesn't change with the fade: s_info reports the fade's
+    clock instead."""
+    print(f"pathing: the movers' clock in a capture after play ({variant})")
+    home = os.path.join(work, f"pathing-capture-clock-{variant}")
+    shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home)
+    name = f"[{variant}] pathing: a capture after play steps the movers' fade by its own clock from its first frame"
+    out = run_engine(args, home, VARIANTS[variant] + [
+        "+set", "cl_aviFrameRate", str(CAPTURE_FPS), "+set", "cl_aviMotionJpeg", "1",
+    ] + exec_script(home, "twice", [
+        'set finish "s_info; quit"',
+        'set second "s_info; echo %s; set timedemo 0; set nextdemo vstr finish; demo %s; video"' % (CAPTURE_CLOCK_MARKER, DEMO),
+        'set nextdemo "vstr second"',
+        "set timedemo 1",
+    ]) + ["+demo", DEMO])
+    # the live pass must have stepped the fade (its bake is sliced): else
+    # the clock was never set, and the check below would hold regardless
+    live, _, out = out.rpartition(CAPTURE_CLOCK_MARKER)
+    calls = re.findall(r"pathing: movers \(#277\):.*?; (\d+) calls", live)
+    if not calls or int(calls[-1]) == 0:
+        results.add(name, "FAIL", "the live pass never stepped the movers' fade (its graph not ready?): "
+                    + (f"{calls[-1]} calls" if calls else "no movers line in its s_info"))
+        return
+    m = re.search(r"pathing: the movers' fade in the last capture: (\d+) steps, ([\d.]+) s", out)
+    if not m:
+        results.add(name, "FAIL", "no movers' fade line in s_info; engine log:\n" + out[-2000:])
+        return
+    steps, seconds = int(m[1]), float(m[2])
+    expect = (steps - 1) / CAPTURE_FPS
+    results.add(name, "PASS" if steps > 1 and abs(seconds - expect) < 0.5 / CAPTURE_FPS else "FAIL",
+                f"{steps} steps, {seconds:.3f} s in all (the frames after the first: {expect:.3f} s)")
+
+
 def frames(x, size, hop):
     """Overlapping windows of a 1-D signal -> [count, size]."""
     count = 1 + (len(x) - size) // hop
@@ -4034,6 +4085,7 @@ def main():
             test_pathing(args, work, results, variant)
         if PATHS_VARIANT in VARIANTS:
             test_pathing_demo(args, work, results, PATHS_VARIANT)
+            test_pathing_capture_clock(args, work, results, PATHS_VARIANT)
             test_pathing_door(args, work, results)
             test_pathing_pads(args, work, results)
             test_pathing_bobbing(args, work, results)

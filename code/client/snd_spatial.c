@@ -662,19 +662,31 @@ fades the paths of the others. Main thread, under the mixer's lock.
 
 Video capture starts the render clock wherever live play left it, which
 depends on how long the engine and the level took to start: input fed, or a
-search made, before the capture started counts as none (a slot that has never
-had pathing input reads 0, which a clock under a second takes as recent), and
-the rotation starts afresh, so the capture's searches don't depend on that
-time (#284). Live play keeps its schedule.
+search made, before the capture started counts as none, and the rotation
+starts afresh, so the capture's searches don't depend on that time (#284).
+Live play keeps its schedule. A slot that has had no pathing input since it
+opened has none to search for (havePathFed): its lastPathFed of 0 is a real
+clock value too, as snd_restart starts the clock at 0 again (#318).
 
 That holds for a capture started with the demo, as the tests do (+demo
 +video), before any slot is in use. A capture started in the middle of play
 still takes over what live play left: the slots in use, their path voices,
 and the paths pushed by the frame the capture starts in, which searches
 before sp_capturing is set.
+
+The doors' and platforms' fade steps by the game's clock, which steps by the
+fixed frame time during capture. Its first step after the capture starts is
+none, as #284 does for the searches, so it doesn't take the time since a
+frame of live play (#318). That too holds for a capture started with the
+demo, which has no frame with the graph between: one started in the middle
+of play has taken the step of the frame it starts in from live play's clock.
 */
 static int		sp_gamePathSearched[SP_REFL_SLOTS];	// game side: render clock of each slot's last search
 static int		sp_gamePathNext;					// game side: the slot the next frame's searches start from
+static int		sp_gameMoverClock;					// game side: cls.realtime of the movers' last fade step
+static qboolean	sp_gameMoverClockSet;				// sp_gameMoverClock is set: its next step is none without it
+static int		sp_captureMoverSteps;				// the movers' fade steps since the capture started, for s_info
+static double	sp_captureMoverSeconds;				// and the time they stepped, in all
 
 // a render clock from before the capture started (SP_PathSearch)
 static qboolean SP_BeforeCapture( int t ) {
@@ -693,11 +705,15 @@ static void SP_PathSearch( void ) {
 
 	if ( on ) {
 		// the doors and platforms, as the occlusion poses them (#277), on the
-		// game's clock, which steps by the fixed frame time during capture
+		// game's clock
 		static spPoseSet_t poses;
-		static int last;
-		const float seconds = last ? Com_Clamp( 0.0f, 1.0f, ( cls.realtime - last ) * 0.001f ) : 0.0f;
-		last = cls.realtime;
+		const float seconds = sp_gameMoverClockSet ? Com_Clamp( 0.0f, 1.0f, ( cls.realtime - sp_gameMoverClock ) * 0.001f ) : 0.0f;
+		sp_gameMoverClock = cls.realtime;
+		sp_gameMoverClockSet = qtrue;
+		if ( sp_capturing ) {
+			sp_captureMoverSteps++;
+			sp_captureMoverSeconds += seconds;
+		}
 		if ( s_occlusionMovers->integer )
 			SP_MoverPoses( &poses );
 		PTH_UpdateMovers( s_occlusionMovers->integer ? &poses : NULL, seconds );
@@ -708,7 +724,7 @@ static void SP_PathSearch( void ) {
 		const int s = ( sp_gamePathNext + i ) % SP_REFL_SLOTS;
 		const spSlotState_t *slot = &view->slots[s];
 		const int since = mixtime - sp_gamePathSearched[s];
-		const qboolean wanted = on && slot->used && mixtime - slot->lastPathFed < hold && !SP_BeforeCapture( slot->lastPathFed );
+		const qboolean wanted = on && slot->used && slot->havePathFed && mixtime - slot->lastPathFed < hold && !SP_BeforeCapture( slot->lastPathFed );
 		cmd.u.paths.slot = s;
 		if ( !wanted ) {
 			if ( slot->playing ) {
@@ -2003,6 +2019,9 @@ static void S_Spatial_Update( int msec ) {
 			sp_capturing = qtrue;
 			sp_captureFrame = Snd_AtomicGet( &sp_pubMixtime );
 			sp_gamePathNext = 0;		// the path searches' rotation starts afresh (SP_PathSearch)
+			sp_gameMoverClockSet = qfalse;		// and the movers' fade takes no step from live play's clock
+			sp_captureMoverSteps = 0;
+			sp_captureMoverSeconds = 0.0;
 		}
 		SPH_ReflectionsSetSync( qtrue );
 		if ( t ) t = Sys_Microseconds();
@@ -2211,6 +2230,8 @@ static void S_Spatial_SoundInfo( void ) {
 					ms->updates ? (double)ms->updateUs / ms->updates : 0.0, ms->tests, ms->calls,
 					ms->calls ? (double)ms->us / ms->calls : 0.0, (int)ms->maxUs );
 			}
+			if ( sp_captureMoverSteps )
+				Com_Printf( "pathing: the movers' fade in the last capture: %i steps, %.3f s\n", sp_captureMoverSteps, sp_captureMoverSeconds );
 		}
 		if ( sp_tailActive ) {
 			Com_Printf( "reflections: the engine's late tail (#17), decoded by %s\n", ( sp_reflDecode.bus && s_spatialHRTF->integer )
@@ -5019,6 +5040,9 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Com_Memset( sp_refl, 0, sizeof( sp_refl ) );
 	Com_Memset( sp_gamePathSearched, 0, sizeof( sp_gamePathSearched ) );
 	sp_gamePathNext = 0;
+	sp_gameMoverClockSet = qfalse;
+	sp_captureMoverSteps = 0;
+	sp_captureMoverSeconds = 0.0;
 	SP_PathVoicesInit();
 	// the engine's late tail (#17): its tails now, with the mixer thread stopped
 	sp_tailActive = SP_TailReflections();
