@@ -102,7 +102,7 @@ typedef struct {
 	int			state;				// 0 not seen yet, 1 blocks sound (watched), -1 doesn't: covers nothing
 	qboolean	haveSwept;
 	vec3_t		sweptMin, sweptMax;	// the box it is watched in: where it has been, and PTH_SWEPT_MARGIN
-	int			*pairs;				// the links it can cover, 4 ints each: the two directed links, the two probes
+	int			*pairs;				// the links it can cover, 4 ints each: the link from the lower probe and the link back, the two probes, the lower first
 	byte		*covered;			// per pair: covered at the pose last traced
 	int			numPairs;
 	qboolean	haveTraced;
@@ -153,7 +153,7 @@ static struct {
 	pthPosed_t	posed[SP_MAX_POSES];
 	int			numPosed;
 	float		*linkOpen;			// per directed link: 1 open .. 0 closed
-	byte		*linkCovered;		// per directed link: the movers covering it
+	byte		*linkCovered;		// per directed link: the movers covering it (at most SP_MAX_POSES, so a byte holds it)
 	byte		*linkFading;		// per directed link: its pair is in fading
 	int			*fading;			// pairs of directed links gliding open or shut
 	int			numFading, maxFading;
@@ -861,10 +861,13 @@ static void PTH_FindLinks( pthMover_t *mv ) {
 				max = max ? 2 * max : 64;
 				mv->pairs = realloc( mv->pairs, max * 4 * sizeof( int ) );
 			}
-			mv->pairs[4 * mv->numPairs] = e;
-			mv->pairs[4 * mv->numPairs + 1] = r;
-			mv->pairs[4 * mv->numPairs + 2] = i;
-			mv->pairs[4 * mv->numPairs + 3] = j;
+			// the pair the same way round whichever end found it: the fade and
+			// the count of closed links go by its first link, and two movers
+			// can find one pair from opposite ends
+			mv->pairs[4 * mv->numPairs] = i < j ? e : r;
+			mv->pairs[4 * mv->numPairs + 1] = i < j ? r : e;
+			mv->pairs[4 * mv->numPairs + 2] = MIN( i, j );
+			mv->pairs[4 * mv->numPairs + 3] = MAX( i, j );
 			mv->numPairs++;
 		}
 	}
