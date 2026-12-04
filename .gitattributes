@@ -1,0 +1,4 @@
+# HRTF tables (tools/audio/hrtf_cook.py): binary, never diffed or merged
+*.hrtf binary
+# SADIE II's licence as its Zenodo record has it, CRLF line endings and all
+data/hrtf/LICENSE.txt -text

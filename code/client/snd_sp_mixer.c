@@ -785,6 +785,38 @@ static void SP_MixLane( float *out ) {
 }
 
 
+/*
+The early fill at order 3 (#344) goes into hoa5's bus, so it runs before the
+bus is decoded: every slot's send into its line, then its taps onto the bus.
+The tails read the lines in SP_MixReflections, which then moves them on a
+block (SP_FillAdvance). Whether it ran this block: sp_fillOnBus.
+*/
+static qboolean sp_fillOnBus;
+
+static void SP_MixFillBus( void ) {
+	float *bus[SND_SH_CHANNELS( 3 )];
+	spReflSlot_t *slot;
+	int i;
+
+	sp_fillOnBus = sp_rs.slotsActive && !( sp_reflActive && sp_lane ) && sp_rs.reflTail && sp_rs.fill && sp_rs.fillOrder3
+		&& sp_rs.imageDest == SP_IMAGE_HOA5 && sp_renderer == &sr_hoa5 && sp_bus;
+	if ( !sp_fillOnBus )
+		return;
+	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
+		// the slot's place now, as SP_MixReflections takes it, for the worker
+		if ( slot->sumWeight > 0.0f ) {
+			VectorScale( slot->sumPos, 1.0f / slot->sumWeight, slot->origin );
+			VectorClear( slot->sumPos );
+			slot->sumWeight = 0.0f;
+		}
+		SP_FillSend( i, slot->used, slot->fed ? slot->in : NULL );
+	}
+	for ( i = 0; i < SND_SH_CHANNELS( 3 ); i++ )
+		bus[i] = AMB_BusInput( HOA_FarBus( sp_bus ), i );
+	SP_FillMixBus( bus, sp_hrtfGain, sp_listener.axis );
+}
+
+
 static void SP_MixReflections( float *out ) {
 	const int hold = (int)( SP_REFL_HOLD * dma.speed );
 	vec3_t origins[SP_REFL_SLOTS];
@@ -832,7 +864,7 @@ static void SP_MixReflections( float *out ) {
 		}
 		active[i] = slot->used;
 		VectorCopy( slot->origin, origins[i] );
-		if ( sp_rs.reflTail && sp_rs.fill )
+		if ( sp_rs.reflTail && sp_rs.fill && !sp_fillOnBus )
 			SP_FillSend( i, slot->used, slot->fed ? slot->in : NULL );		// the early fill's line (#212)
 		if ( slot->used && sp_reflActive
 			&& !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL, slot->pathFed && !sp_rs.enginePathing ? slot->pathIn : NULL ) )
@@ -847,11 +879,22 @@ static void SP_MixReflections( float *out ) {
 	}
 	if ( t ) t = SP_Lap( &sp_stageNow[SPS_REFL_SLOTS], t );
 	if ( sp_rs.reflTail ) {
-		// the early fill into the tail's field (#212)
-		if ( sp_rs.fill )
+		// the early fill into the tail's field (#212); at order 3 onto hoa5's
+		// bus, done before it (SP_MixFillBus), or onto the image sources'
+		// order-3 early bus, in world axes, which SP_TailImagesOut turns (#344)
+		if ( sp_fillOnBus ) {
+			SP_FillAdvance();
+		} else if ( sp_rs.fill && sp_rs.fillOrder3 && sp_rs.imageDest == SP_IMAGE_EARLY3 && sp_imageEarlyFed ) {
+			float *early[SND_SH_CHANNELS( 3 )];
+			for ( i = 0; i < SND_SH_CHANNELS( 3 ); i++ )
+				early[i] = sp_imageEarly[i];
+			SP_FillMixBus( early, 1.0f, NULL );
+			SP_FillAdvance();
+		} else if ( sp_rs.fill ) {
 			SP_FillMix( fieldp );
-		else
+		} else {
 			SP_FillIdle();
+		}
 		// decoded while any slot runs, so the decoder's own filters ring out
 		// too; the image sources' early part on top
 		if ( tails || sp_imageEarlyFed ) {
@@ -1986,6 +2029,7 @@ static void SP_MixBlock( float *out ) {
 		if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_PATHS], lap );
 		SP_MixImages( sp_renderer == &sr_hoa5 ? sp_bus : NULL );
 		if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_IMAGES], lap );
+		SP_MixFillBus();		// the order-3 early fill onto the bus before it is decoded (#344)
 		SP_MixBus( sp_bus, tmp );
 		SP_MixSpread( sp_spread, tmp );
 		if ( lap ) lap = SP_Lap( &sp_stageNow[SPS_BUS], lap );

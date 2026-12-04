@@ -32,15 +32,21 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_FILL_MAX_WINDOW	0.2f		// s: the longest early part it fills
 #define SP_FILL_MAX_BINS	20			// its 10 ms bins
 
+#define SP_FILL_SH3			16			// order 3's terms (#344)
+
 // a place's field as the fill takes it: the energy per band in 10 ms bins
 // and, traced with a direction (s_reflectionFillDirection, #253), the
 // energy's mean direction there in world axes, of length 0 (from all round)
-// to 1 (all from one way)
+// to 1 (all from one way); at order 3 (s_reflectionFillDirection 2, #344)
+// also the field's order-3 terms there, the tracer's (orthonormal, ACN,
+// world axes)
 typedef struct {
 	int			bins;
 	qboolean	directed;			// dir is set
+	qboolean	order3;				// sh3 is set
 	float		energy[SND_BANDS][SP_FILL_MAX_BINS];
 	float		dir[SND_BANDS][SP_FILL_MAX_BINS][3];
+	float		sh3[SND_BANDS][SP_FILL_MAX_BINS][SP_FILL_SH3];
 } spFillField_t;
 
 // game side
@@ -48,10 +54,13 @@ qboolean	SP_FillInit( int rate, float window );		// before the render side runs;
 void		SP_FillShutdown( void );
 qboolean	SP_FillActive( void );
 void		SP_FillSetLevel( const spGeometry_t *geom );	// the tracer's scene, built here; NULL: no level
-// the traces' settings (their interval is sp_rs.reflInterval); direction:
-// trace the fields' direction too, and lean the taps toward it (#253)
-void		SP_FillSetSettings( int rays, int bounces, int specularFrom, qboolean direction );
+// the traces' settings (their interval is sp_rs.reflInterval); direction
+// (s_reflectionFillDirection): 0 from all round, 1 trace the fields'
+// direction too and lean the taps toward it (#253), 2 trace them at order 3
+// and send each tap from a direction drawn from that (#344)
+void		SP_FillSetSettings( int rays, int bounces, int specularFrom, int direction );
 void		SP_FillUpdate( void );		// each frame: without the sound worker, the traces asked for run here (#253)
+void		SP_FillSetCapture( qboolean capture );		// video capture: the traces run on the game side (#347)
 void		SP_FillDescribe( const spStats_t *st );
 // s_reflectionTest: the fill's field at one place, traced now on this thread
 // with the live settings, the movers placed by poses (NULL: none); qfalse with no level
@@ -65,6 +74,12 @@ void		SP_FillSend( int slot, qboolean used, const float *in );
 const float	*SP_FillTailIn( int slot, const float *in );
 // the fill of every slot into the tail's field (W, Y, Z, X), then on to the next block
 void		SP_FillMix( float *const *field );
+// at order 3 (#344), the fill of every slot into an Ambisonic bus instead,
+// its first SP_FILL_SH3 channels (ACN, N3D) times gain: in the listener's
+// frame of axis, or with axis NULL in world axes. The slots' sends of the
+// block first (SP_FillSend), and SP_FillAdvance once the tails have read them
+void		SP_FillMixBus( float *const *bus, float gain, vec3_t axis[3] );
+void		SP_FillAdvance( void );
 void		SP_FillIdle( void );				// the fill is off this block
 // whether a slot's tail still has delayed send to come
 qboolean	SP_FillTailPending( int slot );

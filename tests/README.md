@@ -8,10 +8,10 @@ Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
 
 | Job | What it checks |
 |---|---|
-| Linux gcc, engine tests | `make release` with gcc, with warnings annotated on the PR; `make qvm-pk3` (q3lcc); `tools/tests/run_all.sh`; `tests/audio/run_retail_free.py` |
+| Linux gcc, engine tests | `make release` with gcc, with warnings annotated on the PR; `make qvm-pk3` (q3lcc); `tools/tests/run_all.sh`; the shipped HRTF tables against a fresh cook (`tests/audio/check_shipped_hrtf.py`); `tests/audio/run_retail_free.py` |
 | Linux native tests | `tests/physics`, `tests/skeleton`, `tests/detmath`, `tests/rollback` (30 s of play per row); `tests/launcher`; the HRTF cooker's unit tests (`tests/audio/run_cooker_tests.py`) |
 | Asset cook | `tests/assets --only cook` with q3map2 and bspc at their pinned commits, on Ubuntu (#184) |
-| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln`: the client and both renderer DLLs; the dedicated server; `tests/renderer/run_renderer_dlls.py` (below); `tests/launcher` |
+| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln`: the client, which installs the shipped HRTF tables, and both renderer DLLs; the dedicated server; `tests/renderer/run_renderer_dlls.py` (below); `tests/launcher` |
 | Windows MSVC Win32, ARM64, build only | the same solution for the other two platforms, and `run_renderer_dlls.py --build-only` |
 | Windows MinGW x64 | `make release USE_SDL=0` under MSYS2 |
 | macOS arm64 clang | `make release` and `make qvm-pk3`, in its own workflow, `.github/workflows/macos.yml`: on pushes to main and by hand (`workflow_dispatch`) only, because macOS runners are scarce (#314) |
@@ -34,13 +34,21 @@ own options:
 The image-source A/B half skips itself when the data has no q3dm1. It runs these groups:
 
 - **imagesource:** the shoebox rooms against Allen and Berkley's images, and a panel placed as a mover against the same panel built in place (#229), and the faces across a T-junction, on a curved wall and on a patch (#273). On q3dm1, `s_reflections 0` turns them off and reads no faces. The A/B half and that check need q3dm1, the door check q3dm2.
-- **positional:** with the engine's renderers, ITD and ILD against the tables.
+- **positional:** with the engine's renderers, ITD and ILD against the tables; and `s_hrtfData`'s default, found in `baseq3/hrtf/` beside the build (#340).
 - **distance:** air absorption against ISO 9613-1, and the Doppler pitch.
 - **motion:** repeatable renders.
 - **width** and **cost:** reported.
 
-They run with HRTF tables cooked in CI from SADIE II D1, and with Steam Audio
-4.8.1's `libphonon.so`.
+They run with the HRTF tables shipped in `data/hrtf` (#340), and with Steam
+Audio 4.8.1's `libphonon.so`.
+
+CI also cooks SADIE II D1 with `tools/audio/hrtf_cook.py`, and
+`tests/audio/check_shipped_hrtf.py` checks the shipped tables against that
+cook: the chunks the cooker makes the same on every platform (directions,
+triangles, neighbours, inverses, cell table) byte for byte, the HRIRs and decoders within
+1e-4 of their peak, since they go through the platform's FFT and LAPACK
+(#343). So a change to the cooker that changes the tables fails until
+`data/hrtf/sadie2-d1-48k.hrtf` is cooked again (`tools/audio/README.md`).
 
 The golden hashes are not checked there. They are renders of the retail sound,
 kept per build (`linux-x86_64` is Kris's machine, `darwin-aarch64` Matt's), and
@@ -56,7 +64,7 @@ goldens are only reported.
 
 Downloads, pinned by SHA-256 and cached:
 
-- **SADIE II D1:** from [Zenodo 12092466](https://zenodo.org/records/12092466), Apache-2.0 (University of York).
+- **SADIE II D1:** from [Zenodo 12092466](https://zenodo.org/records/12092466), Apache-2.0 (University of York), for the cooker check and Steam Audio's SOFA file. The tests' tables are the shipped ones.
 - **Steam Audio 4.8.1:** from [its GitHub release](https://github.com/ValveSoftware/steam-audio/releases/tag/v4.8.1), Apache-2.0. Its binary bundles Intel IPP, under Intel's Simplified Software License.
 - **q3map2 and bspc:** built at their pinned commits by `tools/assets/build_maptools.py`. They are GPL tools that the cook only runs.
 
@@ -80,7 +88,7 @@ they are run by hand before a PR:
 
 ```sh
 make -j$(nproc) release qvm-pk3
-tests/audio/run_audio_tests.py --hrtf-data D1.hrtf --steamaudio libphonon.so --hrtf-file D1_48K_24bit_256tap_FIR_SOFA.sofa
+tests/audio/run_audio_tests.py --steamaudio libphonon.so --hrtf-file D1_48K_24bit_256tap_FIR_SOFA.sofa
 tests/assets/run_asset_tests.py                 # load, bots and stale need pak0; cook doesn't
 tests/renderer/run_screenshot_tests.py          # goldens per machine, in ~/.cache
 tests/benchmark/run_timedemo.py                 # baseline per machine
@@ -96,7 +104,7 @@ tests/skeleton/run_qvm_skeleton.py
 
 The audio groups that need maps or the retail sounds stay local too:
 
-- the audio golden hashes. `spatial-sofa`'s are for SADIE's SOFA file as downloaded, so `--hrtf-file` takes that file here, not the cooked copy CI gives the retail-free run, which checks no goldens (#280);
+- the audio golden hashes. `spatial-sofa`'s are for SADIE's SOFA file as downloaded, so `--hrtf-file` takes that file here, not the cooked copy CI gives the retail-free run, which checks no goldens (#280). The engine's renderers' goldens are for the shipped tables, `--hrtf-data`'s default, so both builds play the same bytes (#340, #343);
 - `occlusion`, `reflection`, `pathing`, `speakers`, `demo`, `pull`, `latency` and `lead`;
 - the image-source A/B.
 
@@ -105,7 +113,8 @@ The audio groups that need maps or the retail sounds stay local too:
 ```sh
 make -j$(nproc) release qvm-pk3
 tools/tests/run_all.sh
-tests/audio/run_retail_free.py [--hrtf-data D1.hrtf --steamaudio libphonon.so --hrtf-file D1_cooked.sofa]
+tests/audio/run_retail_free.py [--steamaudio libphonon.so --hrtf-file D1_cooked.sofa]
+tests/audio/check_shipped_hrtf.py <D1.hrtf>     # a fresh cook of SADIE II D1 (tools/audio/hrtf_cook.py)
 tests/physics/run_physics_tests.py && tests/skeleton/run_skeleton_tests.py && tests/detmath/run_detmath.py
 tests/rollback/run_rollback.py --seconds 30
 tests/launcher/run_launcher_tests.py

@@ -184,6 +184,7 @@ typedef struct {
 	int			imageHandOver;		// s_imageSourceHandOver: SPH_IMAGES_CUT or SPH_IMAGES_KEEP
 	qboolean	fill;				// s_reflectionFill: the early fill over the engine's tail (#212), and the tail starts after it
 	int			fillMaxTaps;		// s_reflectionFillMaxTaps: the most fill taps in a block, 0 = no limit
+	qboolean	fillOrder3;			// s_reflectionFillDirection 2: the fill at order 3, on hoa5's bus or the order-3 early bus (#344)
 	float		earlyGain[SND_BANDS];	// s_reflectionEarlyTone and s_reflectionEarlyLevel: the image sources' and the fill's gain per band (SP_EarlyGains, #275)
 	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's

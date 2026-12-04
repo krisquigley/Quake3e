@@ -74,6 +74,19 @@ The game code (`code/game`, `code/cgame`, `code/q3_ui`, see `code/GAME_SOURCE.md
 
 ---
 
+### HRTF tables (spatial sound)
+
+The spatial sound's HRTF renderers and reflections read HRTF tables, and the engine ships one set: `data/hrtf/sadie2-d1-48k.hrtf`, cooked from SADIE II's D1 (University of York, Apache License 2.0; #340). Every build copies it, with its `LICENSE.txt` and `NOTICE`, into `baseq3/hrtf/` beside the binary, where `s_hrtfData`'s default finds it:
+
+* `make` (and MinGW): `build/release-<platform>-<arch>/baseq3/hrtf/`; `make install DESTDIR=...` installs it as `<DESTDIR>/baseq3/hrtf/`
+* CMake: `baseq3/hrtf/` beside the client (the `hrtf_data` target, part of `all`)
+* MSVC 2017 (`quake3e.vcxproj`): `code/win32/msvc2017/output/baseq3/hrtf/`. The MSVC 2005 project doesn't copy it.
+* macOS: `make-macosx-app.sh` puts it in the bundle's `Contents/MacOS/baseq3/hrtf/`
+
+Without it, the engine plays stereo panning. Keep `LICENSE.txt` and `NOTICE` with the file when you redistribute it. `docs/spatial-audio.md` ("Setting it up") and `tools/audio/README.md` say how to cook other tables.
+
+---
+
 ### physics (Jolt)
 
 Rigid-body physics (`code/physics`) wraps [Jolt Physics](https://github.com/jrouwe/JoltPhysics), a git submodule in `code/thirdparty/JoltPhysics`. Clone with `git clone --recurse-submodules`, or in an existing clone run:

@@ -328,6 +328,14 @@ for ARCH in ${VALID_ARCHS}; do
 	done
 done
 
+# the HRTF tables s_hrtfData names by default, with their licence and notice
+# (data/hrtf: SADIE II D1, Apache 2.0, #340): in Contents/MacOS/baseq3/hrtf,
+# where the client looks for them beside its binary
+mkdir -p "${BUNDLEBINDIR}/${BASEDIR}/hrtf" || exit 1;
+for FILE in sadie2-d1-48k.hrtf LICENSE.txt NOTICE; do
+	cp "data/hrtf/${FILE}" "${BUNDLEBINDIR}/${BASEDIR}/hrtf/" || exit 1;
+done
+
 # MoltenVK, when the builds have it (make MOLTENVK=): in Contents/MacOS, where
 # the client looks for it, and its licence in Contents/Resources (#333)
 MOLTENVK_DIR=""
