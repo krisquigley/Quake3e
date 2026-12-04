@@ -130,7 +130,7 @@ The build uses the SDL2 bundled in `code/libsdl/macosx`, and copies it beside th
 
 Build with: `make`
 
-As on Linux, the renderers are libraries beside the engine binary, `quake3e_opengl_<arch>.dylib` and `quake3e_vulkan_<arch>.dylib`, and `cl_renderer` picks one (`vulkan` by default; where Vulkan can't start, the engine uses OpenGL, #317). Copy the resulting binary and libraries together from the created `build` directory. `make USE_RENDERER_DLOPEN=0` links one renderer into the engine instead (`RENDERER_DEFAULT`). The app bundle (`make-macosx-ub2.sh`) is built that way, with OpenGL whatever `RENDERER_DEFAULT` is: a bundle with Vulkan linked in would have no OpenGL to fall back to (#317).
+As on Linux, the renderers are libraries beside the engine binary, `quake3e_opengl_<arch>.dylib` and `quake3e_vulkan_<arch>.dylib`, and `cl_renderer` picks one (`vulkan` by default; where Vulkan can't start, the engine uses OpenGL, #317). Copy the resulting binary and libraries together from the created `build` directory. `make USE_RENDERER_DLOPEN=0` links one renderer into the engine instead: OpenGL, unless `RENDERER_DEFAULT=vulkan`. The app bundle (`make-macosx-ub2.sh`) is built that way, with OpenGL whatever `RENDERER_DEFAULT` is: a bundle with Vulkan linked in would have no OpenGL to fall back to (#317).
 
 A macOS build folder from before #294 has objects built for a linked-in renderer, so the renderer libraries fail to link in it (undefined symbols such as `_Com_Error`): run `make clean` in it once.
 
@@ -182,7 +182,7 @@ Several Makefile options are available for linux/mingw/macos builds:
 
 `USE_RENDERER_DLOPEN=1` - do not link single renderer into client binary, compile all enabled renderers as dynamic libraries and allow to switch them on the fly via `\cl_renderer` cvar, enabled by default
 
-`RENDERER_DEFAULT=vulkan` - set default value for `\cl_renderer` cvar or use selected renderer for static build for `USE_RENDERER_DLOPEN=0`, valid options are `opengl`, `vulkan`; `vulkan` by default, `opengl` with `USE_VULKAN=0`. A build that loads its renderer falls back to OpenGL when Vulkan can't start (#317)
+`RENDERER_DEFAULT=vulkan` - set default value for `\cl_renderer` cvar or use selected renderer for static build for `USE_RENDERER_DLOPEN=0`, valid options are `opengl`, `vulkan`; `vulkan` by default, where the renderer is loaded at run time and falls back to OpenGL when Vulkan can't start (#317); `opengl` with `USE_VULKAN=0`, and for `USE_RENDERER_DLOPEN=0`, whose one renderer has no fallback
 
 `MOLTENVK=<path to libMoltenVK.dylib>` - macOS only: copy MoltenVK beside the engine binary for the Vulkan renderer, with its licence (`MOLTENVK_LICENSE`, see above); unset by default
 

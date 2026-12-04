@@ -51,14 +51,6 @@ USE_OPENGL_API   = 1
 USE_VULKAN_API   = 1
 USE_RENDERER_DLOPEN = 1
 
-# valid options: opengl, vulkan. Vulkan where the build makes it (#317): a
-# build that loads its renderer falls back to OpenGL when Vulkan can't start
-ifeq ($(USE_VULKAN),0)
-RENDERER_DEFAULT = opengl
-else
-RENDERER_DEFAULT = vulkan
-endif
-
 CNAME            = quake3e
 DNAME            = quake3e.ded
 
@@ -82,6 +74,19 @@ endif
 #
 #############################################################################
 -include Makefile.local
+
+# RENDERER_DEFAULT, valid options: opengl, vulkan. Vulkan where the renderer
+# is loaded at run time, which falls back to OpenGL when Vulkan can't start
+# (#317). OpenGL where the build makes no Vulkan renderer (USE_VULKAN=0) or
+# links one renderer in (USE_RENDERER_DLOPEN=0), which has no fallback. Set
+# here, after Makefile.local, so that both switches count from there too
+ifndef RENDERER_DEFAULT
+  ifeq ($(USE_VULKAN)$(USE_RENDERER_DLOPEN),11)
+    RENDERER_DEFAULT = vulkan
+  else
+    RENDERER_DEFAULT = opengl
+  endif
+endif
 
 ifeq ($(COMPILE_PLATFORM),darwin)
   USE_SDL=1
