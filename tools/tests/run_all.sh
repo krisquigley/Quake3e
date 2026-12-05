@@ -8,6 +8,10 @@
 # With test names, only those run: the macOS job (.github/workflows/macos.yml)
 # runs tracer_parts and tracer_parts_clang_O0, which need no Linux headers.
 # A name that isn't a test fails.
+#
+# The tests run at once, each into its own log in the work dir; when they have
+# all finished, each reports pass or FAIL in the order below, with its time,
+# and the log of each that failed.
 
 set -u
 cd "$(dirname "$0")/../.."
@@ -27,13 +31,35 @@ check() {
 	*) return ;;
 	esac
 	ran="$ran$name "
-	if "$@" > "$OUT/$name.log" 2>&1; then
-		echo "pass $name"
-	else
-		echo "FAIL $name"
-		cat "$OUT/$name.log"
-		failed=1
-	fi
+	rm -f "$OUT/$name.status"
+	(
+		start=$(date +%s)
+		if "$@" > "$OUT/$name.log" 2>&1; then result=pass; else result=FAIL; fi
+		echo "$result $(( $(date +%s) - start ))" > "$OUT/$name.status"
+	) &
+}
+
+# capsule_clip built, then its three parts at once, each with its own work dir
+# and log; the logs in order
+capsule_clip() {
+	rm -f "$OUT"/capsule-clip/release-linux-*/quake3e.ded.*
+	make -j"$(nproc)" BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR="$OUT/capsule-clip" \
+		LDFLAGS="$ROOT/tools/tests/capsule_clip.c -Wl,--wrap=main -lm -ldl" || return 1
+	for part in shapes brushes patches; do
+		{
+			"$OUT"/capsule-clip/release-linux-*/quake3e.ded.* "$OUT/capsule-clip-run-$part" $part \
+				> "$OUT/capsule_clip-$part.log" 2>&1
+			echo $? > "$OUT/capsule_clip-$part.status"
+		} &
+	done
+	wait
+	status=0
+	for part in shapes brushes patches; do
+		echo "== $part"
+		cat "$OUT/capsule_clip-$part.log"
+		[ "$(cat "$OUT/capsule_clip-$part.status")" = 0 ] || status=1
+	done
+	return $status
 }
 
 check audio_threads sh -c "gcc -O2 -fno-strict-aliasing -DUSE_ALSA_STATIC -Werror=incompatible-pointer-types \
@@ -67,12 +93,23 @@ check zlib_allocators sh -c "gcc -O2 -ffunction-sections -fdata-sections tools/t
 check bot_move_result sh -c "make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/bot-move-result' \
 	LDFLAGS='$ROOT/tools/tests/bot_move_result.c -Wl,--wrap=main -lm -ldl' \
 	&& '$OUT'/bot-move-result/release-linux-*/quake3e.ded.*"
-check capsule_clip sh -c "rm -f '$OUT'/capsule-clip/release-linux-*/quake3e.ded.* && make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/capsule-clip' \
-	LDFLAGS='$ROOT/tools/tests/capsule_clip.c -Wl,--wrap=main -lm -ldl' \
-	&& '$OUT'/capsule-clip/release-linux-*/quake3e.ded.* '$OUT/capsule-clip-run'"
+check capsule_clip capsule_clip
 check native_dispatch sh -c "make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/native-dispatch' \
 	CC=clang LDFLAGS='$ROOT/tools/tests/native_dispatch.c -Wl,--wrap=main -lm -ldl' \
 	&& '$OUT'/native-dispatch/release-linux-*/quake3e.ded.*"
+wait
+for name in $ran; do
+	if [ -f "$OUT/$name.status" ]; then
+		read -r result secs < "$OUT/$name.status"
+	else
+		result=FAIL secs=?
+	fi
+	echo "$result $name (${secs} s)"
+	if [ "$result" != pass ]; then
+		cat "$OUT/$name.log"
+		failed=1
+	fi
+done
 for name in $ONLY; do
 	case "$ran" in
 	*" $name "*) ;;

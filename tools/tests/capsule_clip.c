@@ -1,7 +1,11 @@
 /* Traces against temporary capsule models and boxes (#174, #239). Run from the repository root:
  * make -j8 BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR=/tmp/capsule-clip \
  *   LDFLAGS='tools/tests/capsule_clip.c -Wl,--wrap=main -lm -ldl'
- * /tmp/capsule-clip/release-linux-x86_64/quake3e.ded.x64 [work dir]
+ * /tmp/capsule-clip/release-linux-x86_64/quake3e.ded.x64 [work dir [part]]
+ *
+ * The part, if given, is one of three that can run at once, each in a work
+ * dir of its own (tools/tests/run_all.sh does): "shapes", the temporary
+ * models; "brushes"; "patches". By default all three run.
  *
  * Writes a map with no brushes (one leaf each side of a plane far below)
  * and a stub default.cfg into the work dir, starts the engine on them, and
@@ -179,23 +183,14 @@ static double point_box( const double p[3], const double lo[3], const double hi[
 	return sqrt( d );
 }
 
-// the distance from a vertical segment to a box: convex along the segment
+// the distance from a vertical segment to a box: from the segment's point
+// nearest the box's heights (point_box splits into across and up)
 static double segment_box( const capsule_t *k, const double lo[3], const double hi[3] ) {
-	double t0 = -k->a, t1 = k->a, p[3];
-	int n;
-	for ( n = 0; n < 200 && t1 - t0 > 1e-9; n++ ) {
-		double m0 = t0 + ( t1 - t0 ) / 3, m1 = t1 - ( t1 - t0 ) / 3, d0, d1;
-		p[0] = k->c[0]; p[1] = k->c[1]; p[2] = k->c[2] + m0;
-		d0 = point_box( p, lo, hi );
-		p[2] = k->c[2] + m1;
-		d1 = point_box( p, lo, hi );
-		if ( d0 < d1 ) {
-			t1 = m1;
-		} else {
-			t0 = m0;
-		}
-	}
-	p[0] = k->c[0]; p[1] = k->c[1]; p[2] = k->c[2] + ( t0 + t1 ) * 0.5;
+	double p[3];
+	p[0] = k->c[0];
+	p[1] = k->c[1];
+	p[2] = k->c[2] < lo[2] ? lo[2] : k->c[2] > hi[2] ? hi[2] : k->c[2];
+	p[2] = p[2] < k->c[2] - k->a ? k->c[2] - k->a : p[2] > k->c[2] + k->a ? k->c[2] + k->a : p[2];
 	return point_box( p, lo, hi );
 }
 
@@ -2093,8 +2088,15 @@ static void check_patch_seams( void ) {
 int __wrap_main( int argc, char **argv ) {
 	char dir[MAX_OSPATH], path[MAX_OSPATH * 2], cmdline[MAX_OSPATH * 3];
 	const char cfg[] = "// capsule_clip\n";
+	const char *part = argc > 2 ? argv[2] : "all";
+	const qboolean all = !strcmp( part, "all" ), shapes = all || !strcmp( part, "shapes" );
+	const qboolean brushes = all || !strcmp( part, "brushes" ), patches = all || !strcmp( part, "patches" );
 	int checksum, ti, mi;
 
+	if ( !shapes && !brushes && !patches ) {
+		printf( "FAIL: no part \"%s\" (shapes, brushes, patches or all)\n", part );
+		return 1;
+	}
 	Q_strncpyz( dir, argc > 1 ? argv[1] : "/tmp/q3e-capsule-clip", sizeof( dir ) );
 	mkdir( dir, 0755 );
 	Com_sprintf( path, sizeof( path ), "%s/ciboot", dir );
@@ -2117,31 +2119,41 @@ int __wrap_main( int argc, char **argv ) {
 	sv.num_entities = TARGET_NUM + 1;
 	SV_ClearWorld();
 
-	check_handles();
-	for ( ti = 0; ti < (int)ARRAY_LEN( targets ); ti++ ) {
-		check_target( ti );
+	if ( shapes ) {
+		check_handles();
+		for ( ti = 0; ti < (int)ARRAY_LEN( targets ); ti++ ) {
+			check_target( ti );
+		}
 	}
 
-	// capsules against brushes, in a map of their own (#242)
-	define_brushes();
-	Com_sprintf( path, sizeof( path ), "%s/ciboot/maps/capsule_brushes.bsp", dir );
-	write_brush_map( path );
-	CM_LoadMap( "maps/capsule_brushes.bsp", qfalse, &checksum );
-	SV_ClearWorld();
-	check_seam();
-	check_brushes();
+	// capsules against brushes, in a map of their own (#242). Each part starts
+	// the random numbers where they stood when the parts ran one after
+	// another, so a part alone checks the same paths.
+	if ( brushes ) {
+		rng = 0x6013114a0983d760ULL;
+		define_brushes();
+		Com_sprintf( path, sizeof( path ), "%s/ciboot/maps/capsule_brushes.bsp", dir );
+		write_brush_map( path );
+		CM_LoadMap( "maps/capsule_brushes.bsp", qfalse, &checksum );
+		SV_ClearWorld();
+		check_seam();
+		check_brushes();
+	}
 
 	// capsules against patches, in a map of their own (#247)
-	define_patches();
-	Com_sprintf( path, sizeof( path ), "%s/ciboot/maps/capsule_patches.bsp", dir );
-	write_patch_map( path );
-	CM_LoadMap( "maps/capsule_patches.bsp", qfalse, &checksum );
-	SV_ClearWorld();
-	load_patch_facets();
-	check_patch_seams();
-	check_patches();
+	if ( patches ) {
+		rng = 0x676755231b28dad5ULL;
+		define_patches();
+		Com_sprintf( path, sizeof( path ), "%s/ciboot/maps/capsule_patches.bsp", dir );
+		write_patch_map( path );
+		CM_LoadMap( "maps/capsule_patches.bsp", qfalse, &checksum );
+		SV_ClearWorld();
+		load_patch_facets();
+		check_patch_seams();
+		check_patches();
+	}
 
-	for ( ti = 0; ti < (int)ARRAY_LEN( targets ); ti++ ) {
+	for ( ti = 0; shapes && ti < (int)ARRAY_LEN( targets ); ti++ ) {
 		printf( "against %s:", target_names[ti] );
 		for ( mi = 0; mi < (int)ARRAY_LEN( movers ); mi++ ) {
 			printf( "  %s: %i hits, %i startsolid, %i failed;", mover_names[mi], hit_count[ti][mi],
@@ -2149,9 +2161,13 @@ int __wrap_main( int argc, char **argv ) {
 		}
 		printf( "\n" );
 	}
-	printf( "against brushes: %i traces, %i hits, %i startsolid\n", brush_checks, brush_hits, brush_startsolids );
-	printf( "against patches: %i traces, %i hits, %i startsolid, %i side on, %i starting within a facet; %i slides over seams, %i stopping\n",
-		patch_checks, patch_hits, patch_startsolids, patch_skipped, patch_within, slides, slide_stops );
+	if ( brushes ) {
+		printf( "against brushes: %i traces, %i hits, %i startsolid\n", brush_checks, brush_hits, brush_startsolids );
+	}
+	if ( patches ) {
+		printf( "against patches: %i traces, %i hits, %i startsolid, %i side on, %i starting within a facet; %i slides over seams, %i stopping\n",
+			patch_checks, patch_hits, patch_startsolids, patch_skipped, patch_within, slides, slide_stops );
+	}
 	if ( failures ) {
 		printf( "FAIL: %i of %i checks (first 40 above)\n", failures, checks );
 		return 1;

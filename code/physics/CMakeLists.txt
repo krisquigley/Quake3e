@@ -45,6 +45,12 @@ foreach(opt TARGET_UNIT_TESTS TARGET_HELLO_WORLD TARGET_PERFORMANCE_TEST TARGET_
 endforeach()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Jolt compiles with a precompiled header (Jolt.h), which ccache can't reuse
+# from one build to the next: CI sets QPHYS_NO_PCH where it caches the builds
+if(DEFINED ENV{QPHYS_NO_PCH})
+	set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
+endif()
+
 add_subdirectory(${JOLT_ROOT}/Build ${CMAKE_CURRENT_BINARY_DIR}/jolt EXCLUDE_FROM_ALL)
 
 add_library(qphys STATIC phys_jolt.cpp phys_public.h)

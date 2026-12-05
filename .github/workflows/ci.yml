@@ -69,6 +69,7 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: /home/runner/.cache/ccache
       CCACHE_MAXSIZE: 500M
+      QPHYS_NO_PCH: 1   # Jolt without its precompiled header, so ccache can reuse its objects
     steps:
       - uses: actions/checkout@v7
         with:
@@ -98,6 +99,7 @@ jobs:
 
       - name: Build (gcc release)
         run: |
+          ccache -z   # this run's hits and misses, below
           echo "::add-matcher::.github/problem-matchers/gcc.json"
           make -j$(nproc) release
           echo "::remove-matcher owner=gcc::"
@@ -170,6 +172,7 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: /home/runner/.cache/ccache
       CCACHE_MAXSIZE: 500M
+      QPHYS_NO_PCH: 1   # Jolt without its precompiled header, so ccache can reuse its objects
     steps:
       - uses: actions/checkout@v7
         with:
@@ -199,7 +202,10 @@ jobs:
           restore-keys: ccache-native-
 
       - name: Physics
-        run: python3 tests/physics/run_physics_tests.py --build-dir "$RUNNER_TEMP/native/physics" 2>&1 | tee -a results.txt
+        run: |
+          ccache -z
+          python3 tests/physics/run_physics_tests.py --build-dir "$RUNNER_TEMP/native/physics" 2>&1 | tee -a results.txt
+          ccache -s
       - name: Skeleton
         if: success() || failure()
         run: python3 tests/skeleton/run_skeleton_tests.py 2>&1 | tee -a results.txt
@@ -352,18 +358,34 @@ jobs:
           msystem: MINGW64
           install: >-
             make mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
-            mingw-w64-i686-gcc
+            mingw-w64-i686-gcc mingw-w64-x86_64-ccache
           path-type: minimal
           update: false
           cache: true
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+      # ccache for the engine (USE_CCACHE) and Jolt (CMake's launcher); the
+      # links, with -flto, are not cached
+      - name: Cache ccache (MinGW build)
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-mingw-${{ github.sha }}
+          restore-keys: ccache-mingw-
       - name: Build
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
+          QPHYS_NO_PCH: 1
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
+          ccache -z
           echo "::add-matcher::.github/problem-matchers/gcc.json"
-          make -j$(nproc) release USE_SDL=0
+          make -j$(nproc) release USE_SDL=0 USE_CCACHE=1
           ls build/release-*/
+          ccache -s
       # the tracer's fields as the Makefile builds it for MinGW (-ffast-math,
       # -flto, and x87 on 32-bit), against the fixed hashes (#357)
       - name: Tracer fields, x86_64 and x86 flags
