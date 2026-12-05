@@ -33,7 +33,11 @@ import hrtf_tables  # noqa: E402
 
 SHIPPED = os.path.join(REPO, "data", "hrtf", "sadie2-d1-48k.hrtf")
 EXACT = ("DIRS", "TRIS", "TNBR", "TINV", "CELL")
-REL_TOLERANCE = 1e-4
+# of each chunk's largest value: -120 dB, about 10 float32 ulps at the peak.
+# darwin-aarch64's cook (Accelerate) differs from the shipped linux cook by
+# 4 roundings, at about 1e-13 of the peak, so this leaves room for other
+# platforms and still fails a real change in the cooker (#343)
+REL_TOLERANCE = 1e-6
 
 
 def main():
