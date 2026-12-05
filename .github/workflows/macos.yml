@@ -41,3 +41,7 @@ jobs:
           make -j$(sysctl -n hw.logicalcpu) qvm-pk3
           ls build/release-darwin-aarch64/ build/release-darwin-aarch64/baseq3/
           ls -l build/release-darwin-aarch64/baseq3/hrtf/sadie2-d1-48k.hrtf
+      # the tracer's fixed field hashes on arm64 (#352, #362): on the runner
+      # gcc is Apple clang, so these are clang at -O2 and -O0
+      - name: Tracer's field hashes (tools/tests/tracer_parts.c)
+        run: tools/tests/run_all.sh "$RUNNER_TEMP/unit-tests" tracer_parts tracer_parts_clang_O0

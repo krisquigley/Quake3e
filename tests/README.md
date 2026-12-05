@@ -14,7 +14,7 @@ Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
 | Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln`: the client, which installs the shipped HRTF tables, and both renderer DLLs; the dedicated server; `tests/renderer/run_renderer_dlls.py` (below); `tests/launcher` |
 | Windows MSVC Win32, ARM64, build only | the same solution for the other two platforms, and `run_renderer_dlls.py --build-only` |
 | Windows MinGW x64 | `make release USE_SDL=0` under MSYS2; the tracer's fields with the Makefile's MinGW flags for x86-64 and x86 (`tools/tests/tracer_build.sh`, #357) |
-| macOS arm64 clang | `make release` and `make qvm-pk3`, in its own workflow, `.github/workflows/macos.yml`: on pushes to main and by hand (`workflow_dispatch`) only, because macOS runners are scarce (#314) |
+| macOS arm64 clang | `make release` and `make qvm-pk3`; the tracer's fixed field hashes, with clang at -O2 and -O0 (`tools/tests/run_all.sh <dir> tracer_parts tracer_parts_clang_O0`, #362). In its own workflow, `.github/workflows/macos.yml`: on pushes to main and by hand (`workflow_dispatch`) only, because macOS runners are scarce (#314) |
 
 When a job fails, its JSON and text results are kept as an artifact of the run.
 

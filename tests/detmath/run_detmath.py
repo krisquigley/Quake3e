@@ -5,7 +5,8 @@ code/qcommon/q_math.c with every available compiler and several flag sets,
 including -ffast-math and -march=native, and checks that all builds give
 bit-identical results (the same hash per function) and stay accurate
 (max error vs libm in float ulps) for game-sized inputs: angles within
-+-100 radians, atan2 within +-4096 units, sqrt up to 1e6, exp within +-20. Accuracy for
++-100 radians, atan2 within +-4096 units, sqrt up to 1e6, exp within +-20, log10
+over (0, 1] (the tracer's decay curve, every exponent). Accuracy for
 raw-bit inputs (up to 1e6 radians, 1e30 for atan2) is reported but not
 checked; those results are still deterministic.
 
@@ -37,7 +38,7 @@ FLAG_SETS = [
 # infinite, which folds away the special-value checks no pragma can restore.
 # No engine build uses it (only the MinGW builds use -ffast-math, with GCC).
 UNSUPPORTED = lambda cc, flags: "clang" in os.path.basename(cc) and "-ffast-math" in flags
-MAX_ULP = {"sin": 1.0, "cos": 1.0, "atan2": 2.0, "acos": 2.0, "sqrt": 0.5, "exp": 1.0}
+MAX_ULP = {"sin": 1.0, "cos": 1.0, "atan2": 2.0, "acos": 2.0, "sqrt": 0.5, "exp": 1.0, "log10": 1.0}
 
 
 def build_and_run(cc, flags, workdir):
