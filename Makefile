@@ -511,7 +511,8 @@ ifdef MINGW
   LDFLAGS += -mwindows -Wl,--dynamicbase -Wl,--nxcompat
   LDFLAGS += -Wl,--gc-sections -fvisibility=hidden
   LDFLAGS += -lwsock32 -lgdi32 -lwinmm -lole32 -lws2_32 -lpsapi -lcomctl32 -liphlpapi
-  LDFLAGS += -flto
+  # the link's code generation (LTRANS) in parallel, as make's jobs allow
+  LDFLAGS += -flto=auto
 
   CLIENT_LDFLAGS=$(LDFLAGS)
 

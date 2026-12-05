@@ -69,8 +69,7 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: /home/runner/.cache/ccache
       CCACHE_MAXSIZE: 500M
-      # Jolt compiles with a precompiled header (Jolt.h): cached only with these
-      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+      QPHYS_NO_PCH: 1   # Jolt without its precompiled header, so ccache can reuse its objects
     steps:
       - uses: actions/checkout@v7
         with:
@@ -176,8 +175,7 @@ jobs:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: /home/runner/.cache/ccache
       CCACHE_MAXSIZE: 500M
-      # Jolt compiles with a precompiled header (Jolt.h): cached only with these
-      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+      QPHYS_NO_PCH: 1   # Jolt without its precompiled header, so ccache can reuse its objects
     steps:
       - uses: actions/checkout@v7
         with:
@@ -377,7 +375,7 @@ jobs:
         with:
           submodules: recursive
       # ccache for the engine (USE_CCACHE) and Jolt (CMake's launcher); the
-      # link, with -flto, is not cached
+      # links, with -flto, are not cached
       - name: Cache ccache (MinGW build)
         uses: actions/cache@v6
         with:
@@ -388,7 +386,7 @@ jobs:
         env:
           CCACHE_DIR: ${{ runner.temp }}/ccache
           CCACHE_MAXSIZE: 500M
-          CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+          QPHYS_NO_PCH: 1
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
