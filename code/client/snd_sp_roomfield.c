@@ -27,7 +27,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *
  * A slot's room is the energy field the tracer (snd_tracer.c) finds with the
  * listener and the source both at the slot's place: the room's own response
- * there, as the estimate's room is the room round the point. Per band:
+ * there, as the estimate's room is the room round the point. It traces
+ * SP_ROOM_RAYS rays of up to SP_ROOM_BOUNCES bounces at every profile, over
+ * s_reflectionDuration (#358). Per band:
  * - the decay is the field's T30 by Schroeder's backward integration
  *   (TR_Decay), or its T20 or EDT where it doesn't fall that far;
  * - the level makes the tail's energy after SP_FIELD_LATE the field's after
@@ -62,15 +64,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #if SP_FIELD_SLICE_RAYS % TR_CHUNK_RAYS
 #error SP_FIELD_SLICE_RAYS must be a multiple of TR_CHUNK_RAYS
 #endif
-// the rays a room traces at most, whatever s_reflectionRays (#348); the early
-// fill traces s_reflectionRays. A room's time is its trace, in proportion to
-// its rays. At the reflections-high profile's 4096 a room took 18 ms on the
-// sound worker, and a slot's new room came 71 to 79 ms after it fell due on
-// average (14 ms at the reflections profile's 2048). At 39 places on q3dm6,
-// 2048 rays gave the same median decay and level as 4096, within 2% and
-// 0.1 dB (each room within about 15% and 1.3 dB), in half the time.
-// s_reflectionTail's description gives the number too
-#define SP_FIELD_MAX_RAYS	2048
 // the level's calibration against Steam Audio's reflections, by the
 // estimate's method (#189): the median of 40 places in the source's room on
 // q3dm1, q3dm6 and q3dm7, the late energy 23.0 dB under Steam Audio's on
@@ -107,8 +100,8 @@ static void SP_RoomFieldModel( const spRoomScene_t *scene, const spRoomSettings_
 	}
 
 	Com_Memset( &ts, 0, sizeof( ts ) );
-	ts.rays = MIN( set->rays, SP_FIELD_MAX_RAYS );
-	ts.bounces = set->bounces;
+	ts.rays = SP_ROOM_RAYS;
+	ts.bounces = SP_ROOM_BOUNCES;
 	ts.duration = duration;
 	ts.order = 0;
 	ts.minDistance = 1.0f;			// Steam Audio's irradianceMinDistance, as the field test has it

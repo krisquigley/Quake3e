@@ -379,10 +379,25 @@ typedef struct {
 	int			behind;				// the estimate's rays that started behind a surface, for s_info
 	spRoomCost_t	cost;
 } spRoom_t;
+// the rays a room traces (snd_sp_roomfield.c), and the bounces each may make,
+// the same at every profile: the room's own, whatever s_reflectionRays and
+// s_reflectionBounces, which the early fill traces with (#358). At 64 a ray
+// ends by s_reflectionDuration rather than by the count, at each profile's
+// duration, so a room's decay doesn't follow a bounce setting. At 194 places
+// on q3dm6, against 16384 rays with no limit at 1.0 s, the low band's decay
+// was 0.93 of it at the median (0.76 to 1.19, 10th to 90th percentile),
+// where 2048 rays gave 0.43 at 8 bounces and 0.69 at 16. 2048 rays of 64
+// spread less (0.80 to 1.16) for twice the casts; 1024's more scatter is in
+// rooms with two slopes, which one decay can't describe anyway. On the four
+// demo (darwin-aarch64) a room took 9.7 to 9.8 ms on the sound worker at the
+// reflections profile and 9.1 ms at reflections-high, against 7.1 to 7.2 and
+// 9.8 to 9.9 ms at 2048 rays and the profiles' 8 and 16 bounces.
+// s_reflectionTail's description quotes both
+#define SP_ROOM_RAYS		1024
+#define SP_ROOM_BOUNCES		64
 // what a model may trace with beyond the scene: the live reflections'
-// settings, copied into each job (#216), and the job's own threads and serve
+// duration, copied into each job (#216), and the job's own threads and serve
 typedef struct {
-	int			rays, bounces;		// s_reflectionRays, s_reflectionBounces
 	float		duration;			// s: s_reflectionDuration
 	int			threads;			// the tracer's, the calling thread included
 	qboolean	serve;				// on the sound worker: SP_WorkerServe between its parts, so a kept job asked for waits for one (#293)
