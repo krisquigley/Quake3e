@@ -293,7 +293,11 @@
     <ClCompile Include="..\..\client\snd_codec_ogg.c" />
     <ClCompile Include="..\..\client\snd_codec_wav.c" />
     <ClCompile Include="..\..\client\snd_dma.c" />
-    <ClCompile Include="..\..\client\snd_geometry.c" />
+    <ClCompile Include="..\..\client\snd_geometry.c">
+      <!-- strict IEEE maths for bit-identical fields, as skel.c (#357, code/client/snd_tracer.c) -->
+      <FloatingPointModel>Precise</FloatingPointModel>
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='Win32'">StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
     <ClCompile Include="..\..\client\snd_main.c" />
     <ClCompile Include="..\..\client\snd_mem.c" />
     <ClCompile Include="..\..\client\snd_mix.c" />
@@ -311,7 +315,11 @@
     <ClCompile Include="..\..\client\snd_ambisonics.c" />
     <ClCompile Include="..\..\client\snd_pathing.c" />
     <ClCompile Include="..\..\client\snd_imagesource.c" />
-    <ClCompile Include="..\..\client\snd_sp_bvh.c" />
+    <ClCompile Include="..\..\client\snd_sp_bvh.c">
+      <!-- strict IEEE maths for bit-identical fields, as skel.c (#357, code/client/snd_tracer.c) -->
+      <FloatingPointModel>Precise</FloatingPointModel>
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='Win32'">StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
     <ClCompile Include="..\..\client\snd_sp_fill.c" />
     <ClCompile Include="..\..\client\snd_sp_image.c" />
     <ClCompile Include="..\..\client\snd_pathvoice.c" />
@@ -325,7 +333,11 @@
     <ClCompile Include="..\..\client\snd_sp_room.c" />
     <ClCompile Include="..\..\client\snd_sp_roomfield.c" />
     <ClCompile Include="..\..\client\snd_sp_worker.c" />
-    <ClCompile Include="..\..\client\snd_tracer.c" />
+    <ClCompile Include="..\..\client\snd_tracer.c">
+      <!-- strict IEEE maths for bit-identical fields, as skel.c (#357, code/client/snd_tracer.c) -->
+      <FloatingPointModel>Precise</FloatingPointModel>
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='Win32'">StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
     <ClCompile Include="..\..\client\snd_sp_field.c" />
     <ClCompile Include="..\..\client\snd_sp_drive.c" />
     <ClCompile Include="..\..\client\snd_sp_speakers.c" />
