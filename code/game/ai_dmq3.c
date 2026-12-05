@@ -2314,9 +2314,12 @@ BotEnemyWeaker
 
 bot_fightretreat: whether the bot's enemy seems to have less health left
 than the bot. The bot knows only what a player would: the damage it has
-dealt the enemy and seen it take (BotEnemyDamaged) in the last 10 seconds,
-counted against the 100 health a player spawns with. Its own armour counts
-up to twice its health, as armour takes two thirds of the damage.
+dealt the enemy and seen it take (BotEnemyDamaged) in the last 10 seconds.
+It can't see the enemy's armour, so it assumes the worst a player would
+plan for, 100 health and 100 armour, which take 200 damage. Its own armour
+counts up to twice its health, as armour takes two thirds of the damage.
+(Counting the enemy as 100 health made hurt bots chase enemies that still
+had armour: they died more and killed no more, tests/bots/README.md.)
 ==================
 */
 int BotEnemyWeaker(bot_state_t *bs) {
@@ -2327,7 +2330,7 @@ int BotEnemyWeaker(bot_state_t *bs) {
 	own = bs->inventory[INVENTORY_HEALTH];
 	if (bs->inventory[INVENTORY_ARMOR] < own * 2) own += bs->inventory[INVENTORY_ARMOR];
 	else own *= 3;
-	return 100 - bs->fr_damage < own;
+	return 200 - bs->fr_damage < own;
 }
 
 /*
