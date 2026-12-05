@@ -65,7 +65,7 @@ Downloads, pinned by SHA-256 and cached:
 
 - **SADIE II D1:** from [Zenodo 12092466](https://zenodo.org/records/12092466), Apache-2.0 (University of York), for the cooker check. The tests' tables are the shipped ones.
 - **q3map2 and bspc:** built at their pinned commits by `tools/assets/build_maptools.py`. They are GPL tools that the cook only runs.
-- **LunarG's Vulkan runtime:** the X64 components zip of SDK 1.4.363.0, MIT and Apache-2.0 (Khronos, LunarG, Valve). Only its `x64/vulkan-1.dll` is kept, for the MSVC x64 job's run with a Vulkan loader and no driver (#356).
+- **LunarG's Vulkan runtime:** the X64 components zip of SDK 1.4.363.0, MIT and Apache-2.0 (Khronos, LunarG, Valve). Only its `x64/vulkan-1.dll` is kept, for the MSVC x64 job's run with a Vulkan loader and no driver (#356). The DLL is pinned by its own SHA-256 too, and checked whether it was downloaded or restored from the cache.
 
 ### The MSVC build's renderer DLLs
 

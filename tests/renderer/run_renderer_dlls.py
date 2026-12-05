@@ -337,8 +337,8 @@ def main():
     for i, (label, binary, asked, wanted, variables, further) in enumerate(runs):
         log, ended = run_engine(binary, base, os.path.join(work, "home%d" % i), asked, args.timeout, **variables)
         check_run(report, label, log, ended, wanted)
-        if further and log:
-            further(log)
+        if further:
+            further(log)   # an empty log fails these checks too, by name
         start = log.find(INIT_RENDERER)
         if start >= 0:
             print("  log from the renderer's start-up:")

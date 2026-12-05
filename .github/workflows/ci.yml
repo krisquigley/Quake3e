@@ -30,6 +30,7 @@ env:
   SADIE_SHA256: 366321fa78f211bacc0ec6bea96701625b196a5db54ec16748b0eab0b9705f75
   VULKAN_RT_URL: https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/VulkanRT-X64-1.4.363.0-Components.zip
   VULKAN_RT_SHA256: a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a
+  VULKAN_LOADER_SHA256: e1fcfc9489beefa6a6d9d11d6c7517f6a2b7f16e0d3fb8f4103bee0210f314a3   # its x64/vulkan-1.dll
 
 jobs:
   # whether this PR changes anything besides Markdown and docs/: if not, every
@@ -299,7 +300,8 @@ jobs:
           dir code\win32\msvc2017\output\*.exe code\win32\msvc2017\output\*.dll
           dir code\win32\msvc2017\output\baseq3\hrtf\sadie2-d1-48k.hrtf || exit /b 1
       # LunarG's Vulkan loader (vulkan-1.dll) for the run with a loader and no
-      # driver; cached by the zip's SHA-256, so only a new pin downloads (#356)
+      # driver; cached by the zip's SHA-256, so only a new pin downloads, and
+      # the DLL checked against its own SHA-256 whether downloaded or restored (#356)
       - name: Cache the Vulkan loader
         id: vulkan-rt
         uses: actions/cache@v6
@@ -313,6 +315,10 @@ jobs:
           curl -fsSL --retry 3 -o vulkan-rt.zip "$VULKAN_RT_URL"
           echo "$VULKAN_RT_SHA256  vulkan-rt.zip" | sha256sum -c -
           unzip -q -j vulkan-rt.zip '*/x64/vulkan-1.dll' -d vulkan-rt
+      - name: Check the Vulkan loader
+        run: |
+          cd "$RUNNER_TEMP/vulkan-rt"
+          echo "$VULKAN_LOADER_SHA256  vulkan-1.dll" | sha256sum -c -
       # the runner has no GPU: the DLLs' names and exports, then the engine's
       # choice of renderer where Vulkan can't start (#337): with no Vulkan
       # loader, and with a loader but no driver (#356)
