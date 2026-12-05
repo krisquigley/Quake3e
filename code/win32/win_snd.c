@@ -541,7 +541,7 @@ static qboolean WASAPI_InitExclusive( DWORD rate, int channels, WAVEFORMATEXTENS
 		return qfalse;
 	}
 
-	// pull rendering's period when it is larger (Steam Audio's reflections need 256 frames)
+	// pull rendering's period when it is larger (s_spatialPeriod)
 	if ( wasapiPull && wasapiDeviceSamples > 0 && WASAPI_FramesToHns( wasapiDeviceSamples, rate ) > minPeriod )
 		minPeriod = WASAPI_FramesToHns( wasapiDeviceSamples, rate );
 

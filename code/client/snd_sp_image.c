@@ -203,7 +203,7 @@ static struct {
 	char			levelDesc[256];
 } sp_img;
 
-// the order-3 early reflections in the world frame (SP_ReflectionsOut), when
+// the order-3 early reflections in the world frame (SP_TailImagesOut), when
 // that is where the taps go; render side
 float			sp_imageEarly[SND_SH_CHANNELS( 3 )][SP_MAX_BLOCK];
 qboolean		sp_imageEarlyFed;
@@ -1345,9 +1345,8 @@ void SP_MixImages( srBus_t *hoaBus ) {
 			bus[i] = sp_imageEarly[i];
 			Com_Memset( sp_imageEarly[i], 0, sp_block * sizeof( float ) );
 		}
-		// decoded as the reflections are: with Steam Audio's normalisation
-		// for its reflections, without for the engine's tail (SP_ReflDecodeInit)
-		busGain = sp_rs.reflTail ? 1.0f : sp_saGain;
+		// decoded as the engine's tail is (SP_ReflDecodeInit)
+		busGain = 1.0f;
 		sp_imageEarlyFed = qtrue;
 	}
 	fadeStep = (float)sp_block / ( MAX( sp_rs.imageFade, 1.0f ) * 0.001f * sp_img.rate );

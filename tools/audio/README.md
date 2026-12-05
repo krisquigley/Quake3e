@@ -67,7 +67,7 @@ paks, so it overrides their sounds):
 cp ~/zz-hd-sounds.pk3 ~/.q3a/baseq3/          # Linux; on Windows, your Quake3e home or install baseq3
 ```
 
-Then play with the spatial backend, e.g. `+set s_steamAudioLib <path to libphonon> +set s_hrtfFile <SOFA file> +s_profile reflections`.
+Then play with the spatial backend, e.g. `+s_profile reflections`.
 Remove the pk3 to go back to the original sounds. Use the pack on servers with
 `sv_pure 0` (pure servers only allow their own paks). The processed sounds are
 derived from id Software's assets: keep them for personal use and don't
@@ -100,40 +100,21 @@ while you're away from the desktop. `--device cpu` avoids the GPU but is about
 
 ## hrtf_cook.py
 
-The HRTF cooker (#8). Reads a SimpleFreeFieldHRIR SOFA file; the output's
-extension picks what it writes:
-- `.sofa`: a copy for Steam Audio (`s_hrtfFile`);
-- `.hrtf`: tables for the engine's own renderers (#9 onwards).
+The HRTF cooker (#8). Reads a SimpleFreeFieldHRIR SOFA file and writes
+`.hrtf` tables for the engine's renderers (`s_hrtfData`; #9 onwards). Its
+`.sofa` output, a copy for Steam Audio, was removed with it (#340).
 
-Both outputs share the processing in `hrtf_dsp.py`: minimum-phase HRIRs with
+The processing is in `hrtf_dsp.py`: minimum-phase HRIRs with
 the magnitude smoothed over 1/3 octave (`--smooth`, 0 for none), per-ear
 delays that keep the input's low-frequency ITD (GCC-PHAT below 1.5 kHz),
 and no common onset delay.
 
 ```
-python3 tools/audio/hrtf_cook.py D1_48K_24bit_256tap_FIR_SOFA.sofa D1_cooked.sofa --report cook.json
 python3 tools/audio/hrtf_cook.py D1_48K_24bit_256tap_FIR_SOFA.sofa D1.hrtf --report tables.json
 ```
 
-Needs Python 3 with numpy and h5py, and scipy for `.hrtf`; tested with
+Needs Python 3 with numpy, h5py and scipy; tested with
 numpy 2.2.6, h5py 3.16.0 and scipy 1.15.3.
-
-### For Steam Audio (.sofa)
-
-The copy's HRIRs keep the input's length, and each ear starts 2 samples plus
-half the largest ITD in. With `s_hrtfInterpolation nearest` the engine then
-renders the full ITD with smoothed spectra; Steam Audio's bilinear
-interpolation removes most of the ITD whatever the file.
-
-For SADIE II D1 at 48 kHz:
-- the ITD at 90 degrees is -794 us, and cooking keeps every direction's ITD
-  within 5.2 us (RMS 1.4 us);
-- the first arrival moves from sample 83.84 to sample 2.00, so every sound
-  reaches the ear 1.70 ms sooner;
-- `s_spatialSweepTest` (yaw at 90 deg/s, nearest) measures an ITD 95th
-  percentile of 788 us, against 786 us for the original file.
-
-The launcher's "Smooth the HRTF file" option (on by default) cooks the chosen SOFA file this way into `build/hrtf/` before the first launch and loads the copy.
 
 ### Tables for the engine's renderers (.hrtf)
 
@@ -456,12 +437,8 @@ renderers.
 ### Licence
 
 SADIE II is copyright the University of York under the Apache License 2.0,
-stated in each SOFA file's `License` attribute. A cooked `.sofa` file is a
-byte copy of the original with new HRIR values, so it keeps that attribute;
-the processing is recorded in `<cooked file>.txt` beside it, because Steam
-Audio 4.8.1's SOFA reader refuses a file whose attributes were rewritten
-(h5py) or which was written anew (netCDF4). A `.hrtf` file carries the same
-notice and licence text in its `NOTE` chunk. The shipped tables have the
+stated in each SOFA file's `License` attribute. A `.hrtf` file carries that
+licence text in its `NOTE` chunk, with a notice of what was changed. The shipped tables have the
 record's `LICENSE.txt` and a `NOTICE` (copyright, what was changed, the
 citation) beside them in `data/hrtf`, and the build installs all three; keep
 them together. Cite the dataset when using it:

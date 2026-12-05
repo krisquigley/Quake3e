@@ -32,7 +32,7 @@ and against ISO 9613-1, Allen and Berkley to float rounding, and the same
 render twice giving the same bytes.
 
     make release qvm-pk3
-    tests/audio/run_retail_free.py [--hrtf-data other.hrtf] [--steamaudio libphonon.so] [--json out.json]
+    tests/audio/run_retail_free.py [--hrtf-data other.hrtf] [--json out.json]
 
 Exit status 0 pass, 1 fail, 2 setup missing (or the harness stopped without results).
 """
@@ -100,8 +100,6 @@ def main():
     ap.add_argument("--hrtf-data", default=os.environ.get("HRTF_DATA"),
                     help="HRTF tables (tools/audio/hrtf_cook.py; default the shipped data/hrtf/sadie2-d1-48k.hrtf, "
                          "an empty value none)")
-    ap.add_argument("--steamaudio", default=os.environ.get("STEAMAUDIO_LIB"), help="libphonon.so, libphonon.dylib or phonon.dll")
-    ap.add_argument("--hrtf-file", default=os.environ.get("HRTF_FILE"), help="SOFA file for Steam Audio (needs --steamaudio)")
     ap.add_argument("--workdir", help="where to put the game folder, homes and renders (default: temporary)")
     ap.add_argument("--json", help="write every result row here")
     ap.add_argument("--timeout", type=int, default=600)
@@ -125,9 +123,6 @@ def main():
                "--only", group, "--workdir", os.path.join(work, group), "--timeout", str(args.timeout), "--json", out]
         if args.hrtf_data is not None:
             cmd += ["--hrtf-data", args.hrtf_data]
-        for opt, value in (("--steamaudio", args.steamaudio), ("--hrtf-file", args.hrtf_file)):
-            if value:
-                cmd += [opt, value]
         print(f"\n=== {group}", flush=True)
         code = subprocess.run(cmd).returncode
         if not os.path.exists(out):
