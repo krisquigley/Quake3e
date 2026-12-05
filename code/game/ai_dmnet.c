@@ -98,6 +98,7 @@ BotRecordNodeSwitch
 void BotRecordNodeSwitch(bot_state_t *bs, char *node, char *str, char *s) {
 	char netname[MAX_NETNAME];
 
+	BotFightStatsDrop(bs, node);
 	ClientName(bs->client, netname, sizeof(netname));
 	Com_sprintf(nodeswitch[numnodeswitches], 144, "%s at %2.1f entered %s: %s from %s\n", netname, FloatTime(), node, str, s);
 #ifdef DEBUG
@@ -2355,6 +2356,13 @@ int AINode_Battle_Retreat(bot_state_t *bs) {
 		AIEnter_Battle_Chase(bs, "battle retreat: wants to chase");
 		return qfalse;
 	}
+	//bot_fightretreat: turn and fight when running away can't work, or to finish off a weaker enemy
+	//(the chase node fights an enemy in sight)
+	if (bot_fightretreat.integer && !BotWantsToRetreat(bs) && (BotEnemyWeaker(bs) || BotFightsBack(bs))) {
+		trap_BotEmptyGoalStack(bs->gs);
+		AIEnter_Battle_Chase(bs, "battle retreat: fights back");
+		return qfalse;
+	}
 	//update the last time the enemy was visible
 	if (BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy)) {
 		bs->enemyvisible_time = FloatTime();
@@ -2450,8 +2458,8 @@ int AINode_Battle_Retreat(bot_state_t *bs) {
 	else if (!(moveresult.flags & MOVERESULT_MOVEMENTVIEWSET)
 				&& !(bs->flags & BFL_IDEALVIEWSET) ) {
 		attack_skill = trap_Characteristic_BFloat(bs->character, CHARACTERISTIC_ATTACK_SKILL, 0, 1);
-		//if the bot is skilled enough
-		if (attack_skill > 0.3) {
+		//if the bot is skilled enough, or (bot_fightretreat) the enemy is in sight
+		if (attack_skill > 0.3 || (bot_fightretreat.integer && bs->enemyvisible_time >= FloatTime())) {
 			BotAimAtEnemy(bs);
 		}
 		else {

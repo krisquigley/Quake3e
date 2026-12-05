@@ -116,6 +116,13 @@ void BotVisibleTeamMatesAndEnemies(bot_state_t *bs, int *teammates, int *enemies
 qboolean InFieldOfVision(vec3_t viewangles, float fov, vec3_t angles);
 //returns true and sets the .enemy field when an enemy is found
 int BotFindEnemy(bot_state_t *bs, int curenemy);
+//bot_fightretreat (#373)
+int BotEnemyWeaker(bot_state_t *bs);
+int BotFightsBack(bot_state_t *bs);
+void BotFightRetreatFrame(bot_state_t *bs);
+//bot_fightstats
+void BotFightStatsDrop(bot_state_t *bs, char *node);
+void BotFightStats(bot_state_t *bs, float thinktime);
 //returns a roam goal
 void BotRoamGoal(bot_state_t *bs, vec3_t goal);
 //returns entity visibility in the range [0, 1]
@@ -195,6 +202,8 @@ extern vmCvar_t bot_fastchat;
 extern vmCvar_t bot_nochat;
 extern vmCvar_t bot_testrchat;
 extern vmCvar_t bot_challenge;
+extern vmCvar_t bot_fightretreat;
+extern vmCvar_t bot_fightstats;
 
 extern bot_goal_t ctf_redflag;
 extern bot_goal_t ctf_blueflag;

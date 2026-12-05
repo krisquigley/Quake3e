@@ -1022,6 +1022,11 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 		targ->client->lasthurt_mod = mod;
 	}
 
+	// let bots that fight this player count the damage (bot_fightretreat)
+	if ( client && targ->health > 0 ) {
+		BotEnemyDamaged( targ->s.number, attacker ? attacker->s.number : ENTITYNUM_WORLD, damage );
+	}
+
 	// do the damage
 	if (take) {
 		targ->health = targ->health - take;

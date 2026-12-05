@@ -271,6 +271,21 @@ typedef struct bot_state_s
 	bot_waypoint_t *patrolpoints;					//patrol points
 	bot_waypoint_t *curpatrolpoint;					//current patrol point the bot is going for
 	int patrolflags;								//patrol flags
+	//bot_fightretreat (#373)
+	int fr_enemy;									//bs->enemy + 1 that the fields below are about, 0 for none
+	int fr_commit;									//committed to fighting fr_enemy until it is out of sight
+	float fr_damage;								//damage the bot dealt fr_enemy or saw it take
+	float fr_damage_time;							//time of the last such damage
+	float fr_hurt_time;								//time fr_enemy last hurt the bot
+	float fr_item_time;								//time fr_item_travel was looked up
+	int fr_item_travel;								//travel time to the nearest health or armour, 0 for none
+	//bot_fightstats
+	int fs_shots;									//shots fired when the stats last looked
+	float fs_report_time;							//time of the last report
+	float fs_close, fs_close_unengaged;				//seconds with an enemy in sight within 500 units, and of those not in a fight
+	float fs_retreat;								//seconds retreating
+	int fs_retreat_shots, fs_fight_shots;			//shots fired retreating, and in fights
+	int fs_drops;									//fights left for a retreat or an item with the enemy in sight within 500 units
 } bot_state_t;
 
 //resets the whole bot state

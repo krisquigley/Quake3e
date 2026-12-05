@@ -94,6 +94,7 @@ tests/determinism/run_determinism.py              # CPMA: --game cpma --bots arQ
 tests/relevance/run_relevance.py              # bsp, everyone and interest providers; optin (#171) needs qvm-pk3
 tests/compat/run_compat.py
 tests/bots/run_bot_speed.py
+tests/bots/run_bot_fight.py                     # needs qvm-pk3
 tests/physics/run_qvm_physics.py
 tests/skeleton/run_qvm_skeleton.py
 ```
