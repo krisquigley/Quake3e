@@ -76,6 +76,9 @@ jobs:
 
       - name: Install packages
         run: |
+          # dpkg without fsync, and no man-db index rebuild after the install
+          echo force-unsafe-io | sudo tee /etc/dpkg/dpkg.cfg.d/force-unsafe-io > /dev/null
+          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get -qq update
           sudo apt-get -y -qq install --no-install-recommends \
             libcurl4-openssl-dev mesa-common-dev libxxf86dga-dev libxrandr-dev libxxf86vm-dev \
@@ -98,6 +101,7 @@ jobs:
 
       - name: Build (gcc release)
         run: |
+          ccache -z   # this run's hits and misses, below
           echo "::add-matcher::.github/problem-matchers/gcc.json"
           make -j$(nproc) release
           echo "::remove-matcher owner=gcc::"
@@ -177,6 +181,9 @@ jobs:
 
       - name: Install packages
         run: |
+          # dpkg without fsync, and no man-db index rebuild after the install
+          echo force-unsafe-io | sudo tee /etc/dpkg/dpkg.cfg.d/force-unsafe-io > /dev/null
+          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get -qq update
           sudo apt-get -y -qq install --no-install-recommends clang ninja-build ccache gcc-multilib
           # ccache only through CMake (Jolt, built without CPU-specific code): detmath builds
@@ -238,6 +245,9 @@ jobs:
     steps:
       - name: Install packages
         run: |
+          # dpkg without fsync, and no man-db index rebuild after the install
+          echo force-unsafe-io | sudo tee /etc/dpkg/dpkg.cfg.d/force-unsafe-io > /dev/null
+          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get -qq update
           sudo apt-get -y -qq install --no-install-recommends libglib2.0-dev libxml2-dev libpng-dev libjpeg-dev
       - uses: actions/checkout@v7
@@ -352,18 +362,33 @@ jobs:
           msystem: MINGW64
           install: >-
             make mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
-            mingw-w64-i686-gcc
+            mingw-w64-i686-gcc mingw-w64-x86_64-ccache
           path-type: minimal
           update: false
           cache: true
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+      # ccache for the engine (USE_CCACHE) and Jolt (CMake's launcher); the
+      # link, with -flto, is not cached
+      - name: Cache ccache (MinGW build)
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-mingw-${{ github.sha }}
+          restore-keys: ccache-mingw-
       - name: Build
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 500M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
+          ccache -z
           echo "::add-matcher::.github/problem-matchers/gcc.json"
-          make -j$(nproc) release USE_SDL=0
+          make -j$(nproc) release USE_SDL=0 USE_CCACHE=1
           ls build/release-*/
+          ccache -s
       # the tracer's fields as the Makefile builds it for MinGW (-ffast-math,
       # -flto, and x87 on 32-bit), against the fixed hashes (#357)
       - name: Tracer fields, x86_64 and x86 flags
