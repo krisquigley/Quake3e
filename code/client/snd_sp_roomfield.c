@@ -57,10 +57,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_FIELD_MAX_BINS	300			// s_reflectionDuration's 3 s
 #define SP_FIELD_SEED		0x5eed2u	// the same rays for every room
 #define SP_FIELD_LN_1E6		13.8155106f	// ln 10^6: 60 dB of energy
-// rays a slice, when serving (#293): about 0.8 ms at the reflections
-// profile's 2048 rays and 8 bounces. Slices that start on chunks' starts add
-// up to the whole trace exactly
-#define SP_FIELD_SLICE_RAYS	256
+// rays a slice, when serving (#293), so the early fill waits for about as
+// long as it did: at SP_ROOM_BOUNCES a ray casts about 29 rays and shadow
+// rays at q3dm6's median (#358), so 96 rays cast about 2,800, where #293's
+// 256 at 2048 rays and 8 bounces cast about 3,000 (0.8 ms). Slices that start
+// on chunks' starts add up to the whole trace exactly
+#define SP_FIELD_SLICE_RAYS	96
 #if SP_FIELD_SLICE_RAYS % TR_CHUNK_RAYS
 #error SP_FIELD_SLICE_RAYS must be a multiple of TR_CHUNK_RAYS
 #endif
