@@ -28,6 +28,9 @@ env:
   # pinned downloads: see tests/README.md for their licences
   SADIE_URL: https://zenodo.org/records/12092466/files/D1_HRIR_SOFA.zip?download=1
   SADIE_SHA256: 366321fa78f211bacc0ec6bea96701625b196a5db54ec16748b0eab0b9705f75
+  VULKAN_RT_URL: https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/VulkanRT-X64-1.4.363.0-Components.zip
+  VULKAN_RT_SHA256: a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a
+  VULKAN_LOADER_SHA256: e1fcfc9489beefa6a6d9d11d6c7517f6a2b7f16e0d3fb8f4103bee0210f314a3   # its x64/vulkan-1.dll
 
 jobs:
   # whether this PR changes anything besides Markdown and docs/: if not, every
@@ -296,12 +299,33 @@ jobs:
           msbuild code\win32\msvc2017\quake3e-ded.vcxproj -m -nologo -v:m -p:Configuration=Release -p:Platform=x64 || exit /b 1
           dir code\win32\msvc2017\output\*.exe code\win32\msvc2017\output\*.dll
           dir code\win32\msvc2017\output\baseq3\hrtf\sadie2-d1-48k.hrtf || exit /b 1
+      # LunarG's Vulkan loader (vulkan-1.dll) for the run with a loader and no
+      # driver; cached by the zip's SHA-256, so only a new pin downloads, and
+      # the DLL checked against its own SHA-256 whether downloaded or restored (#356)
+      - name: Cache the Vulkan loader
+        id: vulkan-rt
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vulkan-rt
+          key: vulkan-rt-${{ env.VULKAN_RT_SHA256 }}
+      - name: Download the Vulkan loader
+        if: steps.vulkan-rt.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o vulkan-rt.zip "$VULKAN_RT_URL"
+          echo "$VULKAN_RT_SHA256  vulkan-rt.zip" | sha256sum -c -
+          unzip -q -j vulkan-rt.zip '*/x64/vulkan-1.dll' -d vulkan-rt
+      - name: Check the Vulkan loader
+        run: |
+          cd "$RUNNER_TEMP/vulkan-rt"
+          echo "$VULKAN_LOADER_SHA256  vulkan-1.dll" | sha256sum -c -
       # the runner has no GPU: the DLLs' names and exports, then the engine's
-      # choice of renderer where Vulkan can't start (#337)
+      # choice of renderer where Vulkan can't start (#337): with no Vulkan
+      # loader, and with a loader but no driver (#356)
       - name: Renderer DLLs, and the fallback to OpenGL
         run: |
           python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch x86_64 \
-            --default vulkan --work "$RUNNER_TEMP/renderer-dlls"
+            --default vulkan --vulkan-loader "$RUNNER_TEMP/vulkan-rt/vulkan-1.dll" --work "$RUNNER_TEMP/renderer-dlls"
       - name: Launcher (Windows paths and command line)
         if: success() || failure()
         run: python tests/launcher/run_launcher_tests.py
@@ -315,10 +339,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # the other two platforms the MSVC projects build, built and checked but not
-  # run: the client, both renderer DLLs, their names and their exports (#337)
+  # the other two platforms the MSVC projects build, and x64's Debug
+  # configuration, built and checked but not run: the client, both renderer
+  # DLLs, their names and their exports (#337). Debug's names are its own: the
+  # client's RENDERER_PREFIX "quake3e-debug" against the renderers' Debug
+  # TargetNames (#356).
   windows-msvc-build:
-    name: Windows MSVC ${{ matrix.platform }}, build only
+    name: Windows MSVC ${{ matrix.label }}, build only
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-2022
@@ -327,21 +354,33 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: Win32
+          - label: Win32
+            platform: Win32
+            configuration: Release
             arch: x86
-          - platform: ARM64
+          - label: ARM64
+            platform: ARM64
+            configuration: Release
             arch: arm64
+          - label: x64 Debug
+            platform: Win64
+            configuration: Debug
+            arch: x86_64
+            names: --prefix quake3e-debug --engine quake3e-debug.x64.exe
     steps:
       - uses: actions/checkout@v7
       - uses: microsoft/setup-msbuild@v3
+      # warnings are annotated from the Release rows only, which cover the
+      # engine's: Debug builds libvorbis at warning level 3, not 1, which
+      # gives about 120 of the library's own (C4244, C4267) on every PR
       - name: Build quake3e.sln (the client and both renderer DLLs)
         shell: cmd
         run: |
-          echo ::add-matcher::.github/problem-matchers/msvc.json
-          msbuild code\win32\msvc2017\quake3e.sln -t:quake3e -m -nologo -v:m -p:Configuration=Release -p:Platform=${{ matrix.platform }} || exit /b 1
+          if "${{ matrix.configuration }}"=="Release" echo ::add-matcher::.github/problem-matchers/msvc.json
+          msbuild code\win32\msvc2017\quake3e.sln -t:quake3e -m -nologo -v:m -p:Configuration=${{ matrix.configuration }} -p:Platform=${{ matrix.platform }} || exit /b 1
           dir code\win32\msvc2017\output\*.exe code\win32\msvc2017\output\*.dll
       - name: Renderer DLLs (names, machine, GetRefAPI)
-        run: python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch ${{ matrix.arch }} --build-only
+        run: python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch ${{ matrix.arch }} ${{ matrix.names }} --build-only
 
   windows-mingw:
     name: Windows MinGW x64

@@ -11,7 +11,8 @@ CI's Windows runners have no GPU, so they are such a machine. The check runs
 in stages and says how far it got:
 
 1. files: the engine and both DLLs, under the names cl_main.c asks for
-   (RENDERER_PREFIX "_<renderer>_" ARCH_STRING ".dll");
+   (RENDERER_PREFIX "_<renderer>_" ARCH_STRING ".dll"), and the engine holds
+   CL_InitRef's format for that name, so it asks for those files (#356);
 2. DLLs: each is a PE file for the right machine, and exports GetRefAPI,
    which CL_InitRef looks up;
 3. runs (not with --build-only): the engine with no cl_renderer, so the
@@ -27,6 +28,19 @@ in stages and says how far it got:
    What happened after that is reported, not checked: whether the runner can
    open a window, and whether its software OpenGL 1.1 is enough for the
    OpenGL renderer (r_allowSoftwareGL 1, since a runner has no other).
+4. with --vulkan-loader, one more run (#356): cl_renderer vulkan with a
+   Vulkan loader but no driver, as on a VM or a remote desktop whose drivers
+   install the loader but give no device. The engine and its DLLs are copied
+   to a folder of their own with the loader beside them as vulkan-1.dll,
+   where LoadLibrary looks first, so the build's folder keeps no loader for
+   the runs above. VK_DRIVER_FILES and VK_ICD_FILENAMES (the loader's older
+   name for it) name a driver file that doesn't exist, so the loader finds
+   no driver. Besides stage 3's checks with Vulkan asked for, the log must show
+   that loader loading (QVK_Init, code/win32/win_qvk.c), then
+   CL_VulkanCanStart saying why Vulkan can't start with one of its two lines
+   for a loader with no usable driver (code/client/cl_vulkan.c): it can't
+   make an instance, or the instance lists no device. The loader's own
+   errors and warnings go to the run's stdout.txt (VK_LOADER_DEBUG).
 
 The game folder holds only a stub default.cfg (fs_basegame ciboot, like
 tests/audio/run_retail_free.py's), so no retail data is needed. With no
@@ -37,11 +51,16 @@ stops the engine after an error, once the log has been quiet for a while, or
 at a timeout.
 
     python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch x86_64 --default vulkan
+    python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch x86_64 --default vulkan \
+        --vulkan-loader <VulkanRT>/x64/vulkan-1.dll
     python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch arm64 --build-only
+    python tests/renderer/run_renderer_dlls.py --output code/win32/msvc2017/output --arch x86_64 --build-only \
+        --prefix quake3e-debug --engine quake3e-debug.x64.exe
 """
 
 import argparse
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -70,6 +89,11 @@ STARTS = {"opengl": "Initializing OpenGL driver",             # GLimp_Init, code
 STARTED = {"opengl": "GL_RENDERER:", "vulkan": "VK_RENDERER:"}  # each renderer, once it has started
 ERROR = "ERROR:"                                              # Com_Error's banner
 SHUTDOWN = "----- Client Shutdown ("                          # CL_Shutdown, which any fatal error runs
+# the run with a Vulkan loader and no driver (--vulkan-loader)
+LOADER = "vulkan-1.dll"                                       # the first name QVK_Init loads
+LOADED = ("...loading '", "' : success")                      # QVK_Init, around the loader's full path
+NO_DRIVER = ("...Vulkan can't make an instance (VkResult ",   # CL_VulkanCanStart, code/client/cl_vulkan.c
+             "...Vulkan lists no device")
 QUIET = 10              # seconds without a new line before the check stops the engine
 GRACE = 3               # seconds after an error, for the log's last lines
 
@@ -132,6 +156,12 @@ def check_files(report, output, engine, prefix, arch):
         name = "%s_%s_%s.dll" % (prefix, renderer, arch)
         dlls[renderer] = os.path.join(output, name)
         ok &= report.check(os.path.isfile(dlls[renderer]), "%s renderer: %s" % (renderer, name))
+    # CL_InitRef's Com_sprintf format, RENDERER_PREFIX "_%s_" REND_ARCH_STRING DLL_EXT:
+    # the names the engine asks for, read without running it
+    asks = "%s_%%s_%s.dll" % (prefix, arch)
+    if os.path.isfile(engine):
+        with open(engine, "rb") as f:
+            ok &= report.check(asks.encode("ascii") in f.read(), "the engine asks for %s" % asks)
     return ok, dlls
 
 
@@ -168,8 +198,21 @@ def read(path):
         return ""
 
 
-def run_engine(engine, base, home, renderer, timeout):
-    """Starts the engine and stops it when it's done: (log, how it ended)."""
+def beside_loader(work, engine, dlls, loader):
+    """Copies of the engine and its renderer DLLs in <work>/loader, with the
+    Vulkan loader beside them as vulkan-1.dll: (engine, loader) there. The
+    engine loads its renderers from its own folder (Sys_DefaultBasePath)."""
+    folder = os.path.join(work, "loader")
+    os.makedirs(folder)
+    for path in [engine] + list(dlls.values()):
+        shutil.copy2(path, folder)
+    shutil.copy2(loader, os.path.join(folder, LOADER))
+    return os.path.join(folder, os.path.basename(engine)), os.path.join(folder, LOADER)
+
+
+def run_engine(engine, base, home, renderer, timeout, **variables):
+    """Starts the engine, with variables in its environment, and stops it
+    when it's done: (log, how it ended)."""
     os.makedirs(os.path.join(home, GAME))
     log = os.path.join(home, GAME, "qconsole.log")
     command = engine_command(engine, base, home, renderer) + [
@@ -179,7 +222,7 @@ def run_engine(engine, base, home, renderer, timeout):
         "+set", "r_fullscreen", "0",
         "+set", "r_mode", "-1", "+set", "r_customwidth", "320", "+set", "r_customheight", "240"]
     with open(os.path.join(home, "stdout.txt"), "w") as out:
-        proc = subprocess.Popen(command, cwd=home, stdout=out, stderr=subprocess.STDOUT, env=engine_env())
+        proc = subprocess.Popen(command, cwd=home, stdout=out, stderr=subprocess.STDOUT, env=engine_env(**variables))
         start = changed = time.time()
         size, error_at, ended = -1, None, None
         while ended is None:
@@ -234,6 +277,19 @@ def check_run(report, label, log, ended, wanted):
         report.note("start-up ended at: %s" % errors[0])
 
 
+def check_loader(report, log, loader):
+    """The run with a Vulkan loader and no driver, after check_run: the
+    loader beside the engine loaded, and CL_VulkanCanStart said why Vulkan
+    can't start."""
+    lines = [l.strip() for l in log.splitlines()]
+    loaded = [l[len(LOADED[0]):-len(LOADED[1])] for l in lines if l.startswith(LOADED[0]) and l.endswith(LOADED[1])]
+    report.check(any(os.path.isfile(p) and os.path.samefile(p, loader) for p in loaded),
+                 "the loader beside the engine loaded: %s" % (", ".join(loaded) or "no loader loaded"))
+    why = [l for l in lines if l.startswith(NO_DRIVER)]
+    report.check(bool(why), "Vulkan can't start with this loader and no driver: %s"
+                 % (why[0] if why else "neither '%s...' nor '%s'" % NO_DRIVER))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--output", required=True, help="the folder with the engine and its renderer DLLs")
@@ -242,6 +298,8 @@ def main():
     ap.add_argument("--prefix", default="quake3e", help="RENDERER_PREFIX (default quake3e)")
     ap.add_argument("--default", choices=RENDERERS, help="the build's cl_renderer default, which the run without cl_renderer must choose")
     ap.add_argument("--build-only", action="store_true", help="check the files and PE headers only, without running")
+    ap.add_argument("--vulkan-loader", help="a Vulkan loader (vulkan-1.dll) for one more run: cl_renderer vulkan "
+                                            "with that loader beside the engine and no Vulkan driver")
     ap.add_argument("--work", help="where the runs keep their logs (default: a new temporary folder)")
     ap.add_argument("--timeout", type=int, default=120, help="seconds a run may take (default 120)")
     args = ap.parse_args()
@@ -264,13 +322,23 @@ def main():
     os.makedirs(work, exist_ok=True)
     base = make_base(work)
     engine = os.path.abspath(engine)
-    # the build's default, then the other renderer by name
+    # the build's default, then the other renderer by name: (label, engine,
+    # cl_renderer, the renderer asked for, environment, a further check)
     other = [r for r in RENDERERS if r != args.default][0]
-    runs = [("no cl_renderer: the build's default, %s" % args.default, None, args.default),
-            ("cl_renderer %s" % other, other, other)]
-    for i, (label, asked, wanted) in enumerate(runs):
-        log, ended = run_engine(engine, base, os.path.join(work, "home%d" % i), asked, args.timeout)
+    runs = [("no cl_renderer: the build's default, %s" % args.default, engine, None, args.default, {}, None),
+            ("cl_renderer %s" % other, engine, other, other, {}, None)]
+    # then Vulkan with a loader and no driver: the driver file named is never made
+    if args.vulkan_loader:
+        copied, loader = beside_loader(work, engine, dlls, args.vulkan_loader)
+        no_driver = os.path.join(work, "no-driver.json")
+        runs.append(("cl_renderer vulkan, with a Vulkan loader beside the engine and no driver", copied, "vulkan", "vulkan",
+                     {"VK_DRIVER_FILES": no_driver, "VK_ICD_FILENAMES": no_driver, "VK_LOADER_DEBUG": "error,warn"},
+                     lambda log: check_loader(report, log, loader)))
+    for i, (label, binary, asked, wanted, variables, further) in enumerate(runs):
+        log, ended = run_engine(binary, base, os.path.join(work, "home%d" % i), asked, args.timeout, **variables)
         check_run(report, label, log, ended, wanted)
+        if further:
+            further(log)   # an empty log fails these checks too, by name
         start = log.find(INIT_RENDERER)
         if start >= 0:
             print("  log from the renderer's start-up:")
