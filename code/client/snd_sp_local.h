@@ -28,7 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * snd_sp_mixer.c    the render side: voices, spatialization, reflections, limiter
  * snd_sp_occlusion.c  occlusion traces (game side)
  * snd_sp_room.c     the reflection slots' rooms, for the engine's late tail (game side)
- * snd_sp_field.c    s_reflectionTest's energy fields: the engine's tracer against Steam Audio (game side)
+ * snd_sp_field.c    s_reflectionTest's energy fields: the engine's tracer (game side)
  * snd_sp_drive.c    render output to the device; the mixer thread
  * snd_sp_speakers.c  the map's looping speakers, from its entities (game side)
  * snd_sp_surfaces.c  a cooked level's own sound class for its surfaces (game side)
@@ -58,13 +58,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_MAX_BLOCK		256			// largest mix block (s_spatialBlock); arrays are sized by it
 #define SP_DEVICE_FRAMES	512			// device period asked of the driver (dmaHints.deviceSamples) for push rendering
 #define SP_PULL_PERIOD		128			// device period for pull rendering when s_spatialPeriod is 0 (#6)
-#define SP_PULL_PERIOD_REFL	256			// the same with Steam Audio's reflections
 #define SP_STALE_MS			250			// with pull rendering, loops fade out after this long without a snapshot
 
 // mix-ahead when s_spatialMixAhead is 0, from #3's lead test (q3dm6, 8 bots,
 // 125 fps, 5 minutes, quake3e-engine-plan.md): with the mixer thread 0.02 s
 // ran with no underrun and a margin of 9.3 ms over a 3 ms longest lock wait,
-// with Steam Audio's HRTF, reflections and pathing as without them; mixing
+// with Steam Audio's HRTF, reflections and pathing as without them (removed
+// since, #340); mixing
 // on the main thread needs 0.04 s, as it waits for the game's frames
 #define SP_MIX_AHEAD_THREAD	0.02f
 #define SP_MIX_AHEAD_MAIN	0.04f
@@ -110,12 +110,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_REFL_SLOTS		32			// sound positions simulated at once
 #define SP_REFL_HOLD		4.0f		// longest a slot may ring out after its last input
 #define SP_REFL_GROUP		160.0f		// sounds this close (about 5 m) share reflections
-
-#ifdef _WIN32
-#define SP_STEAMAUDIO_LIB	"phonon.dll"
-#else
-#define SP_STEAMAUDIO_LIB	"libphonon" DLL_EXT
-#endif
 
 // resampler
 #define SP_RS_HALFWIDTH		12			// input samples each side of the centre
@@ -167,26 +161,22 @@ typedef struct {
 	qboolean	testsound;			// s_testsound
 	qboolean	limiter;			// s_limiter
 	int			reflSources;		// s_reflectionSources
-	int			reflBounces;		// s_reflectionBounces
 	int			reflInterval;		// s_reflectionInterval
 	float		reflGain;			// s_reflectionGain
-	qboolean	reflMagLS;			// s_reflectionDecoder magls
-	qboolean	pathing;			// s_pathing, and the level's pathing (the engine's graph or Steam Audio's probes) is in place
-	qboolean	enginePathing;		// s_pathing with s_pathingEngine engine
-	qboolean	slotsActive;		// reflection slots run: Steam Audio's reflections, the engine's tail or the engine's pathing
+	qboolean	pathing;			// s_pathing, and the level's graph is in place
+	qboolean	enginePathing;		// s_pathing
+	qboolean	slotsActive;		// reflection slots run: the engine's tail or its pathing
 	float		pathingGain;		// s_pathingGain
-	qboolean	pathSource;			// s_pathingRender "source" (with s_spatialHRTF)
 	float		ambientRadius;		// s_ambientRadius: the size of the loops that maps place (#88)
 	int			glide;				// s_spatialGlide
 	int			imageDest;			// s_reflectionEarly imagesource: where the taps go (SP_IMAGE_*), 0 = off
 	float		imageFade;			// s_imageSourceFade, ms
 	int			imageMaxTaps;		// s_imageSourceMaxTaps: the most taps rendered in a block, 0 = no limit
-	int			imageHandOver;		// s_imageSourceHandOver: SPH_IMAGES_CUT or SPH_IMAGES_KEEP
 	qboolean	fill;				// s_reflectionFill: the early fill over the engine's tail (#212), and the tail starts after it
 	int			fillMaxTaps;		// s_reflectionFillMaxTaps: the most fill taps in a block, 0 = no limit
 	qboolean	fillOrder3;			// s_reflectionFillDirection 2: the fill at order 3, on hoa5's bus or the order-3 early bus (#344)
 	float		earlyGain[SND_BANDS];	// s_reflectionEarlyTone and s_reflectionEarlyLevel: the image sources' and the fill's gain per band (SP_EarlyGains, #275)
-	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflectionEngine engine, #17)
+	qboolean	reflTail;			// the engine's late tail plays the slots' reflections (s_reflections, #17)
 	float		tailDecay;			// s_reflectionDecayScale: the tail's decay times over the room's
 	float		tailHighDecay;		// s_reflectionTailHighDecay: its tone, the highest band's decay over the room's (#261)
 	float		tailLevel;			// s_reflectionTailLevel: its strength, dB (#261)
@@ -208,7 +198,7 @@ typedef struct {
 	float		distance;			// metres from the head's centre (srPose_t), with s_nearField; 0: none (#13)
 	qboolean	headLocked;			// the listener's own sounds: not positioned
 	qboolean	primed;				// current values are valid
-	void		*hrtf;				// binaural state, NULL without Steam Audio
+	void		*hrtf;				// binaural state, NULL without an HRTF renderer
 	qboolean	tail;				// binaural state may still have output after the input stopped
 	// occlusion, from the game side's traces
 	float		occlAmount;			// fraction of rays blocked (for reporting)
@@ -329,11 +319,9 @@ static ID_INLINE int64_t SP_Lap( int64_t *acc, int64_t t ) {
 
 extern int			sp_block;
 extern float		sp_hrtfGain;
-extern float		sp_saGain;
 extern const sndRenderer_t	*sp_renderer;
 extern srBus_t		*sp_bus;
 extern sprBus_t		*sp_spread;
-extern qboolean		sp_reflActive;
 extern spSfx_t		sp_sfx[SP_MAX_SFX];
 extern cvar_t		*s_occlusion;
 extern cvar_t		*s_occlusionStrength;

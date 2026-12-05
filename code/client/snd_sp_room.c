@@ -22,7 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 /*
  * snd_sp_room.c -- the rooms of the reflection slots, for the engine's late
- * tail (#17, s_reflectionEngine engine). Game side, the work on the sound
+ * tail (#17). Game side, the work on the sound
  * worker (snd_sp_worker.c, #189). (see snd_sp_local.h for how the files divide)
  *
  * A room model makes the tail's input from the level's scene: each slot's

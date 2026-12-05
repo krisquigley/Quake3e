@@ -23,8 +23,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * and the frequency bands that surfaces, paths and the late tail are given in
  *
  * The bands and the speed of sound are Steam Audio's (its materials and
- * PropagationMedium::kSpeedOfSound, v4.8.1), so the engine's results and
- * Steam Audio's compare.
+ * PropagationMedium::kSpeedOfSound, v4.8.1), so the engine's results could
+ * be compared with its, until it was removed (#340).
  */
 
 #ifndef SND_ACOUSTICS_H

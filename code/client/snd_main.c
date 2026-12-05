@@ -439,7 +439,7 @@ Sound profiles
 
 Named sets of sound cvars, from the classic mixer up to full reflections.
 Settings that need a restart are applied with snd_restart afterwards.
-Paths (s_steamAudioLib, s_hrtfFile) are never changed by a profile.
+The HRTF tables' path (s_hrtfData) is never changed by a profile.
 =================
 */
 typedef struct {
@@ -451,18 +451,18 @@ typedef struct {
 static const soundProfile_t s_profiles[] = {
 	{ "classic", "original Quake 3 mixer",
 		"s_backend base" },
-	{ "pan", "new mixer, stereo panning only (no Steam Audio needed)",
+	{ "pan", "new mixer, stereo panning only (no HRTF tables needed)",
 		"s_backend spatial s_spatialHRTF 0 s_occlusion 0 s_reflections 0" },
 	{ "hrtf", "3D positioning with HRTF, occlusion, no reflections",
 		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 0" },
 	{ "reflections-low", "HRTF, occlusion, light reflections (fewer positions, shorter tails)",
-		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 1 s_reflectionType convolution "
+		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 1 "
 		"s_reflectionRays 1024 s_reflectionBounces 4 s_reflectionDuration 0.8 s_reflectionInterval 150 s_reflectionSources 6" },
 	{ "reflections", "HRTF, occlusion, reflections (default balance)",
-		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 1 s_reflectionType convolution "
+		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 1 "
 		"s_reflectionRays 2048 s_reflectionBounces 8 s_reflectionDuration 1.0 s_reflectionInterval 100 s_reflectionSources 12" },
 	{ "reflections-high", "HRTF, occlusion, detailed reflections and long tails (heavy)",
-		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 1 s_reflectionType convolution "
+		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 1 "
 		"s_reflectionRays 4096 s_reflectionBounces 16 s_reflectionDuration 1.5 s_reflectionInterval 50 s_reflectionSources 24" },
 };
 

@@ -39,11 +39,10 @@ MANIFEST = os.path.join(HERE, "features.json")
 OS = {"Darwin": "darwin", "Windows": "windows"}.get(platform.system(), "linux")
 LIB_EXT = {"darwin": ".dylib", "windows": ".dll"}.get(OS, ".so")
 
-# cookers that "cooked_by" and "also_cooks" name (features.json): the script
-# that cooks a file, and where its output goes under build/
+# cookers that "also_cooks" names (features.json): the script that cooks a
+# file, and where its output goes under build/
 HRTF_COOK = os.path.join(REPO, "tools", "audio", "hrtf_cook.py")
-COOKERS = {"hrtf_cook": (HRTF_COOK, "hrtf", "_cooked.sofa"),
-           "hrtf_tables": (HRTF_COOK, "hrtf", ".hrtf")}
+COOKERS = {"hrtf_tables": (HRTF_COOK, "hrtf", ".hrtf")}
 
 
 def cooked_path(cooker, path):
@@ -109,12 +108,26 @@ def when_holds(when, values):
     return all(values.get(other) in allowed for other, allowed in when.items())
 
 
+def saved_value_ok(opt, val):
+    """A saved value an option can still take: options and values that are
+    gone (Steam Audio's, #340) keep their defaults."""
+    if opt["type"] == "toggle":
+        return isinstance(val, bool)
+    if opt["type"] == "number":
+        return isinstance(val, (int, float)) and not isinstance(val, bool)
+    if opt["type"] == "choice" and "values" in opt:
+        return val in opt["values"]
+    return val is None or isinstance(val, str)
+
+
 def load_settings(options):
     values = {o["id"]: default_value(o) for o in options}
+    by_id = {o["id"]: o for o in options}
     try:
         with open(config_path(), encoding="utf-8") as f:
             saved = json.load(f)
-        values.update({k: v for k, v in saved.items() if k in values})
+        if isinstance(saved, dict):
+            values.update({k: v for k, v in saved.items() if k in by_id and saved_value_ok(by_id[k], v)})
     except (OSError, ValueError):
         pass
     return values
@@ -418,11 +431,6 @@ class State:
     def active(self, opt):
         return self.visible(opt) and self.available(opt)
 
-    def cooking(self, opt):
-        """True when a "cooked_by" toggle is on for this path option."""
-        cooker = opt.get("cooked_by")
-        return bool(cooker and self.values.get(cooker))
-
     def products(self, opt):
         """(cooker, cvar) of each "also_cooks" entry of a path option whose "when" holds,
         each pair once: several entries can make the same file under different conditions."""
@@ -440,8 +448,7 @@ class State:
             src = os.path.expanduser(self.values.get(o["id"]) or "")
             if not src:
                 continue
-            cookers = ([o["cooked_by"]] if self.cooking(o) else []) + [c for c, _ in self.products(o)]
-            for cooker in cookers:
+            for cooker, _ in self.products(o):
                 dst = cooked_path(cooker, src)
                 stamp = cook_stamp(cooker, src)
                 if os.path.exists(dst) and stamp_of(dst) == stamp:
@@ -450,8 +457,8 @@ class State:
                 script = COOKERS[cooker][0]
                 print(f"Cooking {src} into {dst}", flush=True)
                 if subprocess.call([sys.executable, script, src, dst]) != 0:
-                    print(f"Couldn't cook {src}; {os.path.basename(script)} needs numpy and h5py, and scipy "
-                          "for .hrtf (tools/audio/README.md), or change the option.")
+                    print(f"Couldn't cook {src}; {os.path.basename(script)} needs numpy, h5py and scipy "
+                          "(tools/audio/README.md), or change the option.")
                     return False
                 with open(dst + ".stamp", "w") as f:
                     f.write(stamp + "\n")
@@ -495,8 +502,6 @@ class State:
                 if val:
                     for cooker, cvar in self.products(o):
                         out.append((cvar, cooked_path(cooker, val)))
-                if val and self.cooking(o):
-                    val = cooked_path(o["cooked_by"], val)
             elif val is None:
                 continue
             val = str(val)

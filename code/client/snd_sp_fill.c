@@ -20,7 +20,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 /*
  * snd_sp_fill.c -- the diffuse early fill (#212), over the engine's tail
- * (s_reflectionEngine engine) with the image sources (#16)
+ * with the image sources (#16)
  *
  * The image sources play the specular paths off one or two faces. Steam
  * Audio's response, and the tracer's field that matches it (#188), carry
@@ -626,7 +626,7 @@ static void SP_FillTrace( qboolean onlyNew ) {
 	for ( j = 0; j < n; j++ ) {
 		const int s = slots[j];
 		for ( b = 0; b < SND_BANDS; b++ ) {
-			float e[SPH_ENERGY_BINS];
+			float e[TR_MAX_BINS];
 			TR_FieldOmni( &sp_fill.fields[j], b, e );
 			for ( i = 0; i < sp_fill.bins; i++ )
 				sp_fill.done[s][b][i] = e[i];
@@ -997,7 +997,7 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 	trField_t field;
 	trSettings_t set;
 	trStats_t st;
-	float e[SPH_ENERGY_BINS];
+	float e[TR_MAX_BINS];
 	int b, i;
 
 	if ( !sp_fill.active || !map[0] )
@@ -1038,8 +1038,8 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 	out->directed = qfalse;
 	out->order3 = qfalse;
 	if ( set.order == 3 ) {
-		// order 3 (#344): the terms, and for the measure against Steam
-		// Audio's order-3 early part their sum over the bins, per band
+		// order 3 (#344): the terms, and for the test their sum over the
+		// bins, per band
 		SP_FillOrder3( &field, out );
 		for ( b = 0; b < SND_BANDS; b++ ) {
 			char line[512];

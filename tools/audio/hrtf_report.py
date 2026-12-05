@@ -6,7 +6,7 @@ between measured directions, and checks of the file as the engine reads it.
   triangulated, and each removed direction is interpolated from the triangle
   that holds it, as the renderer does: weighted sums of the minimum-phase
   HRIRs and of the per-ear delays. The nearest remaining direction is
-  reported beside it (Steam Audio's nearest interpolation).
+  reported beside it, as a baseline.
 - Leave-one-ring-out: for sets measured on rings of equal elevation, each
   ring in turn is removed and interpolated from the others. A ring's
   neighbours are further away than a direction's neighbours on its ring

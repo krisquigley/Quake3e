@@ -29,7 +29,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * Steam Audio's layout: channels (spherical harmonics of the direction the
  * ray left the listener, order 0 to TR_MAX_ORDER) x SND_BANDS bands x 10 ms
  * bins, the time counted from the direct sound's arrival. The surfaces are
- * Steam Audio's model, so the two compare: a Lambertian part in proportion
+ * Steam Audio's model (compared with it until #340): a Lambertian part in proportion
  * to the material's scattering, a specular lobe for the rest, and the
  * absorption per band; and the air takes its share over each path.
  *
@@ -49,6 +49,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_bvh.h"
 
 #define TR_BIN_SECONDS		0.01f		// Steam Audio's EnergyField::kBinDuration
+#define TR_MAX_BINS			400			// the most bins a field's reader takes at once (4 s)
 #define TR_MAX_ORDER		3			// 3 for the early fill's direction (#344)
 #define TR_MAX_CHANNELS		( ( TR_MAX_ORDER + 1 ) * ( TR_MAX_ORDER + 1 ) )
 #define TR_SPECULAR_EXP		100.0f		// the specular lobe's exponent, Steam Audio's

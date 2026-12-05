@@ -22,8 +22,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *
  * Each provider turns a voice's mono blocks into the two ears' blocks for a
  * pose (srPose_t) that moves from start to end over the block:
- * - steamaudio: Steam Audio's binaural effect (snd_steamaudio.c), loaded at
- *   runtime with the SOFA file of s_hrtfFile;
  * - voice: the engine's own (snd_binaural.c), from the tables that
  *   tools/audio/hrtf_cook.py writes (s_hrtfData);
  * - hoa5: the engine's order-5 Ambisonics renderer (snd_hoa.c), from the
@@ -88,14 +86,13 @@ typedef struct {
 	void		(*MixBus)( srBus_t *bus, float *outL, float *outR );
 } sndRenderer_t;
 
-extern const sndRenderer_t	sr_steamAudio;	// snd_steamaudio.c
 extern const sndRenderer_t	sr_voice;		// snd_binaural.c
 extern const sndRenderer_t	sr_hoa5;		// snd_hoa.c
 struct ambBus_s *HOA_FarBus( srBus_t *bus );	// an sr_hoa5 bus's ambBus_t at order 5 (snd_ambisonics.h)
 
 // the provider named name, or NULL
 const sndRenderer_t	*SR_Find( const char *name );
-// the providers' names, for messages: "steamaudio, voice"
+// the providers' names, for messages: "voice, hoa5"
 const char			*SR_Names( void );
 // starts the provider named name; if it can't run, the first other one that
 // can; NULL if none can
