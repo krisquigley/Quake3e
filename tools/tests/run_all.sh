@@ -39,6 +39,29 @@ check() {
 	) &
 }
 
+# capsule_clip built, then its three parts at once, each with its own work dir
+# and log; the logs in order
+capsule_clip() {
+	rm -f "$OUT"/capsule-clip/release-linux-*/quake3e.ded.*
+	make -j"$(nproc)" BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR="$OUT/capsule-clip" \
+		LDFLAGS="$ROOT/tools/tests/capsule_clip.c -Wl,--wrap=main -lm -ldl" || return 1
+	for part in shapes brushes patches; do
+		{
+			"$OUT"/capsule-clip/release-linux-*/quake3e.ded.* "$OUT/capsule-clip-run-$part" $part \
+				> "$OUT/capsule_clip-$part.log" 2>&1
+			echo $? > "$OUT/capsule_clip-$part.status"
+		} &
+	done
+	wait
+	status=0
+	for part in shapes brushes patches; do
+		echo "== $part"
+		cat "$OUT/capsule_clip-$part.log"
+		[ "$(cat "$OUT/capsule_clip-$part.status")" = 0 ] || status=1
+	done
+	return $status
+}
+
 check audio_threads sh -c "gcc -O2 -fno-strict-aliasing -DUSE_ALSA_STATIC -Werror=incompatible-pointer-types \
 	-ffunction-sections -fdata-sections tools/tests/audio_threads.c -Wl,--gc-sections \
 	-Wl,--wrap=snd_pcm_mmap_commit -Wl,--wrap=snd_pcm_writei -lasound -pthread -o '$OUT/audio-test' \
@@ -70,9 +93,7 @@ check zlib_allocators sh -c "gcc -O2 -ffunction-sections -fdata-sections tools/t
 check bot_move_result sh -c "make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/bot-move-result' \
 	LDFLAGS='$ROOT/tools/tests/bot_move_result.c -Wl,--wrap=main -lm -ldl' \
 	&& '$OUT'/bot-move-result/release-linux-*/quake3e.ded.*"
-check capsule_clip sh -c "rm -f '$OUT'/capsule-clip/release-linux-*/quake3e.ded.* && make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/capsule-clip' \
-	LDFLAGS='$ROOT/tools/tests/capsule_clip.c -Wl,--wrap=main -lm -ldl' \
-	&& '$OUT'/capsule-clip/release-linux-*/quake3e.ded.* '$OUT/capsule-clip-run'"
+check capsule_clip capsule_clip
 check native_dispatch sh -c "make -j\$(nproc) BUILD_CLIENT=0 USE_SDL=0 USE_CURL=0 USE_JOLT=0 BUILD_DIR='$OUT/native-dispatch' \
 	CC=clang LDFLAGS='$ROOT/tools/tests/native_dispatch.c -Wl,--wrap=main -lm -ldl' \
 	&& '$OUT'/native-dispatch/release-linux-*/quake3e.ded.*"
