@@ -370,7 +370,7 @@ typedef struct {
 	int64_t		traceUs;			// the tracer's rays, for a model that traces
 	int64_t		fitUs;				// the decay's fit to the traced field
 	int64_t		casts;				// the trace's rays and shadow rays tested
-	int			rays, hits;			// the rays traced, and the surfaces they reached
+	int64_t		rays, hits;			// the rays traced, and the surfaces they reached; 64 bits, as s_spatialProfile adds them up from one s_info to the next
 } spRoomCost_t;
 typedef struct {
 	rvbParams_t	params;				// decay (s) and level per band

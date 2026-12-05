@@ -121,7 +121,7 @@ typedef struct {
 	int64_t					heardUs;		// its couplings' (the model's Heard)
 	int						roomMaxUs;		// its longest room
 	spRoomCost_t			cost;			// its rooms' parts, added up
-	int64_t					wallUs;			// start to end, with the early fill's traces it served
+	int64_t					wallUs;			// start to end: its own time, the early fill's traces it served, and any preemption
 	int64_t					postedAt;		// when it was posted, Sys_Microseconds
 } spRoomJob_t;
 
@@ -166,8 +166,8 @@ static int64_t		sp_roomDueAt[SP_REFL_SLOTS];
 static int64_t		sp_heardDueAt[SP_REFL_SLOTS];
 static struct {
 	int				jobs, rooms, couplings;
-	int64_t			jobUs, roomUs, heardUs, placeUs, servedUs;
-	int				roomMaxUs, servedMaxUs;
+	int64_t			jobUs, roomUs, heardUs, placeUs, wallLessOwnUs;
+	int				roomMaxUs, wallLessOwnMaxUs;
 	int				jobBins[SP_ROOM_JOB_BINS];
 	spRoomCost_t	cost;
 	// the longest job, and what it held
@@ -495,7 +495,11 @@ static qboolean SP_RoomCollect( const vec3_t listener, int estimates, int coupli
 
 
 // for s_spatialProfile: when each slot fell due (SP_RoomDue, SP_RoomHeardDue),
-// marked once until its room or coupling is sent
+// marked once until its room or coupling is sent. A slot that moves
+// SP_ROOM_MOVE again while its last room is in flight keeps that room's mark,
+// which SP_RoomApply clears; its new place is marked only from then, so that
+// place's delay leaves out the time from the move to the apply and reads a
+// little low. The same for a coupling when the listener moves on
 static void SP_RoomMarkDue( const vec3_t listener, int64_t now ) {
 	const spSlotView_t *view = SP_SlotView();
 	int s;
@@ -531,7 +535,9 @@ static void SP_RoomDelaySent( spRoomDelay_t *d, int64_t *dueAt, int64_t posted, 
 
 
 static void SP_RoomProfileJob( const spRoomJob_t *j ) {
-	const int own = (int)j->us, served = (int)( j->wallUs - j->us );
+	// wall less own time: the early fill's traces the job served (SP_WorkerServe),
+	// and any time its thread was preempted, which this can't tell apart
+	const int own = (int)j->us, wallLessOwn = (int)( j->wallUs - j->us );
 	int bin;
 	sp_roomProf.jobs++;
 	sp_roomProf.rooms += j->estimates;
@@ -540,8 +546,8 @@ static void SP_RoomProfileJob( const spRoomJob_t *j ) {
 	sp_roomProf.roomUs += j->roomUs;
 	sp_roomProf.heardUs += j->heardUs;
 	sp_roomProf.placeUs += j->placeUs;
-	sp_roomProf.servedUs += served;
-	sp_roomProf.servedMaxUs = MAX( sp_roomProf.servedMaxUs, served );
+	sp_roomProf.wallLessOwnUs += wallLessOwn;
+	sp_roomProf.wallLessOwnMaxUs = MAX( sp_roomProf.wallLessOwnMaxUs, wallLessOwn );
 	sp_roomProf.roomMaxUs = MAX( sp_roomProf.roomMaxUs, j->roomMaxUs );
 	sp_roomProf.cost.pointsUs += j->cost.pointsUs;
 	sp_roomProf.cost.traceUs += j->cost.traceUs;
@@ -591,6 +597,7 @@ static void SP_RoomApply( void ) {
 			VectorCopy( j->item[i].at, sp_roomAt[s] );
 			sp_roomOf[s] = j->item[i].room;
 			sp_roomKnown[s] = qtrue;
+			// clears the mark: a move since the job was posted is marked from now (SP_RoomMarkDue)
 			SP_RoomDelaySent( &sp_roomProf.roomDelay, &sp_roomDueAt[s], j->postedAt, now );
 		}
 		// a new room's coupling counts when one was due; a coupling alone always
@@ -779,7 +786,7 @@ static void SP_RoomPrintDelay( const char *what, const spRoomDelay_t *d ) {
 static void SP_RoomPrintProfile( void ) {
 	const int jobs = MAX( sp_roomProf.jobs, 1 ), rooms = MAX( sp_roomProf.rooms, 1 ), couplings = MAX( sp_roomProf.couplings, 1 );
 	const spRoomCost_t *c = &sp_roomProf.cost;
-	const int rays = MAX( c->rays, 1 );
+	const int64_t rays = MAX( c->rays, 1 );
 	Com_Printf( "profile, rooms: %i jobs, own time mean %.2f ms, longest %.2f ms (%i rooms and %i couplings in it); "
 		"under 10, 25, 50 and 75 ms, and longer: %i %i %i %i %i\n", sp_roomProf.jobs, sp_roomProf.jobUs / 1000.0 / jobs,
 		sp_roomProf.jobMaxUs / 1000.0, sp_roomProf.jobMaxRooms, sp_roomProf.jobMaxCouplings, sp_roomProf.jobBins[0],
@@ -787,10 +794,11 @@ static void SP_RoomPrintProfile( void ) {
 	Com_Printf( "  rooms: %i, %.2f ms each, longest %.2f ms; points %.2f, trace %.2f, fit %.3f ms each; "
 		"%i rays each, %.2f hits and %.2f casts a ray, %.3f us a cast\n", sp_roomProf.rooms, sp_roomProf.roomUs / 1000.0 / rooms,
 		sp_roomProf.roomMaxUs / 1000.0, c->pointsUs / 1000.0 / rooms, c->traceUs / 1000.0 / rooms, c->fitUs / 1000.0 / rooms,
-		c->rays / rooms, (double)c->hits / rays, (double)c->casts / rays, c->casts ? (double)c->traceUs / c->casts : 0.0 );
-	Com_Printf( "  couplings: %i, %.0f us each; movers placed: %.0f us a job; the early fill's traces served inside the jobs: "
-		"%.1f ms in all, %.2f ms at most in one\n", sp_roomProf.couplings, (double)sp_roomProf.heardUs / couplings,
-		(double)sp_roomProf.placeUs / jobs, sp_roomProf.servedUs / 1000.0, sp_roomProf.servedMaxUs / 1000.0 );
+		(int)( c->rays / rooms ), (double)c->hits / rays, (double)c->casts / rays, c->casts ? (double)c->traceUs / c->casts : 0.0 );
+	Com_Printf( "  couplings: %i, %.0f us each; movers placed: %.0f us a job; wall minus own time (the early fill's traces "
+		"served inside the jobs, and preemption): %.1f ms in all, %.2f ms at most in one\n", sp_roomProf.couplings,
+		(double)sp_roomProf.heardUs / couplings, (double)sp_roomProf.placeUs / jobs, sp_roomProf.wallLessOwnUs / 1000.0,
+		sp_roomProf.wallLessOwnMaxUs / 1000.0 );
 	Com_Printf( "  from falling due to sent:\n" );
 	SP_RoomPrintDelay( "new rooms", &sp_roomProf.roomDelay );
 	SP_RoomPrintDelay( "couplings", &sp_roomProf.heardDelay );
