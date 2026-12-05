@@ -362,11 +362,22 @@ void SP_OcclUpdate( spOcclState_t *os, qboolean fresh, qboolean headLocked, cons
 // worker (#189): the room estimate (snd_sp_room.c), or the tracer's fields
 // (snd_sp_roomfield.c, #216), as s_reflectionTail says.
 typedef struct spRoomScene_s spRoomScene_t;		// the level's triangles (snd_sp_room.c)
+// what making a room took, for s_spatialProfile (#348): its model fills the
+// parts it has, by SP_WorkerJobClock, so the early fill's traces it served
+// aren't counted
+typedef struct {
+	int64_t		pointsUs;			// the points that show the room (RM_Estimate)
+	int64_t		traceUs;			// the tracer's rays, for a model that traces
+	int64_t		fitUs;				// the decay's fit to the traced field
+	int64_t		casts;				// the trace's rays and shadow rays tested
+	int64_t		rays, hits;			// the rays traced, and the surfaces they reached; 64 bits, as s_spatialProfile adds them up from one s_info to the next
+} spRoomCost_t;
 typedef struct {
 	rvbParams_t	params;				// decay (s) and level per band
 	int			walls;				// points that show the room, for Heard
 	vec3_t		wall[RM_RAYS];
 	int			behind;				// the estimate's rays that started behind a surface, for s_info
+	spRoomCost_t	cost;
 } spRoom_t;
 // what a model may trace with beyond the scene: the live reflections'
 // settings, copied into each job (#216), and the job's own threads and serve

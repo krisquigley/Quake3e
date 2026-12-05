@@ -29,8 +29,11 @@ driver opens a 320x240 window for each run. Checks:
               s_reflectionTail field, #216, the default since #267). Both pin
               s_reflectionEarly none, the tail alone; "spatial-refl-default"
               plays the reflections' defaults (#340): that tail with the image
-              sources and the early fill. Until #340 the group also tested
-              Steam Audio's reflections, its decoders and its reflection lane.
+              sources and the early fill. A room traces 2,048 rays at most
+              (#348): "spatial-refl-field" at s_reflectionRays 4096 must print
+              the same rooms and render the same, bit for bit, as at 2048, and
+              at 1024 render others. Until #340 the group also tested Steam
+              Audio's reflections, its decoders and its reflection lane.
               Then s_localSoundTest (#155), with no level loaded and in
               q3dm1: a sound started by S_StartLocalSound, on CHAN_ANNOUNCER
               or on CHAN_LOCAL_SOUND must feed no reflection slot, and with
@@ -1103,6 +1106,54 @@ def test_reflections(args, work, results, variant):
            detail + " (RMS at most %.2f)" % REFL_COHERENCE_RMS)
         same, detail = same_decay(*(os.path.join(home, "baseq3", f"refl-{i}-{run}.wav") for run in (1, 2)))
         ok(f"{where}: repeatable", same, "second run " + detail)
+
+
+ROOM_MAX_RAYS = 2048                  # the rays a room traces at most, whatever s_reflectionRays (SP_FIELD_MAX_RAYS, #348)
+ROOM_RAYS = (ROOM_MAX_RAYS // 2, ROOM_MAX_RAYS, ROOM_MAX_RAYS * 2)
+
+
+def test_room_rays(args, work, results):
+    """s_reflectionTest at the reflection test's places with REFL_FIELD_VARIANT
+    at each of ROOM_RAYS (#348). It pins s_reflectionEarly none, so there is no
+    early fill and s_reflectionRays reaches only the rooms. Above the cap the
+    rooms and the renders must be the cap's, bit for bit; below it the renders
+    must differ, so the cap holds rays down and doesn't raise them."""
+    name = f"[{REFL_FIELD_VARIANT}] rooms trace {ROOM_MAX_RAYS} rays at most"
+    spawns = spawn_points(args.basepath, OCCLUSION_MAP)
+    if len(spawns) <= max(REFL_SPAWNS):
+        results.add(name, "FAIL", f"not enough spawn points in {OCCLUSION_MAP}")
+        return
+    print(f"reflection test: the rooms' rays ({REFL_FIELD_VARIANT})")
+    got = {}
+    for rays in ROOM_RAYS:
+        home = os.path.join(work, f"room-rays-{rays}")
+        shutil.rmtree(home, ignore_errors=True)
+        os.makedirs(home)
+        cmds = []
+        for i in REFL_SPAWNS:
+            x, y, z = spawns[i]
+            pos = (x, y, z + EYE_HEIGHT, x + 128, y, z + EYE_HEIGHT)
+            cmds.append(f"+s_reflectionTest {POSITIONAL_SOUND} rays-{i}.wav " + " ".join("%g" % v for v in pos))
+        # s_reflectionRays is latched, so each count is an engine run of its own
+        out = run_engine(args, home, VARIANTS[REFL_FIELD_VARIANT] + ["+set", "s_reflectionRays", str(rays),
+                                                                     "+map", OCCLUSION_MAP] + cmds + ["+quit"])
+        rooms = re.findall(r"reflectiontest: room at the source: (decay .*)", out)
+        wavs = [os.path.join(home, "baseq3", f"rays-{i}.wav") for i in REFL_SPAWNS]
+        if len(rooms) != len(REFL_SPAWNS) or not all(os.path.exists(w) for w in wavs):
+            results.add(name, "FAIL", f"missing output at s_reflectionRays {rays}; engine log:\n" + out[-2000:])
+            return
+        got[rays] = (rooms, [md5(w) for w in wavs])
+    (below, below_wavs), (cap, cap_wavs), (above, above_wavs) = (got[r] for r in ROOM_RAYS)
+    places = "; ".join(f"spawn {i}: {room}" for i, room in zip(REFL_SPAWNS, cap))
+    results.add(f"{name}: {ROOM_RAYS[2]} rays make the rooms of {ROOM_RAYS[1]}",
+                "PASS" if above == cap and above_wavs == cap_wavs else "FAIL",
+                "the same rooms: %s, the same renders: %s; at %d rays %s"
+                % ("yes" if above == cap else "NO", "yes" if above_wavs == cap_wavs else "NO", ROOM_RAYS[1], places))
+    differ = [b != c for b, c in zip(below_wavs, cap_wavs)]
+    results.add(f"{name}: {ROOM_RAYS[0]} rays make other rooms", "PASS" if all(differ) else "FAIL",
+                "renders differ from %d rays' at %d of %d places; at %d rays %s"
+                % (ROOM_RAYS[1], sum(differ), len(differ), ROOM_RAYS[0],
+                   "; ".join(f"spawn {i}: {room}" for i, room in zip(REFL_SPAWNS, below))))
 
 
 # the early fill at order 3 (#344), at test_imagesource_fill_direction's places;
@@ -3702,6 +3753,8 @@ def main():
     if args.only in (None, "reflection"):
         for variant in [v for v in ENGINE_TAIL_VARIANTS if v in VARIANTS]:
             test_reflections(args, work, results, variant)
+        if REFL_FIELD_VARIANT in VARIANTS:
+            test_room_rays(args, work, results)
         if REFL_ENGINE_VARIANT in VARIANTS:
             test_local_sounds(args, work, results)
     if args.only in (None, "field"):
