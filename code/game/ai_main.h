@@ -277,6 +277,8 @@ typedef struct bot_state_s
 	float fr_damage;								//damage the bot dealt fr_enemy or saw it take
 	float fr_damage_time;							//time of the last such damage
 	float fr_hurt_time;								//time fr_enemy last hurt the bot
+	float fr_item_time;								//time fr_item_travel was looked up
+	int fr_item_travel;								//travel time to the nearest health or armour, 0 for none
 	//bot_fightstats
 	int fs_shots;									//shots fired when the stats last looked
 	float fs_report_time;							//time of the last report

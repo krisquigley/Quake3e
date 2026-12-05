@@ -64,7 +64,7 @@ def paired_t(diffs):
 
 
 def run_duel(args, ded, basepath, pk3, work, mapname, seed, fr):
-    """One duel until it has printed args.intervals reports; returns the hurt bot's last totals, or None."""
+    """One duel until it has printed args.intervals reports; returns the hurt bot's last totals, or why it has none."""
     home = os.path.join(work, f"{mapname}-{seed}-{fr}")
     os.makedirs(os.path.join(home, "baseq3"))
     shutil.copy(pk3, os.path.join(home, "baseq3"))
@@ -86,7 +86,7 @@ def run_duel(args, ded, basepath, pk3, work, mapname, seed, fr):
             m = STATS.search(line)
             if m and m.group(1) == "0":
                 if m.group(10) != fr:
-                    break  # the cvar didn't take: not this repo's game code
+                    return f"the game reports bot_fightretreat {m.group(10)}, not {fr}: is {pk3} this repo's game code?"
                 reports.append(dict(zip(FIELDS, (float(x) for x in m.groups()[1:9]))))
                 if len(reports) >= args.intervals:
                     break
@@ -94,7 +94,9 @@ def run_duel(args, ded, basepath, pk3, work, mapname, seed, fr):
         timer.cancel()
         proc.kill()
         proc.wait()
-    return reports[-1] if len(reports) >= args.intervals else None
+    if len(reports) < args.intervals:
+        return f"{len(reports)} of {args.intervals} reports (no bot_fightstats lines: game code without it, or the server stopped)"
+    return reports[-1]
 
 
 def main():
@@ -147,8 +149,9 @@ def main():
         sums = {fr: dict.fromkeys(FIELDS, 0.0) for fr in ("0", "1")}
         for s in seeds:
             off, on = results[(m, s, "0")], results[(m, s, "1")]
-            if not off or not on:
-                print(f"FAIL {m} seed {s}: a duel gave fewer than {args.intervals} reports")
+            bad = [f"cvar {fr}: {r}" for fr, r in (("0", off), ("1", on)) if isinstance(r, str)]
+            if bad:
+                print(f"FAIL {m} seed {s}: " + "; ".join(bad))
                 failed = True
                 continue
             for fr, r in (("0", off), ("1", on)):

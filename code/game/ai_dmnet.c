@@ -2356,8 +2356,9 @@ int AINode_Battle_Retreat(bot_state_t *bs) {
 		AIEnter_Battle_Chase(bs, "battle retreat: wants to chase");
 		return qfalse;
 	}
-	//bot_fightretreat: turn and fight when running away can't work (the chase node fights an enemy in sight)
-	if (bot_fightretreat.integer && !BotWantsToRetreat(bs)) {
+	//bot_fightretreat: turn and fight when running away can't work, or to finish off a weaker enemy
+	//(the chase node fights an enemy in sight)
+	if (bot_fightretreat.integer && !BotWantsToRetreat(bs) && (BotEnemyWeaker(bs) || BotFightsBack(bs))) {
 		trap_BotEmptyGoalStack(bs->gs);
 		AIEnter_Battle_Chase(bs, "battle retreat: fights back");
 		return qfalse;

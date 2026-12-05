@@ -2339,7 +2339,8 @@ BotHealthNearby
 
 bot_fightretreat: whether a health or armour item is within maxtime (in
 hundredths of a second) of travel. The bot knows where the items are, as a
-player who knows the map does, but not whether they are there now.
+player who knows the map does, but not whether they are there now. The
+travel time to the nearest one is looked up at most once a second.
 ==================
 */
 static int BotHealthNearby(bot_state_t *bs, int maxtime) {
@@ -2348,14 +2349,18 @@ static int BotHealthNearby(bot_state_t *bs, int maxtime) {
 	int i, num, t;
 
 	if (!bs->areanum) return qfalse;
-	for (i = 0; items[i]; i++) {
-		for (num = trap_BotGetLevelItemGoal(-1, items[i], &goal); num >= 0;
-				num = trap_BotGetLevelItemGoal(num, items[i], &goal)) {
-			t = trap_AAS_AreaTravelTimeToGoalArea(bs->areanum, bs->origin, goal.areanum, bs->tfl);
-			if (t > 0 && t < maxtime) return qtrue;
+	if (bs->fr_item_time < FloatTime() - 1 || bs->fr_item_time > FloatTime()) {
+		bs->fr_item_time = FloatTime();
+		bs->fr_item_travel = 0;
+		for (i = 0; items[i]; i++) {
+			for (num = trap_BotGetLevelItemGoal(-1, items[i], &goal); num >= 0;
+					num = trap_BotGetLevelItemGoal(num, items[i], &goal)) {
+				t = trap_AAS_AreaTravelTimeToGoalArea(bs->areanum, bs->origin, goal.areanum, bs->tfl);
+				if (t > 0 && (!bs->fr_item_travel || t < bs->fr_item_travel)) bs->fr_item_travel = t;
+			}
 		}
 	}
-	return qfalse;
+	return bs->fr_item_travel > 0 && bs->fr_item_travel < maxtime;
 }
 
 /*
@@ -2430,7 +2435,8 @@ BotFightRetreatFrame
 bot_fightretreat, after every think: the bot forgets its enemy's damage when
 the enemy or the bot dies, or after 10 seconds without seeing it hurt (it
 may have picked up health), and stops being committed to the fight when the
-enemy is out of sight.
+enemy is out of sight. A dead bot looks up its nearest item again when it
+respawns.
 ==================
 */
 void BotFightRetreatFrame(bot_state_t *bs) {
@@ -2440,7 +2446,10 @@ void BotFightRetreatFrame(bot_state_t *bs) {
 		BotEntityInfo(bs->enemy, &entinfo);
 		if (!entinfo.valid || EntityIsDead(&entinfo)) bs->fr_enemy = 0;
 	}
-	if (BotIsDead(bs)) bs->fr_enemy = 0;
+	if (BotIsDead(bs)) {
+		bs->fr_enemy = 0;
+		bs->fr_item_time = 0;
+	}
 	BotFightRetreatEnemy(bs);
 	if (bs->fr_damage_time < FloatTime() - 10) bs->fr_damage = 0;
 	if (bs->fr_commit && !BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy))
@@ -2528,7 +2537,21 @@ void BotFightStats(bot_state_t *bs, float thinktime) {
 BotWantsToRetreat
 ==================
 */
+static int BotRetreatWanted(bot_state_t *bs, int fightback);
+
 int BotWantsToRetreat(bot_state_t *bs) {
+	return BotRetreatWanted(bs, bot_fightretreat.integer);
+}
+
+/*
+==================
+BotRetreatWanted
+
+BotWantsToRetreat; fightback asks bot_fightretreat's questions about the
+bot's current enemy (BotEnemyWeaker, BotFightsBack) before it says yes.
+==================
+*/
+static int BotRetreatWanted(bot_state_t *bs, int fightback) {
 	aas_entityinfo_t entinfo;
 
 	if (gametype == GT_CTF) {
@@ -2576,7 +2599,7 @@ int BotWantsToRetreat(bot_state_t *bs) {
 	//
 	if (BotAggression(bs) < 50) {
 		//unless running away can't work, or the enemy is weaker
-		if (bot_fightretreat.integer && (BotEnemyWeaker(bs) || BotFightsBack(bs)))
+		if (fightback && (BotEnemyWeaker(bs) || BotFightsBack(bs)))
 			return qfalse;
 		return qtrue;
 	}
@@ -3312,8 +3335,9 @@ int BotFindEnemy(bot_state_t *bs, int curenemy) {
 			if (!InFieldOfVision(entinfo.angles, 90, angles)) {
 				//update some stuff for this enemy
 				BotUpdateBattleInventory(bs, i);
-				//if the bot doesn't really want to fight (with bot_fightretreat, and the enemy isn't close)
-				if (BotWantsToRetreat(bs) && !(bot_fightretreat.integer && squaredist < Square(500))) continue;
+				//if the bot doesn't really want to fight (with bot_fightretreat, and the enemy isn't close;
+				//its questions are about the current enemy, not this one, so they aren't asked here)
+				if (BotRetreatWanted(bs, qfalse) && !(bot_fightretreat.integer && squaredist < Square(500))) continue;
 			}
 		}
 		//found an enemy
