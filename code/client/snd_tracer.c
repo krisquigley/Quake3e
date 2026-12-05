@@ -44,14 +44,67 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * cosf into a sincos that differs again. TR_PI is a double, as M_PI is in
  * glibc's and Apple's math.h but not in q_shared.h's fallback (MSVC). So the
  * field is the same bits with gcc and clang at any -O level, on x86-64 (SSE2)
- * and arm64, at -ffp-contract=off as the engine builds; not under -ffast-math
- * (the MinGW builds) or with x87 doubles.
+ * and arm64, at -ffp-contract=off as the engine builds.
+ *
+ * Not under -ffast-math or with x87 maths, so this file, snd_sp_bvh.c and
+ * snd_geometry.c (the scene's triangles) are built strict wherever the rest
+ * is not (#357): -fno-fast-math -ffp-contract=off, with -msse2 -mfpmath=sse
+ * on 32-bit x86 (the Makefile's SKEL_CFLAGS, as skel.c; /fp:precise
+ * /arch:SSE2 in the MSVC projects and CMake). For that, the vectors it
+ * normalises are this file's TR_Normalize and TR_Perpendicular, the same
+ * sums as q_math.c's VectorNormalize and PerpendicularVector, which the
+ * engine builds with its own flags (-ffast-math on MinGW, x87 on 32-bit).
+ * DM_Sin, DM_Cos, DM_Exp and DM_Log10 stay in q_math.c: its pragmas undo
+ * -ffast-math for them, but on 32-bit x86 they run on x87, whose wider
+ * doubles (MinGW's default) could, rarely, round a float result the other
+ * way; the test scene's fields match there. A rotated mover's triangles are
+ * as exact as its axes, which come from libm's sin and cos (AnglesToAxis).
  */
 
 #include "snd_tracer.h"
 #include "snd_thread.h"
 
 #define TR_PI	3.14159265358979323846	// double everywhere (see above)
+
+// q_math.c's VectorNormalize, in this file's maths (see above)
+static float TR_Normalize( vec3_t v ) {
+	float length, ilength;
+	length = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+	if ( length ) {
+		ilength = 1 / (float)sqrt( length );
+		length *= ilength;
+		v[0] *= ilength;
+		v[1] *= ilength;
+		v[2] *= ilength;
+	}
+	return length;
+}
+
+// q_math.c's PerpendicularVector (its ProjectPointOnPlane inline): a unit
+// vector perpendicular to unit src
+static void TR_Perpendicular( vec3_t dst, const vec3_t src ) {
+	int pos = 0, i;
+	float minelem = 1.0f, inv_denom, d;
+	vec3_t tempvec, n;
+	for ( i = 0; i < 3; i++ ) {
+		if ( fabs( src[i] ) < minelem ) {
+			pos = i;
+			minelem = fabs( src[i] );
+		}
+	}
+	tempvec[0] = tempvec[1] = tempvec[2] = 0.0f;
+	tempvec[pos] = 1.0f;
+	inv_denom = 1.0f / DotProduct( src, src );
+	d = DotProduct( src, tempvec ) * inv_denom;
+	n[0] = src[0] * inv_denom;
+	n[1] = src[1] * inv_denom;
+	n[2] = src[2] * inv_denom;
+	dst[0] = tempvec[0] - d * n[0];
+	dst[1] = tempvec[1] - d * n[1];
+	dst[2] = tempvec[2] - d * n[2];
+	TR_Normalize( dst );
+}
+
 
 struct trScene_s {
 	bvhTree_t	*bvh;
@@ -90,7 +143,7 @@ trScene_t *TR_BuildScene( const vec3_t *verts, const int (*tris)[3], const int *
 		VectorSubtract( verts[tris[i][1]], verts[tris[i][0]], e1 );
 		VectorSubtract( verts[tris[i][2]], verts[tris[i][0]], e2 );
 		CrossProduct( e1, e2, s->normals[i] );
-		VectorNormalize( s->normals[i] );
+		TR_Normalize( s->normals[i] );
 		s->materials[i] = (byte)( materials[i] >= 0 && materials[i] < numMaterials ? materials[i] : 0 );
 	}
 	for ( i = 0; i < numMaterials; i++ ) {
@@ -245,12 +298,12 @@ static void TR_Diffuse( const vec3_t n, unsigned *rng, vec3_t out ) {
 	const float r = sqrtf( u1 ), phi = 2.0f * TR_PI * u2;
 	const float a = r * DM_Cos( phi ), b = r * DM_Sin( phi ), c = sqrtf( MAX( 0.0f, 1.0f - u1 ) );
 	vec3_t t, s;
-	PerpendicularVector( t, n );
+	TR_Perpendicular( t, n );
 	CrossProduct( n, t, s );
 	out[0] = a * t[0] + b * s[0] + c * n[0];
 	out[1] = a * t[1] + b * s[1] + c * n[1];
 	out[2] = a * t[2] + b * s[2] + c * n[2];
-	VectorNormalize( out );
+	TR_Normalize( out );
 }
 
 
@@ -418,7 +471,7 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 			if ( bin >= w->bins )
 				continue;
 			VectorSubtract( toSrc, dir, half );
-			VectorNormalize( half );
+			TR_Normalize( half );
 			spec = DotProduct( half, normal );
 			brdf = scat * cosS / TR_PI + ( spec > 0.0f && bounce >= set->specularFrom ? ( 1.0f - scat ) * lobeNorm * TR_Pow100( spec ) : 0.0f );
 			e = scalar * brdf / ( 4.0f * TR_PI * d * d );
@@ -439,7 +492,7 @@ static void TR_Ray( const trWork_t *w, int r, float *field, trStats_t *stats ) {
 		} else {
 			const float dn = 2.0f * DotProduct( dir, normal );
 			VectorMA( dir, -dn, normal, dir );
-			VectorNormalize( dir );
+			TR_Normalize( dir );
 		}
 	}
 }

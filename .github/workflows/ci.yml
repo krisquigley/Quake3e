@@ -352,6 +352,7 @@ jobs:
           msystem: MINGW64
           install: >-
             make mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+            mingw-w64-i686-gcc
           path-type: minimal
           update: false
           cache: true
@@ -363,3 +364,9 @@ jobs:
           echo "::add-matcher::.github/problem-matchers/gcc.json"
           make -j$(nproc) release USE_SDL=0
           ls build/release-*/
+      # the tracer's fields as the Makefile builds it for MinGW (-ffast-math,
+      # -flto, and x87 on 32-bit), against the fixed hashes (#357)
+      - name: Tracer fields, x86_64 and x86 flags
+        run: |
+          tools/tests/tracer_build.sh build/tracer-x86_64
+          PATH=/mingw32/bin:$PATH tools/tests/tracer_build.sh build/tracer-x86 ARCH=x86 CC=/mingw32/bin/gcc

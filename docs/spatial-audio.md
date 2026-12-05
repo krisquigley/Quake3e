@@ -144,7 +144,7 @@ python3 tests/audio/run_audio_tests.py --only positional --basepath <q3a>
 
 The tracer's cost is timed for 1, 4 and 32 sources at the same place (#198), on the machine's workers (half its logical processors, `TR_DefaultThreads`), on 2 and on 1. All three must give the same fields, and the line prints the field's hash.
 
-The tracer's hierarchy (`snd_sp_bvh.c`) is 4 wide and tests four boxes or four triangles at once, with SSE2 on x86, NEON on arm64, or plain C elsewhere. All three give the same answers; define `BVH_SCALAR` to build the plain C one. MinGW builds the engine with `-ffast-math`, which may reorder the sums, so there they agree only within rounding.
+The tracer's hierarchy (`snd_sp_bvh.c`) is 4 wide and tests four boxes or four triangles at once, with SSE2 on x86, NEON on arm64, or plain C elsewhere. All three give the same answers; define `BVH_SCALAR` to build the plain C one. MinGW builds the engine with `-ffast-math`, and 32-bit x86 with x87 maths, but the tracer, its hierarchy and the scene's triangles (`snd_geometry.c`) are built strict wherever the rest is not (`-fno-fast-math -ffp-contract=off`, with SSE2 on 32-bit x86; `/fp:precise /arch:SSE2` with MSVC), so the fields are the same bits there too (#357). On 32-bit x86 those files then need an SSE2 processor when they run. `tools/tests/tracer_build.sh` builds `tools/tests/tracer_parts.c` with the Makefile's commands for a platform and checks the fields' hashes; the MinGW CI job runs it for x86-64 and x86.
 
 ## Cvar reference
 

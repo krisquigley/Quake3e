@@ -245,11 +245,17 @@ SKELDIR=$(MOUNT_DIR)/skeleton
 
 # for code/skeleton/skel.c: strict IEEE single precision (no fast-math, no
 # fused multiply-add, SSE2 rather than x87 on 32-bit x86), so poses are the
-# same bits on every build; tests/skeleton/run_skeleton_tests.py checks it
+# same bits on every build; tests/skeleton/run_skeleton_tests.py checks it.
+# The sound tracer's files (TRACER_OBJS) too, so its fields are (#357;
+# tools/tests/tracer_parts.c). On 32-bit x86 these files then need SSE2 when
+# they run, whatever -march says for the rest.
 SKEL_CFLAGS = -fno-fast-math -ffp-contract=off
 ifeq ($(ARCH),x86)
   SKEL_CFLAGS += -msse2 -mfpmath=sse
 endif
+# the tracer (snd_tracer.c), its BVH (snd_sp_bvh.c) and the scene's
+# triangles (snd_geometry.c: the level's, its curves', the movers' placed)
+TRACER_OBJS = snd_tracer.o snd_sp_bvh.o snd_geometry.o
 JPDIR=$(MOUNT_DIR)/libjpeg
 OGGDIR=$(MOUNT_DIR)/libogg
 VORBISDIR=$(MOUNT_DIR)/libvorbis
@@ -490,6 +496,10 @@ ifdef MINGW
   ifeq ($(ARCH),x86)
     BASE_CFLAGS += -m32
     OPTIMIZE = -O2 -march=i586 -mtune=i686 -ffast-math
+    # with -flto, gcc gives a file's local functions with -mfpmath=sse an SSE
+    # calling convention that x87 callers can't use, so the SSE2 files stay
+    # out of link-time optimisation
+    SKEL_CFLAGS += -fno-lto
   endif
 
   SHLIBEXT = dll
@@ -1543,6 +1553,11 @@ $(B)/client/%.o: $(SDIR)/%.c
 # skel.c gives bit-identical poses only with strict IEEE single precision,
 # whatever OPTIMIZE says (see code/skeleton/skel_public.h)
 $(B)/client/skel.o: $(SKELDIR)/skel.c
+	$(echo_cmd) "CC $<"
+	$(Q)$(CC) $(CFLAGS) $(SKEL_CFLAGS) -o $@ -c $<
+
+# the same for the tracer's files (see SKEL_CFLAGS)
+$(addprefix $(B)/client/,$(TRACER_OBJS)): $(B)/client/%.o: $(CDIR)/%.c
 	$(echo_cmd) "CC $<"
 	$(Q)$(CC) $(CFLAGS) $(SKEL_CFLAGS) -o $@ -c $<
 
