@@ -33,7 +33,8 @@ driver opens a 320x240 window for each run. Checks:
               its own, the same at every profile (#358): "spatial-refl-field"
               at the reflections-low and reflections-high profiles' rays and
               bounces must print the same rooms and render the same, bit for
-              bit, as at the reflections profile's. Until #340 the group also
+              bit, as at the reflections profile's, while s_info's early fill
+              shows each run's rays and bounces. Until #340 the group also
               tested Steam Audio's reflections, its decoders and its
               reflection lane.
               Then s_localSoundTest (#155), with no level loaded and in
@@ -1119,9 +1120,12 @@ ROOM_FILL_SETTINGS = ((2048, 8), (1024, 4), (4096, 16))
 def test_room_trace(args, work, results):
     """s_reflectionTest at the reflection test's places with REFL_FIELD_VARIANT
     at each of ROOM_FILL_SETTINGS (#358). It pins s_reflectionEarly none, so
-    there is no early fill and s_reflectionRays and s_reflectionBounces could
-    reach only the rooms. A room traces a count of its own, so the rooms and
-    the renders must be the first setting's at each, bit for bit."""
+    the early fill plays nothing and s_reflectionRays and s_reflectionBounces
+    could reach only the rooms. A room traces a count of its own, so the rooms
+    and the renders must be the first setting's at each, bit for bit. And as
+    a control that each setting took effect (#371's review), s_info's early
+    fill, which s_reflectionTest syncs, must trace each run's rays and
+    bounces."""
     name = f"[{REFL_FIELD_VARIANT}] rooms trace their own rays and bounces"
     spawns = spawn_points(args.basepath, OCCLUSION_MAP)
     if len(spawns) <= max(REFL_SPAWNS):
@@ -1141,18 +1145,24 @@ def test_room_trace(args, work, results):
         # s_reflectionRays is latched, so each setting is an engine run of its own
         out = run_engine(args, home, VARIANTS[REFL_FIELD_VARIANT] + ["+set", "s_reflectionRays", str(rays),
                                                                      "+set", "s_reflectionBounces", str(bounces),
-                                                                     "+map", OCCLUSION_MAP] + cmds + ["+quit"])
+                                                                     "+map", OCCLUSION_MAP] + cmds + ["+s_info", "+quit"])
         rooms = re.findall(r"reflectiontest: room at the source: (decay .*)", out)
         wavs = [os.path.join(home, "baseq3", f"trace-{i}.wav") for i in REFL_SPAWNS]
-        if len(rooms) != len(REFL_SPAWNS) or not all(os.path.exists(w) for w in wavs):
+        fill = re.search(r"early fill: .* with (\d+) rays, (\d+) bounces,", out)
+        if len(rooms) != len(REFL_SPAWNS) or not all(os.path.exists(w) for w in wavs) or not fill:
             results.add(name, "FAIL", f"missing output at s_reflectionRays {rays}, s_reflectionBounces {bounces}; "
                                       "engine log:\n" + out[-2000:])
             return
-        got[(rays, bounces)] = (rooms, [md5(w) for w in wavs])
-    first, (first_rooms, first_wavs) = ROOM_FILL_SETTINGS[0], got[ROOM_FILL_SETTINGS[0]]
+        got[(rays, bounces)] = (rooms, [md5(w) for w in wavs], (int(fill.group(1)), int(fill.group(2))))
+    took = [got[setting][2] == setting for setting in ROOM_FILL_SETTINGS]
+    results.add(f"{name}: each run's s_reflectionRays and s_reflectionBounces reach the early fill",
+                "PASS" if all(took) else "FAIL",
+                "s_info's early fill traces " + "; ".join("%d rays, %d bounces at %d and %d%s" % (*got[setting][2], *setting, "" if ok else " (NO)")
+                                                          for setting, ok in zip(ROOM_FILL_SETTINGS, took)))
+    first, (first_rooms, first_wavs, _) = ROOM_FILL_SETTINGS[0], got[ROOM_FILL_SETTINGS[0]]
     places = "; ".join(f"spawn {i}: {room}" for i, room in zip(REFL_SPAWNS, first_rooms))
     for rays, bounces in ROOM_FILL_SETTINGS[1:]:
-        rooms, wavs = got[(rays, bounces)]
+        rooms, wavs, _ = got[(rays, bounces)]
         results.add(f"{name}: s_reflectionRays {rays} and s_reflectionBounces {bounces} make the rooms of {first[0]} and {first[1]}",
                     "PASS" if rooms == first_rooms and wavs == first_wavs else "FAIL",
                     "the same rooms: %s, the same renders: %s; at %d and %d %s"
