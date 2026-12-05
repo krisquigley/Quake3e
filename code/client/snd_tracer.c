@@ -54,6 +54,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * normalises are this file's TR_Normalize and TR_Perpendicular, the same
  * sums as q_math.c's VectorNormalize and PerpendicularVector, which the
  * engine builds with its own flags (-ffast-math on MinGW, x87 on 32-bit).
+ * DM_Sin, DM_Cos and DM_Exp stay in q_math.c: its pragmas undo -ffast-math
+ * for them, but on 32-bit x86 they run on x87, whose wider doubles (MinGW's
+ * default) could, rarely, round a float result the other way; the test
+ * scene's fields match there. A rotated mover's triangles are as exact as
+ * its axes, which come from libm's sin and cos (AnglesToAxis).
  */
 
 #include "snd_tracer.h"
