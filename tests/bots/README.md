@@ -1,4 +1,9 @@
-# Bot movement tests (#75)
+# Bot tests
+
+- [Movement](#bot-movement-tests-75): `run_bot_speed.py`, `bot_strafejump` (#75).
+- [A fighting retreat](#a-fighting-retreat-373): `run_bot_fight.py`, `bot_fightretreat` (#373).
+
+## Bot movement tests (#75)
 
 `run_bot_speed.py` measures what `bot_strafejump` does to how fast bots move.
 It plays the same matches with strafe-jumping off and on and compares the
@@ -13,7 +18,7 @@ tests/bots/run_bot_speed.py --mod cpma --bots arQon,rat,aph,arQon --modes ffa
 
 Needs retail `baseq3` (`--basepath`, default `~/Downloads/q3a`).
 
-## How it measures
+### How it measures
 
 - **Deterministic mode.** Each match runs with `com_deterministic 1` (see
   `tests/determinism`), so every host frame runs one server frame back to
@@ -47,7 +52,7 @@ A run passes when:
 A single map is not required to be faster: on most of these maps the effect
 is smaller than the seed-to-seed noise.
 
-## Results
+### Results
 
 Linux x86-64, 30 seeds × 5 game minutes per map and mode.
 
@@ -70,7 +75,7 @@ CPMA, `--modes ffa`, the CPMA bots arQon, rat, aph and arQon: +3.0% on q3dm6
 (t +5.5), and no significant change on q3dm7, q3dm12 or q3dm17; +1.1% overall
 (t +0.9). CPMA's bots use the botlib's movement only part of the time.
 
-## What the numbers say
+### What the numbers say
 
 - Strafe-jumping makes bots a little faster, a few percent at most, and bots
   spend much more time above 400 ups.
@@ -86,7 +91,7 @@ CPMA, `--modes ffa`, the CPMA bots arQon, rat, aph and arQon: +3.0% on q3dm6
   on the ground, so that jump gets no air steering unless the run checks pass
   again.
 
-## Fixed along the way
+### Fixed along the way
 
 - **The straight-run checks traced at the wrong height.** AAS route points are
   at the height of a standing bot's origin, not on the floor, so the checks
@@ -112,3 +117,98 @@ CPMA, `--modes ffa`, the CPMA bots arQon, rat, aph and arQon: +3.0% on q3dm6
   reachability and almost no horizontal speed now looks for a pad on the
   floor right below it, follows the pad's reachability if it has one, and
   otherwise steers towards its goal to drift off.
+
+## A fighting retreat (#373)
+
+`run_bot_fight.py` measures what `bot_fightretreat` does to a bot that is
+low on health. It plays the same duels with the cvar off and on.
+
+```
+make release BUILD_CLIENT=0 && make qvm-pk3
+tests/bots/run_bot_fight.py                          # q3tourney2, q3dm17 x 20 seeds: about 10 s
+tests/bots/run_bot_fight.py --hurt hunter --opponent sarge --seeds 40
+```
+
+It needs retail `baseq3` and this repo's game code (`zz-quake3e-game.pk3`),
+which it copies into each duel's home folder.
+
+### What the cvar does
+
+Without it a bot below 60 health (or 80 with under 40 armour) wants to
+retreat whatever the situation: it leaves fights for the nearest item, and
+won't take on an opponent who hasn't seen it. With `bot_fightretreat 1`
+(`code/game/ai_dmq3.c`, `ai_dmnet.c`):
+
+- **It fights when running can't work:** the enemy is in sight and either
+  close (400 units) and facing it, or there is no health or armour item
+  within 3 seconds' run (1.5 seconds when the enemy has just hit it and
+  faces it). A retreating bot turns back to fight when that becomes true.
+- **It finishes a weaker enemy:** it counts the damage it deals its enemy,
+  and the damage it sees the enemy take, over the last 10 seconds, and
+  fights and chases while that leaves the enemy less than its own health
+  and armour. It can't see the enemy's armour, so it plans for 100 health
+  and 100 armour. Counting only 100 health made hurt bots chase enemies
+  that still had armour: in these duels they died 7% (sarge) and 17%
+  (hunter) more and killed no more.
+- **The thresholds follow its character:** the "very low" health is
+  `60 + 40 × (self-preservation − aggression)`, between 20 and 90, "low" is
+  20 more, and the armour that makes "low" bearable is
+  `20 + 40 × self-preservation`. A bot with both at 0.5 keeps 60, 80 and 40.
+- **It commits:** once it decides to fight, it fights that enemy until it
+  loses sight of it.
+- **It shoots while retreating:** every bot aims at an enemy in sight while
+  retreating; before, only those with attack skill above 0.3 did.
+- **It doesn't ignore a close enemy:** an opponent who hasn't seen it is
+  left alone only beyond 500 units.
+
+### How it measures
+
+- **Duels.** Two skill 5 bots, sarge and hunter by default, `sv_fps 40`,
+  `bot_thinktime 25`, in deterministic mode (`com_deterministic 1`) as
+  above; `timescale` is never used. The bot in client slot 0 spawns with 40
+  health every life (`bot_testhealth`, a cheat cvar, so the map is started
+  with `devmap`); its opponent spawns with the usual 125. Both play with the
+  same `bot_fightretreat`.
+- **`bot_fightstats N`** makes every bot print its totals every N game
+  seconds: seconds with an opponent alive, in sight and within 500 units
+  ("close"), and of those not in the fight node ("unengaged": retreating,
+  collecting an item, or ignoring the opponent); fights dropped for a
+  retreat, an item or a chat with the opponent alive, in sight and within
+  500 units; seconds retreating; shots fired retreating and in fights;
+  kills and deaths.
+- A run passes when the hurt bot is unengaged for a smaller share of its
+  close time, drops fewer fights per minute of close time, and doesn't
+  kill significantly less (paired t of kills per seed above −2).
+
+### Results
+
+Linux x86-64, 40 seeds × 5 game minutes per map; the hurt bot's totals.
+
+| Hurt bot | Map | Cvar | Close | Unengaged | Drops per close minute | Retreating | Shots retreating | Kills | Deaths |
+|---|---|---|---|---|---|---|---|---|---|
+| sarge | q3tourney2 | 0 | 598 s | 88% | 10.0 | 1454 s | 4147 | 65 | 648 |
+| sarge | q3tourney2 | 1 | 584 s | 28% | 1.4 | 476 s | 1414 | 94 | 653 |
+| sarge | q3dm17 | 0 | 901 s | 92% | 1.5 | 4970 s | 21035 | 244 | 1277 |
+| sarge | q3dm17 | 1 | 930 s | 30% | 0.8 | 1664 s | 7257 | 263 | 1291 |
+| hunter | q3tourney2 | 0 | 722 s | 68% | 11.8 | 1231 s | 5855 | 496 | 265 |
+| hunter | q3tourney2 | 1 | 681 s | 19% | 0.7 | 519 s | 1236 | 465 | 296 |
+| hunter | q3dm17 | 0 | 951 s | 87% | 3.5 | 4991 s | 12415 | 694 | 697 |
+| hunter | q3dm17 | 1 | 911 s | 27% | 0.4 | 1835 s | 5810 | 715 | 804 |
+
+- The hurt bot stays in the fight: unengaged for 29% of its close time
+  instead of 90% (sarge), 24% instead of 79% (hunter), and it drops a fight
+  with the enemy close and in sight about once a minute (sarge) or every
+  two minutes (hunter) of close time, instead of five and seven times a
+  minute.
+- It retreats a third as long. While it does, it fires about as often as
+  before (sarge 4.1 shots a second against 3.9, hunter 3.0 against 2.9):
+  skill 5 bots already aimed while retreating, so the change there only
+  reaches bots with attack skill 0.3 or less.
+- Sarge, aggressive and careless, kills 16% more (357 against 309, paired
+  t +1.8) and dies as often. Hunter, as careful as he is aggressive, kills
+  as often (1180 against 1190) and dies 14% more (1100 against 962): a bot
+  at 40 health that stands and fights a full-health one loses more of
+  those fights than it would by running.
+- With the cvar at 0 the game code plays exactly as before: deterministic
+  four-bot matches on q3dm17, q3tourney2 and q3dm6, seeds 1–5, give the same
+  first 150 kills with this game code and with main's.
