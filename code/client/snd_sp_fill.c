@@ -65,14 +65,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *   fill's sums from world axes to the listener's every block (the paths'
  *   rotation, AMB_Rotate). Off, every line of the isotropic fill is as it was.
  * - order 3 (#344, s_reflectionFillDirection 2): the worker traces the
- *   field at order 3 over the early part, and draws each tap's direction
+ *   field at order 3 over the early part, and gives each tap a direction
  *   from that band's and bin's order-3 distribution of energy, among the 24
  *   directions of a spherical 7-design (SP_FillPoints): for each design
  *   direction p its energy P(p), the field's order-3 terms there (negative
- *   lobes cut to 0), and the taps of a band and bin take strata of P's sum
- *   in turn, so they share out the bin's energy as the field does. The
- *   design integrates order 3 times order 3 exactly, so 24 directions
- *   weighted by P(p) have the field's own order-3 terms. Each direction's
+ *   lobes cut to 0), and the taps of a band and bin take directions in
+ *   turn so that together their order-3 terms follow P's (herding, #363),
+ *   so they share out the bin's energy as the field does. The design
+ *   integrates order 3 times order 3 exactly, so 24 directions weighted by
+ *   P(p) have the field's own order-3 terms. Each direction's
  *   taps are summed per band and band-limited, the 24 sums encoded at order
  *   3 for where each direction lies from the listener this block (gliding
  *   from the last block's) and added into an Ambisonic bus: hoa5's, before
@@ -108,7 +109,7 @@ static const float sp_fillLevel[SND_BANDS] = { 319.9f, 272.3f, 1584.9f };	// +25
 #define SP_FILL_SQRT3		1.7320508f	// a plane wave's order-1 terms over its W, N3D
 #define SP_FILL_MAX_LEAN	0.99f		// |m| at most: past it every tap would point the same way
 #define SP_FILL_POINTS		24			// order 3's directions (#344): a spherical 7-design
-#define SP_FILL_POINT_SEED	0x3d3du		// the taps' places in their strata, apart from SP_FILL_SEED's draws
+#define SP_FILL_POINT_TIE	1e-3f		// SP_FillPoints: how much a tap's own direction counts, against its field's
 
 /*
 The order-3 fill's directions (#344): 24 unit vectors (world axes) on which
@@ -116,9 +117,9 @@ every spherical harmonic of degree 1 to 7 sums to 0 (to 3e-15), so the mean
 over them of any product of two of order 3 is its mean over the sphere.
 Found by least squares from points spread by repulsion; every start gave
 this one (McLaren's improved snub cube, its nearest two 41.4 degrees apart).
-Listed in bands of height (from the top), so neighbours in the list are
-mostly near on the sphere; the sampling of SP_FillPoints is exact in any
-order.
+Listed in bands of height (from the top); SP_FillPoints takes them in no
+order (until #363 it drew strata of P's sum in this order, which left the
+taps' side to chance).
 */
 static const float sp_fillDesign[SP_FILL_POINTS][3] = {
 	{ -0.529891114f, -0.388420155f, 0.753886723f },
@@ -153,8 +154,6 @@ typedef struct {
 	int		bin;
 	float	sh[4];				// W, Y, Z, X (N3D); the sign is slotSign's, in the gain
 	// order 3 (#344)
-	int		rank;				// among its band's and bin's taps, 0 first
-	float	stratum;			// where in its stratum it draws, 0 to 1
 	int		point;				// the design's direction nearest its own: from all round
 } spFillTap_t;
 
@@ -243,6 +242,7 @@ static struct {
 	// order 3 on a bus (#344): each band's sums per design direction, their
 	// filters, and the last block's encoding of the directions
 	float			pointSH[SP_FILL_POINTS][SP_FILL_SH3];	// orthonormal, world axes: SP_FillPoints' weights
+	float			pointK[SP_FILL_POINTS][SP_FILL_POINTS];	// N3D: the sum of two directions' order-3 terms' products (#363)
 	pthSplit_t		split3[SND_BANDS][SP_FILL_POINTS];
 	float			acc3[SND_BANDS][SP_FILL_POINTS][SP_MAX_BLOCK];
 	float			M[SP_FILL_SH3 * SP_FILL_POINTS];
@@ -352,18 +352,11 @@ static void SP_FillMakeTaps( void ) {
 			sp_fill.slotSign[s][j] = ( SP_FillRand( &r ) & 1 ) ? 1.0f : -1.0f;
 	}
 
-	// order 3 (#344): each tap's rank in its band and bin, its place in its
-	// stratum, and its direction from all round, from a generator of their
-	// own so the draws above are as they were
-	r = SP_FILL_POINT_SEED;
+	// order 3 (#344): each tap's direction from all round
 	for ( j = 0; j < n; j++ ) {
 		spFillTap_t *tap = &sp_fill.taps[j];
 		float best = -2.0f;
 		int p;
-		tap->rank = 0;
-		for ( k = 0; k < j; k++ )
-			tap->rank += sp_fill.taps[k].band == tap->band && sp_fill.taps[k].bin == tap->bin;
-		tap->stratum = SP_FillUnit( &r );
 		tap->point = 0;
 		for ( p = 0; p < SP_FILL_POINTS; p++ ) {
 			const float d = ( sp_fillDesign[p][0] * tap->sh[3] + sp_fillDesign[p][1] * tap->sh[1] + sp_fillDesign[p][2] * tap->sh[2] ) / SP_FILL_SQRT3;
@@ -450,45 +443,79 @@ static void SP_FillOrder3( const trField_t *f, spFillField_t *out ) {
 
 
 /*
-Each tap's direction for a slot's order-3 field (#344), one of the design's:
-in its band and bin, the energy P(p) the field's order-3 terms give each
-design direction p (cut to 0 where negative), summed in the design's order;
-the bin's n taps take the n strata of that sum in turn, the tap of rank r
-the direction whose part of the sum holds ( r + stratum ) / n of it. So the
-taps share out the bin's energy (each carries 1 / n of it, SP_FillTargets)
-as the field does, as near as n of them can. Where the bin has no energy a
-tap keeps its own direction: from all round.
+Each tap's direction for a slot's order-3 field (#344), one of the design's.
+In its band and bin, the energy P(p) the field's order-3 terms give each
+design direction p (cut to 0 where negative), as a share pi(p) of their
+sum, is what the bin's n taps share out, each carrying 1 / n of the bin's
+energy (SP_FillTargets). A bin has 2 to 7 taps a band (with a 100 ms
+early part), too few for independent draws from pi: until #363 each took
+a stratum of pi's sum in the design's order, which runs in bands of
+height, so a stratum spanned every azimuth, and over q3dm1's test places
+the taps' mean direction from 10 to 100 ms strayed to a side from the
+field's by 0.08 (RMS), as far as a field beside a wall leans: at one
+place the fill leaned away from the wall. Instead the taps herd (kernel
+herding, Chen, Welling and Smola 2010): in turn, each takes the direction
+where the field's order-3 terms over the bin's taps so far most exceed
+those of the directions taken, so the taps' order-3 terms (their mean
+direction among them) follow the field's as closely as n of them can:
+there 0.05 to a side. For the field's terms, pi's: K( p, q ) being the
+sum of the products of p's and q's order-3 terms, the field's at p is
+the sum over q of pi(q) K( q, p ). Ties (a field from all round gives
+every direction the same) go to the direction nearest the tap's own, so
+the bins' taps don't all start from one direction. Where the bin has
+no energy a tap keeps its own direction: from all round.
 */
 static void SP_FillPoints( const spFillField_t *f, byte points[SP_FILL_MAX_TAPS] ) {
-	float sum[SND_BANDS][SP_FILL_MAX_BINS][SP_FILL_POINTS];
-	int b, k, p, c, j;
+	float want[SND_BANDS][SP_FILL_MAX_BINS][SP_FILL_POINTS];		// the field's order-3 terms at each direction, per tap
+	float left[SND_BANDS][SP_FILL_MAX_BINS][SP_FILL_POINTS];		// their sum so far less the taken directions'
+	qboolean have[SND_BANDS][SP_FILL_MAX_BINS];
+	int b, k, p, q, c, j;
 	for ( b = 0; b < SND_BANDS; b++ ) {
 		for ( k = 0; k < f->bins; k++ ) {
-			float total = 0.0f;
+			float pi[SP_FILL_POINTS], total = 0.0f;
 			for ( p = 0; p < SP_FILL_POINTS; p++ ) {
 				float e = 0.0f;
 				for ( c = 0; c < SP_FILL_SH3; c++ )
 					e += f->sh3[b][k][c] * sp_fill.pointSH[p][c];
-				total += MAX( e, 0.0f );
-				sum[b][k][p] = total;
+				pi[p] = MAX( e, 0.0f );
+				total += pi[p];
+			}
+			have[b][k] = total > 0.0f;
+			for ( q = 0; q < SP_FILL_POINTS; q++ ) {
+				float w = 0.0f;
+				if ( have[b][k] ) {
+					for ( p = 0; p < SP_FILL_POINTS; p++ )
+						w += pi[p] * sp_fill.pointK[p][q];
+					w /= total;
+				}
+				want[b][k][q] = w;
+				left[b][k][q] = 0.0f;
 			}
 		}
 	}
 	for ( j = 0; j < sp_fill.numTaps; j++ ) {
 		const spFillTap_t *tap = &sp_fill.taps[j];
-		const float *cdf;
-		float want;
-		if ( tap->bin >= f->bins || sum[tap->band][tap->bin][SP_FILL_POINTS - 1] <= 0.0f ) {
+		float *l, best = -1e30f;
+		int take = tap->point;
+		if ( tap->bin >= f->bins || !have[tap->band][tap->bin] ) {
 			points[j] = tap->point;
 			continue;
 		}
-		cdf = sum[tap->band][tap->bin];
-		want = cdf[SP_FILL_POINTS - 1] * ( tap->rank + tap->stratum ) / MAX( sp_fill.binTaps[tap->band][tap->bin], 1 );
-		for ( p = 0; p < SP_FILL_POINTS - 1 && cdf[p] <= want; p++ )
-			;
-		while ( p > 0 && cdf[p] == cdf[p - 1] )
-			p--;		// rounding only: not a direction with no energy
-		points[j] = p;
+		l = left[tap->band][tap->bin];
+		for ( p = 0; p < SP_FILL_POINTS; p++ ) {
+			// the tap's own direction against p: its order-1 terms over sqrt( 3 ), N3D
+			const float own = ( sp_fillDesign[p][0] * tap->sh[3] + sp_fillDesign[p][1] * tap->sh[1] + sp_fillDesign[p][2] * tap->sh[2] ) / SP_FILL_SQRT3;
+			float score;
+			l[p] += want[tap->band][tap->bin][p];
+			score = l[p] + SP_FILL_POINT_TIE * own;
+			if ( score > best ) {
+				best = score;
+				take = p;
+			}
+		}
+		for ( p = 0; p < SP_FILL_POINTS; p++ )
+			l[p] -= sp_fill.pointK[take][p];
+		points[j] = take;
 	}
 }
 
@@ -758,6 +785,15 @@ qboolean SP_FillInit( int rate, float window ) {
 		SND_RealSH( 3, sp_fillDesign[i], y );
 		for ( c = 0; c < SP_FILL_SH3; c++ )
 			sp_fill.pointSH[i][c] = y[c] * TR_Y00;		// N3D to the tracer's orthonormal terms
+	}
+	for ( i = 0; i < SP_FILL_POINTS; i++ ) {
+		int j, c;
+		for ( j = 0; j < SP_FILL_POINTS; j++ ) {
+			float k = 0.0f;
+			for ( c = 0; c < SP_FILL_SH3; c++ )
+				k += sp_fill.pointSH[i][c] * sp_fill.pointSH[j][c];
+			sp_fill.pointK[i][j] = k / ( TR_Y00 * TR_Y00 );
+		}
 	}
 	SP_FillMakeTaps();
 	AMB_InitRotator( &sp_fill.rotator, 1 );
@@ -1068,6 +1104,10 @@ qboolean SP_FillTestField( const char *map, const vec3_t listener, const vec3_t 
 			if ( sum > 0.0f )
 				VectorScale( m, 1.0f / sum, m );
 			Com_Printf( "reflectiontest: early fill direction band %i: %.3f %.3f %.3f (x, y, z: the energy's mean)\n", b, m[0], m[1], m[2] );
+			// and per bin, for a test that measures part of the early part (#363)
+			for ( i = 0; i < out->bins; i++ )
+				Com_Printf( "reflectiontest: early fill direction band %i bin %i: %.4g %.3f %.3f %.3f (energy; x, y, z)\n",
+					b, i, out->energy[b][i], out->dir[b][i][0], out->dir[b][i][1], out->dir[b][i][2] );
 		}
 	}
 	TR_FieldFree( &field );

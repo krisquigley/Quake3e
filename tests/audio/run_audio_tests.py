@@ -91,7 +91,8 @@ driver opens a 320x240 window for each run. Checks:
               s_reflectionFillDirection 1 (#253), at places beside q3dm1's
               spawns whose field comes from one side, the fill's interaural
               level difference must move toward that side and its interaural
-              cross-correlation rise, against the isotropic fill.
+              cross-correlation not fall, against the isotropic fill; the
+              field's side is taken over the measured 10 to 100 ms (#363).
               s_reflectionFillDirection 2 (#344), the fill at order 3 on
               hoa5's bus, at the same places: it must render on the bus, keep
               the isotropic fill's level per band, lean toward a lateral
@@ -1107,13 +1108,15 @@ def test_reflections(args, work, results, variant):
 # the early fill at order 3 (#344), at test_imagesource_fill_direction's places;
 # the limits from linux-x86_64 (FILL3_LIMITS' key), the other builds' to come
 # the median over the places of each band's energy over the fill's part against
-# s_reflectionFillDirection 0's, within (linux: -0.33 / -0.74 / -0.66 dB)
+# s_reflectionFillDirection 0's, within (linux: -0.39 / -0.86 / -0.87 dB)
 FILL3_LEVEL_DB = 1.5
 # per build: at each lateral place the ILD toward the field's side over 0's,
 # at least, and with the listener turned round, toward the other side at least
-# (dB; linux: +1.01 to +2.97, and -0.71 to -2.94)
+# (dB; linux, 4 lateral places all in the room, #363: +1.47 to +2.29, and
+# -1.93 to -2.94. Before #363's draw it leaned away at one, -0.43; #344's
+# +1.01 to +2.97 counted places in a wall, and the first 10 ms in the field's side)
 FILL3_LIMITS = {
-    "linux-x86_64": (0.5, 0.25),
+    "linux-x86_64": (1.0, 1.0),
 }
 
 
@@ -1155,17 +1158,12 @@ def test_imagesource_fill_order3(args, work, results):
         out = run_engine(args, home, base + ["+set", "s_reflectionFillDirection", str(mode), "+map", OCCLUSION_MAP]
                          + exec_script(home, "fill3", cmds) + ["+quit"])
         logs[mode] = out
-        # each render's lines come before its "wrote <file>"
-        lines = []
-        for line in out.splitlines():
-            d = re.match(r"reflectiontest: early fill direction band 1: ([-\d.]+) ([-\d.]+) ([-\d.]+)", line)
-            w = re.match(r"reflectiontest: wrote fill3-(\d+)-(-?\d+)-0\.wav", line)
-            if d:
-                lines = [float(d[2])]
-            elif w:
-                if mode == 2 and lines:
-                    lateral[(int(w[1]), int(w[2]))] = lines[0]
-                lines = []
+        if mode == 2:
+            dirs = fill_window_directions(out)
+            for i, dy in places:
+                mid = dirs.get(f"fill3-{i}-{dy}-0.wav", {}).get(1)
+                if mid is not None:
+                    lateral[(i, dy)] = mid[1]
         for i, dy in places:
             for yaw in (0, 180):
                 path = os.path.join(home, "baseq3", f"fill3-{i}-{dy}-{yaw}.wav")
@@ -1547,11 +1545,46 @@ def test_imagesource_fill(args, work, results):
 # where 4 of them had no field at all and were left out unseen
 IS_FILLDIR_OFFSETS = (-160, -96, -48, -16, 8, 20)
 IS_FILLDIR_WINDOW = (0.01, 0.1)      # s after the direct sound: the fill's part, past the first image-source paths
-# the limits, from one darwin-aarch64 run (#291): 8 places with a field, 4 of them lateral
-IS_FILLDIR_MIN_LATERAL = 0.10        # the field's mean direction this far to a side (mid band) counts as lateral (measured 0.10 to 0.22)
-IS_FILLDIR_ILD_DB = 0.5              # at each lateral place the ILD moves toward that side by at least this (measured +0.87 to +3.16 dB)
-IS_FILLDIR_IACC = 0.03               # and the IACC rises by at least this on average over them (measured +0.10; +0.01 to +0.20 each)
-IS_FILLDIR_SIGN_LATERAL = 0.05       # at every place this far to a side the ILD moves the field's way at all (measured 6 of 6)
+IS_FILLDIR_BIN = 0.01                # s: the tracer's bins (TR_BIN_SECONDS); the field's direction is taken over the window's
+# the limits, set from one darwin-aarch64 run (#291) whose lateral places were
+# partly in the wall, and measured again on linux-x86_64 with every place in
+# the room and the field's side over the window (#363): 12 places, 4 lateral
+IS_FILLDIR_MIN_LATERAL = 0.10        # the field's mean direction this far to a side (mid band) counts as lateral (linux: 0.12 to 0.23)
+IS_FILLDIR_ILD_DB = 0.5              # at each lateral place the ILD moves toward that side by at least this (linux: +1.56 to +2.54 dB)
+# and the IACC, on average over them, falls by no more than this: in the room
+# the lean doesn't raise it (linux: +0.00; -0.03 to +0.02 each). #291 asked for
+# a rise of 0.03, from +0.10 measured with a place in the wall (+0.14 there)
+IS_FILLDIR_IACC = -0.02
+IS_FILLDIR_SIGN_LATERAL = 0.05       # at every place this far to a side the ILD moves the field's way at all (linux: 9 of 9)
+
+
+def fill_window_directions(out):
+    """The field's mean direction (x, y, z) over IS_FILLDIR_WINDOW per band,
+    {band: direction}, for each render in an s_reflectionTest log, keyed by
+    the file it wrote: the mean of its 10 ms bins inside the window,
+    weighted by their energy. Until #363 the tests took the mean over every
+    bin, the first 10 ms too, which near a wall is mostly that wall's first
+    reflection, an image source's path: the window starts after it, and
+    there the field leans less to that side (spawn 0 +8: y +0.22 over every
+    bin, +0.09 in the window). Each render's lines come before its "wrote
+    <file>", so a render that stops before its "wrote" lends its lines to
+    no other place (#310)."""
+    dirs, bins = {}, {}
+    for line in out.splitlines():
+        d = re.match(r"reflectiontest: early fill direction band (\d) bin (\d+): (\S+) (\S+) (\S+) (\S+)", line)
+        w = re.match(r"reflectiontest: wrote (\S+)", line)
+        if d:
+            k = int(d[2])
+            if k * IS_FILLDIR_BIN >= IS_FILLDIR_WINDOW[0] - 1e-6 and (k + 1) * IS_FILLDIR_BIN <= IS_FILLDIR_WINDOW[1] + 1e-6:
+                bins.setdefault(int(d[1]), []).append([float(v) for v in d.groups()[2:]])
+        elif w:
+            dirs[w[1]] = {}
+            for band, rows in bins.items():
+                rows = np.array(rows)
+                if rows[:, 0].sum() > 0:
+                    dirs[w[1]][band] = tuple(rows[:, 0] @ rows[:, 1:] / rows[:, 0].sum())
+            bins = {}
+    return dirs
 
 
 def fill_places(args, spawns, results, name):
@@ -1561,7 +1594,7 @@ def fill_places(args, spawns, results, name):
     outside = []
     for i, dy in places:
         x, y, z = spawns[i]
-        ends = [(x, y + dy, z + EYE_HEIGHT), (x + IS_AB_AHEAD[0], y + dy, z + EYE_HEIGHT)]
+        ends = [(x, y + dy, z + EYE_HEIGHT), (x + IS_AB_AHEAD, y + dy, z + EYE_HEIGHT)]
         if map_points_outside(args.basepath, OCCLUSION_MAP, ends):
             outside.append("spawn %d %+d" % (i, dy))
     results.add(f"{name}: every place in the room", "PASS" if not outside else "FAIL",
@@ -1586,8 +1619,9 @@ def test_imagesource_fill_direction(args, work, results):
     1 the fill's taps lean toward the field's mean direction. At places where
     the field comes from one side (a near wall), the fill's interaural level
     difference over its part must move toward that side and its interaural
-    cross-correlation must rise, against s_reflectionFillDirection 0 at the
-    same place. The test's listener faces +x, so the field's y is its left."""
+    cross-correlation must not fall, against s_reflectionFillDirection 0 at
+    the same place. The field's side is its mean over the same part (#363).
+    The test's listener faces +x, so the field's y is its left."""
     if REFL_ENGINE_VARIANT not in VARIANTS:
         results.add("early fill direction", "SKIP", "needs --hrtf-data")
         return
@@ -1611,18 +1645,7 @@ def test_imagesource_fill_direction(args, work, results):
             cmds.append(f"s_reflectionTest {IS_CLICK} filldir-{i}-{dy}.wav " + " ".join("%g" % v for v in pos))
         out = run_engine(args, home, base + ["+set", "s_reflectionFillDirection", str(on), "+map", OCCLUSION_MAP]
                          + exec_script(home, "filldir", cmds) + ["+quit"])
-        # each render's own lines come before its "wrote <file>": the field's
-        # direction per band, band 0 first, with the option. Kept by that file,
-        # so a render that stops before its "wrote" lends its lines to no other
-        # place (#310)
-        dirs, lines = {}, []
-        for line in out.splitlines():
-            d = re.match(r"reflectiontest: early fill direction band (\d): ([-\d.]+) ([-\d.]+) ([-\d.]+)", line)
-            w = re.match(r"reflectiontest: wrote (\S+)", line)
-            if d:
-                lines = ([] if d[1] == "0" else lines) + [d.groups()]
-            elif w:
-                dirs[w[1]], lines = lines, []
+        dirs = fill_window_directions(out)
         for i, dy in places:
             name = f"filldir-{i}-{dy}.wav"
             path = os.path.join(home, "baseq3", name)
@@ -1634,9 +1657,9 @@ def test_imagesource_fill_direction(args, work, results):
             a, b = int(IS_FILLDIR_WINDOW[0] * rate), int(IS_FILLDIR_WINDOW[1] * rate)
             renders[(on, i, dy)] = refl[a:b]
             if on:
-                mid = [d for d in dirs.get(name, []) if d[0] == "1"]
-                if mid:
-                    lateral[(i, dy)] = float(mid[0][2])
+                mid = dirs.get(name, {}).get(1)
+                if mid is not None:
+                    lateral[(i, dy)] = mid[1]
     if not lateral:
         results.add("early fill direction", "FAIL", "no field direction printed with s_reflectionFillDirection 1")
         return
@@ -1668,7 +1691,7 @@ def test_imagesource_fill_direction(args, work, results):
     results.add("early fill direction: the fill's ILD moves toward the field's side",
                 "PASS" if least_ild >= IS_FILLDIR_ILD_DB else "FAIL",
                 "%d places with |y| >= %.2f, the least %+.2f dB (at least %+.1f): %s" % (len(side), IS_FILLDIR_MIN_LATERAL, least_ild, IS_FILLDIR_ILD_DB, detail))
-    results.add("early fill direction: the fill's IACC rises",
+    results.add("early fill direction: the fill's IACC holds",
                 "PASS" if mean_iacc >= IS_FILLDIR_IACC else "FAIL",
                 "%+.2f on average at the same places (at least %+.2f); each %s" % (mean_iacc, IS_FILLDIR_IACC, ", ".join("%+.2f" % s[4] for s in side)))
     wrong = [s for s in leaning if s[3] <= 0]
