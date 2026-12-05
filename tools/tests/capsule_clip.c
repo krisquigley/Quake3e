@@ -179,23 +179,14 @@ static double point_box( const double p[3], const double lo[3], const double hi[
 	return sqrt( d );
 }
 
-// the distance from a vertical segment to a box: convex along the segment
+// the distance from a vertical segment to a box: from the segment's point
+// nearest the box's heights (point_box splits into across and up)
 static double segment_box( const capsule_t *k, const double lo[3], const double hi[3] ) {
-	double t0 = -k->a, t1 = k->a, p[3];
-	int n;
-	for ( n = 0; n < 200 && t1 - t0 > 1e-9; n++ ) {
-		double m0 = t0 + ( t1 - t0 ) / 3, m1 = t1 - ( t1 - t0 ) / 3, d0, d1;
-		p[0] = k->c[0]; p[1] = k->c[1]; p[2] = k->c[2] + m0;
-		d0 = point_box( p, lo, hi );
-		p[2] = k->c[2] + m1;
-		d1 = point_box( p, lo, hi );
-		if ( d0 < d1 ) {
-			t1 = m1;
-		} else {
-			t0 = m0;
-		}
-	}
-	p[0] = k->c[0]; p[1] = k->c[1]; p[2] = k->c[2] + ( t0 + t1 ) * 0.5;
+	double p[3];
+	p[0] = k->c[0];
+	p[1] = k->c[1];
+	p[2] = k->c[2] < lo[2] ? lo[2] : k->c[2] > hi[2] ? hi[2] : k->c[2];
+	p[2] = p[2] < k->c[2] - k->a ? k->c[2] - k->a : p[2] > k->c[2] + k->a ? k->c[2] + k->a : p[2];
 	return point_box( p, lo, hi );
 }
 
