@@ -77,9 +77,6 @@ jobs:
 
       - name: Install packages
         run: |
-          # dpkg without fsync, and no man-db index rebuild after the install
-          echo force-unsafe-io | sudo tee /etc/dpkg/dpkg.cfg.d/force-unsafe-io > /dev/null
-          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get -qq update
           sudo apt-get -y -qq install --no-install-recommends \
             libcurl4-openssl-dev mesa-common-dev libxxf86dga-dev libxrandr-dev libxxf86vm-dev \
@@ -183,9 +180,6 @@ jobs:
 
       - name: Install packages
         run: |
-          # dpkg without fsync, and no man-db index rebuild after the install
-          echo force-unsafe-io | sudo tee /etc/dpkg/dpkg.cfg.d/force-unsafe-io > /dev/null
-          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get -qq update
           sudo apt-get -y -qq install --no-install-recommends clang ninja-build ccache gcc-multilib
           # ccache only through CMake (Jolt, built without CPU-specific code): detmath builds
@@ -250,9 +244,6 @@ jobs:
     steps:
       - name: Install packages
         run: |
-          # dpkg without fsync, and no man-db index rebuild after the install
-          echo force-unsafe-io | sudo tee /etc/dpkg/dpkg.cfg.d/force-unsafe-io > /dev/null
-          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get -qq update
           sudo apt-get -y -qq install --no-install-recommends libglib2.0-dev libxml2-dev libpng-dev libjpeg-dev
       - uses: actions/checkout@v7
