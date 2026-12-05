@@ -80,6 +80,9 @@ vmCvar_t bot_nochat;
 vmCvar_t bot_testrchat;
 vmCvar_t bot_challenge;
 vmCvar_t bot_predictobstacles;
+vmCvar_t bot_fightretreat;
+vmCvar_t bot_fightstats;
+vmCvar_t bot_testhealth;
 vmCvar_t g_spSkill;
 
 extern vmCvar_t bot_developer;
@@ -2188,10 +2191,41 @@ int TeamPlayIsOn(void) {
 
 /*
 ==================
+BotHealthThresholds
+
+The health below which the bot feels very low, the health below which it
+feels low unless it has some armour, and that armour. With bot_fightretreat
+they follow the bot's character: the original 60, 80 and 40 for a bot as
+aggressive as it is careful (both 0.5), down to 20 health for the most
+aggressive and careless bot and up to 90 for the most careful and timid one.
+==================
+*/
+static void BotHealthThresholds(bot_state_t *bs, float *verylow, float *low, float *armor) {
+	float aggression, selfpreservation;
+
+	if (!bot_fightretreat.integer) {
+		*verylow = 60;
+		*low = 80;
+		*armor = 40;
+		return;
+	}
+	aggression = trap_Characteristic_BFloat(bs->character, CHARACTERISTIC_AGGRESSION, 0, 1);
+	selfpreservation = trap_Characteristic_BFloat(bs->character, CHARACTERISTIC_SELFPRESERVATION, 0, 1);
+	*verylow = 60 + 40 * (selfpreservation - aggression);
+	if (*verylow < 20) *verylow = 20;
+	if (*verylow > 90) *verylow = 90;
+	*low = *verylow + 20;
+	*armor = 20 + 40 * selfpreservation;
+}
+
+/*
+==================
 BotAggression
 ==================
 */
 float BotAggression(bot_state_t *bs) {
+	float verylow, low, armor;
+
 	//if the bot has quad
 	if (bs->inventory[INVENTORY_QUAD]) {
 		//if the bot is not holding the gauntlet or the enemy is really nearby
@@ -2202,12 +2236,13 @@ float BotAggression(bot_state_t *bs) {
 	}
 	//if the enemy is located way higher than the bot
 	if (bs->inventory[ENEMY_HEIGHT] > 200) return 0;
+	BotHealthThresholds(bs, &verylow, &low, &armor);
 	//if the bot is very low on health
-	if (bs->inventory[INVENTORY_HEALTH] < 60) return 0;
+	if (bs->inventory[INVENTORY_HEALTH] < verylow) return 0;
 	//if the bot is low on health
-	if (bs->inventory[INVENTORY_HEALTH] < 80) {
+	if (bs->inventory[INVENTORY_HEALTH] < low) {
 		//if the bot has insufficient armor
-		if (bs->inventory[INVENTORY_ARMOR] < 40) return 0;
+		if (bs->inventory[INVENTORY_ARMOR] < armor) return 0;
 	}
 	//if the bot can use the bfg
 	if (bs->inventory[INVENTORY_BFG10K] > 0 &&
@@ -2253,6 +2288,236 @@ float BotFeelingBad(bot_state_t *bs) {
 		return 80;
 	}
 	return 0;
+}
+
+extern bot_state_t *botstates[MAX_CLIENTS];
+
+/*
+==================
+BotFightRetreatEnemy
+
+bot_fightretreat: the bot forgets what it knew about its last enemy when
+it has another, or none.
+==================
+*/
+static void BotFightRetreatEnemy(bot_state_t *bs) {
+	if (bs->fr_enemy == bs->enemy + 1) return;
+	bs->fr_enemy = bs->enemy + 1;
+	bs->fr_commit = qfalse;
+	bs->fr_damage = 0;
+	bs->fr_hurt_time = 0;
+}
+
+/*
+==================
+BotEnemyWeaker
+
+bot_fightretreat: whether the bot's enemy seems to have less health left
+than the bot. The bot knows only what a player would: the damage it has
+dealt the enemy and seen it take (BotEnemyDamaged) in the last 10 seconds,
+counted against the 100 health a player spawns with. Its own armour counts
+up to twice its health, as armour takes two thirds of the damage.
+==================
+*/
+int BotEnemyWeaker(bot_state_t *bs) {
+	float own;
+
+	if (bs->enemy < 0 || bs->enemy >= MAX_CLIENTS) return qfalse;
+	if (bs->fr_enemy != bs->enemy + 1 || bs->fr_damage <= 0) return qfalse;
+	own = bs->inventory[INVENTORY_HEALTH];
+	if (bs->inventory[INVENTORY_ARMOR] < own * 2) own += bs->inventory[INVENTORY_ARMOR];
+	else own *= 3;
+	return 100 - bs->fr_damage < own;
+}
+
+/*
+==================
+BotHealthNearby
+
+bot_fightretreat: whether a health or armour item is within maxtime (in
+hundredths of a second) of travel. The bot knows where the items are, as a
+player who knows the map does, but not whether they are there now.
+==================
+*/
+static int BotHealthNearby(bot_state_t *bs, int maxtime) {
+	static char *items[] = {"25 Health", "50 Health", "Mega Health", "Armor", "Heavy Armor", NULL};
+	bot_goal_t goal;
+	int i, num, t;
+
+	if (!bs->areanum) return qfalse;
+	for (i = 0; items[i]; i++) {
+		for (num = trap_BotGetLevelItemGoal(-1, items[i], &goal); num >= 0;
+				num = trap_BotGetLevelItemGoal(num, items[i], &goal)) {
+			t = trap_AAS_AreaTravelTimeToGoalArea(bs->areanum, bs->origin, goal.areanum, bs->tfl);
+			if (t > 0 && t < maxtime) return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+/*
+==================
+BotFightsBack
+
+bot_fightretreat: whether a bot that feels too weak to fight should fight
+anyway because running away can't work. The enemy must be in sight. The bot
+fights when the enemy is close and facing it, or when there is no health or
+armour within 3 seconds' run (1.5 seconds when the enemy has just hit it and
+faces it, as it would be shot in the back on the way). Once it decides to
+fight it keeps fighting this enemy until it loses sight of it.
+==================
+*/
+int BotFightsBack(bot_state_t *bs) {
+	aas_entityinfo_t entinfo;
+	vec3_t dir, angles;
+	int facing, maxtime;
+
+	if (bs->enemy < 0 || bs->enemy >= MAX_CLIENTS) return qfalse;
+	if (!BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy)) return qfalse;
+	BotFightRetreatEnemy(bs);
+	if (bs->fr_commit) return qtrue;
+	BotEntityInfo(bs->enemy, &entinfo);
+	VectorSubtract(bs->origin, entinfo.origin, dir);
+	vectoangles(dir, angles);
+	facing = InFieldOfVision(entinfo.angles, 90, angles);
+	if (facing && VectorLengthSquared(dir) < Square(400)) {
+		bs->fr_commit = qtrue;
+	}
+	else {
+		maxtime = (facing && bs->fr_hurt_time > FloatTime() - 1) ? 150 : 300;
+		if (!BotHealthNearby(bs, maxtime)) bs->fr_commit = qtrue;
+	}
+	return bs->fr_commit;
+}
+
+/*
+==================
+BotEnemyDamaged
+
+bot_fightretreat: called by G_Damage when a player takes damage. Every bot
+whose enemy that is counts the damage if it dealt it or can see the enemy,
+as a player sees hits land; a bot hurt by its enemy notes the time.
+==================
+*/
+void BotEnemyDamaged(int target, int attacker, int damage) {
+	bot_state_t *bs;
+	int i;
+
+	if (!bot_fightretreat.integer) return;
+	for (i = 0; i < MAX_CLIENTS; i++) {
+		bs = botstates[i];
+		if (!bs || !bs->inuse || bs->enemy < 0) continue;
+		if (i == target && attacker == bs->enemy) {
+			BotFightRetreatEnemy(bs);
+			bs->fr_hurt_time = FloatTime();
+			continue;
+		}
+		if (bs->enemy != target) continue;
+		if (attacker != i && !BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 90, target)) continue;
+		BotFightRetreatEnemy(bs);
+		bs->fr_damage += damage;
+		bs->fr_damage_time = FloatTime();
+	}
+}
+
+/*
+==================
+BotFightRetreatFrame
+
+bot_fightretreat, after every think: the bot forgets its enemy's damage when
+the enemy or the bot dies, or after 10 seconds without seeing it hurt (it
+may have picked up health), and stops being committed to the fight when the
+enemy is out of sight.
+==================
+*/
+void BotFightRetreatFrame(bot_state_t *bs) {
+	aas_entityinfo_t entinfo;
+
+	if (bs->enemy >= 0) {
+		BotEntityInfo(bs->enemy, &entinfo);
+		if (!entinfo.valid || EntityIsDead(&entinfo)) bs->fr_enemy = 0;
+	}
+	if (BotIsDead(bs)) bs->fr_enemy = 0;
+	BotFightRetreatEnemy(bs);
+	if (bs->fr_damage_time < FloatTime() - 10) bs->fr_damage = 0;
+	if (bs->fr_commit && !BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy))
+		bs->fr_commit = qfalse;
+}
+
+/*
+==================
+BotCloseEnemyInSight
+
+bot_fightstats: whether an opponent is alive, in sight and within 500 units.
+==================
+*/
+static int BotCloseEnemyInSight(bot_state_t *bs, int enemy) {
+	aas_entityinfo_t entinfo;
+	vec3_t dir;
+
+	if (enemy < 0 || enemy >= MAX_CLIENTS || enemy == bs->client) return qfalse;
+	BotEntityInfo(enemy, &entinfo);
+	if (!entinfo.valid || EntityIsDead(&entinfo) || BotSameTeam(bs, enemy)) return qfalse;
+	VectorSubtract(entinfo.origin, bs->origin, dir);
+	if (VectorLengthSquared(dir) > Square(500)) return qfalse;
+	return BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, enemy) > 0;
+}
+
+/*
+==================
+BotFightStatsDrop
+
+bot_fightstats: called on every AI node switch. Counts a fight left for a
+retreat, an item or a chat while the enemy is alive, in sight and within
+500 units.
+==================
+*/
+void BotFightStatsDrop(bot_state_t *bs, char *node) {
+	if (bot_fightstats.integer <= 0 || bs->ainode != AINode_Battle_Fight) return;
+	if (Q_stricmp(node, "battle retreat") && Q_stricmp(node, "battle NBG") && Q_stricmp(node, "stand")
+			&& Q_stricmp(node, "seek LTG") && Q_stricmp(node, "seek NBG")) return;
+	if (BotCloseEnemyInSight(bs, bs->enemy)) bs->fs_drops++;
+}
+
+/*
+==================
+BotFightStats
+
+bot_fightstats N: every N seconds each bot prints its totals since the map
+started: seconds with an opponent in sight within 500 units, and of those
+not in a fight; fights dropped (BotFightStatsDrop); seconds retreating;
+shots fired retreating and fighting; kills and deaths.
+==================
+*/
+void BotFightStats(bot_state_t *bs, float thinktime) {
+	gclient_t *client = g_entities[bs->client].client;
+	char name[MAX_NETNAME];
+	int i, shots;
+
+	shots = client->accuracy_shots;
+	if (shots > bs->fs_shots) {
+		if (bs->ainode == AINode_Battle_Retreat) bs->fs_retreat_shots += shots - bs->fs_shots;
+		else if (bs->ainode == AINode_Battle_Fight) bs->fs_fight_shots += shots - bs->fs_shots;
+	}
+	bs->fs_shots = shots;
+	if (!BotIsDead(bs) && !BotIsObserver(bs)) {
+		if (bs->ainode == AINode_Battle_Retreat) bs->fs_retreat += thinktime;
+		for (i = 0; i < level.maxclients; i++) {
+			if (BotCloseEnemyInSight(bs, i)) {
+				bs->fs_close += thinktime;
+				if (bs->ainode != AINode_Battle_Fight) bs->fs_close_unengaged += thinktime;
+				break;
+			}
+		}
+	}
+	if (FloatTime() < bs->fs_report_time + bot_fightstats.integer) return;
+	bs->fs_report_time = FloatTime();
+	ClientName(bs->client, name, sizeof(name));
+	G_Printf("bot fight: client %d %s health %d: close %.1f s, unengaged %.1f s, drops %d, retreat %.1f s, "
+		"retreat shots %d, fight shots %d, kills %d, deaths %d (fightretreat %d)\n",
+		bs->client, name, bs->inventory[INVENTORY_HEALTH], bs->fs_close, bs->fs_close_unengaged, bs->fs_drops,
+		bs->fs_retreat, bs->fs_retreat_shots, bs->fs_fight_shots, bs->num_kills, bs->num_deaths,
+		bot_fightretreat.integer);
 }
 
 /*
@@ -2306,8 +2571,12 @@ int BotWantsToRetreat(bot_state_t *bs) {
 	if (bs->ltgtype == LTG_GETFLAG)
 		return qtrue;
 	//
-	if (BotAggression(bs) < 50)
+	if (BotAggression(bs) < 50) {
+		//unless running away can't work, or the enemy is weaker
+		if (bot_fightretreat.integer && (BotEnemyWeaker(bs) || BotFightsBack(bs)))
+			return qfalse;
 		return qtrue;
+	}
 	return qfalse;
 }
 
@@ -2361,6 +2630,9 @@ int BotWantsToChase(bot_state_t *bs) {
 		return qfalse;
 	//
 	if (BotAggression(bs) > 50)
+		return qtrue;
+	//finish off a weaker enemy
+	if (bot_fightretreat.integer && BotEnemyWeaker(bs))
 		return qtrue;
 	return qfalse;
 }
@@ -3037,8 +3309,8 @@ int BotFindEnemy(bot_state_t *bs, int curenemy) {
 			if (!InFieldOfVision(entinfo.angles, 90, angles)) {
 				//update some stuff for this enemy
 				BotUpdateBattleInventory(bs, i);
-				//if the bot doesn't really want to fight
-				if (BotWantsToRetreat(bs)) continue;
+				//if the bot doesn't really want to fight (with bot_fightretreat, and the enemy isn't close)
+				if (BotWantsToRetreat(bs) && !(bot_fightretreat.integer && squaredist < Square(500))) continue;
 			}
 		}
 		//found an enemy
@@ -5295,6 +5567,9 @@ void BotDeathmatchAI(bot_state_t *bs, float thinktime) {
 	//
 	bs->lastframe_health = bs->inventory[INVENTORY_HEALTH];
 	bs->lasthitcount = bs->cur_ps.persistant[PERS_HITS];
+	//
+	if (bot_fightretreat.integer) BotFightRetreatFrame(bs);
+	if (bot_fightstats.integer > 0) BotFightStats(bs, thinktime);
 }
 
 /*
@@ -5429,6 +5704,9 @@ void BotSetupDeathmatchAI(void) {
 	trap_Cvar_Register(&bot_testrchat, "bot_testrchat", "0", 0);
 	trap_Cvar_Register(&bot_challenge, "bot_challenge", "0", 0);
 	trap_Cvar_Register(&bot_predictobstacles, "bot_predictobstacles", "1", 0);
+	trap_Cvar_Register(&bot_fightretreat, "bot_fightretreat", "0", 0);
+	trap_Cvar_Register(&bot_fightstats, "bot_fightstats", "0", 0);
+	trap_Cvar_Register(&bot_testhealth, "bot_testhealth", "0", CVAR_CHEAT);
 	trap_Cvar_Register(&g_spSkill, "g_spSkill", "2", 0);
 	//
 	if (gametype == GT_CTF) {

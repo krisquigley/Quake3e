@@ -1420,6 +1420,9 @@ int BotAIStartFrame(int time) {
 	trap_Cvar_Update(&bot_saveroutingcache);
 	trap_Cvar_Update(&bot_pause);
 	trap_Cvar_Update(&bot_report);
+	trap_Cvar_Update(&bot_fightretreat);
+	trap_Cvar_Update(&bot_fightstats);
+	trap_Cvar_Update(&bot_testhealth);
 
 	if (bot_report.integer) {
 //		BotTeamplayReport();
