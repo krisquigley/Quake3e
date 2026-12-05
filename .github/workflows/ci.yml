@@ -206,7 +206,10 @@ jobs:
           restore-keys: ccache-native-
 
       - name: Physics
-        run: python3 tests/physics/run_physics_tests.py --build-dir "$RUNNER_TEMP/native/physics" 2>&1 | tee -a results.txt
+        run: |
+          ccache -z
+          python3 tests/physics/run_physics_tests.py --build-dir "$RUNNER_TEMP/native/physics" 2>&1 | tee -a results.txt
+          ccache -s
       - name: Skeleton
         if: success() || failure()
         run: python3 tests/skeleton/run_skeleton_tests.py 2>&1 | tee -a results.txt
