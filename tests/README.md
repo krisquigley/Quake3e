@@ -11,8 +11,8 @@ Quake 3 data: the tests that need `pak0.pk3` to `pak8.pk3` stay local (below).
 | Linux gcc, engine tests | `make release` with gcc, with warnings annotated on the PR; `make qvm-pk3` (q3lcc); `tools/tests/run_all.sh`; the shipped HRTF tables against a fresh cook (`tests/audio/check_shipped_hrtf.py`); `tests/audio/run_retail_free.py` |
 | Linux native tests | `tests/physics`, `tests/skeleton`, `tests/detmath`, `tests/rollback` (30 s of play per row); `tests/launcher`; the HRTF cooker's unit tests (`tests/audio/run_cooker_tests.py`) |
 | Asset cook | `tests/assets --only cook` with q3map2 and bspc at their pinned commits, on Ubuntu (#184) |
-| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln`: the client, which installs the shipped HRTF tables, and both renderer DLLs; the dedicated server; `tests/renderer/run_renderer_dlls.py` (below); `tests/launcher` |
-| Windows MSVC Win32, ARM64, build only | the same solution for the other two platforms, and `run_renderer_dlls.py --build-only` |
+| Windows MSVC x64 | `code/win32/msvc2017/quake3e.sln`: the client, which installs the shipped HRTF tables, and both renderer DLLs; the dedicated server; `tests/renderer/run_renderer_dlls.py` (below), with LunarG's Vulkan loader for its run with no driver; `tests/launcher` |
+| Windows MSVC Win32, ARM64, x64 Debug, build only | the same solution for the other two platforms, and x64's Debug configuration with its `quake3e-debug` names (#356); `run_renderer_dlls.py --build-only` |
 | Windows MinGW x64 | `make release USE_SDL=0` under MSYS2; the tracer's fields with the Makefile's MinGW flags for x86-64 and x86 (`tools/tests/tracer_build.sh`, #357) |
 | macOS arm64 clang | `make release` and `make qvm-pk3`; the tracer's fixed field hashes, with clang at -O2 and -O0 (`tools/tests/run_all.sh <dir> tracer_parts tracer_parts_clang_O0`, #362). In its own workflow, `.github/workflows/macos.yml`: on pushes to main and by hand (`workflow_dispatch`) only, because macOS runners are scarce (#314) |
 
@@ -65,17 +65,22 @@ Downloads, pinned by SHA-256 and cached:
 
 - **SADIE II D1:** from [Zenodo 12092466](https://zenodo.org/records/12092466), Apache-2.0 (University of York), for the cooker check. The tests' tables are the shipped ones.
 - **q3map2 and bspc:** built at their pinned commits by `tools/assets/build_maptools.py`. They are GPL tools that the cook only runs.
+- **LunarG's Vulkan runtime:** the X64 components zip of SDK 1.4.363.0, MIT and Apache-2.0 (Khronos, LunarG, Valve). Only its `x64/vulkan-1.dll` is kept, for the MSVC x64 job's run with a Vulkan loader and no driver (#356).
 
 ### The MSVC build's renderer DLLs
 
 `tests/renderer/run_renderer_dlls.py` checks a Windows build that loads its renderers at run time (#337), in stages, and prints how far it got:
-- **Files:** the engine and both renderer DLLs are there, under the names `cl_main.c` asks for.
+- **Files:** the engine and both renderer DLLs are there, under the names `cl_main.c` asks for. The engine holds `CL_InitRef`'s format for those names, such as `quake3e-debug_%s_x86_64.dll`, so it asks for those files (#356). In CI this stage runs for each build, Debug's `quake3e-debug` names included (`--prefix quake3e-debug --engine quake3e-debug.x64.exe`).
 - **DLLs:** each is a PE file for the build's machine, and exports `GetRefAPI`.
 - **Runs (x64 only):** the engine started with no `cl_renderer`, so with the build's default, then with the other renderer by name: `cl_renderer opengl` when the default is Vulkan, `cl_renderer vulkan` when it's OpenGL.
   - With OpenGL asked for, the log must show the OpenGL DLL starting OpenGL directly, with no fallback line.
   - The game folder holds only a stub `default.cfg` (`fs_basegame ciboot`), so no retail data is needed.
   - CI's Windows runners have no GPU, so with Vulkan asked for, the log must show #317's fallback line, then the OpenGL DLL loading and running `R_Init`.
   - Whether OpenGL then starts in the runner's software OpenGL 1.1 is reported, not checked. So is how start-up ended. Without `ui.qvm` it ends at the UI, in an error dialog that waits for a click. The check stops the engine after an error, after 10 s with no new line, or at a timeout.
+- **A Vulkan loader with no driver (`--vulkan-loader`, #356):** one more run, with `cl_renderer vulkan`. The runs above have no Vulkan loader at all, since CI's runners have none. The common failure on Windows is a VM or remote desktop whose drivers install the loader but give no usable device. This run copies the engine and its DLLs to a folder of their own, with the loader beside them as `vulkan-1.dll`, and points `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` at a driver file that doesn't exist.
+  - The log must show that loader loading, then `CL_VulkanCanStart` saying why Vulkan can't start: `...Vulkan can't make an instance (VkResult <n>)` or `...Vulkan lists no device`.
+  - Then come the same checks as for Vulkan asked for above: the fallback line, and the OpenGL DLL running `R_Init`.
+  - The loader's own errors and warnings are in that run's `stdout.txt`.
 
 Nothing in CI starts Vulkan on Windows: nobody on the project has a Windows machine with a GPU to run it on.
 
