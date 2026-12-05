@@ -364,10 +364,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: microsoft/setup-msbuild@v3
+      # warnings are annotated from the Release rows only, which cover the
+      # engine's: Debug builds libvorbis at warning level 3, not 1, which
+      # gives about 120 of the library's own (C4244, C4267) on every PR
       - name: Build quake3e.sln (the client and both renderer DLLs)
         shell: cmd
         run: |
-          echo ::add-matcher::.github/problem-matchers/msvc.json
+          if "${{ matrix.configuration }}"=="Release" echo ::add-matcher::.github/problem-matchers/msvc.json
           msbuild code\win32\msvc2017\quake3e.sln -t:quake3e -m -nologo -v:m -p:Configuration=${{ matrix.configuration }} -p:Platform=${{ matrix.platform }} || exit /b 1
           dir code\win32\msvc2017\output\*.exe code\win32\msvc2017\output\*.dll
       - name: Renderer DLLs (names, machine, GetRefAPI)
