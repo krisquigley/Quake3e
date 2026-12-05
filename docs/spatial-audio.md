@@ -58,10 +58,10 @@ Until #340, Steam Audio's reflections could play instead (`s_reflectionEngine st
 
 What the level is made of sets how much each surface absorbs and scatters: stone, metal, wood, glass, tile, soft or fabric. A level cooked from a manifest (`tools/assets/cook_level.py`) can name the material of its surfaces by shader pattern, in its `surfaces` (#257). These are the same entries the physics takes, so a surface is one material for both, the first entry that matches it. Other surfaces, and every surface of a level without them (the retail maps), get a material guessed from the shader's flags and name. `s_surfaceMaterials` lists what each shader of the level gets, and from where.
 
-- **The tracer** (`snd_tracer.c`, #188) traces rays over the level's triangles ([`s_reflectionRays`](#s_reflectionrays), [`s_reflectionBounces`](#s_reflectionbounces)) on the sound worker, every [`s_reflectionInterval`](#s_reflectioninterval) ms, for up to [`s_reflectionSources`](#s_reflectionsources) sound positions. Each energy field is [`s_reflectionDuration`](#s_reflectionduration) s long.
+- **The tracer** (`snd_tracer.c`, #188) traces rays over the level's triangles on the sound worker, every [`s_reflectionInterval`](#s_reflectioninterval) ms, for up to [`s_reflectionSources`](#s_reflectionsources) sound positions. The early fill traces [`s_reflectionRays`](#s_reflectionrays) rays of up to [`s_reflectionBounces`](#s_reflectionbounces) bounces; each room traces a count of its own, the same at every profile (#358; [`s_reflectionTail`](#s_reflectiontail) gives it). Each energy field is [`s_reflectionDuration`](#s_reflectionduration) s long.
 - **The reverb** (#17) is a late reverb for each sound position: a feedback delay network playing the room round it, from the level's triangles.
   - [`s_reflectionTail`](#s_reflectiontail) says where the room comes from: the engine's ray tracer's energy field there (`field`, #216; the default, chosen by ear, #267), or estimated from rays round the position (`estimate`).
-  - The field's decays play as traced. It costs about 7 ms a room on the sound worker, against the estimate's 0.3 ms: 9 to 14% of a core on the `four` and `cpma65` demos, none of it on the audio callback.
+  - The field's decays play as traced. It costs about 10 ms a room on the sound worker, against the estimate's 0.3 ms: a fifth of a core on the `four` demo (#358), none of it on the audio callback.
   - [`s_reflectionDecayScale`](#s_reflectiondecayscale) sets the estimate's reverb length.
   - [`s_reflectionTailHighDecay`](#s_reflectiontailhighdecay) and [`s_reflectionTailLevel`](#s_reflectiontaillevel) set its tone and strength, with either room (#261): how much faster its highs die away than its lows, and its level in dB apart from its length. By default (chosen by ear, #275) above 8 kHz it dies away in a fifth of the room's time (`0.2`), at its calibrated level (`0`).
 - **Image sources** ([`s_reflectionEarly imagesource`](#s_reflectionearly), #16; the default) give the early reflections.
@@ -427,7 +427,7 @@ Spatial backend: distance between pathing probes in game units. Smaller is more 
 
 Default `8`; archived; 1 to 64, integer.
 
-Spatial backend: bounces per ray of the engine's tracer (more = longer, more accurate reverb tails, slower).
+Spatial backend: bounces per ray of the engine's tracer for each early fill and for s_reflectionTest's field (more = more of the late energy, slower). Each room's field (s_reflectionTail field) has up to 64 of its own (#358).
 
 #### `s_reflectionDecayScale`
 
@@ -504,7 +504,7 @@ Spatial backend: milliseconds between the early fill's traces and the path searc
 
 Default `2048`; archived, latched; 256 to 16384, integer.
 
-Spatial backend: rays the engine's tracer casts for each room's field (s_reflectionTail field), each early fill and s_reflectionTest (more = smoother, slower). Requires snd_restart.
+Spatial backend: rays the engine's tracer casts for each early fill and for s_reflectionTest's field (more = smoother, slower). Each room's field (s_reflectionTail field) casts 1024 of its own (#358). Requires snd_restart.
 
 #### `s_reflections`
 
@@ -525,7 +525,7 @@ Default `field`; archived.
 Spatial backend, with s_reflections: where the late reverb's room comes from, at each sound position (#216).
 
 - `estimate`: estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 0.3 ms a room on the sound worker
-- `field`: the engine's ray tracer's energy field at the position, with s_reflectionRays (2048 at most, #348), s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)
+- `field`: the engine's ray tracer's energy field at the position, from 1024 rays of up to 64 bounces at every profile (#358) over s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. About 10 ms a room on the sound worker, a fifth of a core on the four demo, and nothing on the audio callback (default)
 
 Takes effect at once: each position's room is made again.
 

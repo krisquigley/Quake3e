@@ -1595,11 +1595,10 @@ static void SP_OcclRetrace( int due, int voices, int ms ) {
 
 
 // the engine tail's room model (s_reflectionTail) and the live reflections'
-// settings it may trace with (#216)
+// duration it may trace over (#216); a room's rays and bounces are its own
+// (SP_ROOM_RAYS, SP_ROOM_BOUNCES, #358)
 static void SP_TailModel( void ) {
 	spRoomSettings_t rs;
-	rs.rays = s_reflectionRays->integer;
-	rs.bounces = s_reflectionBounces->integer;
 	rs.duration = s_reflectionDuration->value;
 	rs.threads = 0;			// the rooms' choice
 	if ( !SP_RoomSetModel( s_reflectionTail->string, &rs ) && s_reflectionTail->modified )
@@ -4161,11 +4160,11 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_reflectionDecayScale, "Spatial backend, with s_reflectionTail estimate: the reverb's decay times over those the room estimate gives; 1 is the estimate's own. The reverb keeps its energy, so a shorter one starts louder. 0.2 (the default) was about as long as Steam Audio's reverb (#17). Takes effect at once." );
 	// field by default, chosen by ear over the estimate on q3dm1, q3dm6, q3dm7 and cpm22 (#267)
 	s_reflectionTail = Cvar_Get( "s_reflectionTail", "field", CVAR_ARCHIVE_ND );
-	Cvar_SetDescription( s_reflectionTail, "Spatial backend, with s_reflections: where the late reverb's room comes from, at each sound position (#216).\n"
+	Cvar_SetDescription( s_reflectionTail, va( "Spatial backend, with s_reflections: where the late reverb's room comes from, at each sound position (#216).\n"
 		" estimate - estimated from rays round the position: its volume, the mean path between reflections and the surfaces' absorption (Eyring), its decay times scaled by s_reflectionDecayScale. About 0.3 ms a room on the sound worker\n"
-		" field    - the engine's ray tracer's energy field at the position, with s_reflectionRays (2048 at most, #348), s_reflectionBounces and s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. "
-		"About 7 ms a room on the sound worker, 9 to 14% of a core on the four and cpma65 demos, and nothing on the audio callback (default)\n"
-		"Takes effect at once: each position's room is made again." );
+		" field    - the engine's ray tracer's energy field at the position, from %d rays of up to %d bounces at every profile (#358) over s_reflectionDuration: the decay per band by Schroeder's backward integration, played as traced (s_reflectionDecayScale doesn't apply), and the level of its late part. "
+		"About 10 ms a room on the sound worker, a fifth of a core on the four demo, and nothing on the audio callback (default)\n"
+		"Takes effect at once: each position's room is made again.", SP_ROOM_RAYS, SP_ROOM_BOUNCES ) );
 	// 0.2 and 0 by default, chosen by ear on q3dm1 (#275); 1 and 0 are the tail
 	// as calibrated against Steam Audio's (#261)
 	s_reflectionTailHighDecay = Cvar_Get( "s_reflectionTailHighDecay", "0.2", CVAR_ARCHIVE_ND );
@@ -4179,7 +4178,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		"0 (the default) is as calibrated against Steam Audio's reverb (#261). With either s_reflectionTail; the image sources and the early fill have their own, s_reflectionEarlyLevel (s_reflectionGain sets all of them). Takes effect at once." );
 	s_reflectionRays = Cvar_Get( "s_reflectionRays", "2048", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionRays, "256", "16384", CV_INTEGER );
-	Cvar_SetDescription( s_reflectionRays, "Spatial backend: rays the engine's tracer casts for each room's field (s_reflectionTail field), each early fill and s_reflectionTest (more = smoother, slower). Requires snd_restart." );
+	Cvar_SetDescription( s_reflectionRays, va( "Spatial backend: rays the engine's tracer casts for each early fill and for s_reflectionTest's field (more = smoother, slower). "
+		"Each room's field (s_reflectionTail field) casts %d of its own (#358). Requires snd_restart.", SP_ROOM_RAYS ) );
 	s_reflectionDuration = Cvar_Get( "s_reflectionDuration", "1.0", CVAR_ARCHIVE_ND | CVAR_LATCH );
 	Cvar_CheckRange( s_reflectionDuration, "0.2", "3", CV_FLOAT );
 	Cvar_SetDescription( s_reflectionDuration, "Spatial backend: seconds of the tracer's field for each room (s_reflectionTail field) and for s_reflectionTest. Requires snd_restart." );
@@ -4248,7 +4248,8 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 	Cvar_SetDescription( s_imageSourceInterval, "Spatial backend: with s_reflectionEarly imagesource, milliseconds between checks of which reflection paths are clear (on a thread of their own). Between checks each path's delay, level and direction still follow the sound and the listener every mix block, and a new sound's paths are found within a few ms rather than at the next check (#212)." );
 	s_reflectionBounces = Cvar_Get( "s_reflectionBounces", "8", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionBounces, "1", "64", CV_INTEGER );
-	Cvar_SetDescription( s_reflectionBounces, "Spatial backend: bounces per ray of the engine's tracer (more = longer, more accurate reverb tails, slower)." );
+	Cvar_SetDescription( s_reflectionBounces, va( "Spatial backend: bounces per ray of the engine's tracer for each early fill and for s_reflectionTest's field (more = more of the late energy, slower). "
+		"Each room's field (s_reflectionTail field) has up to %d of its own (#358).", SP_ROOM_BOUNCES ) );
 	s_reflectionInterval = Cvar_Get( "s_reflectionInterval", "100", CVAR_ARCHIVE_ND );
 	Cvar_CheckRange( s_reflectionInterval, "10", "1000", CV_INTEGER );
 	Cvar_SetDescription( s_reflectionInterval, "Spatial backend: milliseconds between the early fill's traces and the path searches of each sound position (lower = follows movement faster, more CPU)." );

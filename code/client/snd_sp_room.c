@@ -68,7 +68,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define SP_ROOM_MOVE			64.0f		// a slot moved this far (2 m) is estimated again
 #define SP_ROOM_POSE_MOVE		2.0f		// a mover moved this far, or turned
 #define SP_ROOM_POSE_TURN		0.035f		// this far (about 2 degrees), measures the couplings again
-#define SP_ROOM_ESTIMATES		2			// rooms made in one job, at most (about 0.8 ms each estimated, 7 to 9 ms traced)
+#define SP_ROOM_ESTIMATES		2			// rooms made in one job, at most (about 0.8 ms each estimated, 9 to 10 ms traced)
 #define SP_ROOM_LISTENER_MOVE	32.0f		// the listener moved this far (1 m): a slot's coupling is measured again
 #define SP_ROOM_COUPLINGS		8			// couplings measured in one job, at most (RM_RAYS traces each)
 // the tracer's threads on the worker, for a model that traces, the worker's
@@ -725,8 +725,8 @@ float SP_RoomEstimateHeard( const char *map, const char *level, const vec3_t ori
 ================
 SP_RoomSetModel
 
-s_reflectionTail's model (key), and the live reflections' settings it may
-trace with. A change drops the job in flight and has every slot's room made
+s_reflectionTail's model (key), and the live reflections' duration it may
+trace over. A change drops the job in flight and has every slot's room made
 again; until then each tail plays the room it has. qfalse for a key no
 model has: the estimate then. Main thread.
 ================
@@ -742,8 +742,7 @@ qboolean SP_RoomSetModel( const char *key, const spRoomSettings_t *settings ) {
 			found = qtrue;
 		}
 	}
-	if ( model != sp_roomModel || settings->rays != sp_roomSettings.rays || settings->bounces != sp_roomSettings.bounces
-			|| settings->duration != sp_roomSettings.duration ) {
+	if ( model != sp_roomModel || settings->duration != sp_roomSettings.duration ) {
 		sp_roomModel = model;
 		sp_roomSettings = *settings;
 		sp_roomSettings.serve = qfalse;		// the posted job's alone (SP_RoomUpdate): never on this thread
