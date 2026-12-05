@@ -57,7 +57,7 @@ void		SP_FillSetLevel( const spGeometry_t *geom );	// the tracer's scene, built 
 // the traces' settings (their interval is sp_rs.reflInterval); direction
 // (s_reflectionFillDirection): 0 from all round, 1 trace the fields'
 // direction too and lean the taps toward it (#253), 2 trace them at order 3
-// and send each tap from a direction drawn from that (#344)
+// and send each tap from a direction chosen from that (#344, herded since #363)
 void		SP_FillSetSettings( int rays, int bounces, int specularFrom, int direction );
 void		SP_FillUpdate( void );		// each frame: without the sound worker, the traces asked for run here (#253)
 void		SP_FillSetCapture( qboolean capture );		// video capture: the traces run on the game side (#347)

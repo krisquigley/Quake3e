@@ -1122,7 +1122,7 @@ FILL3_LIMITS = {
 
 def test_imagesource_fill_order3(args, work, results):
     """The early fill at order 3 (#344): s_reflectionFillDirection 2 traces
-    the fill's field at order 3 and draws each tap's direction from it, on
+    the fill's field at order 3 and chooses each tap's direction from it, on
     hoa5's bus. At test_imagesource_fill_direction's places, against 0 (the
     isotropic fill) and 1 (#291), with the listener facing +x and turned
     round (s_reflectionTest's yaw 180): the fill must play on the bus, keep
@@ -1573,6 +1573,8 @@ def fill_window_directions(out):
     for line in out.splitlines():
         d = re.match(r"reflectiontest: early fill direction band (\d) bin (\d+): (\S+) (\S+) (\S+) (\S+)", line)
         w = re.match(r"reflectiontest: wrote (\S+)", line)
+        if re.match(r"reflectiontest: early fill direction band 0: ", line):
+            bins = {}       # a render's field starts here: nothing from one that stopped before its "wrote"
         if d:
             k = int(d[2])
             if k * IS_FILLDIR_BIN >= IS_FILLDIR_WINDOW[0] - 1e-6 and (k + 1) * IS_FILLDIR_BIN <= IS_FILLDIR_WINDOW[1] + 1e-6:
@@ -1681,6 +1683,8 @@ def test_imagesource_fill_direction(args, work, results):
         if abs(y) >= IS_FILLDIR_MIN_LATERAL:
             side.append(place)
     print("  " + "\n  ".join(rows))
+    results.add("early fill direction: every place rendered", "PASS" if len(rows) == len(places) else "FAIL",
+                "%d of %d places with both renders and a field over the window, each with reflections in it" % (len(rows), len(places)))
     if not side:
         results.add("early fill direction: places with a lateral field", "FAIL",
                     f"none of {len(rows)} places has a field at least {IS_FILLDIR_MIN_LATERAL} to a side:\n  " + "\n  ".join(rows))

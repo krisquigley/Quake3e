@@ -279,7 +279,7 @@ static struct {
 	qboolean		doneDirected;	// done's fields were traced with a direction, and doneSh aimed by it
 	float			doneSh[SP_REFL_SLOTS][SP_FILL_MAX_TAPS][3];
 	int				doneOrder;		// the order done's fields were traced at
-	byte			donePoints[SP_REFL_SLOTS][SP_FILL_MAX_TAPS];	// at order 3: drawn from them
+	byte			donePoints[SP_REFL_SLOTS][SP_FILL_MAX_TAPS];	// at order 3: chosen from them (SP_FillPoints)
 
 	// game side and worker, under lock
 	sndMutex_t		lock;
@@ -1009,7 +1009,7 @@ void SP_FillDescribe( const spStats_t *st ) {
 		sp_fill.window * 1000.0f, sp_fill.numTaps, sp_fill.job.kept ? "on the sound worker" : "on the main thread",
 		MAX( sp_rs.reflInterval, 1 ), set.rays, set.bounces, set.threads, set.specularFrom + 1 );
 	if ( set.order == 3 )
-		Com_Printf( "early fill: each tap from a direction drawn from the field's order-3 distribution (s_reflectionFillDirection 2), "
+		Com_Printf( "early fill: each tap from a direction chosen from the field's order-3 distribution (s_reflectionFillDirection 2), "
 			"at order 3 on hoa5's bus or the order-3 early bus (as 1 without either), turned to the listener every block\n" );
 	else if ( set.order > 0 )
 		Com_Printf( "early fill: the taps lean toward the field's direction (s_reflectionFillDirection 1), turned to the listener every block\n" );
