@@ -1157,7 +1157,8 @@ def test_room_rays(args, work, results):
 
 
 # the early fill at order 3 (#344), at test_imagesource_fill_direction's places;
-# the limits from linux-x86_64 (FILL3_LIMITS' key), the other builds' to come
+# the figures below are linux-x86_64's, and darwin-aarch64's are the same to
+# 0.01 dB (#369). A build without a key in FILL3_LIMITS checks only the sign
 # the median over the places of each band's energy over the fill's part against
 # s_reflectionFillDirection 0's, within (linux: -0.39 / -0.86 / -0.87 dB)
 FILL3_LEVEL_DB = 1.5
@@ -1167,6 +1168,7 @@ FILL3_LEVEL_DB = 1.5
 # -1.93 to -2.94. Before #363's draw it leaned away at one, -0.43; #344's
 # +1.01 to +2.97 counted places in a wall, and the first 10 ms in the field's side)
 FILL3_LIMITS = {
+    "darwin-aarch64": (1.0, 1.0),
     "linux-x86_64": (1.0, 1.0),
 }
 
@@ -1599,7 +1601,8 @@ IS_FILLDIR_WINDOW = (0.01, 0.1)      # s after the direct sound: the fill's part
 IS_FILLDIR_BIN = 0.01                # s: the tracer's bins (TR_BIN_SECONDS); the field's direction is taken over the window's
 # the limits, set from one darwin-aarch64 run (#291) whose lateral places were
 # partly in the wall, and measured again on linux-x86_64 with every place in
-# the room and the field's side over the window (#363): 12 places, 4 lateral
+# the room and the field's side over the window (#363): 12 places, 4 lateral.
+# The figures below are linux's; darwin-aarch64's are the same (#369)
 IS_FILLDIR_MIN_LATERAL = 0.10        # the field's mean direction this far to a side (mid band) counts as lateral (linux: 0.12 to 0.23)
 IS_FILLDIR_ILD_DB = 0.5              # at each lateral place the ILD moves toward that side by at least this (linux: +1.56 to +2.54 dB)
 # and the IACC, on average over them, falls by no more than this: in the room
