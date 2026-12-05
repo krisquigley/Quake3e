@@ -328,10 +328,8 @@
     <ClCompile Include="..\..\client\snd_tracer.c" />
     <ClCompile Include="..\..\client\snd_sp_field.c" />
     <ClCompile Include="..\..\client\snd_sp_drive.c" />
-    <ClCompile Include="..\..\client\snd_sp_lane.c" />
     <ClCompile Include="..\..\client\snd_sp_speakers.c" />
     <ClCompile Include="..\..\client\snd_sp_surfaces.c" />
-    <ClCompile Include="..\..\client\snd_steamaudio.c" />
     <ClCompile Include="..\..\client\snd_wavelet.c" />
     <ClCompile Include="..\..\qcommon\cmd.c" />
     <ClCompile Include="..\..\qcommon\cm_load.c" />
@@ -425,7 +423,6 @@
     <ClInclude Include="..\..\client\snd_sp_local.h" />
     <ClInclude Include="..\..\client\snd_sp_link.h" />
     <ClInclude Include="..\..\client\snd_sp_mixer.h" />
-    <ClInclude Include="..\..\client\snd_sp_lane.h" />
     <ClInclude Include="..\..\client\snd_sp_speakers.h" />
     <ClInclude Include="..\..\client\snd_sp_surfaces.h" />
     <ClInclude Include="..\..\client\snd_public.h" />

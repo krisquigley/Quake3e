@@ -20,19 +20,18 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 /*
  * snd_sp_field.c -- the energy fields of s_reflectionTest (#17, step 1):
- * the engine's tracer (snd_tracer.c) and Steam Audio's response at the same
- * listener and source, side by side. Game side.
+ * the engine's tracer (snd_tracer.c) at a listener and source. Game side.
+ * Until #340 it printed Steam Audio's response beside it.
  * (see snd_sp_local.h for how the files divide)
  *
- * The tracer gets the scene Steam Audio is given (SP_LoadMapGeometry: the
- * level's draw surfaces with their materials) and the live settings' rays,
- * bounces and duration. It traces from a worker thread, as it would live,
- * and is timed there: for the one source, and for 4 (Steam Audio's test
- * simulation has 4) and SP_REFL_SLOTS at the same place, as a cost per
- * update; on the machine's workers (TR_DefaultThreads), on Steam Audio's 2
- * and on one, which must give the same fields. Each side prints its decay times per band (Schroeder's backward
- * integration, TR_Decay) and its energy per band in 10 ms bins, in dB over
- * a unit source's at 1 m, the time counted from the direct sound.
+ * The tracer gets the level's scene (SP_LoadMapGeometry: the level's draw
+ * surfaces with their materials) and the live settings' rays, bounces and
+ * duration. It traces from a worker thread, as it would live, and is timed
+ * there: for the one source, and for 4 and SP_REFL_SLOTS at the same place,
+ * as a cost per update; on the machine's workers (TR_DefaultThreads), on 2
+ * and on one, which must give the same fields. It prints its energy per band
+ * in 10 ms bins, in dB over a unit source's at 1 m, the time counted from
+ * the direct sound.
  */
 
 #include "snd_sp_local.h"
@@ -192,8 +191,7 @@ qboolean SP_MoverScenePlace( spMoverScene_t *ms, const spPoseSet_t *poses ) {
 The early part's order-3 field (#344), its terms summed over the first
 SP_FIELD_EARLY3_BINS bins, per band, over channel 0's (so term 0 is 1, and
 terms 1 to 3, Y Z X, are the energy's mean direction over sqrt(3)), with
-the energy in dB: the tracer's and Steam Audio's alike, in the tracer's
-convention (world axes)
+the energy in dB, in the tracer's convention (world axes)
 */
 #define SP_FIELD_EARLY3_BINS	10
 
@@ -230,12 +228,11 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 		int rays, int bounces, float duration, int order ) {
 	trField_t fields[SP_REFL_SLOTS];
 	const float *energy[SND_BANDS];
-	float omni[SND_BANDS][SPH_ENERGY_BINS];
+	float omni[SND_BANDS][TR_MAX_BINS];
 	spGeometry_t *geom;
 	trScene_t *scene;
 	spMoverScene_t movers;
 	spPoseSet_t poses;
-	sphEnergyTest_t *sa;
 	int64_t t0, buildUs, us[3][ARRAY_LEN( sp_fieldCounts )], casts = 0;
 	unsigned hash[3][ARRAY_LEN( sp_fieldCounts )];
 	int threads[3];
@@ -262,7 +259,7 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 		return;
 	}
 
-	duration = Com_Clamp( TR_BIN_SECONDS, SPH_ENERGY_BINS * TR_BIN_SECONDS, duration );
+	duration = Com_Clamp( TR_BIN_SECONDS, TR_MAX_BINS * TR_BIN_SECONDS, duration );
 	order = Com_Clamp( 0, TR_MAX_ORDER, order );
 	Com_Memset( fields, 0, sizeof( fields ) );
 	for ( i = 0; i < SP_REFL_SLOTS; i++ ) {
@@ -276,20 +273,20 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 		}
 	}
 
-	// on the machine's workers, Steam Audio's 2 and one; the largest count
+	// on the machine's workers, 2 and one; the largest count
 	// first, and last the one source on one, whose fields are printed
 	threads[0] = TR_DefaultThreads();
 	threads[1] = 2;
 	threads[2] = 1;
 	sp_fieldJob.scene = scene;
-	sp_fieldJob.over = NULL;		// the world's alone, as Steam Audio's scene is
+	sp_fieldJob.over = NULL;		// the world's alone first
 	sp_fieldJob.set.rays = rays;
 	sp_fieldJob.set.bounces = bounces;
 	sp_fieldJob.set.duration = duration;
 	sp_fieldJob.set.order = order;
-	sp_fieldJob.set.minDistance = 1.0f;		// Steam Audio's irradianceMinDistance, as the engine gives it
+	sp_fieldJob.set.minDistance = 1.0f;		// as the rooms and the fill have it
 	sp_fieldJob.set.seed = SP_FIELD_SEED;
-	sp_fieldJob.set.air[0] = TR_AIR_LOW;		// Steam Audio's, as its response has
+	sp_fieldJob.set.air[0] = TR_AIR_LOW;
 	sp_fieldJob.set.air[1] = TR_AIR_MID;
 	sp_fieldJob.set.air[2] = TR_AIR_HIGH;
 	VectorCopy( listener, sp_fieldJob.listener );
@@ -368,45 +365,4 @@ void SP_FieldTest( const char *map, const vec3_t listener, vec3_t axis[3], const
 		TR_FieldFree( &fields[i] );
 	TR_FreeScene( &scene );
 	SP_MoverSceneFree( &movers );
-
-	// Steam Audio's, at the same places
-	if ( !sp_reflActive )
-		return;
-	sa = malloc( sizeof( *sa ) );
-	if ( sa && SPH_ReflectionsEnergyTest( listener, axis, source, sa ) ) {
-		Com_Printf( "reflectiontest: steamaudio: %i rays, %i bounces, %.2f s, order %i: %.2f ms for %i sources on %i threads; "
-			"reverb times %s\n", sa->rays, sa->bounces, sa->duration, sa->order, sa->simUs / 1000.0, sa->sources, sa->threads,
-			sa->reverbTimes[0] > 0.0f ? va( "%.3f %.3f %.3f s", sa->reverbTimes[0], sa->reverbTimes[1], sa->reverbTimes[2] )
-			: "none (it reports them for its parametric and hybrid tails only)" );
-		Com_Printf( "reflectiontest: steamaudio: simulation alone: %.2f / %.2f / %.2f ms for 1 / 4 / 32 sources on %i threads, "
-			"%.2f / %.2f / %.2f ms on %i\n", sa->timedUs[0][0] / 1000.0, sa->timedUs[0][1] / 1000.0, sa->timedUs[0][2] / 1000.0,
-			sa->timedThreads[0], sa->timedUs[1][0] / 1000.0, sa->timedUs[1][1] / 1000.0, sa->timedUs[1][2] / 1000.0,
-			sa->timedThreads[1] );
-		Com_Printf( "reflectiontest: steamaudio: fitted to its reconstructor's bands, %.2f%% of the response's energy left; "
-			"round trip %.2f dB RMS, %.2f dB at most\n", sa->fitResidual * 100.0f, sa->roundTripRms, sa->roundTripMax );
-		for ( b = 0; b < SND_BANDS; b++ )
-			energy[b] = sa->energy[b];
-		SP_FieldPrint( "steamaudio", energy, sa->bins, sa->binSeconds );
-	} else {
-		Com_Printf( "reflectiontest: steamaudio: no response\n" );
-	}
-	free( sa );
-	if ( order == 3 ) {
-		// its order-3 early part, against the tracer's (#344)
-		sphEarlyField_t *ef = malloc( sizeof( *ef ) );
-		if ( ef && SPH_ReflectionsEarlyField( listener, axis, source, ( SP_FIELD_EARLY3_BINS + 2 ) * TR_BIN_SECONDS, ef )
-			&& ef->bins >= SP_FIELD_EARLY3_BINS ) {
-			const float *terms[SND_BANDS][16];
-			int c;
-			Com_Printf( "reflectiontest: steamaudio early order 3: fitted, %.2f%% of channel 0's energy left; round trip %.2f dB RMS, %.2f dB at most\n",
-				ef->fitResidual * 100.0f, ef->roundTripRms, ef->roundTripMax );
-			for ( b = 0; b < SND_BANDS; b++ )
-				for ( c = 0; c < 16; c++ )
-					terms[b][c] = ef->energy[c][b];
-			SP_FieldEarly3Print( "steamaudio", terms );
-		} else {
-			Com_Printf( "reflectiontest: steamaudio early order 3: no response\n" );
-		}
-		free( ef );
-	}
 }

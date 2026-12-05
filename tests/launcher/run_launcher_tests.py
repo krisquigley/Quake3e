@@ -14,13 +14,16 @@ engine build or game data needed) and check:
   comes after the '+set's and before the options' commands, the map and the bots;
 - the guard reports a command line the engine would cut;
 - an extra argument's '+set' still wins over an option;
-- where the file goes on Linux, macOS and Windows.
+- where the file goes on Linux, macOS and Windows;
+- saved settings naming options or values that are gone (Steam Audio's,
+  #340) still load, with the defaults in their place.
 
     python3 tests/launcher/run_launcher_tests.py
 """
 
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -53,7 +56,7 @@ class AllAvailable(launcher.State):
 def state(**values):
     _, options = launcher.load_manifest()
     v = {o["id"]: launcher.default_value(o) for o in options}
-    v.update(basepath=BASEPATH, map="q3dm1", bots="", extra="", hrtf_cook=False)
+    v.update(basepath=BASEPATH, map="q3dm1", bots="", extra="")
     v.update(values)
     return AllAvailable(options, v)
 
@@ -62,9 +65,10 @@ def scenarios():
     """Settings that between them make every option active: for each option and
     mode, its own "when" met (each of a list's); and the brief's reproduction with everything on."""
     _, options = launcher.load_manifest()
-    out = [dict(mode="play", sound_profile="reflections", reflection_setup="engine", map="q3dm1", bots="sarge"),
-           dict(mode="play", sound_profile="reflections-high", reflection_setup="custom", reflection_early="imagesource",
-                reflection_order="3", hrtf_renderer="hoa5", vm_mode="qvm", mod="cpma", pure=True, fullscreen=True,
+    out = [dict(mode="play", sound_profile="reflections", map="q3dm1", bots="sarge"),
+           dict(mode="play", sound_profile="reflections-high", reflection_early="imagesource",
+                hrtf_renderer="hoa5", vm_mode="qvm", mod="cpma", pure=True, fullscreen=True,
+                hrtf_file=os.path.join(BASEPATH, "custom.sofa"),
                 bots="sarge,doom,major,keel,ranger,visor", near_field=True, ambient_sizes=True)]
     for o in options:
         whens = o.get("when", {})
@@ -132,31 +136,45 @@ class CommandLine(unittest.TestCase):
         unseen = [o["id"] for o in options if (o.get("set") or o.get("set_map") or o.get("cmd")) and o["id"] not in seen]
         self.assertEqual(unseen, [], "options no scenario made active: add a scenario")
 
-    def test_when_any(self):
-        """A list "when" holds when any of its entries does: the early part's
-        controls show wherever the image sources play, and nowhere else (#275)."""
-        cases = [(dict(reflection_setup="engine"), True),
-                 (dict(reflection_setup="imagesource"), True),
-                 (dict(reflection_setup="steamaudio"), False),
-                 (dict(reflection_setup="custom", reflection_early="imagesource"), True),
-                 (dict(reflection_setup="custom", reflection_early="steamaudio"), False),
-                 (dict(reflection_setup="custom", reflection_early="none"), False),
-                 (dict(sound_profile="hrtf", reflection_setup="engine"), False)]
+    def test_when(self):
+        """The early part's controls show wherever the image sources play, and
+        nowhere else (#275)."""
+        cases = [(dict(), True),
+                 (dict(reflection_early="imagesource"), True),
+                 (dict(reflection_early="none"), False),
+                 (dict(sound_profile="hrtf"), False)]
         for values, shown in cases:
             st = state(**dict(dict(mode="play", sound_profile="reflections"), **values))
-            for oid in ("reflection_early_tone", "reflection_early_level"):
+            for oid in ("reflection_early_tone", "reflection_early_level", "reflection_early_time"):
                 with self.subTest(option=oid, values=values):
                     self.assertEqual(st.visible(next(o for o in st.options if o["id"] == oid)), shown)
 
+    def test_when_any(self):
+        """A list "when" holds when any of its entries does."""
+        values = dict(a="x", b="y")
+        self.assertTrue(launcher.when_holds([{"a": ["z"]}, {"b": ["y"]}], values))
+        self.assertFalse(launcher.when_holds([{"a": ["z"]}, {"a": ["x"], "b": ["z"]}], values))
+        self.assertTrue(launcher.when_holds({}, values))
+
+    def test_hrtf_tables(self):
+        """Empty HRTF file: no s_hrtfData, so the engine plays the tables it ships;
+        a SOFA file: its tables are cooked and passed as s_hrtfData."""
+        launch = state(mode="play", sound_profile="hrtf").launch()
+        self.assertNotIn("s_hrtfData", [c for c, _ in launch.sets])
+        sofa = os.path.join(BASEPATH, "custom.sofa")
+        launch = state(mode="play", sound_profile="hrtf", hrtf_file=sofa).launch()
+        self.assertIn(("s_hrtfData", launcher.cooked_path("hrtf_tables", sofa)), launch.sets)
+        self.assertTrue(launcher.cooked_path("hrtf_tables", sofa).endswith("custom.hrtf"))
+
     def test_reproduction(self):
         """The command that lost +map (#262): 36 '+' commands before, now a few."""
-        launch = state(mode="play", sound_profile="reflections", reflection_setup="engine",
+        launch = state(mode="play", sound_profile="reflections",
                        mod="baseq3", map="q3dm1", bots="sarge").launch()
         plus = [a for a in launch.args if a.startswith("+")]
         self.assertLessEqual(len(plus), 10)
         self.assertEqual(plus[-4:], ["+exec", "+s_profile", "+map", "+addbot"])
-        self.assertIn(("s_reflectionEngine", "engine"), launch.sets)
-        self.assertIn('set s_reflectionEngine "engine"\n', launch.cfg_text())
+        self.assertIn(("s_reflectionEarly", "imagesource"), launch.sets)
+        self.assertIn('set s_reflectionEarly "imagesource"\n', launch.cfg_text())
 
     def test_guard(self):
         """Too many '+' commands: a problem, so the launcher won't start it."""
@@ -176,7 +194,7 @@ class CommandLine(unittest.TestCase):
     def test_split_values(self):
         """A '+' in a value on the command line would split it; a '"' can't go in the file."""
         self.assertTrue(state(basepath=os.path.join(BASEPATH, "a+b")).launch().problems())
-        self.assertTrue(state(sound_profile="hrtf", steamaudio='/x/"lib"').launch().problems())
+        self.assertTrue(state(sound_profile="hrtf", hrtf_file='/x/"hrtf".sofa').launch().problems())
 
     def test_extra_set_wins(self):
         launch = state(mode="play", sound_profile="hrtf", extra="+set s_limiter 0 +set r_mode -1").launch()
@@ -236,14 +254,49 @@ class CfgPath(unittest.TestCase):
             self.assertIn('set sv_pure "0"', out)
             with mock.patch.dict(os.environ, {"HOME": tmp}):
                 launch = state(mode="play", sound_profile="hrtf", basepath=tmp,
-                               steamaudio=os.path.join(tmp, "a b", "lib")).launch()
+                               hrtf_file=os.path.join(tmp, "a b", "hrtf.sofa")).launch()
                 launch.write_cfg()
             self.assertTrue(launch.cfg_path.startswith(tmp))
             with open(launch.cfg_path, encoding="utf-8") as f:
                 text = f.read()
             self.assertEqual(text, launch.cfg_text())
-            self.assertIn(f'set s_steamAudioLib "{os.path.join(tmp, "a b", "lib")}"\n', text)
+            self.assertIn(f'set s_hrtfData "{launcher.cooked_path("hrtf_tables", os.path.join(tmp, "a b", "hrtf.sofa"))}"\n', text)
             self.assertFalse(os.path.exists(launch.cfg_path + ".tmp"))
+        finally:
+            shutil.rmtree(tmp)
+
+
+class SavedSettings(unittest.TestCase):
+
+    def test_removed_options_and_values(self):
+        """Settings saved before Steam Audio went (#340): its options are
+        dropped, its values give way to the defaults, and the rest load."""
+        tmp = tempfile.mkdtemp()
+        try:
+            path = os.path.join(tmp, "quake3e", "launcher.json")
+            os.makedirs(os.path.dirname(path))
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"steamaudio": "/x/libphonon.so", "hrtf_cook": True, "hrtf_interpolation": "bilinear",
+                           "reflection_setup": "steamaudio", "reflection_engine": "steamaudio",
+                           "reflection_decoder": "steamaudio", "reflection_order": "3", "pathing_engine": "steamaudio",
+                           "hrtf_renderer": "steamaudio", "reflection_early": "steamaudio",
+                           "sound_profile": "reflections", "map": "q3dm17", "bot_skill": 3, "pure": True,
+                           "near_field": "yes"}, f)
+            _, options = launcher.load_manifest()
+            with mock.patch.object(launcher, "config_path", return_value=path):
+                values = launcher.load_settings(options)
+            self.assertEqual(set(values), {o["id"] for o in options})
+            for gone in ("steamaudio", "hrtf_cook", "hrtf_interpolation", "reflection_setup", "reflection_engine",
+                         "reflection_decoder", "reflection_order", "pathing_engine"):
+                self.assertNotIn(gone, values)
+            self.assertEqual(values["hrtf_renderer"], "hoa5")
+            self.assertEqual(values["reflection_early"], "imagesource")
+            self.assertEqual(values["near_field"], False)
+            self.assertEqual((values["sound_profile"], values["map"], values["bot_skill"], values["pure"]),
+                             ("reflections", "q3dm17", 3, True))
+            st = AllAvailable(options, dict(values, basepath=BASEPATH, mode="play"))
+            self.assertEqual(st.launch().problems(), [])
+            self.assertIn(("s_hrtfRenderer", "hoa5"), st.launch().sets)
         finally:
             shutil.rmtree(tmp)
 
