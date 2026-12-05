@@ -28,7 +28,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "snd_sp_mixer.h"
 #include "snd_sp_fill.h"
 #include "snd_sp_image.h"
-#include "snd_sp_lane.h"
 #include "snd_noise.h"
 #include "snd_sh.h"
 #include "snd_sinc.h"
@@ -66,9 +65,9 @@ static int64_t	sp_stageNow[SPS_COUNT];
 // Spatialization
 //
 // Everything that decides how a positioned sound reaches the two ears lives
-// here. With Steam Audio loaded (and s_spatialHRTF 1) every positioned voice
-// goes through its own HRTF filter, which carries height and front/back.
-// Otherwise the classic pan law is used (left/right only).
+// here. With an HRTF renderer (and s_spatialHRTF 1) every positioned voice
+// is rendered binaurally, which carries height and front/back. Otherwise
+// the classic pan law is used (left/right only).
 // =======================================================================
 
 /*
@@ -167,8 +166,8 @@ Reflection slots
 Each slot is one sound position in the reflection simulation and the
 pathing. Sounds close together reflect almost the same way, so voices within
 SP_REFL_GROUP of a slot are summed into it, and the slot sits at their
-level-weighted centre. Slots run with Steam Audio's reflections, or with the
-engine's own pathing (#87) alone.
+level-weighted centre. Slots run with the engine's tail (#17), or with its
+pathing (#87) alone.
 At most s_reflectionSources slots run; beyond that, sounds join the nearest
 one. A slot keeps running after its last input until its reverb has rung
 out.
@@ -233,10 +232,6 @@ static spReflSlot_t *SP_ReflSlot( const vec3_t origin ) {
 	free->lastFed = sp_mixtime;
 	free->havePathFed = qfalse;		// a new sound's: the last one's pathing input isn't its (#318)
 	VectorCopy( origin, free->origin );
-	if ( sp_lane )
-		SP_LaneReset( sp_lane, free - sp_refl, SPH_PathsReset( free - sp_refl ) );		// the lane resets its effects (#14)
-	else
-		SPH_ReflectionsReset( free - sp_refl );
 	if ( free->tail )
 		SP_TailOpen( free, nearest );
 	return free;
@@ -255,7 +250,7 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 	slot = SP_ReflSlot( sp->origin );
 	if ( !slot )
 		return;
-	if ( sp_reflActive || sp_rs.reflTail ) {
+	if ( sp_rs.reflTail ) {
 		if ( !slot->fed ) {
 			Com_Memset( slot->in, 0, sizeof( slot->in ) );
 			slot->fed = qtrue;
@@ -279,101 +274,64 @@ static void SP_ReflSend( spSpatial_t *sp, const float *src ) {
 }
 
 
-/*
-Runs every live slot through its reflections and adds the decoded result
-to out (interleaved stereo), then tells the simulation where everything is.
-*/
 // =======================================================================
-// The engine's own decoder of the reflections (s_reflectionDecoder magls, #11)
+// The engine's decoder of the reflections (#11, #17)
 //
-// Steam Audio's reflections come as Ambisonics in the game's world frame
-// (SPH_ReflectionsBus). Each block they are rotated into the listener's
-// frame, the rotation moving from the last block's orientation to this
-// block's, and decoded by the tables' MagLS decoder of the bus's order
-// (s_hrtfData, snd_ambisonics.c). The level follows the HRTF's, as the
+// The tail's isotropic order-1 field, and the image sources' order-3 early
+// part (#16) in the game's world frame, are decoded by the tables' MagLS
+// decoders (s_hrtfData, snd_ambisonics.c); the early part is rotated into
+// the listener's frame each block, the rotation moving from the last
+// block's orientation to this block's. The level follows the HRTF's, as the
 // renderers' does: the tables' highest-order decoder (DEC5, within 0.1 dB of
 // the HRTF at the front for SADIE II D1) plays pink noise from straight
 // ahead at SP_HRTF_FRONT_LEVEL (AMB_FrontResponse), as hoa5's direct sound
 // does. A low-order decoder's own front response is lower (order 1: 0.7 dB
-// for D1), and would lift every reflection by the difference. The sends
-// carry Steam Audio's normalisation (sp_saGain), so the decoded sound is
-// scaled by the ratio of the two.
-//
-// At s_reflectionOrder 3 with s_reflectionEarlyTime (#12), the early part
-// comes on a bus of its own at order 3 and is decoded by the tables'
-// order-3 decoder, and the rest at order 1 by the order-1 decoder.
+// for D1), and would lift every reflection by the difference.
 // =======================================================================
 
 ambDecoder_t		sp_reflDecoder;		// loaded when there are reflections and tables
-ambDecoder_t		sp_reflEarlyDecoder;	// and when there's an early part
-static ambRotator_t		sp_reflRotator;
+ambDecoder_t		sp_reflEarlyDecoder;	// and the early part's, at order 3
 static ambRotator_t		sp_reflEarlyRotator;
-static ambRotator_t		sp_reflPathRotator;		// order 1, for Steam Audio's paths with the lane (#14)
 static float			sp_reflDecodeGain;
 spReflDecode_t	sp_reflDecode;		// the main mix's
 
-#define SP_REFL_WORK_CHANNELS	( 2 * AMB_MAX_CHANNELS + 4 )	// SP_ReflectionsOutN: world, early, pl, pr, el, er
-
-// a decode state of its own, for a mix apart from the main one (the tests),
-// at the render block, or at the lane's (#14)
-void SP_NewReflDecodeFrames( spReflDecode_t *d, int frames ) {
-	Com_Memset( d, 0, sizeof( *d ) );
-	d->frames = frames;
-	d->work = calloc( (size_t)SP_REFL_WORK_CHANNELS * frames, sizeof( float ) );
-	if ( !d->work )
-		return;
-	if ( sp_reflDecoder.h )
-		d->bus = AMB_CreateBus( &sp_reflDecoder, frames );
-	if ( sp_reflEarlyDecoder.h )
-		d->earlyBus = AMB_CreateBus( &sp_reflEarlyDecoder, frames );
-}
-
+// a decode state of its own, for a mix apart from the main one (the tests)
 void SP_NewReflDecode( spReflDecode_t *d ) {
-	SP_NewReflDecodeFrames( d, sp_block );
+	Com_Memset( d, 0, sizeof( *d ) );
+	if ( sp_reflDecoder.h )
+		d->bus = AMB_CreateBus( &sp_reflDecoder, sp_block );
+	if ( sp_reflEarlyDecoder.h )
+		d->earlyBus = AMB_CreateBus( &sp_reflEarlyDecoder, sp_block );
 }
 
 void SP_FreeReflDecode( spReflDecode_t *d ) {
 	AMB_FreeBus( &d->bus );
 	AMB_FreeBus( &d->earlyBus );
-	free( d->work );
-	d->work = NULL;
 }
 
-// tail: for the engine's late tail (#17), at order 1, and with sends that
-// don't carry Steam Audio's normalisation
-void SP_ReflDecodeInit( qboolean tail ) {
-	const int order = tail ? 1 : SPH_ReflectionsOrder();
-	// the engine's tail takes the image sources' early part (#16) at order 3
-	const int earlyOrder = tail ? 3 : SPH_ReflectionsEarlyOrder();
-	const float norm = tail ? 1.0f : sp_saGain;
+// the engine's late tail's decoder (#17), at order 1, and the image
+// sources' early part's (#16) at order 3
+void SP_ReflDecodeInit( void ) {
+	const int order = 1, earlyOrder = 3;
 	const char *path = HD_Path();
 	const char *error;
 	ambDecoder_t reference;
 	float response;
 
-	if ( order < 0 || !path[0] )
+	if ( !path[0] )
 		return;
 	error = AMB_LoadDecoder( &sp_reflDecoder, path, dma.speed, order );
 	if ( error ) {
-		Com_Printf( S_COLOR_YELLOW "reflections: no MagLS decoder (%s: %s); s_reflectionDecoder magls plays Steam Audio's\n", path, error );
+		Com_Printf( S_COLOR_YELLOW "reflections: no MagLS decoder (%s: %s); the tail plays as stereo from W and Y\n", path, error );
 		return;
 	}
-	if ( earlyOrder > 0 ) {
-		error = AMB_LoadDecoder( &sp_reflEarlyDecoder, path, dma.speed, earlyOrder );
-		if ( error && tail ) {
-			Com_Printf( S_COLOR_YELLOW "reflections: no order-%i MagLS decoder (%s: %s); no image sources with the engine's tail\n",
-				earlyOrder, path, error );
-		} else if ( error ) {
-			Com_Printf( S_COLOR_YELLOW "reflections: no order-%i MagLS decoder (%s: %s); s_reflectionDecoder magls plays Steam Audio's\n",
-				earlyOrder, path, error );
-			AMB_FreeDecoder( &sp_reflDecoder );
-			return;
-		} else {
-			AMB_InitRotator( &sp_reflEarlyRotator, earlyOrder );
-		}
+	error = AMB_LoadDecoder( &sp_reflEarlyDecoder, path, dma.speed, earlyOrder );
+	if ( error ) {
+		Com_Printf( S_COLOR_YELLOW "reflections: no order-%i MagLS decoder (%s: %s); no image sources with the engine's tail\n",
+			earlyOrder, path, error );
+	} else {
+		AMB_InitRotator( &sp_reflEarlyRotator, earlyOrder );
 	}
-	AMB_InitRotator( &sp_reflRotator, order );
-	AMB_InitRotator( &sp_reflPathRotator, 1 );
 	// the level reference: the tables' highest-order decoder, else this one
 	if ( !AMB_LoadDecoder( &reference, path, dma.speed, SND_SH_MAX_ORDER ) ) {
 		response = AMB_FrontResponse( &reference, sp_block );
@@ -381,7 +339,7 @@ void SP_ReflDecodeInit( qboolean tail ) {
 	} else {
 		response = AMB_FrontResponse( &sp_reflDecoder, sp_block );
 	}
-	sp_reflDecodeGain = ( response > 1e-6f && norm > 0.0f ) ? SP_HRTF_FRONT_LEVEL / response / norm : 0.0f;
+	sp_reflDecodeGain = response > 1e-6f ? SP_HRTF_FRONT_LEVEL / response : 0.0f;
 	SP_NewReflDecode( &sp_reflDecode );
 	Com_Printf( "reflections: MagLS decoder of %s, order %i%s, %i taps, level from a front response of %.3f\n",
 		COM_SkipPath( (char *)path ), order, sp_reflEarlyDecoder.h ? va( " (the early part at order %i)", earlyOrder ) : "",
@@ -394,141 +352,9 @@ void SP_ReflDecodeShutdown( void ) {
 	AMB_FreeDecoder( &sp_reflEarlyDecoder );
 }
 
-// from the settings
-static qboolean SP_ReflDecodeMagLS( const spReflDecode_t *d, qboolean hrtf, qboolean magls ) {
-	return d->bus && d->work && ( d->earlyBus || !sp_reflEarlyDecoder.h ) && hrtf && magls;
-}
-
 /*
 ================
-SP_ReflectionsOut
-
-This block's reflections and paths into l and r, through the decoder that
-s_reflectionDecoder picks; axis is the listener's (forward, left, up).
-SP_ReflectionsOutN works in d's block (the lane's, #14) with the settings
-given, as the lane's thread can't read the render side's.
-================
-*/
-void SP_ReflectionsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images ) {
-	SP_ReflectionsOutN( d, axis, l, r, images, sp_rs.hrtf, sp_rs.reflMagLS );
-}
-
-void SP_ReflectionsOutN( spReflDecode_t *d, vec3_t axis[3], float *l, float *r, qboolean images, qboolean hrtf, qboolean magls ) {
-	const int n = d->frames;
-	float *w[AMB_MAX_CHANNELS], *we[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
-	float *pl, *pr, *el, *er;
-	float R[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], Re[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
-	const int channels = sp_reflDecoder.channels;
-	const int earlyChannels = d->earlyBus ? sp_reflEarlyDecoder.channels : 0;
-	int c, i;
-
-	if ( !SP_ReflDecodeMagLS( d, hrtf, magls ) ) {
-		SPH_ReflectionsOutput( l, r, hrtf );
-		return;
-	}
-	for ( c = 0; c < channels; c++ )
-		w[c] = d->work + c * n;
-	for ( c = 0; c < earlyChannels; c++ )
-		we[c] = d->work + ( AMB_MAX_CHANNELS + c ) * n;
-	pl = d->work + 2 * AMB_MAX_CHANNELS * n;
-	pr = pl + n;
-	el = pr + n;
-	er = el + n;
-	if ( SPH_ReflectionsBus( w, we, pl, pr ) < 0 ) {
-		Com_Memset( l, 0, n * sizeof( float ) );
-		Com_Memset( r, 0, n * sizeof( float ) );
-		return;
-	}
-	if ( images && sp_imageEarlyFed && earlyChannels && n == sp_block ) {
-		// the image sources' taps (#16), with Steam Audio's early part left out (SPH_ReflectionsSetImageSources)
-		for ( c = 0; c < earlyChannels && c < SND_SH_CHANNELS( 3 ); c++ )
-			for ( i = 0; i < n; i++ )
-				we[c][i] += sp_imageEarly[c][i];
-	}
-	for ( i = 0; i < 3; i++ )
-		VectorCopy( axis[i], m[i] );
-	AMB_Rotation( &sp_reflRotator, (const float (*)[3])m, R );
-	if ( earlyChannels )
-		AMB_Rotation( &sp_reflEarlyRotator, (const float (*)[3])m, Re );
-	if ( !d->primed ) {
-		Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
-		if ( earlyChannels )
-			Com_Memcpy( d->earlyR, Re, sizeof( float ) * earlyChannels * earlyChannels );
-		d->primed = qtrue;
-	}
-	for ( c = 0; c < channels; c++ )
-		in[c] = AMB_BusInput( d->bus, c );
-	AMB_Rotate( channels, d->R, R, (const float *const *)w, in, n );
-	Com_Memcpy( d->R, R, sizeof( float ) * channels * channels );
-	AMB_Decode( d->bus, l, r );
-	if ( earlyChannels ) {
-		for ( c = 0; c < earlyChannels; c++ )
-			in[c] = AMB_BusInput( d->earlyBus, c );
-		AMB_Rotate( earlyChannels, d->earlyR, Re, (const float *const *)we, in, n );
-		Com_Memcpy( d->earlyR, Re, sizeof( float ) * earlyChannels * earlyChannels );
-		AMB_Decode( d->earlyBus, el, er );
-		for ( i = 0; i < n; i++ ) {
-			l[i] += el[i];
-			r[i] += er[i];
-		}
-	}
-	for ( i = 0; i < n; i++ ) {
-		l[i] = l[i] * sp_reflDecodeGain + pl[i];
-		r[i] = r[i] * sp_reflDecodeGain + pr[i];
-	}
-}
-
-
-/*
-================
-SP_PathsOut
-
-With the lane (#14), Steam Audio's paths stay on the render side: the
-block's ambisonic paths, rotated to the listener and decoded by d's bus (at
-the reflections' level, as SP_ReflectionsOut decodes them without the
-lane), or by Steam Audio's decoder, and the paths played as point sources,
-added into l and r. d is at the render block.
-================
-*/
-void SP_PathsOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
-	const int n = d->frames, low = SND_SH_CHANNELS( 1 );
-	float *w[SND_SH_CHANNELS( 1 )], *in[SND_SH_CHANNELS( 1 )], *pl, *pr, *el, *er;
-	float R[SND_SH_CHANNELS( 1 ) * SND_SH_CHANNELS( 1 )], m[3][3];
-	int c, i;
-
-	if ( !SP_ReflDecodeMagLS( d, sp_rs.hrtf, sp_rs.reflMagLS ) ) {
-		SPH_PathsOutput( l, r, sp_rs.hrtf );
-		return;
-	}
-	for ( c = 0; c < low; c++ )
-		w[c] = d->work + c * n;
-	pl = d->work + 2 * AMB_MAX_CHANNELS * n;
-	pr = pl + n;
-	el = pr + n;
-	er = el + n;
-	if ( !SPH_PathsBus( w, pl, pr ) )
-		return;		// none for a while
-	for ( i = 0; i < 3; i++ )
-		VectorCopy( axis[i], m[i] );
-	AMB_Rotation( &sp_reflPathRotator, (const float (*)[3])m, R );
-	if ( !d->pathPrimed ) {
-		Com_Memcpy( d->pathR, R, sizeof( R ) );
-		d->pathPrimed = qtrue;
-	}
-	for ( c = 0; c < low; c++ )
-		in[c] = AMB_BusInput( d->bus, c );
-	AMB_Rotate( low, d->pathR, R, (const float *const *)w, in, n );
-	Com_Memcpy( d->pathR, R, sizeof( R ) );
-	AMB_Decode( d->bus, el, er );
-	for ( i = 0; i < n; i++ ) {
-		l[i] += el[i] * sp_reflDecodeGain + pl[i];
-		r[i] += er[i] * sp_reflDecodeGain + pr[i];
-	}
-}
-
-/*
-================
-The engine's late tail (#17, s_reflectionEngine engine)
+The engine's late tail (#17)
 
 Each slot has a tail (snd_reverb.c), made at init, fed by the slot's send
 and playing the slot's room (SPC_ROOM). The tails' outputs add up to one
@@ -657,9 +483,8 @@ void SP_TailsOut( spReflDecode_t *d, float *const *field, float *l, float *r ) {
 	}
 }
 
-// the image sources' early part (#16) over the engine's tail, or over Steam
-// Audio's reflections with the lane (#14), which has their early part:
-// rotated to the listener and added to l and r at the reflections' level
+// the image sources' early part (#16) over the engine's tail: rotated to
+// the listener and added to l and r at the reflections' level
 void SP_TailImagesOut( spReflDecode_t *d, vec3_t axis[3], float *l, float *r ) {
 	float el[SP_MAX_BLOCK], er[SP_MAX_BLOCK], Re[AMB_MAX_CHANNELS * AMB_MAX_CHANNELS], m[3][3];
 	float *we[AMB_MAX_CHANNELS], *in[AMB_MAX_CHANNELS];
@@ -729,63 +554,6 @@ static void SP_ApplyRoom( const spRoomCmd_t *c ) {
 
 
 /*
-With the lane (#14): each slot's send goes to the lane, which plays them
-back delayed, and Steam Audio's paths and the image sources stay here. A
-slot is free once its input has stopped, its paths have rung out and the
-lane has found its reflections rung out since its last send.
-*/
-static void SP_MixLane( float *out ) {
-	const int hold = (int)( SP_REFL_HOLD * dma.speed );
-	const qboolean saPaths = !sp_rs.enginePathing;
-	spLaneState_t st;
-	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
-	spReflSlot_t *slot;
-	int i;
-
-	SPH_PathsSetListener( sp_listener.axis );
-	SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
-	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
-		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold )
-			slot->used = qfalse;
-		if ( slot->sumWeight > 0.0f ) {
-			VectorScale( slot->sumPos, 1.0f / slot->sumWeight, slot->origin );
-			VectorClear( slot->sumPos );
-			slot->sumWeight = 0.0f;
-		}
-		if ( slot->used ) {
-			const qboolean paths = saPaths && SPH_PathsProcess( i, slot->pathFed ? slot->pathIn : NULL );
-			SP_LaneSend( sp_lane, i, slot->fed ? slot->in : NULL );
-			if ( !slot->fed && !slot->pathFed && !paths && SP_LaneQuiet( sp_lane, i ) )
-				slot->used = qfalse;		// rung out
-		}
-		st.active[i] = slot->used;
-		VectorCopy( slot->origin, st.origins[i] );
-		slot->fed = qfalse;
-		slot->pathFed = qfalse;
-	}
-	VectorCopy( sp_listener.origin, st.origin );
-	for ( i = 0; i < 3; i++ )
-		VectorCopy( sp_listener.axis[i], st.axis[i] );
-	st.bounces = sp_rs.reflBounces;
-	st.intervalMs = sp_rs.reflInterval;
-	st.imageMode = sp_rs.imageDest ? sp_rs.imageHandOver : SPH_IMAGES_OFF;
-	st.hrtf = sp_rs.hrtf;
-	st.magls = sp_rs.reflMagLS;
-	SP_LaneEnd( sp_lane, &st );
-
-	SP_LaneOut( sp_lane, l, r );
-	if ( saPaths )
-		SP_PathsOut( &sp_reflDecode, sp_listener.axis, l, r );
-	if ( sp_rs.imageDest == SP_IMAGE_EARLY3 )
-		SP_TailImagesOut( &sp_reflDecode, sp_listener.axis, l, r );
-	for ( i = 0; i < sp_block; i++ ) {
-		out[i * 2] += l[i];
-		out[i * 2 + 1] += r[i];
-	}
-}
-
-
-/*
 The early fill at order 3 (#344) goes into hoa5's bus, so it runs before the
 bus is decoded: every slot's send into its line, then its taps onto the bus.
 The tails read the lines in SP_MixReflections, which then moves them on a
@@ -798,7 +566,7 @@ static void SP_MixFillBus( void ) {
 	spReflSlot_t *slot;
 	int i;
 
-	sp_fillOnBus = sp_rs.slotsActive && !( sp_reflActive && sp_lane ) && sp_rs.reflTail && sp_rs.fill && sp_rs.fillOrder3
+	sp_fillOnBus = sp_rs.slotsActive && sp_rs.reflTail && sp_rs.fill && sp_rs.fillOrder3
 		&& sp_rs.imageDest == SP_IMAGE_HOA5 && sp_renderer == &sr_hoa5 && sp_bus;
 	if ( !sp_fillOnBus )
 		return;
@@ -819,8 +587,6 @@ static void SP_MixFillBus( void ) {
 
 static void SP_MixReflections( float *out ) {
 	const int hold = (int)( SP_REFL_HOLD * dma.speed );
-	vec3_t origins[SP_REFL_SLOTS];
-	qboolean active[SP_REFL_SLOTS];
 	float l[SP_MAX_BLOCK], r[SP_MAX_BLOCK];
 	float field[RVB_OUTPUTS][SP_MAX_BLOCK], *fieldp[RVB_OUTPUTS];
 	qboolean tails = qfalse;
@@ -831,13 +597,6 @@ static void SP_MixReflections( float *out ) {
 
 	if ( !sp_rs.slotsActive )
 		return;
-	if ( sp_reflActive && sp_lane ) {
-		t = sp_rs.profile ? Sys_Microseconds() : 0;
-		SP_MixLane( out );
-		if ( t )
-			SP_Lap( &sp_stageNow[SPS_LANE], t );
-		return;
-	}
 
 	t = sp_rs.profile ? Sys_Microseconds() : 0;
 	if ( sp_rs.reflTail ) {
@@ -847,11 +606,6 @@ static void SP_MixReflections( float *out ) {
 		}
 	}
 
-	if ( sp_reflActive ) {
-		SPH_ReflectionsSetLive( sp_rs.reflBounces, sp_rs.reflInterval );
-		SPH_ReflectionsSetImageSources( sp_rs.imageDest ? sp_rs.imageHandOver : SPH_IMAGES_OFF );
-		SPH_PathingSetRender( sp_rs.pathSource ? 1 : 0 );
-	}
 	for ( i = 0, slot = sp_refl; i < SP_REFL_SLOTS; i++, slot++ ) {
 		// rung out (the engine's tail rings out first, if longer)
 		if ( slot->used && !slot->fed && sp_mixtime - slot->lastFed > hold
@@ -862,13 +616,8 @@ static void SP_MixReflections( float *out ) {
 			VectorClear( slot->sumPos );
 			slot->sumWeight = 0.0f;
 		}
-		active[i] = slot->used;
-		VectorCopy( slot->origin, origins[i] );
 		if ( sp_rs.reflTail && sp_rs.fill && !sp_fillOnBus )
 			SP_FillSend( i, slot->used, slot->fed ? slot->in : NULL );		// the early fill's line (#212)
-		if ( slot->used && sp_reflActive
-			&& !SPH_ReflectionsProcess( i, slot->fed ? slot->in : NULL, slot->pathFed && !sp_rs.enginePathing ? slot->pathIn : NULL ) )
-			slot->used = qfalse;		// rung out
 		if ( slot->used && sp_rs.reflTail && slot->tail ) {
 			tails = qtrue;
 			if ( slot->fed || RVB_Ringing( slot->tail ) || SP_FillTailPending( i ) )
@@ -907,20 +656,8 @@ static void SP_MixReflections( float *out ) {
 		}
 		if ( t )
 			SP_Lap( &sp_stageNow[SPS_REFL_OUT], t );
-		return;
 	}
-	if ( !sp_reflActive )
-		return;		// the engine's pathing alone: the slots' paths are played by SP_MixPaths
-
-	SP_ReflectionsOut( &sp_reflDecode, sp_listener.axis, l, r, qtrue );
-	for ( i = 0; i < sp_block; i++ ) {
-		out[i * 2] += l[i];
-		out[i * 2 + 1] += r[i];
-	}
-
-	SPH_ReflectionsUpdate( sp_listener.origin, sp_listener.axis, (const vec3_t *)origins, active );
-	if ( t )
-		SP_Lap( &sp_stageNow[SPS_REFL_OUT], t );
+	// else the engine's pathing alone: the slots' paths are played by SP_MixPaths
 }
 
 
@@ -1104,9 +841,9 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 	sp->width = 0.0f;
 	sp->distance = 0.0f;
 	VectorCopy( headLocked ? listener->origin : origin, sp->origin );
-	// Steam Audio's reflections handle their own distance falloff and carry
-	// its normalisation; the engine's tail's send is set below
-	sp->reflTarget = masterVol * sp_rs.reflGain * sp_saGain / 256.0f;
+	// the engine's tail's send is set below; with no tail, this weighs the
+	// slots' positions alone (SP_ReflSend)
+	sp->reflTarget = masterVol * sp_rs.reflGain * SP_HRTF_FRONT_LEVEL / 256.0f;
 	// the image sources (#16) apply their own distance law and normalisation
 	sp->imageTarget = masterVol * sp_rs.reflGain / 256.0f;
 
@@ -1172,21 +909,21 @@ void SP_Spatialize( spSpatial_t *sp, const spListener_t *listener, const vec3_t 
 
 	// the engine's tail (#17) plays the room round the sound at the room's
 	// level against the sound 1 m away. Its send falls 3 dB each doubling of
-	// distance past SP_TAIL_NEAR, as Steam Audio's late reverb does on q3dm1;
+	// distance past SP_TAIL_NEAR, as Steam Audio's late reverb did on q3dm1 (#17);
 	// the slot's coupling takes care of rooms the listener isn't in
 	if ( sp_rs.reflTail )
 		sp->reflTarget = masterVol * sp_rs.reflGain / 256.0f * ( straight > SP_TAIL_NEAR ? sqrtf( SP_TAIL_NEAR / straight ) : 1.0f );
 
 	// pathing carries what occlusion takes off the direct sound (judged by
 	// the mid band) round the obstacles, so a sound behind a wall is heard
-	// from the doorway it would come through. Steam Audio scales each path
-	// by 1/length (in metres) and filters it for the bends; the send undoes
+	// from the doorway it would come through. The engine's pathing scales each
+	// path by 1/length (in metres) and filters it for the bends; the send undoes
 	// that 1/r for the straight-line distance and applies the game's own
 	// falloff instead, so an unobstructed path would match the direct sound
 	// and a detour costs straight/path length on top of the bends.
 	if ( sp_rs.pathing && !headLocked && sp->occlTarget[1] > 0.0f ) {
-		// the engine's paths play through the direct sound's renderer, Steam Audio's through its HRTF
-		const float norm = sp_rs.enginePathing ? sp_hrtfGain : sp_saGain;
+		// the engine's paths play through the direct sound's renderer
+		const float norm = sp_hrtfGain;
 		const float lost = 1.0f - powf( 10.0f, -sp->occlTarget[1] / 20.0f );
 		const float metres = MAX( straight / SP_UNITS_PER_METRE, 1.0f );
 		sp->pathTarget = masterVol * atten * metres * sp_rs.pathingGain * norm * lost / 256.0f;

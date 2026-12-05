@@ -18,7 +18,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
 /*
- * snd_reverb.h -- the late tail of the reverberation, with no Steam Audio
+ * snd_reverb.h -- the late tail of the reverberation, the engine's own
  * (#17, option B): a feedback delay network (Jot and Chaigne 1991) whose
  * decay in each band is set by a filter in each of its lines (Jot 1992)
  *

@@ -31,8 +31,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  * For the image sources (#16) it also merges the triangles into planar faces
  * and reads the BSP's tree, leaves and visibility, so a face can be tested
  * against the potentially visible set of a point without the collision code.
- * The materials' acoustic values live here, for Steam Audio's scene and the
- * image sources alike.
+ * The materials' acoustic values live here, for the rooms, the tracer and
+ * the image sources alike.
  */
 
 #include "snd_local.h"
@@ -105,7 +105,7 @@ static void SPG_AddTri( spgBuild_t *b, int i0, int i1, int i2, const vec3_t norm
 
 
 // the name, absorption, scattering and transmission of each material
-// (spMaterial_t); Steam Audio's presets
+// (spMaterial_t); Steam Audio's presets, kept when it was removed (#340)
 const spAcoustics_t spg_acoustics[SP_NUM_MATERIALS] = {
 	{ "stone",	{ 0.05f, 0.07f, 0.08f }, 0.05f, { 0.015f, 0.002f, 0.001f } },	// concrete
 	{ "metal",	{ 0.20f, 0.07f, 0.06f }, 0.05f, { 0.200f, 0.025f, 0.010f } },
@@ -1162,7 +1162,6 @@ void SP_FreeGeometry( spGeometry_t *geom ) {
 	SPG_FreeFaces( geom );
 	SP_FreeVis( &geom->vis );
 	free( geom->probes );
-	free( geom->pathCache );
 	if ( geom->models ) {
 		int i;
 		for ( i = 0; i < geom->numModels; i++ )

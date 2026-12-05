@@ -58,7 +58,7 @@ typedef struct {
 void	PTHV_Init( pthVoices_t *pv, const sndRenderer_t *renderer, srBus_t *bus, float rate );
 // the renderer's voices for every path, made up front so that nothing is
 // allocated while mixing: call it on the game side with the render side
-// stopped (see the thread roles in snd_steamaudio.c); a voice that fails is
+// stopped (see the thread roles in snd_sp_local.h); a voice that fails is
 // panned
 void	PTHV_CreateVoices( pthVoices_t *pv );
 void	PTHV_Free( pthVoices_t *pv );

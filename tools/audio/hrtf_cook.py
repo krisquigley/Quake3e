@@ -1,32 +1,18 @@
 #!/usr/bin/env python3
 """
-HRTF cooker (#8): SimpleFreeFieldHRIR SOFA in; the output's extension picks
-what it writes.
+HRTF cooker (#8): SimpleFreeFieldHRIR SOFA in, .hrtf tables out (s_hrtfData).
+Its .sofa output, written for Steam Audio, went with it (#340).
 
-.sofa: a copy of the input for Steam Audio (s_hrtfFile), whose HRIRs are
-minimum phase, with the magnitude smoothed, and delayed per ear so that the
-two ears differ by the input's low-frequency interaural time difference
-(ITD). With s_hrtfInterpolation nearest, the engine then renders the input's
-ITD with smoothed spectra.
-- Onset: each ear starts 2 samples plus half the largest |ITD| in, so the
-  input's common delay before the first arrival is removed. That delay is
-  latency on every sound (SADIE II D1: 1.70 ms).
-- Length and sample type stay those of the input.
-- The output is a byte copy of the input with only the values of Data.IR
-  replaced. Steam Audio 4.8.1's SOFA reader refuses the file if any
-  attribute is rewritten in place (h5py) or if the file is written anew
-  (netCDF4 1.7.4), so the processing is recorded in <out.sofa>.txt beside
-  it: SADIE II is under the Apache License 2.0, whose section 4(b) asks
-  modified files to carry a notice that they were changed.
-
-.hrtf: the tables the engine's own renderers load (hrtf_tables.py, and the
+The tables are what the engine's renderers load (hrtf_tables.py, and the
 layout in tools/audio/README.md): the measured directions, minimum-phase
 HRIRs with no delay, --taps long (default 128), the per-ear delays, the
 triangulation of the directions with its lookup (hrtf_grid.py), Ambisonics
 binaural decoders at orders 1, 3 and 5 (MagLS above --transition, default
 1.5 kHz; --decoder-taps long, default 128), and the diffuse-field
 interaural coherence per ERB band (hrtf_magls.py). The smallest delay is 0;
-the change notice goes in the file's NOTE chunk. The report
+the change notice goes in the file's NOTE chunk (SADIE II is under the
+Apache License 2.0, whose section 4(b) asks modified files to carry a
+notice that they were changed). The report
 (hrtf_report.py) gives the interpolation error between measured directions
 and the decoders' errors, and the file is read back and checked before the
 cooker ends. For sparse and dense sets (hrtf_sparse.py):
@@ -39,16 +25,15 @@ cooker ends. For sparse and dense sets (hrtf_sparse.py):
 
 The processing is in hrtf_dsp.py.
 
-usage: hrtf_cook.py <in.sofa> <out.sofa|out.hrtf> [--smooth N] [--taps N]
+usage: hrtf_cook.py <in.sofa> <out.hrtf> [--smooth N] [--taps N]
                    [--transition HZ] [--decoder-taps N] [--report out.json]
                    [--upsample N | --decimate DB,US]
-Needs numpy and h5py, and scipy for .hrtf (versions in tools/audio/README.md).
+Needs numpy, h5py and scipy (versions in tools/audio/README.md).
 """
 
 import argparse
 import json
 import os
-import shutil
 import sys
 import time
 
@@ -58,8 +43,7 @@ import numpy as np
 import hrtf_dsp as dsp
 import hrtf_magls as magls
 
-SOFA_MARGIN = 2     # samples before the earliest ear's start in a .sofa output
-TAPS = 128          # HRIR length in a .hrtf output
+TAPS = 128          # HRIR length
 # SOFA source positions are read to this many decimals (degrees, metres), so
 # that copies of a set that differ only by float rounding cook the same
 # tables: SADIE II D1's 2020 and 2024 releases differ by 3e-14 degrees in 72
@@ -117,37 +101,9 @@ def steps_done(args):
                if args.decimate else ""))
 
 
-def write_sofa(src, args):
-    """The .sofa output; returns its report."""
-    bare = dsp.cook(src.ir, src.rate, np.zeros(src.ir.shape[:2]), args.smooth)
-    delay = dsp.ear_delays(src.itd, bare, src.rate, SOFA_MARGIN)
-    out = dsp.cook(src.ir, src.rate, delay, args.smooth)
-    error = (dsp.lowfreq_itd(out, src.rate) - src.itd) / src.rate * 1e6
-    toa = dsp.arrival_times(src.ir)
-    report = {
-        "itd_error_max_us": float(np.abs(error).max()),
-        "itd_error_rms_us": float(np.sqrt((error ** 2).mean())),
-        "first_arrival_before_samples": float(toa.min()),
-        "first_arrival_after_samples": float(delay.min()),
-        "onset_removed_ms": float((toa.min() - delay.min()) / src.rate * 1e3),
-    }
-    print("ITD error after cooking: max %.1f us, RMS %.1f us" % (report["itd_error_max_us"], report["itd_error_rms_us"]))
-    print("first arrival: sample %.2f -> %.2f (%.2f ms of onset removed)"
-          % (report["first_arrival_before_samples"], report["first_arrival_after_samples"], report["onset_removed_ms"]))
-
-    tmp = args.output + ".tmp"
-    shutil.copyfile(src.path, tmp)
-    with h5py.File(tmp, "r+") as f:
-        f["Data.IR"][...] = out.astype(f["Data.IR"].dtype)
-    os.replace(tmp, args.output)
-    with open(args.output + ".txt", "w") as f:
-        f.write(notice(src, args.output, steps_done(args)))
-    return report
-
-
 def write_tables(src, args):
     """The .hrtf output; returns its report."""
-    import hrtf_grid as grid      # scipy: needed for .hrtf only
+    import hrtf_grid as grid      # scipy
     import hrtf_report as report
     import hrtf_sparse as sparse
     import hrtf_tables as tables
@@ -228,32 +184,26 @@ def write_tables(src, args):
     return rep
 
 
-WRITERS = {".sofa": write_sofa, ".hrtf": write_tables}
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input")
-    ap.add_argument("output", help="output file; its extension (%s) picks the format" % ", ".join(WRITERS))
+    ap.add_argument("output", help="output file (.hrtf)")
     ap.add_argument("--smooth", type=int, default=3, help="smooth the magnitude over 1/N octave (0: off)")
-    ap.add_argument("--taps", type=int, default=TAPS, help=".hrtf: HRIR length (default %d)" % TAPS)
+    ap.add_argument("--taps", type=int, default=TAPS, help="HRIR length (default %d)" % TAPS)
     ap.add_argument("--transition", type=float, default=magls.TRANSITION,
-                    help=".hrtf: decoders' frequency in Hz from which MagLS replaces least squares (default %g)" % magls.TRANSITION)
-    ap.add_argument("--decoder-taps", type=int, default=magls.TAPS, help=".hrtf: decoder length (default %d)" % magls.TAPS)
+                    help="decoders' frequency in Hz from which MagLS replaces least squares (default %g)" % magls.TRANSITION)
+    ap.add_argument("--decoder-taps", type=int, default=magls.TAPS, help="decoder length (default %d)" % magls.TAPS)
     ap.add_argument("--report", help="write the figures below as JSON")
     sparse_opts = ap.add_mutually_exclusive_group()
     sparse_opts.add_argument("--upsample", type=int, metavar="N",
-                             help=".hrtf: add the directions of an N-point near-uniform grid between the measured ones "
+                             help="add the directions of an N-point near-uniform grid between the measured ones "
                                   "(for sparse sets; hrtf_sparse.py)")
     sparse_opts.add_argument("--decimate", metavar="DB,US", type=lambda v: [float(x) for x in v.split(",")],
-                             help=".hrtf: drop directions while every one dropped renders from the rest within DB dB "
+                             help="drop directions while every one dropped renders from the rest within DB dB "
                                   "of its spectrum and US us of its ITD (for dense sets; hrtf_sparse.py)")
     args = ap.parse_args()
-    writer = WRITERS.get(os.path.splitext(args.output)[1].lower())
-    if not writer:
-        sys.exit(f"{args.output}: unknown output type; expected {', '.join(WRITERS)}")
-    if (args.upsample or args.decimate) and writer is not write_tables:
-        sys.exit("--upsample and --decimate make .hrtf tables; a .sofa output keeps the input's directions")
+    if os.path.splitext(args.output)[1].lower() != ".hrtf":
+        sys.exit(f"{args.output}: unknown output type; expected .hrtf (the .sofa output went with Steam Audio, #340)")
     if args.decimate and len(args.decimate) != 2:
         sys.exit("--decimate takes two limits: DB,US")
 
@@ -270,7 +220,7 @@ def main():
     print("%d directions at %g Hz, %d taps; " % (src.ir.shape[0], src.rate, src.ir.shape[2])
           + ("1/%d-octave smoothing" % args.smooth if args.smooth else "no smoothing"))
     print("low-frequency ITD: %+.0f us at 90 deg, largest %.0f us" % (report["itd_at_90_deg_us"], report["itd_max_us"]))
-    report.update(writer(src, args))
+    report.update(write_tables(src, args))
     print("wrote", args.output)
 
     if args.report:

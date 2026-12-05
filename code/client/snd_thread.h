@@ -1,7 +1,7 @@
 /*
 ===========================================================================
 Threads, mutexes, atomic flags, wake signals and a thread's priority for
-the sound backends (snd_spatial.c, snd_steamaudio.c and the tracer's
+the sound backends (snd_spatial.c, the sound worker and the tracer's
 workers, snd_tracer.c): Win32 or pthreads.
 
 A flag or counter that one thread writes and another reads is an
