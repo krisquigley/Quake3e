@@ -4230,7 +4230,7 @@ qboolean S_Spatial_Init( soundInterface_t *si ) {
 		"0: from all round, as the engine's tail (default). 1: the tracer's field is traced with its direction too, and each tap of the fill leans toward the energy's mean direction in its band and 10 ms bin, "
 		"so a near wall's side gets more of it and the fill is less wide; it is turned to where the listener faces every block. Takes effect at the next trace: from 0 to 1 the taps glide to their directions over a block, "
 		"from 1 to 0 they step back to all round in the next block, with no glide (#310). "
-		"2: the field is traced at order 3 over the early part, and each tap comes from a direction drawn from that band's and bin's order-3 distribution of energy, "
+		"2: the field is traced at order 3 over the early part, and each tap comes from a direction chosen from that band's and bin's order-3 distribution of energy (herding, #363), "
 		"rendered at order 3 onto hoa5's bus (s_hrtfRenderer hoa5) or the image sources' order-3 early bus, and turned to the listener every block (#344); "
 		"without either bus it plays as 1. Takes effect at the next trace, the taps gliding to their new directions over a block." );
 	// 0.1 and 0 by default, chosen by ear on q3dm1 (#275)
