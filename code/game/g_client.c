@@ -1177,8 +1177,11 @@ void ClientSpawn(gentity_t *ent) {
 
 	// health will count down towards max_health
 	ent->health = client->ps.stats[STAT_HEALTH] = client->ps.stats[STAT_MAX_HEALTH] + 25;
-	// bot tests (tests/bots/run_bot_fight.py): with cheats on, the bot in client slot 0 spawns hurt
-	if ( g_cheats.integer && bot_testhealth.integer > 0 && index == 0 && ( ent->r.svFlags & SVF_BOT ) ) {
+	// bot tests (tests/bots/run_bot_fight.py): with cheats on, the bot in client slot 0 spawns hurt.
+	// sv_cheats is read here, not through g_cheats: a bot's first spawn can come before G_UpdateCvars
+	// has seen the server turn cheats off after loading the map
+	if ( bot_testhealth.integer > 0 && index == 0 && ( ent->r.svFlags & SVF_BOT )
+			&& trap_Cvar_VariableIntegerValue( "sv_cheats" ) ) {
 		ent->health = client->ps.stats[STAT_HEALTH] = bot_testhealth.integer;
 	}
 

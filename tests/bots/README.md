@@ -142,7 +142,8 @@ won't take on an opponent who hasn't seen it. With `bot_fightretreat 1`
 - **It fights when running can't work:** the enemy is in sight and either
   close (400 units) and facing it, or there is no health or armour item
   within 3 seconds' run (1.5 seconds when the enemy has just hit it and
-  faces it). A retreating bot turns back to fight when that becomes true.
+  faces it). A retreating bot turns back to fight when that becomes true,
+  or when the enemy looks weaker (below), and for nothing else.
 - **It finishes a weaker enemy:** it counts the damage it deals its enemy,
   and the damage it sees the enemy take, over the last 10 seconds, and
   fights and chases while that leaves the enemy less than its own health
@@ -159,15 +160,17 @@ won't take on an opponent who hasn't seen it. With `bot_fightretreat 1`
 - **It shoots while retreating:** every bot aims at an enemy in sight while
   retreating; before, only those with attack skill above 0.3 did.
 - **It doesn't ignore a close enemy:** an opponent who hasn't seen it is
-  left alone only beyond 500 units.
+  left alone only beyond 500 units. That choice is made as before, from the
+  bot's own health and weapons: the questions above are about the enemy it
+  already has, so they aren't asked about a new one.
 
 ### How it measures
 
 - **Duels.** Two skill 5 bots, sarge and hunter by default, `sv_fps 40`,
   `bot_thinktime 25`, in deterministic mode (`com_deterministic 1`) as
   above; `timescale` is never used. The bot in client slot 0 spawns with 40
-  health every life (`bot_testhealth`, a cheat cvar, so the map is started
-  with `devmap`); its opponent spawns with the usual 125. Both play with the
+  health every life (`bot_testhealth`, which works only with cheats on, so
+  the map is started with `devmap`); its opponent spawns with the usual 125. Both play with the
   same `bot_fightretreat`.
 - **`bot_fightstats N`** makes every bot print its totals every N game
   seconds: seconds with an opponent alive, in sight and within 500 units
@@ -187,28 +190,28 @@ Linux x86-64, 40 seeds × 5 game minutes per map; the hurt bot's totals.
 | Hurt bot | Map | Cvar | Close | Unengaged | Drops per close minute | Retreating | Shots retreating | Kills | Deaths |
 |---|---|---|---|---|---|---|---|---|---|
 | sarge | q3tourney2 | 0 | 598 s | 88% | 10.0 | 1454 s | 4147 | 65 | 648 |
-| sarge | q3tourney2 | 1 | 584 s | 28% | 1.4 | 476 s | 1414 | 94 | 653 |
+| sarge | q3tourney2 | 1 | 620 s | 31% | 1.6 | 535 s | 1749 | 112 | 682 |
 | sarge | q3dm17 | 0 | 901 s | 92% | 1.5 | 4970 s | 21035 | 244 | 1277 |
-| sarge | q3dm17 | 1 | 930 s | 30% | 0.8 | 1664 s | 7257 | 263 | 1291 |
+| sarge | q3dm17 | 1 | 934 s | 33% | 0.4 | 1974 s | 9030 | 251 | 1373 |
 | hunter | q3tourney2 | 0 | 722 s | 68% | 11.8 | 1231 s | 5855 | 496 | 265 |
-| hunter | q3tourney2 | 1 | 681 s | 19% | 0.7 | 519 s | 1236 | 465 | 296 |
+| hunter | q3tourney2 | 1 | 730 s | 22% | 0.7 | 572 s | 1662 | 477 | 313 |
 | hunter | q3dm17 | 0 | 951 s | 87% | 3.5 | 4991 s | 12415 | 694 | 697 |
-| hunter | q3dm17 | 1 | 911 s | 27% | 0.4 | 1835 s | 5810 | 715 | 804 |
+| hunter | q3dm17 | 1 | 989 s | 30% | 0.3 | 2148 s | 6558 | 697 | 833 |
 
-- The hurt bot stays in the fight: unengaged for 29% of its close time
-  instead of 90% (sarge), 24% instead of 79% (hunter), and it drops a fight
+- The hurt bot stays in the fight: unengaged for 32% of its close time
+  instead of 90% (sarge), 27% instead of 79% (hunter), and it drops a fight
   with the enemy close and in sight about once a minute (sarge) or every
   two minutes (hunter) of close time, instead of five and seven times a
   minute.
-- It retreats a third as long. While it does, it fires about as often as
-  before (sarge 4.1 shots a second against 3.9, hunter 3.0 against 2.9):
+- It retreats about 40% as long. While it does, it fires about as often as
+  before (sarge 4.3 shots a second against 3.9, hunter 3.0 against 2.9):
   skill 5 bots already aimed while retreating, so the change there only
   reaches bots with attack skill 0.3 or less.
-- Sarge, aggressive and careless, kills 16% more (357 against 309, paired
-  t +1.8) and dies as often. Hunter, as careful as he is aggressive, kills
-  as often (1180 against 1190) and dies 14% more (1100 against 962): a bot
-  at 40 health that stands and fights a full-health one loses more of
-  those fights than it would by running.
+- Sarge, aggressive and careless, kills 17% more (363 against 309, paired
+  t +2.1) and dies 7% more (2055 against 1925). Hunter, as careful as he
+  is aggressive, kills as often (1174 against 1190) and dies 19% more
+  (1146 against 962): a bot at 40 health that stands and fights a
+  full-health one loses more of those fights than it would by running.
 - With the cvar at 0 the game code plays exactly as before: deterministic
   four-bot matches on q3dm17, q3tourney2 and q3dm6, seeds 1–5, give the same
   first 150 kills with this game code and with main's.
