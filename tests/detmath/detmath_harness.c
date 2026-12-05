@@ -127,8 +127,9 @@ int main( void ) {
 	for ( i = 0; i < (int)( sizeof( specials ) / sizeof( specials[0] ) ); i++ )
 		add( &st[6], DM_Exp( specials[i] ), exp( (double)specials[i] ), 1 );
 
-	/* log10: game-sized is the tracer's decay curve (TR_Decay), levels in (0, 1] of every
-	   exponent from the raw bits, subnormals included; then every positive float */
+	/* log10: game-sized is the tracer's decay curve (TR_Decay), levels in (0, 1] from
+	   random bits, so of every exponent, subnormals included; then random positive
+	   floats across every exponent, up to 3.4e38 */
 	for ( i = 0; i < 200000; i++ ) {
 		float x = fabsf( i < 100000 ? random_float( 1.0f ) : random_float( 3.4e38f ) );
 		add( &st[7], DM_Log10( x ), log10( (double)x ), i >= 100000 );
