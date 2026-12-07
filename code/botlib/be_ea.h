@@ -63,7 +63,7 @@ void EA_EndRegular(int client, float thinktime);
 void EA_GetInput(int client, float thinktime, bot_input_t *input);
 void EA_ResetInput(int client);
 //bot_faceMove (#381)
-void EA_RouteDir(int client, const vec3_t dir);
+void EA_RouteDir(int client, const vec3_t dir, int viewneeded);
 int EA_FaceMoveState(int client);
 //setup and shutdown routines
 int EA_Setup(void);

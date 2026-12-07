@@ -3862,7 +3862,9 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 
 	BotMoveToGoal2(result, movestate, goal, travelflags);
 	ms = BotMoveStateFromHandle(movestate);
-	if (ms && !result->failure) EA_RouteDir(ms->client, result->movedir);
+	if (ms && !result->failure)
+		EA_RouteDir(ms->client, result->movedir, result->flags &
+			(MOVERESULT_MOVEMENTVIEW|MOVERESULT_SWIMVIEW|MOVERESULT_MOVEMENTVIEWSET|MOVERESULT_MOVEMENTWEAPON));
 } //end of the function BotMoveToGoal
 //===========================================================================
 //

@@ -58,6 +58,7 @@ static bot_input_t *botinputs;
 #define FM_MAXTURN			360.0f	//degrees a second at most
 #define FM_DIRSMOOTH		0.15f	//seconds: time constant of the travel direction
 #define FM_ROUTEAGE			0.5f	//seconds a route direction from BotMoveToGoal stays usable
+#define FM_VIEWHOLD			1.0f	//seconds the game keeps the view after movement needed it
 #define FM_TELEPORT			160.0f	//units moved in one frame: teleported or respawned
 #define FM_VIEWHEIGHT		26.0f	//DEFAULT_VIEWHEIGHT
 #define FM_ET_PLAYER		1		//entity type of players, as in the game
@@ -70,6 +71,7 @@ typedef struct ea_face_s
 	float aimtime;				//last time the game's view aimed at a visible player
 	float resettime;			//last EA_ResetInput
 	float routetime;			//last BotMoveToGoal
+	float viewtime;				//last time movement needed the game's view
 	vec3_t routedir;			//its direction along the route
 	vec3_t gameview;			//the view the game asked for last time
 	vec3_t view;				//the view sent
@@ -81,6 +83,7 @@ typedef struct ea_face_s
 
 static ea_face_t *eaface;
 static libvar_t *bot_faceMove;
+static libvar_t *bot_faceMoveClients;	//bit mask of the client slots it is for, 0 all (for A/B tests)
 
 //===========================================================================
 //
@@ -465,27 +468,34 @@ void EA_EndRegular(int client, float thinktime)
 {
 } //end of the function EA_EndRegular
 //===========================================================================
-//
-// Parameter:			-
-// Returns:				-
-// Changes Globals:		-
-//===========================================================================
-//===========================================================================
 // The direction along the route BotMoveToGoal moves the bot in: the view
 // faces it in preference to the move direction, which zig-zags while
-// strafe-jumping.
+// strafe-jumping. viewneeded: the movement uses the view (ladders, water
+// jumps, the grapple, rocket jumps), so the game's view is sent unchanged.
 //===========================================================================
-void EA_RouteDir(int client, const vec3_t dir)
+void EA_RouteDir(int client, const vec3_t dir, int viewneeded)
 {
 	ea_face_t *f;
 
 	if (!eaface || client < 0 || client >= botlibglobals.maxclients) return;
 	f = &eaface[client];
+	if (viewneeded) f->viewtime = AAS_Time();
 	VectorCopy(dir, f->routedir);
 	f->routedir[2] = 0;
 	if (VectorNormalize(f->routedir) < 0.1f) return;
 	f->routetime = AAS_Time();
 } //end of the function EA_RouteDir
+//===========================================================================
+// bot_faceMove is on for this bot
+//===========================================================================
+static int EA_FaceMoveOn(int client)
+{
+	int mask;
+
+	if (!bot_faceMove || !bot_faceMove->value) return qfalse;
+	mask = bot_faceMoveClients ? (int) bot_faceMoveClients->value : 0;
+	return !mask || (client < 31 && (mask & (1 << client)));
+} //end of the function EA_FaceMoveOn
 //===========================================================================
 // True when the game's view aims at a visible player, or turns towards one
 // fast: the game is fighting, or about to.
@@ -495,8 +505,9 @@ static int EA_FaceAiming(int client, const ea_face_t *f, const vec3_t view, floa
 	aas_entityinfo_t self, ent;
 	vec3_t eye, target, dir, forward, oldforward, zero = {0, 0, 0};
 	float dist, c, oldc, mincos;
+	static const float heights[3] = {8, 28, -16};
 	bsp_trace_t trace;
-	int i;
+	int i, j;
 
 	AAS_EntityInfo(client, &self);
 	VectorCopy(self.origin, eye);
@@ -525,8 +536,14 @@ static int EA_FaceAiming(int client, const ea_face_t *f, const vec3_t view, floa
 			if (c < -1) c = -1;
 			if (RAD2DEG(acos(oldc) - acos(c)) < FM_AIMTURN * dt) continue;
 		} //end if
-		trace = AAS_Trace(eye, zero, zero, target, client, CONTENTS_SOLID);
-		if (trace.fraction >= 1.0f) return qtrue;
+		//any of the feet, the chest or the head in sight
+		for (j = 0; j < 3; j++)
+		{
+			VectorCopy(ent.origin, target);
+			target[2] += heights[j];
+			trace = AAS_Trace(eye, zero, zero, target, client, CONTENTS_SOLID);
+			if (trace.fraction >= 1.0f) return qtrue;
+		} //end for
 	} //end for
 	return qfalse;
 } //end of the function EA_FaceAiming
@@ -571,6 +588,9 @@ static void EA_FaceMove(int client, const bot_input_t *bi, bot_input_t *input)
 	if (self.valid && EA_FaceAiming(client, f, bi->viewangles, dt)) f->aimtime = now;
 	VectorCopy(bi->viewangles, f->gameview);
 	f->fighting = now - f->attacktime < FM_ATTACKHOLD || now - f->aimtime < FM_AIMHOLD;
+	//moves relative to the view: forward on a ladder, say
+	if (bi->actionflags & (ACTION_MOVEFORWARD|ACTION_MOVEBACK|ACTION_MOVELEFT|ACTION_MOVERIGHT))
+		f->viewtime = now;
 	//the way the bot travels: along its route, else the way it moves
 	moving = qfalse;
 	if (bi->speed > 0 && !bi->dir[2])
@@ -593,9 +613,10 @@ static void EA_FaceMove(int client, const bot_input_t *bi, bot_input_t *input)
 			if (VectorNormalize(f->traveldir) < 0.1f) VectorCopy(dir, f->traveldir);
 		} //end else
 	} //end if
-	//the game's view, unchanged: off, fighting, swimming or climbing (the
-	//move direction then depends on the pitch), or just spawned or teleported
-	if (!bot_faceMove || !bot_faceMove->value || f->fighting || bi->dir[2] || reset)
+	//the game's view, unchanged: off, fighting, movement that uses the view
+	//(swimming or climbing, where the move direction depends on the pitch,
+	//ladders, rocket jumps), or just spawned or teleported
+	if (!EA_FaceMoveOn(client) || f->fighting || bi->dir[2] || now - f->viewtime < FM_VIEWHOLD || reset)
 	{
 		f->facing = qfalse;
 		VectorCopy(bi->viewangles, f->view);
@@ -697,8 +718,10 @@ int EA_Setup(void)
 	{
 		eaface[i].time = -1;
 		eaface[i].routetime = -999;
+		eaface[i].viewtime = -999;
 	} //end for
 	bot_faceMove = LibVar("bot_faceMove", "0");
+	bot_faceMoveClients = LibVar("bot_faceMoveClients", "0");
 	return BLERR_NOERROR;
 } //end of the function EA_Setup
 //===========================================================================
@@ -714,4 +737,5 @@ void EA_Shutdown(void)
 	FreeMemory(eaface);
 	eaface = NULL;
 	bot_faceMove = NULL;
+	bot_faceMoveClients = NULL;
 } //end of the function EA_Shutdown
