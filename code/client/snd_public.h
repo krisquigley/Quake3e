@@ -67,4 +67,11 @@ void S_DisplayFreeMemory(void);
 
 void S_ClearSoundBuffer( void );
 
+// sound test emitters placed in a level (snd_emitter.c, #387)
+void S_Emitter_f( void );
+void S_Emitter_Frame( void );
+void S_Emitter_Clear( void );
+void S_Emitter_SoundShutdown( void );
+void S_Emitter_Listener( const vec3_t head, vec3_t axis[3] );
+
 void SNDDMA_Activate( void );

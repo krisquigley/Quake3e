@@ -1153,6 +1153,7 @@ Q3OBJ = \
   $(B)/client/snd_wavelet.o \
   \
   $(B)/client/snd_main.o \
+  $(B)/client/snd_emitter.o \
   $(B)/client/snd_spatial.o \
   $(B)/client/snd_sp_link.o \
   $(B)/client/snd_sp_mixer.o \

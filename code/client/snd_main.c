@@ -223,6 +223,7 @@ S_Respatialize
 void S_Respatialize( int entityNum, const vec3_t origin,
 		vec3_t axis[3], int inwater )
 {
+	S_Emitter_Listener( origin, axis );
 	if( si.Respatialize ) {
 		si.Respatialize( entityNum, origin, axis, inwater );
 	}
@@ -249,6 +250,7 @@ S_Update
 */
 void S_Update( int msec )
 {
+	S_Emitter_Frame();	// after the cgame's frame, before the mix
 	if ( si.Update ) {
 		si.Update( msec );
 	}
@@ -576,6 +578,7 @@ void S_Init( void )
 		Cmd_AddCommand( "s_stop", S_StopAllSounds );
 		Cmd_AddCommand( "s_info", S_SoundInfo );
 		Cmd_AddCommand( "s_profile", S_Profile_f );
+		Cmd_AddCommand( "s_emitter", S_Emitter_f );
 
 		cv = Cvar_Get( "s_backend", "base", CVAR_ARCHIVE_ND | CVAR_LATCH );
 		Cvar_SetDescription( cv, "Sound backend:\n"
@@ -634,6 +637,8 @@ void S_Shutdown( void )
 	Cmd_RemoveCommand( "s_stop" );
 	Cmd_RemoveCommand( "s_info" );
 	Cmd_RemoveCommand( "s_profile" );
+	Cmd_RemoveCommand( "s_emitter" );
+	S_Emitter_SoundShutdown();
 
 	S_CodecShutdown();
 
