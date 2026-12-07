@@ -3283,10 +3283,13 @@ typedef struct {
 	int statsnextsound;
 	int inview[MAX_CLIENTS];			//in view at the last stats think
 	float firestart[MAX_CLIENTS];		//when it fired unseen nearby, 0 = no pending shot
+	int firebehind[MAX_CLIENTS];		//that shot was in line of sight, outside the view
+	int los[MAX_CLIENTS];				//in line of sight at the last stats think
 	int lastdamaged[MAX_CLIENTS];		//when it last hurt this bot, ms
+	int investigated;					//the opponent + 1 BotHearingInvestigate chose this think
 	int heard, soundturns, soundfound, investigations;
-	int unseenfire, firereactions;
-	float firereactiontime;
+	int unseenfire, firereactions, behindfire, behindreactions;
+	float firereactiontime, behindreactiontime;
 	int ambushes, ambushes_heard;
 } bot_perception_t;
 
@@ -3682,6 +3685,7 @@ void BotPerceptionFrame(bot_state_t *bs) {
 	if (!BotPerceptionAvailable()) return;
 	pc->soundlook_prev = pc->soundlook;
 	pc->soundlook = 0;
+	pc->investigated = 0;
 	if (BotIsDead(bs) || BotIsObserver(bs)) {
 		for (i = 0; i < MAX_CLIENTS; i++) BotPerceptionForget(pc, i);
 		pc->nextsound = botsoundcount;
@@ -3724,7 +3728,7 @@ void BotPerceptionFrame(bot_state_t *bs) {
 	for (i = 0; i < ran && i < n; i++) {
 		BotPerceptionStore(pc, targets[i], &results[i]);
 		//bot_perceptionstats: spotted after turning toward its sound
-		if ((results[i].flags & PER_NEW) && pc->soundturntime[targets[i]] > FloatTime() - 2) {
+		if ((results[i].flags & PER_NEW) && pc->soundturntime[targets[i]] && pc->soundturntime[targets[i]] > FloatTime() - 2) {
 			pc->soundfound++;
 			pc->soundturntime[targets[i]] = 0;
 		}
@@ -3895,7 +3899,8 @@ BotHearingInvestigate
 
 bot_hearing, for Seek LTG when no enemy is in sight: the opponent the bot
 heard most recently, in the last second, within 1500 units and with
-confidence 0.4 or more, becomes its enemy if it wants to chase it, and its
+confidence 0.4 or more, and in a sound newer than the last one it went to
+see about, becomes its enemy if it wants to chase it, and its
 last known position is where the sound seemed to come from. Returns qtrue
 for the node to chase it there (Battle Chase), which ends when the bot
 spots it, reaches the spot or forgets it.
@@ -3912,6 +3917,8 @@ int BotHearingInvestigate(bot_state_t *bs) {
 		if (pc->flags[i] & PER_SPOTTED) return qfalse;
 		if (!(pc->flags[i] & PER_KNOWN) || pc->confidence[i] < 0.4) continue;
 		if (!BotKnownFromSound(pc, i) || pc->soundtime[i] < level.time - 1000) continue;
+		//a sound it already went to see about (the chase may have ended at once, at the spot)
+		if (pc->soundtime[i] <= pc->chasesound) continue;
 		VectorSubtract(pc->known[i], bs->origin, dir);
 		if (VectorLengthSquared(dir) > Square(1500)) continue;
 		if (best < 0 || pc->soundtime[i] > pc->soundtime[best]) best = i;
@@ -3927,6 +3934,7 @@ int BotHearingInvestigate(bot_state_t *bs) {
 	bs->lastenemyareanum = areanum;
 	pc->chasesound = pc->soundtime[best];
 	pc->investigations++;
+	pc->investigated = best + 1;
 	return qtrue;
 }
 
@@ -3966,8 +3974,9 @@ bot prints:
   reactions: of those, how many became its enemy while still in view, and
   the mean time from coming into view to that; missed: it left view first
   (sights where the bot took on someone else count as neither);
-- acquired: new enemies; of those, unseen: not in view at that moment, and
-  no los: not even in line of sight;
+- acquired: new enemies, but for one the bot goes to see after hearing it
+  (an investigation, below); of those, unseen: not in view at that moment,
+  and no los: not even in line of sight;
 - turns to unseen: the bot's ideal view came onto an opponent (within 20
   degrees) that had not been in view for 2 seconds; to enemy: of those,
   to its own enemy, so meant; unknown: of those, to an enemy the bot had
@@ -3980,7 +3989,9 @@ bot prints:
 - unseen fire: an opponent within 1000 units fired while not in view (the
   truth, as above), whether the bot heard it or not; fire reactions: of
   those, how often the bot had the shooter in view within 3 seconds, and
-  the mean time to that;
+  the mean time to that; behind: the shots of those from an opponent in
+  line of sight, outside the view (so the bot only had to turn), with
+  their reactions and mean time;
 - ambushes: an opponent started hurting the bot (its first hit in 5
   seconds) while not in view; heard first: of those, how often the bot had
   heard that opponent in the 3 seconds before;
@@ -4048,8 +4059,8 @@ void BotPerceptionStats(bot_state_t *bs) {
 					pc->sightstart[i] = 0;
 				}
 			}
-			//a new enemy
-			if (bs->enemy == i && pc->lastenemy != i + 1) {
+			//a new enemy (one to investigate by sound counts as an investigation instead)
+			if (bs->enemy == i && pc->lastenemy != i + 1 && pc->investigated != i + 1) {
 				pc->acquired++;
 				if (!inview) pc->acquired_unseen++;
 				if (!los) pc->acquired_nolos++;
@@ -4073,11 +4084,16 @@ void BotPerceptionStats(bot_state_t *bs) {
 			}
 			if (inview) pc->lastinview[i] = now;
 			pc->inview[i] = inview;
+			pc->los[i] = los;
 			//a shot it didn't see: until it has the shooter in view, for 3 seconds
 			if (pc->firestart[i]) {
 				if (inview) {
 					pc->firereactions++;
 					pc->firereactiontime += now - pc->firestart[i];
+					if (pc->firebehind[i]) {
+						pc->behindreactions++;
+						pc->behindreactiontime += now - pc->firestart[i];
+					}
 					pc->firestart[i] = 0;
 				}
 				else if (pc->firestart[i] < now - 3) {
@@ -4098,12 +4114,15 @@ void BotPerceptionStats(bot_state_t *bs) {
 			if (VectorLengthSquared(dir) > Square(1000)) continue;
 			pc->unseenfire++;
 			pc->firestart[i] = snd->time * 0.001;
+			pc->firebehind[i] = pc->los[i];
+			if (pc->los[i]) pc->behindfire++;
 		}
 	}
 	else {
 		for (i = 0; i < MAX_CLIENTS; i++) {
 			pc->firestart[i] = 0;
 			pc->inview[i] = qfalse;
+			pc->los[i] = qfalse;
 		}
 	}
 	pc->statsnextsound = botsoundcount;
@@ -4114,11 +4133,14 @@ void BotPerceptionStats(bot_state_t *bs) {
 	G_Printf("bot perception: client %d %s: sights %d, reactions %d, reaction %.3f s, missed %d, "
 		"acquired %d, unseen %d, no los %d, turns to unseen %d, to enemy %d, unknown %d, "
 		"heard %d, sound turns %d, found %d, investigations %d, unseen fire %d, fire reactions %d, fire reaction %.3f s, "
+		"behind %d, reactions %d, reaction %.3f s, "
 		"ambushes %d, heard first %d, kills %d, deaths %d, score %d (perception %d, hearing %d)\n",
 		bs->client, name, pc->sights, pc->reactions, pc->reactions ? pc->reactiontime / pc->reactions : 0,
 		pc->missed, pc->acquired, pc->acquired_unseen, pc->acquired_nolos, pc->turns_unseen, pc->turns_enemy, pc->turns_unknown,
 		pc->heard, pc->soundturns, pc->soundfound, pc->investigations, pc->unseenfire, pc->firereactions,
-		pc->firereactions ? pc->firereactiontime / pc->firereactions : 0, pc->ambushes, pc->ambushes_heard,
+		pc->firereactions ? pc->firereactiontime / pc->firereactions : 0,
+		pc->behindfire, pc->behindreactions, pc->behindreactions ? pc->behindreactiontime / pc->behindreactions : 0,
+		pc->ambushes, pc->ambushes_heard,
 		bs->num_kills, bs->num_deaths, client->ps.persistant[PERS_SCORE], BotPerceptionOn(), BotHearingOn());
 }
 
