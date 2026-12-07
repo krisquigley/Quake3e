@@ -374,6 +374,7 @@ def list_maps(basepath, mod):
 
 
 _probe_cache = {}
+_found_cache = {}
 
 
 def binary_strings(path):
@@ -385,6 +386,18 @@ def binary_strings(path):
         with open(path, "rb") as f:
             _probe_cache[key] = f.read()
     return _probe_cache[key]
+
+
+def binary_has(path, name):
+    """Whether the file holds name as a C string. Searching the 4 MB engine
+    for every option took about 0.1 s a redraw, so the answer is kept until
+    the file changes."""
+    if not path:
+        return False
+    key = (path, os.path.getmtime(path), name)
+    if key not in _found_cache:
+        _found_cache[key] = name.encode() + b"\0" in binary_strings(path)
+    return _found_cache[key]
 
 
 class State:
@@ -426,7 +439,7 @@ class State:
             path = os.path.join(os.path.dirname(path), opt["probe_in"])
             if not os.path.isfile(path):
                 return False
-        return probe.encode() + b"\0" in binary_strings(path)
+        return binary_has(path, probe)
 
     def visible(self, opt):
         modes = opt.get("modes")
