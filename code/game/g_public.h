@@ -405,7 +405,8 @@ typedef enum {
 	G_DETERMINISTIC_MATH = 1000,	// ( int enable ): see trap_DeterministicMath_KQ
 	G_PHYSICS_BATCH = 1001,		// ( cmds, cmdBytes, results, resultBytes ): see trap_PhysicsBatch_KQ
 	G_SKELETON_BATCH = 1002,	// ( cmds, cmdBytes, results, resultBytes ): see trap_SkeletonBatch_KQ
-	G_SET_RELEVANCE = 1003		// ( const char *provider, const char *params ): see trap_SetRelevance_KQ
+	G_SET_RELEVANCE = 1003,		// ( const char *provider, const char *params ): see trap_SetRelevance_KQ
+	G_PERCEPTION_BATCH = 1004	// ( cmds, cmdBytes, results, resultBytes ): see trap_PerceptionBatch_KQ
 
 } gameImport_t;
 

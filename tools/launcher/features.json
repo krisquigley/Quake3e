@@ -283,9 +283,9 @@
       "options": [
         { "id": "bots", "label": "Bots", "type": "text", "default": "", "modes": ["play", "dedicated"],
           "help": "Comma-separated bot names to add, e.g. sarge,doom (CPMA: arQon,rat,aph). Empty for none." },
-        { "id": "bot_skill", "label": "Bot skill", "type": "number", "default": 2, "min": 1, "max": 5, "step": 1,
+        { "id": "bot_skill", "label": "Bot skill", "type": "number", "default": 2, "min": 1, "max": 100, "step": 1,
           "set": "g_spSkill", "modes": ["play", "dedicated"],
-          "help": "1 (I can win) to 5 (nightmare), for the bots above and for /addbot without a skill (g_spSkill). 2 (hurt me plenty) by default, as in the game." },
+          "help": "For the bots above and for /addbot without a skill (g_spSkill). baseq3: 1 (I can win) to 5 (nightmare), 2 (hurt me plenty) by default; it takes no more than 5. CPMA: 1 to 100, where 1-5 is id's bot AI and 6 and above is CPMA's own; above 5 it is mostly an aim modifier, about human aim at 80 (CPMA's changelog)." },
         { "id": "bot_minplayers", "label": "Fill with bots to", "type": "number", "default": 0, "min": 0, "max": 16, "step": 1,
           "set": "bot_minplayers", "probe": "bot_minplayers", "modes": ["play", "dedicated"],
           "help": "The game adds or removes bots so there are at least this many players (in team games, on each team), at Bot skill. 0 (default) is off. Switchable in game (bot_minplayers)." },

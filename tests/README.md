@@ -100,6 +100,7 @@ tests/relevance/run_relevance.py              # bsp, everyone and interest provi
 tests/compat/run_compat.py
 tests/bots/run_bot_speed.py
 tests/bots/run_bot_fight.py                     # needs qvm-pk3
+tests/bots/run_bot_perception.py                # needs qvm-pk3
 tests/bots/run_bot_facemove.py                  # --mod cpma --bots arQon,rat
 tests/physics/run_qvm_physics.py
 tests/skeleton/run_qvm_skeleton.py

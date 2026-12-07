@@ -418,6 +418,8 @@ void		PhysVM_Free( vmIndex_t index );
 qboolean	PhysVM_Available( void );	// built with USE_JOLT
 intptr_t	SkelVM_Batch( vm_t *vm, intptr_t cmds, int cmdBytes, intptr_t results, int resultBytes );
 void		SkelVM_Free( vmIndex_t index );
+// trap_PerceptionBatch_KQ (perc_vm.c): view cone, spotting and memory; keeps no state
+intptr_t	PercVM_Batch( vm_t *vm, intptr_t cmds, int cmdBytes, intptr_t results, int resultBytes );
 void	*VM_SinFunc( vmIndex_t index );		// float (*)( float ) for JITs that call sin/cos directly
 void	*VM_CosFunc( vmIndex_t index );
 void	VM_Clear(void);

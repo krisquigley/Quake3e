@@ -2,6 +2,7 @@
 
 - [Movement](#bot-movement-tests-75): `run_bot_speed.py`, `bot_strafejump` (#75).
 - [A fighting retreat](#a-fighting-retreat-373): `run_bot_fight.py`, `bot_fightretreat` (#373).
+- [Perception](#perception-vision-and-memory-374): `run_bot_perception.py`, `bot_perception` (#374).
 - [Facing the way of travel](#facing-the-way-of-travel-381): `run_bot_facemove.py`, `bot_faceMove` (#381).
 
 ## Bot movement tests (#75)
@@ -214,8 +215,102 @@ Linux x86-64, 40 seeds × 5 game minutes per map; the hurt bot's totals.
   (1146 against 962): a bot at 40 health that stands and fights a
   full-health one loses more of those fights than it would by running.
 - With the cvar at 0 the game code plays exactly as before: deterministic
-  four-bot matches on q3dm17, q3tourney2 and q3dm6, seeds 1–5, give the same
+  four-bot matches on q3dm17, q3tourney2 and q3dm6, and CTF on q3ctf1, seeds
+  1–5, give the same
   first 150 kills with this game code and with main's.
+
+## Perception: vision and memory (#374)
+
+`run_bot_perception.py` measures what `bot_perception` does: whether bots
+still find enemies through walls or behind them, and how long they take to
+react to someone who comes into view. It plays the same matches with the
+cvar off and on.
+
+```
+make release BUILD_CLIENT=0 && make qvm-pk3
+tests/bots/run_bot_perception.py                     # q3dm6, q3dm17, q3tourney2 x 10 seeds: about 5 s
+tests/bots/run_bot_perception.py --maps q3dm17 --seeds 3 --verbose
+```
+
+It needs retail `baseq3` and this repo's game code (`zz-quake3e-game.pk3`).
+
+### What the cvar does
+
+Without it a bot takes on any enemy in line of sight within a field of view
+of 90 to 171 degrees, by distance, and in any direction (360 degrees) when
+it has just been hurt or the enemy is shooting; once it has an enemy it
+knows where that enemy is whenever there is line of sight, in any direction.
+With `bot_perception 1` (`code/game/ai_dmq3.c`, `ai_dmnet.c`) the bot
+perceives through the engine's `trap_PerceptionBatch_KQ`
+(`code/qcommon/perc_batch.h`, [game.md](../../docs/game-api/game.md#ai-perception-trap_perceptionbatch_kq)):
+
+- **A view cone.** It takes on only an enemy it has spotted in its 120
+  degree view cone, whatever happens to it. Spotting takes time: 0.15 to
+  0.45 seconds at the centre of view within 512 units, by the bot's
+  alertness, longer towards the edge of the cone and further away, shorter
+  for a moving enemy. Line of sight is `BotEntityVisible`'s traces, as
+  before.
+- **Tracking.** It keeps track of the enemy it fights within 180 degrees
+  while it has line of sight; outside that, or behind a wall, the enemy is
+  out of sight and it chases as before.
+- **When hit**, unless it has the attacker in sight, it learns only roughly
+  where the hit came from: within 48 units plus 30% of the distance.
+- **It looks where an enemy was.** Walking with no enemy in sight, it looks
+  at where it last saw an enemy, or roughly where a hit came from, while it
+  still remembers (confidence above 0.25: about 3 seconds); an enemy out of
+  sight is aimed at where the bot remembers it.
+- **It loses track.** Memory fades over 4 seconds; a chase also ends when the bot
+  has no idea any more where its enemy is (before, only after 10 seconds or at
+  the last seen spot), and it stops aiming at an enemy it has forgotten.
+- **Team modes too.** An enemy flag or cube carrier counts as visible, and
+  an enemy counts in the team AI's tally of visible players, only once the
+  bot has spotted it. Team mates are still seen in every direction.
+
+`bot_perceptionstats N` prints each bot's totals every N game seconds, with
+the cvar on or off; `run_bot_perception.py` explains the fields.
+
+### Results
+
+Linux x86-64, four skill 5 bots (sarge, doom, xaero, hunter) in a free for
+all, 10 seeds × 5 game minutes per map, deterministic mode; totals over the
+bots.
+
+| Map | Cvar | Reactions | Reaction time | Enemies taken on | Unseen | No line of sight | Turns to an unseen enemy | Without memory of it | Kills | Deaths |
+|---|---|---|---|---|---|---|---|---|---|---|
+| q3dm6 | 0 | 972 | 0.125 s | 2250 | 880 | 0 | 1006 | 1006 | 681 | 703 |
+| q3dm6 | 1 | 1547 | 0.199 s | 1834 | 0 | 0 | 173 | 1 | 688 | 720 |
+| q3dm17 | 0 | 710 | 0.083 s | 7495 | 2505 | 0 | 1412 | 1412 | 1219 | 1388 |
+| q3dm17 | 1 | 2235 | 0.180 s | 5729 | 0 | 0 | 36 | 0 | 1075 | 1244 |
+| q3tourney2 | 0 | 1266 | 0.111 s | 3277 | 1166 | 0 | 1200 | 1200 | 928 | 955 |
+| q3tourney2 | 1 | 1929 | 0.195 s | 2518 | 0 | 0 | 182 | 4 | 871 | 891 |
+| all | 0 | 2948 | 0.109 s | 13022 | 4551 | 0 | 3618 | 3618 | 2828 | 3046 |
+| all | 1 | 5711 | 0.190 s | 10081 | 0 | 0 | 391 | 5 | 2634 | 2855 |
+
+- **No enemy is taken on unseen.** Without the cvar, 35% of the enemies bots
+  took on (4551 of 13022) were outside the 120 degree cone where they were
+  looking. None was taken on without line of sight, with the cvar or
+  without: id's code always needed it, but not in front of the bot.
+- **Reactions take longer:** 0.190 seconds on average from an opponent
+  coming into view to taking it on, against 0.109. A bot reacts more often
+  (5711 against 2948) because it has no enemy more often: it doesn't pick
+  fights with someone behind it.
+- **Turns to unseen enemies:** without the cvar, a bot turned to an enemy
+  that hadn't been in view for 2 seconds 3618 times, every time without
+  having seen it. With it, 391 times, all but 5 to where it remembered the
+  enemy, last seen or roughly where a hit came from. The 5 are chance: a
+  bot that has forgotten its enemy keeps looking where it last aimed, and
+  the enemy walked into that line. Turns to any unseen opponent, the view
+  passing over someone behind a wall while the bot walks, fall from 17428
+  to 13867.
+- **Play still works:** 7% fewer kills (2634 against 2828), and 6% fewer
+  deaths, in the same time.
+- **With the cvar at 0 the game code plays exactly as before:** deterministic
+  four-bot matches on q3dm17, q3tourney2 and q3dm6, and CTF on q3ctf1, seeds
+  1–5, give the same first 150 kills with this game code and with main's,
+  and also with `bot_perceptionstats 60`, which only reads.
+
+Hearing (#374's second part) will feed heard positions into the same
+memory, through `PE_NOTICE`.
 
 ## Facing the way of travel (#381)
 
