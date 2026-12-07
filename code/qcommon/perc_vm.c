@@ -74,7 +74,7 @@ static float PE_CosHalf( float fovDegrees ) {
 	if ( fovDegrees >= 360.0f ) {
 		return -2.0f;			/* everything is inside */
 	}
-	return DM_Cos( DEG2RAD( fovDegrees * 0.5f ) );
+	return DM_Cos( (float)DEG2RAD( fovDegrees * 0.5f ) );
 }
 
 
@@ -99,7 +99,7 @@ static void PE_Observer( const peParams_t *p, peObserver_t *o ) {
 
 /* confidence left from start after (now - then) ms */
 static float PE_Faded( const peObserver_t *o, float start, int then, int now ) {
-	float age = ( now - then ) * 0.001f;
+	float age = (float)( now - then ) * 0.001f;
 
 	if ( age < 0.0f ) {
 		age = 0.0f;
@@ -150,7 +150,7 @@ static void PE_See( const peSee_t *c, peResult_t *r ) {
 	/* time since the last look; nothing for the first */
 	step = 0.0f;
 	if ( mem.updateTime > 0 && c->time > mem.updateTime ) {
-		step = ( c->time - mem.updateTime ) * 0.001f;
+		step = (float)( c->time - mem.updateTime ) * 0.001f;
 		if ( step > PE_MAX_STEP ) {
 			step = PE_MAX_STEP;
 		}
@@ -163,7 +163,7 @@ static void PE_See( const peSee_t *c, peResult_t *r ) {
 	cosAngle = dist > 0.001f ? DotProduct( dir, forward ) / dist : 1.0f;
 	cosAngle = PE_Clamp( cosAngle, -1.0f, 1.0f );
 	r->distance = dist;
-	r->angle = RAD2DEG( DM_Atan2( DM_Sqrt( 1.0f - cosAngle * cosAngle ), cosAngle ) );
+	r->angle = (float)RAD2DEG( DM_Atan2( DM_Sqrt( 1.0f - cosAngle * cosAngle ), cosAngle ) );
 
 	wasSpotted = ( mem.flags & PEM_SPOTTED ) ? qtrue : qfalse;
 	visibility = PE_Clamp( c->visibility, 0.0f, 1.0f );
@@ -232,7 +232,7 @@ static float PE_Hash( unsigned int seed, unsigned int time, unsigned int salt ) 
 	h ^= h >> 15;
 	h *= 0x846ca68bu;
 	h ^= h >> 16;
-	return ( h >> 8 ) * ( 1.0f / 16777216.0f );
+	return (float)( h >> 8 ) * ( 1.0f / 16777216.0f );
 }
 
 
@@ -250,7 +250,7 @@ static void PE_Notice( const peNotice_t *c, peResult_t *r ) {
 	radius = PE_Clamp( c->minRadius, 0.0f, 65536.0f ) + PE_Clamp( c->error, 0.0f, 10.0f ) * dist;
 
 	/* a point in the ball of that radius, from the seed: a direction, then a distance */
-	yaw = PE_Hash( (unsigned int)c->seed, (unsigned int)c->time, 1 ) * 2.0f * M_PI;
+	yaw = PE_Hash( (unsigned int)c->seed, (unsigned int)c->time, 1 ) * (float)( 2.0 * M_PI );
 	z = PE_Hash( (unsigned int)c->seed, (unsigned int)c->time, 2 ) * 2.0f - 1.0f;
 	len = radius * PE_Hash( (unsigned int)c->seed, (unsigned int)c->time, 3 );
 	horiz = DM_Sqrt( 1.0f - z * z );
