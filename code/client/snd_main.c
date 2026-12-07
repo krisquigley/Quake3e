@@ -163,11 +163,22 @@ void S_ClearLoopingSounds( qboolean killall )
 /*
 =================
 S_AddLoopingSound
+
+Handle 0 loops nothing (#382), as in CNQ3, CPMA's own engine. A cgame's
+handle for a sound index with no configstring is 0 (cgs.gameSounds[] is
+never set for it), and both mixers register sound/feedback/hit.wav first,
+so 0 would play that. CPMA sends an entity at the world's origin whose loopSound carries
+other data, and its cgame passes it here: with handle 0 played, a hit beep
+repeated five times a second at the origin all game. A cgame that registers
+hit.wav itself also gets 0, so it can't loop it; nothing does.
 =================
 */
 void S_AddLoopingSound( int entityNum, const vec3_t origin,
 		const vec3_t velocity, sfxHandle_t sfx )
 {
+	if( sfx == 0 ) {
+		return;		// no sound (above)
+	}
 	if( si.AddLoopingSound ) {
 		si.AddLoopingSound( entityNum, origin, velocity, sfx );
 	}
@@ -182,6 +193,9 @@ S_AddRealLoopingSound
 void S_AddRealLoopingSound( int entityNum, const vec3_t origin,
 		const vec3_t velocity, sfxHandle_t sfx )
 {
+	if( sfx == 0 ) {
+		return;		// no sound (see S_AddLoopingSound)
+	}
 	if( si.AddRealLoopingSound ) {
 		si.AddRealLoopingSound( entityNum, origin, velocity, sfx );
 	}

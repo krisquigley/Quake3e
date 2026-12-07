@@ -86,6 +86,8 @@ check tracer_parts_clang_O0 sh -c "clang -O0 -ffp-contract=off -Wall tools/tests
 	code/client/snd_sp_bvh.c code/qcommon/q_shared.c code/qcommon/q_math.c -lm -pthread -o '$OUT/tracer-parts-clang' \
 	&& '$OUT/tracer-parts-clang'"
 check png_header_layout gcc -fsyntax-only tools/tests/png_header_layout.c
+check snd_loop_handle sh -c "gcc -O2 -fno-strict-aliasing -ffunction-sections -fdata-sections tools/tests/snd_loop_handle.c \
+	code/qcommon/q_shared.c -Wl,--gc-sections -o '$OUT/snd-loop-handle' && '$OUT/snd-loop-handle'"
 check zlib_allocators sh -c "gcc -O2 -ffunction-sections -fdata-sections tools/tests/zlib_allocators.c \
 	-Wl,--gc-sections -o '$OUT/zlib-test' && '$OUT/zlib-test'"
 # these three link the dedicated server with the test's own main (Jolt left out:
