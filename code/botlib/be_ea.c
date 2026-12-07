@@ -31,17 +31,56 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "../qcommon/q_shared.h"
 #include "l_memory.h"
+#include "l_libvar.h"
 #include "l_script.h"
 #include "l_precomp.h"
 #include "l_struct.h"
 #include "botlib.h"
 #include "be_interface.h"
+#include "aasfile.h"
+#include "be_aas.h"
+#include "be_aas_funcs.h"
 #include "be_ea.h"
 
 #define MAX_USERMOVE				400
 #define MAX_COMMANDARGUMENTS		10
 
 static bot_input_t *botinputs;
+
+//bot_faceMove (#381): while the game AI isn't fighting, the view the bot
+//sends turns towards the way it travels, at a human turn speed
+#define FM_ATTACKHOLD		1.5f	//seconds after an attack the game keeps the view
+#define FM_AIMHOLD			1.0f	//and after its view last aimed at a visible player
+#define FM_AIMCONE			30.0f	//degrees between the game's view and a player that count as aiming
+#define FM_AIMTURN			90.0f	//degrees a second the game's view turning towards a player counts as aiming
+#define FM_AIMRANGE			3000.0f	//players further away are left out
+#define FM_TURNGAIN			8.0f	//share of the remaining angle turned per second
+#define FM_MAXTURN			360.0f	//degrees a second at most
+#define FM_DIRSMOOTH		0.15f	//seconds: time constant of the travel direction
+#define FM_ROUTEAGE			0.5f	//seconds a route direction from BotMoveToGoal stays usable
+#define FM_TELEPORT			160.0f	//units moved in one frame: teleported or respawned
+#define FM_VIEWHEIGHT		26.0f	//DEFAULT_VIEWHEIGHT
+#define FM_ET_PLAYER		1		//entity type of players, as in the game
+#define FM_EF_DEAD			1		//entity flag of dead players, as in the game
+
+typedef struct ea_face_s
+{
+	float time;					//AAS time of the last update, < 0 for none
+	float attacktime;			//last time the game attacked
+	float aimtime;				//last time the game's view aimed at a visible player
+	float resettime;			//last EA_ResetInput
+	float routetime;			//last BotMoveToGoal
+	vec3_t routedir;			//its direction along the route
+	vec3_t gameview;			//the view the game asked for last time
+	vec3_t view;				//the view sent
+	vec3_t traveldir;			//smoothed horizontal direction of travel
+	vec3_t origin;				//where the bot was last time
+	int fighting;				//the game is fighting: its view is sent unchanged
+	int facing;					//the view sent is this code's
+} ea_face_t;
+
+static ea_face_t *eaface;
+static libvar_t *bot_faceMove;
 
 //===========================================================================
 //
@@ -431,6 +470,184 @@ void EA_EndRegular(int client, float thinktime)
 // Returns:				-
 // Changes Globals:		-
 //===========================================================================
+//===========================================================================
+// The direction along the route BotMoveToGoal moves the bot in: the view
+// faces it in preference to the move direction, which zig-zags while
+// strafe-jumping.
+//===========================================================================
+void EA_RouteDir(int client, const vec3_t dir)
+{
+	ea_face_t *f;
+
+	if (!eaface || client < 0 || client >= botlibglobals.maxclients) return;
+	f = &eaface[client];
+	VectorCopy(dir, f->routedir);
+	f->routedir[2] = 0;
+	if (VectorNormalize(f->routedir) < 0.1f) return;
+	f->routetime = AAS_Time();
+} //end of the function EA_RouteDir
+//===========================================================================
+// True when the game's view aims at a visible player, or turns towards one
+// fast: the game is fighting, or about to.
+//===========================================================================
+static int EA_FaceAiming(int client, const ea_face_t *f, const vec3_t view, float dt)
+{
+	aas_entityinfo_t self, ent;
+	vec3_t eye, target, dir, forward, oldforward, zero = {0, 0, 0};
+	float dist, c, oldc, mincos;
+	bsp_trace_t trace;
+	int i;
+
+	AAS_EntityInfo(client, &self);
+	VectorCopy(self.origin, eye);
+	eye[2] += FM_VIEWHEIGHT;
+	AngleVectors(view, forward, NULL, NULL);
+	AngleVectors(f->gameview, oldforward, NULL, NULL);
+	mincos = cos(DEG2RAD(FM_AIMCONE));
+	for (i = 0; i < botlibglobals.maxclients; i++)
+	{
+		if (i == client) continue;
+		AAS_EntityInfo(i, &ent);
+		if (!ent.valid || ent.type != FM_ET_PLAYER || (ent.flags & FM_EF_DEAD)) continue;
+		VectorCopy(ent.origin, target);
+		target[2] += 8;
+		VectorSubtract(target, eye, dir);
+		dist = VectorNormalize(dir);
+		if (dist < 1 || dist > FM_AIMRANGE) continue;
+		c = DotProduct(forward, dir);
+		if (c < mincos)
+		{
+			//not aimed at it yet: turning towards it fast?
+			if (dt <= 0) continue;
+			oldc = DotProduct(oldforward, dir);
+			if (oldc > 1) oldc = 1;
+			else if (oldc < -1) oldc = -1;
+			if (c < -1) c = -1;
+			if (RAD2DEG(acos(oldc) - acos(c)) < FM_AIMTURN * dt) continue;
+		} //end if
+		trace = AAS_Trace(eye, zero, zero, target, client, CONTENTS_SOLID);
+		if (trace.fraction >= 1.0f) return qtrue;
+	} //end for
+	return qfalse;
+} //end of the function EA_FaceAiming
+//===========================================================================
+// Tracks whether the game is fighting and, with bot_faceMove on and the
+// game not fighting, turns the view sent towards the way the bot travels.
+// The game's own request in bi is left as it is; only input changes.
+//===========================================================================
+static void EA_FaceMove(int client, const bot_input_t *bi, bot_input_t *input)
+{
+	ea_face_t *f;
+	aas_entityinfo_t self;
+	vec3_t dir, target, d;
+	float now, dt, frac, step, maxstep, diff;
+	int i, reset, moving;
+
+	if (!eaface || !AAS_Loaded()) return;
+	f = &eaface[client];
+	now = AAS_Time();
+	if (f->time >= 0 && now == f->time)
+	{
+		//asked again in the same frame
+		if (f->facing) VectorCopy(f->view, input->viewangles);
+		return;
+	} //end if
+	dt = now - f->time;
+	AAS_EntityInfo(client, &self);
+	VectorSubtract(self.origin, f->origin, d);
+	reset = f->time < 0 || dt <= 0 || dt > 0.5f || !self.valid || (self.flags & FM_EF_DEAD) ||
+			VectorLength(d) > FM_TELEPORT;
+	VectorCopy(self.origin, f->origin);
+	f->time = now;
+	if (reset)
+	{
+		dt = 0;
+		f->attacktime = f->aimtime = -999;
+		VectorCopy(bi->viewangles, f->gameview);
+		VectorClear(f->traveldir);
+	} //end if
+	//is the game fighting?
+	if (bi->actionflags & ACTION_ATTACK) f->attacktime = now;
+	if (self.valid && EA_FaceAiming(client, f, bi->viewangles, dt)) f->aimtime = now;
+	VectorCopy(bi->viewangles, f->gameview);
+	f->fighting = now - f->attacktime < FM_ATTACKHOLD || now - f->aimtime < FM_AIMHOLD;
+	//the way the bot travels: along its route, else the way it moves
+	moving = qfalse;
+	if (bi->speed > 0 && !bi->dir[2])
+	{
+		if (f->routetime >= f->resettime && now - f->routetime < FM_ROUTEAGE &&
+			DotProduct(f->routedir, bi->dir) > 0) VectorCopy(f->routedir, dir);
+		else VectorCopy(bi->dir, dir);
+		dir[2] = 0;
+		moving = VectorNormalize(dir) > 0.1f;
+	} //end if
+	if (moving)
+	{
+		if (VectorLengthSquared(f->traveldir) < 0.01f) VectorCopy(dir, f->traveldir);
+		else
+		{
+			frac = dt / FM_DIRSMOOTH;
+			if (frac > 1) frac = 1;
+			VectorSubtract(dir, f->traveldir, d);
+			VectorMA(f->traveldir, frac, d, f->traveldir);
+			if (VectorNormalize(f->traveldir) < 0.1f) VectorCopy(dir, f->traveldir);
+		} //end else
+	} //end if
+	//the game's view, unchanged: off, fighting, swimming or climbing (the
+	//move direction then depends on the pitch), or just spawned or teleported
+	if (!bot_faceMove || !bot_faceMove->value || f->fighting || bi->dir[2] || reset)
+	{
+		f->facing = qfalse;
+		VectorCopy(bi->viewangles, f->view);
+		return;
+	} //end if
+	if (moving)
+	{
+		target[PITCH] = 0;
+		target[YAW] = RAD2DEG(atan2(f->traveldir[1], f->traveldir[0]));
+	} //end if
+	else
+	{
+		//standing: drift back to where the game looks
+		target[PITCH] = bi->viewangles[PITCH];
+		target[YAW] = bi->viewangles[YAW];
+	} //end else
+	//turn smoothly, slowing down near the target, at a limited speed
+	frac = FM_TURNGAIN * dt;
+	if (frac > 1) frac = 1;
+	maxstep = FM_MAXTURN * dt;
+	for (i = 0; i < 2; i++)
+	{
+		diff = AngleSubtract(target[i], f->view[i]);
+		step = diff * frac;
+		if (step > maxstep) step = maxstep;
+		else if (step < -maxstep) step = -maxstep;
+		f->view[i] = AngleMod(f->view[i] + step);
+	} //end for
+	if (f->view[PITCH] > 180) f->view[PITCH] -= 360;
+	f->view[ROLL] = bi->viewangles[ROLL];
+	f->facing = qtrue;
+	VectorCopy(f->view, input->viewangles);
+} //end of the function EA_FaceMove
+//===========================================================================
+// For bot_speedstats: -1 unknown, else 1 if the game is fighting, plus 2 if
+// the view sent is bot_faceMove's.
+//===========================================================================
+int EA_FaceMoveState(int client)
+{
+	ea_face_t *f;
+
+	if (!eaface || client < 0 || client >= botlibglobals.maxclients) return -1;
+	f = &eaface[client];
+	if (f->time < 0 || AAS_Time() - f->time > 0.5f) return -1;
+	return (f->fighting ? 1 : 0) | (f->facing ? 2 : 0);
+} //end of the function EA_FaceMoveState
+//===========================================================================
+//
+// Parameter:			-
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
 void EA_GetInput(int client, float thinktime, bot_input_t *input)
 {
 	bot_input_t *bi;
@@ -438,6 +655,7 @@ void EA_GetInput(int client, float thinktime, bot_input_t *input)
 	bi = &botinputs[client];
 	bi->thinktime = thinktime;
 	Com_Memcpy(input, bi, sizeof(bot_input_t));
+	EA_FaceMove(client, bi, input);
 } //end of the function EA_GetInput
 //===========================================================================
 //
@@ -458,6 +676,7 @@ void EA_ResetInput(int client)
 	jumped = bi->actionflags & ACTION_JUMP;
 	bi->actionflags = 0;
 	if (jumped) bi->actionflags |= ACTION_JUMPEDLASTFRAME;
+	if (eaface) eaface[client].resettime = AAS_Time();
 } //end of the function EA_ResetInput
 //===========================================================================
 //
@@ -468,8 +687,18 @@ void EA_ResetInput(int client)
 int EA_Setup(void)
 {
 	//initialize the bot inputs
+	int i;
+
 	botinputs = (bot_input_t *) GetClearedHunkMemory(
 									botlibglobals.maxclients * sizeof(bot_input_t));
+	eaface = (ea_face_t *) GetClearedHunkMemory(
+									botlibglobals.maxclients * sizeof(ea_face_t));
+	for (i = 0; i < botlibglobals.maxclients; i++)
+	{
+		eaface[i].time = -1;
+		eaface[i].routetime = -999;
+	} //end for
+	bot_faceMove = LibVar("bot_faceMove", "0");
 	return BLERR_NOERROR;
 } //end of the function EA_Setup
 //===========================================================================
@@ -482,4 +711,7 @@ void EA_Shutdown(void)
 {
 	FreeMemory(botinputs);
 	botinputs = NULL;
+	FreeMemory(eaface);
+	eaface = NULL;
+	bot_faceMove = NULL;
 } //end of the function EA_Shutdown

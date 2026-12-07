@@ -451,8 +451,10 @@ static void BotClientCommand( int client, const char *command ) {
 
 // bot settings the server passes on to the botlib, and the speed stats
 static cvar_t *bot_strafejump;
+static cvar_t *bot_faceMove;
 static cvar_t *bot_speedstats;
 static int bot_strafejumpCount = -1;	// cvar modification count last sent to the botlib
+static int bot_faceMoveCount = -1;		// likewise for bot_faceMove
 static int bot_svfpsCount = -1;		// likewise for sv_fps
 
 /*
@@ -462,15 +464,21 @@ SV_BotSpeedStats
 Prints the bots' average horizontal speed every bot_speedstats seconds, and
 how much of the time they are above 400 ups and below 50 (standing or stuck),
 for comparing movement settings. Off when bot_speedstats is 0.
+
+A second line is about the view (bot_faceMove, #381): of the time bots
+travel (above 100 ups), the share the game AI isn't fighting, as the botlib
+judges it, and of that the share the view is within 45 degrees of the
+direction of travel.
 ==================
 */
 static void SV_BotSpeedStats( int time ) {
 	static int startTime = -1, samples, fastSamples, stoppedSamples;
+	static int travelSamples, calmSamples, facingSamples;
 	static double speedSum;
 	const playerState_t *ps;
 	const client_t *cl;
-	float speed;
-	int i;
+	float speed, diff;
+	int i, state;
 
 	if ( bot_speedstats->integer <= 0 ) {
 		startTime = -1;
@@ -479,6 +487,7 @@ static void SV_BotSpeedStats( int time ) {
 	if ( startTime < 0 || time < startTime ) {
 		startTime = time;
 		samples = fastSamples = stoppedSamples = 0;
+		travelSamples = calmSamples = facingSamples = 0;
 		speedSum = 0.0;
 	}
 
@@ -498,6 +507,17 @@ static void SV_BotSpeedStats( int time ) {
 		} else if ( speed < 50.0f ) {
 			stoppedSamples++;	// standing, or stuck
 		}
+		state = botlib_export ? botlib_export->ea.EA_FaceMoveState( i ) : -1;
+		if ( speed > 100.0f && state >= 0 ) {
+			travelSamples++;
+			if ( !( state & 1 ) ) {
+				calmSamples++;
+				diff = AngleSubtract( ps->viewangles[YAW], RAD2DEG( atan2f( ps->velocity[1], ps->velocity[0] ) ) );
+				if ( fabsf( diff ) <= 45.0f ) {
+					facingSamples++;
+				}
+			}
+		}
 	}
 
 	if ( time - startTime >= bot_speedstats->integer * 1000 ) {
@@ -505,8 +525,13 @@ static void SV_BotSpeedStats( int time ) {
 			Com_Printf( "bot speed: average %.0f ups, above 400 ups %.0f%% of the time, below 50 ups %.0f%% (%d samples, strafejump %s)\n",
 				speedSum / samples, 100.0 * fastSamples / samples, 100.0 * stoppedSamples / samples, samples, bot_strafejump->string );
 		}
+		if ( travelSamples ) {
+			Com_Printf( "bot view: not fighting %.0f%% of the time travelling, facing the way of travel (45 deg) %.1f%% of that (%d samples, faceMove %s)\n",
+				100.0 * calmSamples / travelSamples, calmSamples ? 100.0 * facingSamples / calmSamples : 0.0, travelSamples, bot_faceMove->string );
+		}
 		startTime = time;
 		samples = fastSamples = stoppedSamples = 0;
+		travelSamples = calmSamples = facingSamples = 0;
 		speedSum = 0.0;
 	}
 }
@@ -523,6 +548,10 @@ void SV_BotFrame( int time ) {
 	if ( botlib_export && bot_strafejump->modificationCount != bot_strafejumpCount ) {
 		botlib_export->BotLibVarSet( "bot_strafejump", bot_strafejump->string );
 		bot_strafejumpCount = bot_strafejump->modificationCount;
+	}
+	if ( botlib_export && bot_faceMove->modificationCount != bot_faceMoveCount ) {
+		botlib_export->BotLibVarSet( "bot_faceMove", bot_faceMove->string );
+		bot_faceMoveCount = bot_faceMove->modificationCount;
 	}
 	if ( botlib_export && sv_fps->modificationCount != bot_svfpsCount ) {
 		botlib_export->BotLibVarSet( "sv_fps", sv_fps->string );	// strafe-jump frame time
@@ -565,6 +594,7 @@ int SV_BotLibShutdown( void ) {
 	}
 
 	bot_strafejumpCount = -1;	// the botlib frees its variables on shutdown
+	bot_faceMoveCount = -1;
 	bot_svfpsCount = -1;
 	return botlib_export->BotLibShutdown();
 }
@@ -605,6 +635,9 @@ void SV_BotInitCvars(void) {
 	Cvar_Get("bot_minplayers", "0", 0);					//minimum players in a team or the game
 	bot_strafejump = Cvar_Get("bot_strafejump", "0", 0);	//strafe-jump along straight paths (experimental)
 	Cvar_SetDescription( bot_strafejump, "Experimental: bots strafe-jump along straight stretches of their route." );
+	bot_faceMove = Cvar_Get("bot_faceMove", "0", 0);	//face the way of travel when not fighting (experimental)
+	Cvar_CheckRange( bot_faceMove, "0", "1", CV_INTEGER );
+	Cvar_SetDescription( bot_faceMove, "Experimental: when the game's bot AI isn't fighting, bots turn their view towards the way they travel, at a human turn speed. Works for every mod." );
 	bot_speedstats = Cvar_Get("bot_speedstats", "0", 0);	//print average bot speed every N seconds
 	Cvar_SetDescription( bot_speedstats, "Print the bots' average horizontal speed every N seconds (0 = off)." );
 	Cvar_Get("bot_interbreedchar", "", CVAR_CHEAT);		//bot character used for interbreeding
