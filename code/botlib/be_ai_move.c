@@ -3861,7 +3861,9 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 	bot_movestate_t *ms;
 
 	BotMoveToGoal2(result, movestate, goal, travelflags);
-	ms = BotMoveStateFromHandle(movestate);
+	//BotMoveToGoal2 has already reported a bad handle
+	if (movestate <= 0 || movestate > MAX_CLIENTS) return;
+	ms = botmovestates[movestate];
 	if (ms && !result->failure)
 		EA_RouteDir(ms->client, result->movedir, result->flags &
 			(MOVERESULT_MOVEMENTVIEW|MOVERESULT_SWIMVIEW|MOVERESULT_MOVEMENTVIEWSET|MOVERESULT_MOVEMENTWEAPON));
