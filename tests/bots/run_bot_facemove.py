@@ -19,7 +19,9 @@ Two kinds of match for every map and seed:
     on against those with it off show whether it hurts fighting.
 
 CPMA's standard mode is a duel: with two bots, "half" is one bot with it on
-against one with it off.
+against one with it off. Its bots run id's AI (code/game/ai_*.c) at skill 1
+to 5, the skill used here; above 5 they run CPMA's own AI, which this test
+leaves out.
 
 Every match runs in deterministic mode (com_deterministic 1, see
 tests/determinism), so a seed plays the same match every time and a game
@@ -77,15 +79,15 @@ def run_match(args, ded, basepath, work, mapname, seed, facemove, mask):
            "+set", "com_deterministic", "1", "+set", "com_seed", str(seed),
            "+set", "dedicated", "1", "+set", "net_enabled", "0", "+set", "sv_pure", "0",
            "+set", "timelimit", "0", "+set", "fraglimit", "0",
-           "+set", "sv_fps", "40", "+set", "bot_thinktime", "25", "+set", "g_spSkill", "5",
-           "+set", "bot_strafejump", args.strafejump,
+           "+set", "sv_fps", "40", "+set", "bot_thinktime", "25", "+set", "g_spSkill", str(args.skill),
+           "+set", "bot_strafejump", args.strafejump, "+set", "bot_challenge", args.challenge,
            "+set", "bot_faceMove", facemove, "+set", "bot_faceMoveClients", str(mask),
            "+set", "bot_speedstats", str(args.interval)]
     if args.mod != "baseq3":
         cmd += ["+set", "fs_game", args.mod]
     cmd += ["+map", mapname]
     for bot in args.botlist:
-        cmd += ["+addbot", bot, "5"]
+        cmd += ["+addbot", bot, str(args.skill)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             text=True, errors="replace", env=engine_env())
     speeds, views = [], []
@@ -133,6 +135,8 @@ def main():
     ap.add_argument("--maps", default="q3dm6,q3dm17", help="comma-separated maps")
     ap.add_argument("--bots", default="sarge,doom,xaero,hunter", help="comma-separated bot names, an even number")
     ap.add_argument("--strafejump", default="0", help="bot_strafejump in every match")
+    ap.add_argument("--skill", type=int, default=5, help="bot skill, 1-5 (CPMA's bots above 5 run CPMA's own AI, not id's)")
+    ap.add_argument("--challenge", default="0", help="bot_challenge in every match")
     ap.add_argument("--seeds", type=int, default=10)
     ap.add_argument("--interval", type=int, default=60, help="game seconds per bot_speedstats report")
     ap.add_argument("--intervals", type=int, default=5, help="reports per match")
@@ -162,7 +166,7 @@ def main():
     odd = sum(1 << i for i in range(1, nbots, 2))
     work = tempfile.mkdtemp(prefix="q3facemove-", dir=os.path.expanduser("~"))
     start = time.time()
-    print(f"{args.mod}, {args.bots}, strafejump {args.strafejump}: {len(seeds)} seeds, "
+    print(f"{args.mod}, {args.bots}, skill {args.skill}, challenge {args.challenge}, strafejump {args.strafejump}: {len(seeds)} seeds, "
           f"{args.intervals} x {args.interval} game seconds per match")
     runs = [("0", 0), ("1", 0), ("1", even), ("1", odd)]
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:

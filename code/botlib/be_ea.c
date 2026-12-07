@@ -56,6 +56,7 @@ static bot_input_t *botinputs;
 #define FM_AIMRANGE			3000.0f	//players further away are left out
 #define FM_TURNGAIN			8.0f	//share of the remaining angle turned per second
 #define FM_MAXTURN			360.0f	//degrees a second at most
+#define FM_FACING			45.0f	//degrees: a game view this close to the way of travel is kept
 #define FM_DIRSMOOTH		0.15f	//seconds: time constant of the travel direction
 #define FM_ROUTEAGE			0.5f	//seconds a route direction from BotMoveToGoal stays usable
 #define FM_VIEWHOLD			1.0f	//seconds the game keeps the view after movement needed it
@@ -622,14 +623,16 @@ static void EA_FaceMove(int client, const bot_input_t *bi, bot_input_t *input)
 		VectorCopy(bi->viewangles, f->view);
 		return;
 	} //end if
-	if (moving)
+	target[YAW] = RAD2DEG(atan2(f->traveldir[1], f->traveldir[0]));
+	if (moving && fabs(AngleSubtract(bi->viewangles[YAW], target[YAW])) > FM_FACING)
 	{
+		//the game looks away from where the bot goes
 		target[PITCH] = 0;
-		target[YAW] = RAD2DEG(atan2(f->traveldir[1], f->traveldir[0]));
 	} //end if
 	else
 	{
-		//standing: drift back to where the game looks
+		//standing, or the game already looks the way the bot goes (it may
+		//look ahead along the route): drift back to where the game looks
 		target[PITCH] = bi->viewangles[PITCH];
 		target[YAW] = bi->viewangles[YAW];
 	} //end else
