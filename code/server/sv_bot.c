@@ -457,6 +457,7 @@ static cvar_t *bot_speedstats;
 static int bot_strafejumpCount = -1;	// cvar modification count last sent to the botlib
 static int bot_faceMoveCount = -1;		// likewise for bot_faceMove
 static int bot_faceMoveClientsCount = -1;	// and bot_faceMoveClients
+static int bot_speedstatsCount = -1;		// and bot_speedstats (the botlib tracks fights for it)
 static int bot_svfpsCount = -1;		// likewise for sv_fps
 
 /*
@@ -559,6 +560,10 @@ void SV_BotFrame( int time ) {
 		botlib_export->BotLibVarSet( "bot_faceMoveClients", bot_faceMoveClients->string );
 		bot_faceMoveClientsCount = bot_faceMoveClients->modificationCount;
 	}
+	if ( botlib_export && bot_speedstats->modificationCount != bot_speedstatsCount ) {
+		botlib_export->BotLibVarSet( "bot_speedstats", bot_speedstats->string );
+		bot_speedstatsCount = bot_speedstats->modificationCount;
+	}
 	if ( botlib_export && sv_fps->modificationCount != bot_svfpsCount ) {
 		botlib_export->BotLibVarSet( "sv_fps", sv_fps->string );	// strafe-jump frame time
 		bot_svfpsCount = sv_fps->modificationCount;
@@ -602,6 +607,7 @@ int SV_BotLibShutdown( void ) {
 	bot_strafejumpCount = -1;	// the botlib frees its variables on shutdown
 	bot_faceMoveCount = -1;
 	bot_faceMoveClientsCount = -1;
+	bot_speedstatsCount = -1;
 	bot_svfpsCount = -1;
 	return botlib_export->BotLibShutdown();
 }
@@ -646,8 +652,8 @@ void SV_BotInitCvars(void) {
 	Cvar_CheckRange( bot_faceMove, "0", "1", CV_INTEGER );
 	Cvar_SetDescription( bot_faceMove, "Experimental: when the game's bot AI isn't fighting, bots turn their view towards the way they travel, at a human turn speed. Works for every mod." );
 	bot_faceMoveClients = Cvar_Get("bot_faceMoveClients", "0", 0);	//client slots bot_faceMove is for, for tests
-	Cvar_CheckRange( bot_faceMoveClients, "0", "1073741823", CV_INTEGER );
-	Cvar_SetDescription( bot_faceMoveClients, "Bit mask of the client slots bot_faceMove applies to, 0 = every bot. For comparing bots with it on and off in one match." );
+	Cvar_CheckRange( bot_faceMoveClients, "0", "16777215", CV_INTEGER );	// slots 0-23: the botlib keeps it as a float
+	Cvar_SetDescription( bot_faceMoveClients, "Bit mask of the client slots 0-23 bot_faceMove applies to, 0 = every bot. For comparing bots with it on and off in one match." );
 	bot_speedstats = Cvar_Get("bot_speedstats", "0", 0);	//print average bot speed every N seconds
 	Cvar_SetDescription( bot_speedstats, "Print the bots' average horizontal speed every N seconds (0 = off)." );
 	Cvar_Get("bot_interbreedchar", "", CVAR_CHEAT);		//bot character used for interbreeding
