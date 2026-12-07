@@ -249,7 +249,7 @@ class CfgPath(unittest.TestCase):
                                   "--set", "bots=sarge"], env=env, capture_output=True, text=True, check=True).stdout
             # with an engine build in this checkout, +s_profile comes between them
             self.assertIn(" +exec q3e-launcher.cfg ", out)
-            self.assertIn(" +map q3dm1 +addbot sarge 4\n", out)
+            self.assertIn(" +map q3dm1 +addbot sarge 2\n", out)
             self.assertIn("q3e-launcher.cfg, which +exec q3e-launcher.cfg runs:", out)
             self.assertIn('set sv_pure "0"', out)
             with mock.patch.dict(os.environ, {"HOME": tmp}):
@@ -297,6 +297,35 @@ class SavedSettings(unittest.TestCase):
             st = AllAvailable(options, dict(values, basepath=BASEPATH, mode="play"))
             self.assertEqual(st.launch().problems(), [])
             self.assertIn(("s_hrtfRenderer", "hoa5"), st.launch().sets)
+        finally:
+            shutil.rmtree(tmp)
+
+
+class Probes(unittest.TestCase):
+
+    def test_probe_in(self):
+        """An option with probe_in (the game code's cvars) is looked for in that
+        file of the build, not in the engine, and is unavailable without the file."""
+        tmp = tempfile.mkdtemp()
+        try:
+            engine = os.path.join(tmp, "quake3e.test")
+            with open(engine, "wb") as f:
+                f.write(b"\0s_reflectionFill\0bot_challenge\0")
+            _, options = launcher.load_manifest()
+            st = state()
+            by_id = {o["id"]: o for o in options}
+            with mock.patch.object(launcher.State, "engine", return_value=engine):
+                avail = lambda oid: launcher.State.available(st, by_id[oid])
+                self.assertTrue(avail("reflection_fill"))
+                self.assertTrue(avail("bot_challenge"))
+                self.assertFalse(avail("reflection_fill_direction"))
+                self.assertFalse(avail("bot_fightretreat"))      # no QVM in the build
+                qvm = os.path.join(tmp, by_id["bot_fightretreat"]["probe_in"])
+                os.makedirs(os.path.dirname(qvm))
+                with open(qvm, "wb") as f:
+                    f.write(b"\0bot_fightretreat\0")
+                self.assertTrue(avail("bot_fightretreat"))
+                self.assertFalse(avail("bot_fightstats"))
         finally:
             shutil.rmtree(tmp)
 

@@ -420,7 +420,13 @@ class State:
         probe = opt.get("probe")
         if not probe:
             return True
-        return probe.encode() + b"\0" in binary_strings(self.engine())
+        path = self.engine()
+        if path and opt.get("probe_in"):
+            # a file the build makes next to the engine, such as the game QVM
+            path = os.path.join(os.path.dirname(path), opt["probe_in"])
+            if not os.path.isfile(path):
+                return False
+        return probe.encode() + b"\0" in binary_strings(path)
 
     def visible(self, opt):
         modes = opt.get("modes")
@@ -520,7 +526,7 @@ class State:
         if mode in ("play", "dedicated") and v.get("map"):
             cmds.append(["map", v["map"]])
             for bot in [b.strip() for b in str(v.get("bots") or "").split(",") if b.strip()]:
-                cmds.append(["addbot", bot, str(v.get("bot_skill", 4))])
+                cmds.append(["addbot", bot, str(v.get("bot_skill", 2))])
         extra = shlex.split(v["extra"]) if v.get("extra") else []
         overridden = command_line_sets(extra)
         sets = [(cvar, val) for cvar, val in sets if cvar.lower() not in overridden]
@@ -547,7 +553,8 @@ def features_report(state):
     for o in state.options:
         if o.get("probe"):
             mark = "yes" if state.available(o) else "no "
-            lines.append(f"  [{mark}] {o['section']}: {o['label']}  ({o['probe']})")
+            where = f" in {o['probe_in']}" if o.get("probe_in") else ""
+            lines.append(f"  [{mark}] {o['section']}: {o['label']}  ({o['probe']}{where})")
     return lines
 
 
