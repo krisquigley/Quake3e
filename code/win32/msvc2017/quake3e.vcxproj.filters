@@ -130,6 +130,9 @@
     <ClCompile Include="..\..\client\snd_geometry.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\client\snd_emitter.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\client\snd_main.c">
       <Filter>Source Files</Filter>
     </ClCompile>
