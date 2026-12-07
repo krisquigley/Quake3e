@@ -49,6 +49,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "ai_dmnet.h"
 #include "ai_team.h"
 //
+#include "../qcommon/perc_batch.h"	//bot_perception
+//
 #include "chars.h"				//characteristics
 #include "inv.h"				//indexes into the inventory
 #include "syn.h"				//synonyms
@@ -83,6 +85,8 @@ vmCvar_t bot_predictobstacles;
 vmCvar_t bot_fightretreat;
 vmCvar_t bot_fightstats;
 vmCvar_t bot_testhealth;
+vmCvar_t bot_perception;
+vmCvar_t bot_perceptionstats;
 vmCvar_t g_spSkill;
 
 extern vmCvar_t bot_developer;
@@ -2381,7 +2385,7 @@ int BotFightsBack(bot_state_t *bs) {
 	int facing, maxtime;
 
 	if (bs->enemy < 0 || bs->enemy >= MAX_CLIENTS) return qfalse;
-	if (!BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy)) return qfalse;
+	if (!BotEnemyPerceived(bs, bs->enemy)) return qfalse;
 	BotFightRetreatEnemy(bs);
 	if (bs->fr_commit) return qtrue;
 	BotEntityInfo(bs->enemy, &entinfo);
@@ -2405,12 +2409,16 @@ BotEnemyDamaged
 bot_fightretreat: called by G_Damage when a player takes damage. Every bot
 whose enemy that is counts the damage if it dealt it or can see the enemy,
 as a player sees hits land; a bot hurt by its enemy notes the time.
+With bot_perception, a hurt bot learns roughly where the hit came from.
 ==================
 */
+static void BotPerceptionDamaged(int target, int attacker);
+
 void BotEnemyDamaged(int target, int attacker, int damage) {
 	bot_state_t *bs;
 	int i;
 
+	if (bot_perception.integer) BotPerceptionDamaged(target, attacker);
 	if (!bot_fightretreat.integer) return;
 	for (i = 0; i < MAX_CLIENTS; i++) {
 		bs = botstates[i];
@@ -2452,7 +2460,7 @@ void BotFightRetreatFrame(bot_state_t *bs) {
 	}
 	BotFightRetreatEnemy(bs);
 	if (bs->fr_damage_time < FloatTime() - 10) bs->fr_damage = 0;
-	if (bs->fr_commit && !BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy))
+	if (bs->fr_commit && !BotEnemyPerceived(bs, bs->enemy))
 		bs->fr_commit = qfalse;
 }
 
@@ -3224,6 +3232,450 @@ float BotEntityVisible(int viewer, vec3_t eye, vec3_t viewangles, float fov, int
 
 /*
 ==================
+Bot perception (#374), behind bot_perception
+
+The engine's trap_PerceptionBatch_KQ (code/qcommon/perc_batch.h) decides
+what a bot has noticed: a view cone with a spotting delay, and memory of
+where enemies were seen or where a hit came from, fading over a few seconds.
+The bot keeps that memory here, one record per opponent. Once per think
+BotPerceptionFrame looks at every opponent through the engine, with line of
+sight from BotEntityVisible's traces; the decision code then reads the
+results (BotEnemyPerceived, BotEnemyRemembered, BotPerceptionLook) instead
+of true positions. With bot_perception 0 none of this runs.
+==================
+*/
+typedef struct {
+	peMemory_t memory[MAX_CLIENTS];		//what the bot knows of each opponent
+	int flags[MAX_CLIENTS];				//PER_* from the last look
+	float vis[MAX_CLIENTS];				//line of sight at the last look
+	float confidence[MAX_CLIENTS];
+	vec3_t known[MAX_CLIENTS];			//where the bot thinks each one is
+	int knowntime[MAX_CLIENTS];
+	//bot_perceptionstats
+	float sightstart[MAX_CLIENTS];		//when the opponent came into view, 0 = not in view
+	float lastinview[MAX_CLIENTS];		//when it was last in view
+	int lookingat[MAX_CLIENTS];			//the bot's ideal view was on it last think
+	int lastenemy;						//bs->enemy + 1 last think
+	int sights, reactions, missed;
+	float reactiontime;
+	int acquired, acquired_unseen, acquired_nolos, turns_unseen, turns_enemy, turns_unknown;
+	float report_time;
+} bot_perception_t;
+
+static bot_perception_t botperception[MAX_CLIENTS];
+static int pe_syscall = -1;			//-1 not asked yet, 0 not available
+
+qboolean trap_GetValue(char *value, int valueSize, const char *key);
+#ifndef Q3_VM
+int trap_PerceptionBatch_KQ(int num, const void *cmds, int cmdBytes, void *results, int resultBytes);
+#endif
+
+/*
+==================
+BotPerceptionAvailable
+
+Whether the engine has trap_PerceptionBatch_KQ; asked once.
+==================
+*/
+static int BotPerceptionAvailable(void) {
+	char buf[32];
+
+	if (pe_syscall < 0) {
+		pe_syscall = 0;
+		//an engine without the extension system has no //trap_GetValue cvar
+		trap_Cvar_VariableStringBuffer("//trap_GetValue", buf, sizeof(buf));
+		if (atoi(buf) == 700 && trap_GetValue(buf, sizeof(buf), "trap_PerceptionBatch_KQ")) {
+			pe_syscall = atoi(buf);
+		}
+		if (pe_syscall <= 0) {
+			pe_syscall = 0;
+			G_Printf(S_COLOR_YELLOW "bot_perception: this engine has no trap_PerceptionBatch_KQ\n");
+		}
+	}
+	return pe_syscall > 0;
+}
+
+static int BotPerceptionBatch(const void *cmds, int cmdBytes, void *results, int resultBytes) {
+#ifdef Q3_VM
+	//a negative address is a system call: ~num
+	return ((int (*)(const void *, int, void *, int))(~pe_syscall))(cmds, cmdBytes, results, resultBytes);
+#else
+	return trap_PerceptionBatch_KQ(pe_syscall, cmds, cmdBytes, results, resultBytes);
+#endif
+}
+
+/*
+==================
+BotPerceptionOn
+
+bot_perception is set and the engine has the extension.
+==================
+*/
+int BotPerceptionOn(void) {
+	return bot_perception.integer && BotPerceptionAvailable();
+}
+
+/*
+==================
+BotPerceptionReset
+
+Forgets everything the bot in this client slot perceived, when it is set up
+or its state is reset.
+==================
+*/
+void BotPerceptionReset(int client) {
+	if (client < 0 || client >= MAX_CLIENTS) return;
+	memset(&botperception[client], 0, sizeof(bot_perception_t));
+}
+
+/*
+==================
+BotPerceptionParams
+
+How this bot perceives: a 120 degree view cone, weaker at its edges, a
+spotted enemy kept track of within 180 degrees, and a still enemy at the
+centre of view within 512 units spotted in 0.15 to 0.45 seconds, by the
+bot's alertness. Memory fades over 4 seconds.
+==================
+*/
+static void BotPerceptionParams(bot_state_t *bs, peParams_t *params) {
+	float alertness;
+
+	memset(params, 0, sizeof(*params));
+	alertness = trap_Characteristic_BFloat(bs->character, CHARACTERISTIC_ALERTNESS, 0, 1);
+	params->fov = 120;
+	params->trackFov = 180;
+	params->spotTime = 0.15 + 0.3 * (1 - alertness);
+	params->memoryTime = 4;
+}
+
+/*
+==================
+BotPerceptionStore
+==================
+*/
+static void BotPerceptionStore(bot_perception_t *pc, int i, peResult_t *r) {
+	pc->memory[i] = r->memory;
+	pc->flags[i] = r->flags;
+	pc->confidence[i] = r->confidence;
+	VectorCopy(r->knownOrigin, pc->known[i]);
+	pc->knowntime[i] = r->knownTime;
+}
+
+/*
+==================
+BotPerceptionForget
+==================
+*/
+static void BotPerceptionForget(bot_perception_t *pc, int i) {
+	memset(&pc->memory[i], 0, sizeof(peMemory_t));
+	pc->flags[i] = 0;
+	pc->vis[i] = 0;
+	pc->confidence[i] = 0;
+}
+
+/*
+==================
+BotPerceptionOpponent
+
+Whether client i is someone this bot fights: alive, playing, targetable
+and not on its team.
+==================
+*/
+static int BotPerceptionOpponent(bot_state_t *bs, int i, aas_entityinfo_t *entinfo) {
+	if (i == bs->client) return qfalse;
+	BotEntityInfo(i, entinfo);
+	if (!entinfo->valid || EntityIsDead(entinfo)) return qfalse;
+	if (g_entities[i].flags & FL_NOTARGET) return qfalse;
+	if (BotSameTeam(bs, i)) return qfalse;
+	return qtrue;
+}
+
+/*
+==================
+BotPerceptionFrame
+
+bot_perception, before the AI nodes run: looks at every opponent through the
+engine, in one batch. A dead bot forgets everything; an opponent that is
+dead or gone is forgotten.
+==================
+*/
+void BotPerceptionFrame(bot_state_t *bs) {
+	static peSee_t cmds[MAX_CLIENTS];
+	static peResult_t results[MAX_CLIENTS];
+	static int targets[MAX_CLIENTS];
+	bot_perception_t *pc = &botperception[bs->client];
+	aas_entityinfo_t entinfo;
+	peParams_t params;
+	int i, n, ran;
+
+	if (!BotPerceptionAvailable()) return;
+	if (BotIsDead(bs) || BotIsObserver(bs)) {
+		for (i = 0; i < MAX_CLIENTS; i++) BotPerceptionForget(pc, i);
+		return;
+	}
+	BotPerceptionParams(bs, &params);
+	n = 0;
+	for (i = 0; i < level.maxclients && i < MAX_CLIENTS; i++) {
+		peSee_t *c;
+
+		if (!BotPerceptionOpponent(bs, i, &entinfo)) {
+			BotPerceptionForget(pc, i);
+			continue;
+		}
+		c = &cmds[n];
+		memset(c, 0, sizeof(*c));
+		c->hdr.op = PE_SEE;
+		c->hdr.size = sizeof(*c);
+		c->params = params;
+		c->time = level.time;
+		VectorCopy(bs->eye, c->eye);
+		VectorCopy(bs->viewangles, c->viewAngles);
+		//the middle of its bounding box, where BotEntityVisible looks
+		VectorAdd(entinfo.mins, entinfo.maxs, c->target);
+		VectorScale(c->target, 0.5, c->target);
+		VectorAdd(entinfo.origin, c->target, c->target);
+		if (g_entities[i].client) {
+			VectorCopy(g_entities[i].client->ps.velocity, c->velocity);
+		}
+		//line of sight only: the engine does the field of view
+		pc->vis[i] = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, i);
+		c->visibility = pc->vis[i];
+		c->memory = pc->memory[i];
+		targets[n++] = i;
+	}
+	if (!n) return;
+	ran = BotPerceptionBatch(cmds, n * sizeof(peSee_t), results, sizeof(results));
+	for (i = 0; i < ran && i < n; i++) {
+		BotPerceptionStore(pc, targets[i], &results[i]);
+	}
+}
+
+/*
+==================
+BotPerceptionDamaged
+
+bot_perception: the bot in client slot target was hurt by attacker. Unless
+it has the attacker in sight, it learns only roughly where the attacker is
+(within 48 units plus 30% of the distance), and has to look to find it.
+==================
+*/
+static void BotPerceptionDamaged(int target, int attacker) {
+	static peNotice_t cmd;
+	static peResult_t result;
+	bot_state_t *bs;
+	aas_entityinfo_t entinfo;
+
+	if (target < 0 || target >= MAX_CLIENTS || attacker < 0 || attacker >= MAX_CLIENTS || attacker == target) return;
+	bs = botstates[target];
+	if (!bs || !bs->inuse || !BotPerceptionOn()) return;
+	if (!BotPerceptionOpponent(bs, attacker, &entinfo)) return;
+	if (botperception[target].flags[attacker] & PER_SPOTTED) return;
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.hdr.op = PE_NOTICE;
+	cmd.hdr.size = sizeof(cmd);
+	BotPerceptionParams(bs, &cmd.params);
+	cmd.time = level.time;
+	VectorCopy(bs->eye, cmd.eye);
+	VectorCopy(entinfo.origin, cmd.origin);
+	cmd.error = 0.3f;
+	cmd.minRadius = 48;
+	cmd.confidence = 0.8f;
+	cmd.seed = target * MAX_GENTITIES + attacker;
+	cmd.memory = botperception[target].memory[attacker];
+	if (BotPerceptionBatch(&cmd, sizeof(cmd), &result, sizeof(result)) == 1) {
+		BotPerceptionStore(&botperception[target], attacker, &result);
+	}
+}
+
+/*
+==================
+BotEnemyPerceived
+
+The visibility the decision code works with for an opponent: with
+bot_perception, its line of sight only if the bot has spotted it; without,
+the line of sight in any direction, as id's code had it.
+==================
+*/
+float BotEnemyPerceived(bot_state_t *bs, int ent) {
+	if (bot_perception.integer && ent >= 0 && ent < MAX_CLIENTS && BotPerceptionAvailable()) {
+		return (botperception[bs->client].flags[ent] & PER_SPOTTED) ? botperception[bs->client].vis[ent] : 0;
+	}
+	return BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, ent);
+}
+
+/*
+==================
+BotEnemySpottedInView
+
+bot_perception: the line of sight to an opponent the bot has spotted and
+has in its view cone now, else 0. A new enemy must be in front of the bot;
+one it already fights is kept track of further round (BotEnemyPerceived).
+==================
+*/
+float BotEnemySpottedInView(bot_state_t *bs, int ent) {
+	bot_perception_t *pc = &botperception[bs->client];
+
+	if (ent < 0 || ent >= MAX_CLIENTS) return 0;
+	if ((pc->flags[ent] & (PER_SPOTTED|PER_IN_CONE)) != (PER_SPOTTED|PER_IN_CONE)) return 0;
+	return pc->vis[ent];
+}
+
+/*
+==================
+BotEnemyRemembered
+
+bot_perception: whether the bot still has some idea where this opponent is,
+and where (in sight, last seen, or roughly where a hit came from).
+==================
+*/
+int BotEnemyRemembered(bot_state_t *bs, int ent, vec3_t origin) {
+	bot_perception_t *pc = &botperception[bs->client];
+
+	if (ent < 0 || ent >= MAX_CLIENTS || !(pc->flags[ent] & PER_KNOWN)) return qfalse;
+	if (origin) VectorCopy(pc->known[ent], origin);
+	return qtrue;
+}
+
+/*
+==================
+BotPerceptionLook
+
+bot_perception, for nodes that look where they walk: when the bot has no
+opponent in sight but remembers one it lost or was hit by in the last few
+seconds, it looks where that one was last seen, or roughly where the hit
+came from, the most recent first. Sets the ideal view and returns qtrue,
+or returns qfalse to leave the view to the node.
+==================
+*/
+int BotPerceptionLook(bot_state_t *bs) {
+	bot_perception_t *pc = &botperception[bs->client];
+	int i, best;
+	vec3_t dir;
+
+	if (!BotPerceptionOn()) return qfalse;
+	best = -1;
+	for (i = 0; i < level.maxclients && i < MAX_CLIENTS; i++) {
+		if (pc->flags[i] & PER_SPOTTED) return qfalse;
+		if (!(pc->flags[i] & PER_KNOWN) || pc->confidence[i] < 0.25) continue;
+		if (best < 0 || pc->knowntime[i] > pc->knowntime[best]) best = i;
+	}
+	if (best < 0) return qfalse;
+	VectorSubtract(pc->known[best], bs->eye, dir);
+	if (VectorLengthSquared(dir) < Square(64)) return qfalse;
+	vectoangles(dir, bs->ideal_viewangles);
+	bs->ideal_viewangles[2] *= 0.5;
+	return qtrue;
+}
+
+/*
+==================
+BotPerceptionStats
+
+bot_perceptionstats N, after every think, with bot_perception on or off:
+what the bot did about opponents it could and couldn't see. "In view" is
+the truth, whatever the bot perceived: in line of sight and within 60
+degrees of the view direction (bot_perception's cone). Every N seconds each
+bot prints:
+- sights: an opponent came into view of a bot that had no enemy;
+  reactions: of those, how many became its enemy while still in view, and
+  the mean time from coming into view to that; missed: it left view first
+  (sights where the bot took on someone else count as neither);
+- acquired: new enemies; of those, unseen: not in view at that moment, and
+  no los: not even in line of sight;
+- turns to unseen: the bot's ideal view came onto an opponent (within 20
+  degrees) that had not been in view for 2 seconds; to enemy: of those,
+  to its own enemy, so meant; unknown: of those, to an enemy the bot had
+  no memory of (with bot_perception 0, every one). The rest are the view
+  passing over someone behind a wall while the bot looks where it goes;
+- kills, deaths and score.
+Reads only, so it changes nothing the bot does.
+==================
+*/
+void BotPerceptionStats(bot_state_t *bs) {
+	bot_perception_t *pc = &botperception[bs->client];
+	gclient_t *client = g_entities[bs->client].client;
+	aas_entityinfo_t entinfo;
+	char name[MAX_NETNAME];
+	vec3_t dir, angles, middle, forward;
+	int i, inview, los;
+	float now = FloatTime(), dist;
+
+	if (!BotIsDead(bs) && !BotIsObserver(bs)) {
+		AngleVectors(bs->viewangles, forward, NULL, NULL);
+		for (i = 0; i < level.maxclients && i < MAX_CLIENTS; i++) {
+			if (!BotPerceptionOpponent(bs, i, &entinfo)) {
+				pc->sightstart[i] = 0;
+				pc->lookingat[i] = qfalse;
+				continue;
+			}
+			VectorAdd(entinfo.mins, entinfo.maxs, middle);
+			VectorScale(middle, 0.5, middle);
+			VectorAdd(entinfo.origin, middle, middle);
+			VectorSubtract(middle, bs->eye, dir);
+			dist = VectorLength(dir);
+			los = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, i) > 0;
+			//within 60 degrees of the view direction, the cone bot_perception uses
+			inview = los && (dist < 1 || DotProduct(dir, forward) >= 0.5 * dist);
+			//sight to reaction, for a bot that had no enemy
+			if (inview && !pc->sightstart[i] && pc->lastenemy == 0) {
+				pc->sightstart[i] = now;
+				pc->sights++;
+			}
+			if (pc->sightstart[i]) {
+				if (bs->enemy == i) {
+					pc->reactions++;
+					pc->reactiontime += now - pc->sightstart[i];
+					pc->sightstart[i] = 0;
+				}
+				else if (bs->enemy >= 0) {
+					//it took on someone else
+					pc->sightstart[i] = 0;
+				}
+				else if (!inview) {
+					pc->missed++;
+					pc->sightstart[i] = 0;
+				}
+			}
+			//a new enemy
+			if (bs->enemy == i && pc->lastenemy != i + 1) {
+				pc->acquired++;
+				if (!inview) pc->acquired_unseen++;
+				if (!los) pc->acquired_nolos++;
+			}
+			//turning to an opponent it hasn't seen
+			vectoangles(dir, angles);
+			if (InFieldOfVision(bs->ideal_viewangles, 40, angles)) {
+				if (!pc->lookingat[i] && !inview && pc->lastinview[i] < now - 2) {
+					pc->turns_unseen++;
+					//its enemy, that it meant to look at
+					if (bs->enemy == i) {
+						pc->turns_enemy++;
+						//without any memory of where it was (every one, without bot_perception)
+						if (!(pc->flags[i] & PER_KNOWN)) pc->turns_unknown++;
+					}
+				}
+				pc->lookingat[i] = qtrue;
+			}
+			else {
+				pc->lookingat[i] = qfalse;
+			}
+			if (inview) pc->lastinview[i] = now;
+		}
+	}
+	pc->lastenemy = bs->enemy + 1;
+	if (now < pc->report_time + bot_perceptionstats.integer) return;
+	pc->report_time = now;
+	ClientName(bs->client, name, sizeof(name));
+	G_Printf("bot perception: client %d %s: sights %d, reactions %d, reaction %.3f s, missed %d, "
+		"acquired %d, unseen %d, no los %d, turns to unseen %d, to enemy %d, unknown %d, kills %d, deaths %d, score %d (perception %d)\n",
+		bs->client, name, pc->sights, pc->reactions, pc->reactions ? pc->reactiontime / pc->reactions : 0,
+		pc->missed, pc->acquired, pc->acquired_unseen, pc->acquired_nolos, pc->turns_unseen, pc->turns_enemy, pc->turns_unknown,
+		bs->num_kills, bs->num_deaths, client->ps.persistant[PERS_SCORE], BotPerceptionOn());
+}
+
+/*
+==================
 BotFindEnemy
 ==================
 */
@@ -3317,13 +3769,19 @@ int BotFindEnemy(bot_state_t *bs, int curenemy) {
 		if (squaredist > Square(900.0 + alertness * 4000.0)) continue;
 		//if on the same team
 		if (BotSameTeam(bs, i)) continue;
-		//if the bot's health decreased or the enemy is shooting
-		if (curenemy < 0 && (healthdecrease || EntityIsShooting(&entinfo)))
-			f = 360;
-		else
-			f = 90 + 90 - (90 - (squaredist > Square(810) ? Square(810) : squaredist) / (810 * 9));
-		//check if the enemy is visible
-		vis = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, f, i);
+		//bot_perception: only an enemy the bot has spotted in front of it, even when hit or shot at
+		if (BotPerceptionOn()) {
+			vis = BotEnemySpottedInView(bs, i);
+		}
+		else {
+			//if the bot's health decreased or the enemy is shooting
+			if (curenemy < 0 && (healthdecrease || EntityIsShooting(&entinfo)))
+				f = 360;
+			else
+				f = 90 + 90 - (90 - (squaredist > Square(810) ? Square(810) : squaredist) / (810 * 9));
+			//check if the enemy is visible
+			vis = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, f, i);
+		}
 		if (vis <= 0) continue;
 		//if the enemy is quite far away, not shooting and the bot is not damaged
 		if (curenemy < 0 && squaredist > Square(100) && !healthdecrease && !EntityIsShooting(&entinfo))
@@ -3674,7 +4132,7 @@ void BotAimAtEnemy(bot_state_t *bs) {
 		}
 	}
 	//check visibility of enemy
-	enemyvisible = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy);
+	enemyvisible = BotEnemyPerceived(bs, bs->enemy);
 	//if the enemy is visible
 	if (enemyvisible) {
 		//
@@ -5575,6 +6033,8 @@ void BotDeathmatchAI(bot_state_t *bs, float thinktime) {
 		}
 		bs->entergamechat = qtrue;
 	}
+	//bot_perception: what the bot sees and remembers, for the nodes to decide on
+	if (bot_perception.integer) BotPerceptionFrame(bs);
 	//reset the node switches from the previous frame
 	BotResetNodeSwitches();
 	//execute AI nodes
@@ -5597,6 +6057,7 @@ void BotDeathmatchAI(bot_state_t *bs, float thinktime) {
 	//
 	if (bot_fightretreat.integer) BotFightRetreatFrame(bs);
 	if (bot_fightstats.integer > 0) BotFightStats(bs, thinktime);
+	if (bot_perceptionstats.integer > 0) BotPerceptionStats(bs);
 }
 
 /*
@@ -5734,6 +6195,8 @@ void BotSetupDeathmatchAI(void) {
 	trap_Cvar_Register(&bot_fightretreat, "bot_fightretreat", "0", 0);
 	trap_Cvar_Register(&bot_fightstats, "bot_fightstats", "0", 0);
 	trap_Cvar_Register(&bot_testhealth, "bot_testhealth", "0", CVAR_CHEAT);
+	trap_Cvar_Register(&bot_perception, "bot_perception", "0", 0);
+	trap_Cvar_Register(&bot_perceptionstats, "bot_perceptionstats", "0", 0);
 	trap_Cvar_Register(&g_spSkill, "g_spSkill", "2", 0);
 	//
 	if (gametype == GT_CTF) {

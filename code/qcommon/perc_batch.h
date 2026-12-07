@@ -160,11 +160,12 @@ typedef struct {
 /* ---- results, one per command, in command order ---- */
 
 /* peResult_t.flags */
-#define PER_IN_CONE		1		/* PE_SEE: the target is inside the view cone (trackFov when spotted) */
+#define PER_IN_CONE		1		/* PE_SEE: the target is inside the view cone, fov */
 #define PER_SPOTTED		2		/* spotted: in sight and noticed by the observer */
 #define PER_NEW			4		/* PE_SEE: spotted by this command */
 #define PER_LOST		8		/* PE_SEE: was spotted and no longer is */
 #define PER_KNOWN		16		/* knownOrigin is set: confidence above 0 */
+#define PER_IN_TRACK	32		/* PE_SEE: the target is inside trackFov */
 
 typedef struct {
 	peHeader_t	hdr;				/* op of the command, size of this result */

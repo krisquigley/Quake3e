@@ -1181,6 +1181,7 @@ int BotAISetupClient(int client, struct bot_settings_s *settings, qboolean resta
 	if (!bs) {
 		return qfalse;
 	}
+	BotPerceptionReset(client);
 
 	if (bs && bs->inuse) {
 		BotAI_Print(PRT_FATAL, "BotAISetupClient: client %d already setup\n", client);
@@ -1344,6 +1345,8 @@ void BotResetState(bot_state_t *bs) {
 	BotFreeWaypoints(bs->patrolpoints);
 	//reset the whole state
 	memset(bs, 0, sizeof(bot_state_t));
+	//and what it perceived (bot_perception)
+	BotPerceptionReset(client);
 	//copy back some state stuff that should not be reset
 	bs->ms = movestate;
 	bs->gs = goalstate;
@@ -1423,6 +1426,8 @@ int BotAIStartFrame(int time) {
 	trap_Cvar_Update(&bot_fightretreat);
 	trap_Cvar_Update(&bot_fightstats);
 	trap_Cvar_Update(&bot_testhealth);
+	trap_Cvar_Update(&bot_perception);
+	trap_Cvar_Update(&bot_perceptionstats);
 
 	if (bot_report.integer) {
 //		BotTeamplayReport();

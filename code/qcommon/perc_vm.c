@@ -142,7 +142,7 @@ static void PE_See( const peSee_t *c, peResult_t *r ) {
 	peObserver_t o;
 	peMemory_t mem = c->memory;
 	vec3_t dir, forward;
-	float dist, cosAngle, cosHalf, step, visibility, speed, rate, offCentre, weight, far;
+	float dist, cosAngle, step, visibility, speed, rate, offCentre, weight, far;
 	qboolean inSight, wasSpotted;
 
 	PE_Observer( &c->params, &o );
@@ -166,12 +166,15 @@ static void PE_See( const peSee_t *c, peResult_t *r ) {
 	r->angle = RAD2DEG( DM_Atan2( DM_Sqrt( 1.0f - cosAngle * cosAngle ), cosAngle ) );
 
 	wasSpotted = ( mem.flags & PEM_SPOTTED ) ? qtrue : qfalse;
-	cosHalf = wasSpotted ? o.cosHalfTrack : o.cosHalfFov;
 	visibility = PE_Clamp( c->visibility, 0.0f, 1.0f );
-	if ( cosAngle >= cosHalf ) {
+	if ( cosAngle >= o.cosHalfFov ) {
 		r->flags |= PER_IN_CONE;
 	}
-	inSight = ( visibility > 0.0f && ( r->flags & PER_IN_CONE ) ) ? qtrue : qfalse;
+	if ( cosAngle >= o.cosHalfTrack ) {
+		r->flags |= PER_IN_TRACK;
+	}
+	/* a spotted target is kept track of in the wider cone */
+	inSight = ( visibility > 0.0f && ( r->flags & ( wasSpotted ? PER_IN_TRACK : PER_IN_CONE ) ) ) ? qtrue : qfalse;
 
 	if ( inSight && !wasSpotted ) {
 		/* a target seen a moment ago is found again faster */
