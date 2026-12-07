@@ -28,8 +28,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
  *
  * Client side only, with any game module: the emitters play through the
  * same calls as the cgame's sounds (S_StartSound with a fixed origin, or
- * S_AddRealLoopingSound each frame), so both mixers play them, the spatial
- * backend with all of its per-source processing.
+ * S_AddLoopingSound each frame where the cgame adds its own), so both
+ * mixers play them, the spatial backend with all of its per-source
+ * processing. A loop is an entity's loop, a point source:
+ * the spatial backend takes S_AddRealLoopingSound's loops for the map's
+ * speakers and plays them wide (s_ambientRadius). The base mixer merges
+ * entity loops of one sound into one, as it does the game's.
  *
  * Emitter n (1 to 16) plays as entity ENTITYNUM_MAX_NORMAL - n (1021 down
  * to 1006): each is its own source to the backends, which key their voice
@@ -220,17 +224,51 @@ void S_Emitter_SoundShutdown( void ) {
 }
 
 
+// after a sound restart, the emitters' sounds registered again
+static void SE_Refresh( void ) {
+	soundEmitter_t *e;
+	int n;
+
+	if ( !se_stale )
+		return;
+	se_stale = qfalse;
+	for ( n = 1; n <= MAX_SOUND_EMITTERS; n++ ) {
+		e = &se_emitters[n - 1];
+		if ( e->used && !SE_Register( e ) ) {
+			Com_Printf( "s_emitter: couldn't load %s again, emitter %i removed\n", e->sound, n );
+			Com_Memset( e, 0, sizeof( *e ) );
+		}
+	}
+}
+
+
 /*
 =================
-S_Emitter_Listener
+S_Emitter_Respatialize
 
-From S_Respatialize: where the cgame's view is, for placing emitters.
+From S_Respatialize, which the cgame calls at the end of its frame, after
+it has cleared the entities' loops and added its own: where the view is,
+for placing emitters, and the loops, added as the cgame's are. The spatial
+backend takes the loops into its snapshot in S_Respatialize, so a loop
+added after it (in S_Update) would be cleared before it was ever played.
 =================
 */
-void S_Emitter_Listener( const vec3_t head, vec3_t axis[3] ) {
+void S_Emitter_Respatialize( const vec3_t head, vec3_t axis[3] ) {
+	const soundEmitter_t *e;
+	int n;
+
 	VectorCopy( head, se_head );
 	VectorCopy( axis[0], se_forward );
 	se_haveListener = qtrue;
+
+	if ( cls.state != CA_ACTIVE )
+		return;
+	SE_Refresh();
+	for ( n = 1; n <= MAX_SOUND_EMITTERS; n++ ) {
+		e = &se_emitters[n - 1];
+		if ( e->used && e->on && e->interval <= 0 )
+			S_AddLoopingSound( EMITTER_ENTITY( n ), e->origin, vec3_origin, e->sfx[0] );
+	}
 }
 
 
@@ -238,40 +276,21 @@ void S_Emitter_Listener( const vec3_t head, vec3_t axis[3] ) {
 =================
 S_Emitter_Frame
 
-From S_Update, after the cgame's frame has added its own loops: starts the
-one-shots that are due and adds the loops.
+From S_Update, each client frame: starts the one-shots that are due.
 =================
 */
 void S_Emitter_Frame( void ) {
 	soundEmitter_t *e;
-	int n, entity;
+	int n;
 
 	if ( cls.state != CA_ACTIVE )
 		return;
-
-	if ( se_stale ) {
-		se_stale = qfalse;
-		for ( n = 1; n <= MAX_SOUND_EMITTERS; n++ ) {
-			e = &se_emitters[n - 1];
-			if ( e->used && !SE_Register( e ) ) {
-				Com_Printf( "s_emitter: couldn't load %s again, emitter %i removed\n", e->sound, n );
-				Com_Memset( e, 0, sizeof( *e ) );
-			}
-		}
-	}
-
+	SE_Refresh();
 	for ( n = 1; n <= MAX_SOUND_EMITTERS; n++ ) {
 		e = &se_emitters[n - 1];
-		if ( !e->used || !e->on )
+		if ( !e->used || !e->on || e->interval <= 0 || cls.realtime - e->next < 0 )
 			continue;
-		entity = EMITTER_ENTITY( n );
-		if ( e->interval <= 0 ) {
-			S_AddRealLoopingSound( entity, e->origin, vec3_origin, e->sfx[0] );
-			continue;
-		}
-		if ( cls.realtime - e->next < 0 )
-			continue;
-		S_StartSound( e->origin, entity, CHAN_WEAPON, e->sfx[e->shot % e->numSfx] );
+		S_StartSound( e->origin, EMITTER_ENTITY( n ), CHAN_WEAPON, e->sfx[e->shot % e->numSfx] );
 		e->shot++;
 		e->next += e->interval;
 		if ( cls.realtime - e->next >= 0 )		// fell behind (a hitch, a pause): no catching up

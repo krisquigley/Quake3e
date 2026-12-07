@@ -75,7 +75,7 @@ void S_StartSound( vec3_t origin, int entnum, int entchannel, sfxHandle_t sfx ) 
 	numStarts++;
 }
 
-void S_AddRealLoopingSound( int entityNum, const vec3_t origin, const vec3_t velocity, sfxHandle_t sfx ) {
+void S_AddLoopingSound( int entityNum, const vec3_t origin, const vec3_t velocity, sfxHandle_t sfx ) {
 	numLoops++;
 	loopEntity = entityNum;
 	loopSfx = sfx;
@@ -144,12 +144,31 @@ static void Check( int ok, const char *what ) {
 	}
 }
 
+// the listener, where the cgame's view is once it runs
+static vec3_t	head = { 100, 200, 300 };
+static vec3_t	axis[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+static int		cgameRunning;
+
+static int		lateLoops;
+
+// a client frame: the cgame's (S_Respatialize at its end), then S_Update.
+// The spatial backend takes the loops in S_Respatialize, after the cgame has
+// cleared them at its frame's start: one added in S_Update is never played.
+static void Frame( void ) {
+	int loops;
+	if ( cgameRunning )
+		S_Emitter_Respatialize( head, axis );
+	loops = numLoops;
+	S_Emitter_Frame();
+	lateLoops += numLoops - loops;
+}
+
 // frames every 10 ms up to ms later; the starts made in them
 static int Run( int ms ) {
 	const int before = numStarts, end = cls.realtime + ms;
 	while ( cls.realtime < end ) {
 		cls.realtime += 10;
-		S_Emitter_Frame();
+		Frame();
 	}
 	return numStarts - before;
 }
@@ -164,8 +183,6 @@ static int StartsOf( int entity, int from ) {
 }
 
 int main( void ) {
-	vec3_t head = { 100, 200, 300 };
-	vec3_t axis[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
 	int i, mark, loops;
 
 	cls.state = CA_ACTIVE;
@@ -177,11 +194,12 @@ int main( void ) {
 	Run( 200 );
 	Check( numStarts == 0, "an emitter was added before the cgame placed the listener" );
 
-	S_Emitter_Listener( head, axis );
+	cgameRunning = 1;
+	Frame();
 
 	// 1: the machine gun where the listener stands, every 100 ms, its four sounds in turn
 	Command( "s_emitter add" );
-	S_Emitter_Frame();
+	Frame();
 	Check( numStarts == 1, "the new emitter didn't fire at once" );
 	Check( starts[0].entity == ENTITYNUM_MAX_NORMAL - 1 && starts[0].channel == CHAN_WEAPON,
 		"emitter 1 isn't entity 1021 on CHAN_WEAPON" );
@@ -218,7 +236,7 @@ int main( void ) {
 
 	// all on, from all off; then all off, since some are on
 	Command( "s_emitter toggle all" );
-	S_Emitter_Frame();
+	Frame();
 	Check( numStarts == mark + 1 && numLoops == loops + 1, "toggle all didn't switch both on at once" );
 	Command( "s_emitter toggle all" );
 	mark = numStarts;
@@ -264,7 +282,7 @@ int main( void ) {
 	// a sound restart: the handles are registered again on the next frame
 	i = registrations;
 	S_Emitter_SoundShutdown();
-	S_Emitter_Frame();
+	Frame();
 	Check( registrations - i == 1 + 1 + 4, "the emitters' sounds weren't registered again after a sound restart" );
 
 	// not in a level: nothing plays
@@ -278,12 +296,15 @@ int main( void ) {
 	// a new gamestate (CL_ClearState): all gone, the loop stopped
 	stoppedEntity = 0;
 	S_Emitter_Clear();
+	cgameRunning = 0;
 	Check( stoppedEntity == ENTITYNUM_MAX_NORMAL - 2, "the loop wasn't stopped when the level changed" );
 	mark = numStarts;
 	Run( 300 );
 	Check( numStarts == mark, "emitters played after the level changed" );
 	Command( "s_emitter add" );
 	Check( !se_emitters[0].used, "an emitter was added before the new level's listener was placed" );
+
+	Check( lateLoops == 0, "a loop was added in S_Update, after the spatial backend took the frame's loops" );
 
 	if ( !failed )
 		puts( "PASS: emitters start, go silent, loop, save and load, and clear as expected" );

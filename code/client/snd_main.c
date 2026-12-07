@@ -223,7 +223,7 @@ S_Respatialize
 void S_Respatialize( int entityNum, const vec3_t origin,
 		vec3_t axis[3], int inwater )
 {
-	S_Emitter_Listener( origin, axis );
+	S_Emitter_Respatialize( origin, axis );	// emitters' loops, where the cgame adds its own
 	if( si.Respatialize ) {
 		si.Respatialize( entityNum, origin, axis, inwater );
 	}
@@ -250,7 +250,7 @@ S_Update
 */
 void S_Update( int msec )
 {
-	S_Emitter_Frame();	// after the cgame's frame, before the mix
+	S_Emitter_Frame();	// emitters' one-shots, after the cgame's frame
 	if ( si.Update ) {
 		si.Update( msec );
 	}
