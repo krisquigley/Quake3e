@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "server.h"
 #include "../skeleton/skel_batch.h"
+#include "../qcommon/perc_batch.h"
 
 #include "../botlib/botlib.h"
 
@@ -360,6 +361,11 @@ void *GVM_ArgPtr( intptr_t intValue )
 // extension. Skeletons and animation poses from IQM models, so the server
 // knows where bones are; see code/skeleton/skel_batch.h.
 //
+// trap_PerceptionBatch_KQ( cmds, cmdBytes, results, resultBytes ): opt-in
+// extension. A view cone with a spotting delay, and memory of where targets
+// were seen or noticed, for AI characters; the module keeps the memory, the
+// engine keeps no state. See code/qcommon/perc_batch.h.
+//
 // trap_SetRelevance_KQ( const char *provider, const char *params ): opt-in
 // extension, during GAME_INIT only. Chooses the network relevance provider
 // (bsp, everyone or interest) for this map instead of sv_relevance, until
@@ -397,6 +403,18 @@ static qboolean SV_GetValue( char* value, int valueSize, const char* key )
 	if ( !Q_stricmp( key, "trap_SkeletonBatch_KQ_version" ) )
 	{
 		Com_sprintf( value, valueSize, "%i", SB_VERSION );
+		return qtrue;
+	}
+
+	if ( !Q_stricmp( key, "trap_PerceptionBatch_KQ" ) )
+	{
+		Com_sprintf( value, valueSize, "%i", G_PERCEPTION_BATCH );
+		return qtrue;
+	}
+
+	if ( !Q_stricmp( key, "trap_PerceptionBatch_KQ_version" ) )
+	{
+		Com_sprintf( value, valueSize, "%i", PE_VERSION );
 		return qtrue;
 	}
 
@@ -1045,6 +1063,9 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 
 	case G_SKELETON_BATCH:
 		return SkelVM_Batch( gvm, args[1], args[2], args[3], args[4] );
+
+	case G_PERCEPTION_BATCH:
+		return PercVM_Batch( gvm, args[1], args[2], args[3], args[4] );
 
 	case G_SET_RELEVANCE:
 		// a null pointer is no provider, or no parameters

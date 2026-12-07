@@ -854,6 +854,10 @@
 				>
 			</File>
 			<File
+				RelativePath="..\..\qcommon\perc_vm.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\skeleton\skel.c"
 				>
 				<FileConfiguration

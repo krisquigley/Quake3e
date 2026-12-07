@@ -1131,6 +1131,7 @@ Q3OBJ = \
   $(B)/client/common.o \
   $(B)/client/phys_vm.o \
   $(B)/client/skel_vm.o \
+  $(B)/client/perc_vm.o \
   $(B)/client/skel.o \
   $(B)/client/cvar.o \
   $(B)/client/files.o \
@@ -1448,6 +1449,7 @@ Q3DOBJ = \
   $(B)/ded/common.o \
   $(B)/ded/phys_vm.o \
   $(B)/ded/skel_vm.o \
+  $(B)/ded/perc_vm.o \
   $(B)/ded/skel.o \
   $(B)/ded/cvar.o \
   $(B)/ded/files.o \

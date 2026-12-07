@@ -290,6 +290,7 @@
     <ClCompile Include="..\..\qcommon\unzip.c" />
     <ClCompile Include="..\..\qcommon\phys_vm.c" />
     <ClCompile Include="..\..\qcommon\skel_vm.c" />
+    <ClCompile Include="..\..\qcommon\perc_vm.c" />
     <ClCompile Include="..\..\skeleton\skel.c">
       <!-- strict IEEE single precision for bit-identical poses (code/skeleton/skel_public.h) -->
       <FloatingPointModel>Precise</FloatingPointModel>
