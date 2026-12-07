@@ -131,6 +131,10 @@ float BotEnemyPerceived(bot_state_t *bs, int ent);
 float BotEnemySpottedInView(bot_state_t *bs, int ent);
 int BotEnemyRemembered(bot_state_t *bs, int ent, vec3_t origin);
 int BotPerceptionLook(bot_state_t *bs);
+//bot_hearing (#374): sounds, through the same API
+int BotHearingOn(void);
+int BotHearingInvestigate(bot_state_t *bs);
+void BotHearingChase(bot_state_t *bs);
 //bot_perceptionstats
 void BotPerceptionStats(bot_state_t *bs);
 //returns a roam goal
@@ -216,6 +220,7 @@ extern vmCvar_t bot_fightretreat;
 extern vmCvar_t bot_fightstats;
 extern vmCvar_t bot_perception;
 extern vmCvar_t bot_perceptionstats;
+extern vmCvar_t bot_hearing;
 
 extern bot_goal_t ctf_redflag;
 extern bot_goal_t ctf_blueflag;

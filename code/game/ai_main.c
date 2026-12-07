@@ -1428,6 +1428,7 @@ int BotAIStartFrame(int time) {
 	trap_Cvar_Update(&bot_testhealth);
 	trap_Cvar_Update(&bot_perception);
 	trap_Cvar_Update(&bot_perceptionstats);
+	trap_Cvar_Update(&bot_hearing);
 
 	if (bot_report.integer) {
 //		BotTeamplayReport();

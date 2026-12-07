@@ -686,6 +686,8 @@ int BotAISetupClient(int client, struct bot_settings_s *settings, qboolean resta
 int BotAIShutdownClient( int client, qboolean restart );
 int BotAIStartFrame( int time );
 void BotEnemyDamaged( int target, int attacker, int damage );
+void BotSoundEvent( gentity_t *ent, int event );
+void BotPlayerSoundEvents( gentity_t *ent, int oldEventSequence );
 extern vmCvar_t bot_testhealth;
 void BotTestAAS(vec3_t origin);
 

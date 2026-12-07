@@ -87,6 +87,7 @@ vmCvar_t bot_fightstats;
 vmCvar_t bot_testhealth;
 vmCvar_t bot_perception;
 vmCvar_t bot_perceptionstats;
+vmCvar_t bot_hearing;
 vmCvar_t g_spSkill;
 
 extern vmCvar_t bot_developer;
@@ -2413,11 +2414,13 @@ With bot_perception, a hurt bot learns roughly where the hit came from.
 ==================
 */
 static void BotPerceptionDamaged(int target, int attacker);
+static void BotPerceptionStatsDamaged(int target, int attacker);
 
 void BotEnemyDamaged(int target, int attacker, int damage) {
 	bot_state_t *bs;
 	int i;
 
+	if (bot_perceptionstats.integer > 0) BotPerceptionStatsDamaged(target, attacker);
 	if (bot_perception.integer) BotPerceptionDamaged(target, attacker);
 	if (!bot_fightretreat.integer) return;
 	for (i = 0; i < MAX_CLIENTS; i++) {
@@ -3242,6 +3245,15 @@ BotPerceptionFrame looks at every opponent through the engine, with line of
 sight from BotEntityVisible's traces; the decision code then reads the
 results (BotEnemyPerceived, BotEnemyRemembered, BotPerceptionLook) instead
 of true positions. With bot_perception 0 none of this runs.
+
+bot_hearing adds sounds (#374 part 2). The game reports every sound a player
+or a missile makes (BotSoundEvent, BotPlayerSoundEvents) into a queue; each
+think a bot sends the new ones its opponents made to the engine, which
+decides what it hears and where from, through walls and out of the
+visible set too; heard positions go into the same memory as a hit's. Bots
+then turn toward a sound (BotPerceptionLook) and go to see who made it
+(BotHearingInvestigate). With bot_hearing 0 the queue is filled only for
+bot_perceptionstats, and nothing reads it but the stats.
 ==================
 */
 typedef struct {
@@ -3260,7 +3272,45 @@ typedef struct {
 	float reactiontime;
 	int acquired, acquired_unseen, acquired_nolos, turns_unseen, turns_enemy, turns_unknown;
 	float report_time;
+	//bot_hearing
+	int nextsound;						//the next sound in botsounds to hear
+	int heardtime[MAX_CLIENTS];			//when each one was last heard, ms
+	int soundtime[MAX_CLIENTS];			//when the last sound that set its notice was made, ms
+	int chasesound;						//soundtime of the enemy last used for a chase goal
+	int soundlook, soundlook_prev;		//the opponent + 1 whose sound BotPerceptionLook looks at, this and last think
+	float soundturntime[MAX_CLIENTS];	//when the bot last turned toward its sound
+	//bot_perceptionstats, hearing
+	int statsnextsound;
+	int inview[MAX_CLIENTS];			//in view at the last stats think
+	float firestart[MAX_CLIENTS];		//when it fired unseen nearby, 0 = no pending shot
+	int lastdamaged[MAX_CLIENTS];		//when it last hurt this bot, ms
+	int heard, soundturns, soundfound, investigations;
+	int unseenfire, firereactions;
+	float firereactiontime;
+	int ambushes, ambushes_heard;
 } bot_perception_t;
+
+/*
+==================
+The sound queue (bot_hearing)
+
+Every sound a player or a missile makes, for the bots to hear at their next
+think. A bot hears only sounds from the last second, so the queue only
+needs that much.
+==================
+*/
+#define MAX_BOT_SOUNDS		256
+typedef struct {
+	int time;
+	int source;							//the client that made it
+	int kind;							//PES_*
+	float range;						//0 = the engine's default for the kind
+	int event;							//EV_*
+	vec3_t origin;
+} bot_sound_t;
+
+static bot_sound_t botsounds[MAX_BOT_SOUNDS];
+static int botsoundcount;				//sounds ever queued; botsounds holds the last MAX_BOT_SOUNDS
 
 static bot_perception_t botperception[MAX_CLIENTS];
 static int pe_syscall = -1;			//-1 not asked yet, 0 not available
@@ -3326,6 +3376,155 @@ or its state is reset.
 void BotPerceptionReset(int client) {
 	if (client < 0 || client >= MAX_CLIENTS) return;
 	memset(&botperception[client], 0, sizeof(bot_perception_t));
+	//sounds made before now are not this bot's to hear
+	botperception[client].nextsound = botsoundcount;
+	botperception[client].statsnextsound = botsoundcount;
+}
+
+/*
+==================
+BotHearingOn
+
+bot_hearing and bot_perception are set and the engine has PE_HEAR
+(trap_PerceptionBatch_KQ version 2).
+==================
+*/
+static int pe_version = -1;
+
+int BotHearingOn(void) {
+	char buf[32];
+
+	if (!bot_hearing.integer || !BotPerceptionOn()) return qfalse;
+	if (pe_version < 0) {
+		pe_version = 0;
+		if (trap_GetValue(buf, sizeof(buf), "trap_PerceptionBatch_KQ_version")) pe_version = atoi(buf);
+		if (pe_version < 2) G_Printf(S_COLOR_YELLOW "bot_hearing: this engine's trap_PerceptionBatch_KQ has no PE_HEAR\n");
+	}
+	return pe_version >= 2;
+}
+
+/*
+==================
+BotSoundQueue
+==================
+*/
+static void BotSoundQueue(int source, int event, int kind, float range, vec3_t origin) {
+	bot_sound_t *snd;
+	int i;
+
+	//a pickup can come from the event and from the player state: once is enough
+	for (i = botsoundcount - 1; i >= 0 && i >= botsoundcount - 8; i--) {
+		snd = &botsounds[i % MAX_BOT_SOUNDS];
+		if (snd->time != level.time) break;
+		if (snd->source == source && snd->event == event) return;
+	}
+	snd = &botsounds[botsoundcount % MAX_BOT_SOUNDS];
+	snd->time = level.time;
+	snd->source = source;
+	snd->event = event;
+	snd->kind = kind;
+	snd->range = range;
+	VectorCopy(origin, snd->origin);
+	botsoundcount++;
+}
+
+/*
+==================
+BotSoundEvent
+
+Called by G_AddEvent and BotPlayerSoundEvents for every entity event: queues
+the ones bots can hear, as the kind of sound the engine knows (PES_*), with
+the player that made it. A player's sounds are where the player is. An
+explosion or a bouncing grenade is heard where it is, as its owner's, and
+only when the owner is within 512 units of it: a bot hears a fight it could
+locate, and doesn't go to where a stray rocket landed. Queues nothing unless
+bot_hearing or bot_perceptionstats is set.
+==================
+*/
+void BotSoundEvent(gentity_t *ent, int event) {
+	int source, kind;
+	float range;
+	vec3_t origin, dir;
+
+	if (!((bot_hearing.integer && bot_perception.integer) || bot_perceptionstats.integer > 0)) return;
+	event &= ~EV_EVENT_BITS;
+	range = 0;
+	switch (event) {
+		case EV_FOOTSTEP:
+		case EV_FOOTSTEP_METAL:
+		case EV_FOOTSPLASH:
+		case EV_FOOTWADE:
+		case EV_SWIM:
+			kind = PES_FOOTSTEP; break;
+		case EV_JUMP:
+		case EV_JUMP_PAD:
+			kind = PES_JUMP; break;
+		case EV_FALL_SHORT:
+		case EV_FALL_MEDIUM:
+		case EV_FALL_FAR:
+		case EV_WATER_TOUCH:
+		case EV_WATER_LEAVE:
+			kind = PES_LAND; break;
+		case EV_FIRE_WEAPON:
+			kind = PES_WEAPON;
+			//the gauntlet is quieter than a gun
+			if (ent->client && ent->client->ps.weapon == WP_GAUNTLET) range = 500;
+			break;
+		case EV_ITEM_PICKUP:
+			kind = PES_PICKUP; break;
+		case EV_PAIN:
+			kind = PES_PAIN; break;
+		case EV_TAUNT:
+			kind = PES_VOICE; break;
+		case EV_NOAMMO:
+		case EV_CHANGE_WEAPON:
+			kind = PES_OTHER; range = 300; break;
+		case EV_MISSILE_HIT:
+		case EV_MISSILE_MISS:
+		case EV_MISSILE_MISS_METAL:
+			kind = PES_EXPLOSION; break;
+		case EV_GRENADE_BOUNCE:
+			kind = PES_IMPACT; range = 500; break;
+		default:
+			return;
+	}
+	if (ent->client) {
+		source = ent->s.number;
+		if (ent->client->ps.stats[STAT_HEALTH] <= 0) return;
+		VectorCopy(ent->client->ps.origin, origin);
+	}
+	else {
+		//a missile: its owner's, when that is near
+		source = ent->r.ownerNum;
+		if (source < 0 || source >= MAX_CLIENTS || !g_entities[source].client) return;
+		VectorCopy(ent->r.currentOrigin, origin);
+		VectorSubtract(g_entities[source].client->ps.origin, origin, dir);
+		if (VectorLengthSquared(dir) > Square(512)) return;
+	}
+	if (source < 0 || source >= MAX_CLIENTS) return;
+	BotSoundQueue(source, event, kind, range, origin);
+}
+
+/*
+==================
+BotPlayerSoundEvents
+
+Called by ClientThink_real after the player's move, triggers and events:
+the player state events from oldEventSequence on (footsteps, jumps,
+landings, shots, jump pads, predicted pickups) go to BotSoundEvent.
+==================
+*/
+void BotPlayerSoundEvents(gentity_t *ent, int oldEventSequence) {
+	int i;
+
+	if (!ent->client) return;
+	if (!((bot_hearing.integer && bot_perception.integer) || bot_perceptionstats.integer > 0)) return;
+	if (oldEventSequence < ent->client->ps.eventSequence - MAX_PS_EVENTS) {
+		oldEventSequence = ent->client->ps.eventSequence - MAX_PS_EVENTS;
+	}
+	for (i = oldEventSequence; i < ent->client->ps.eventSequence; i++) {
+		BotSoundEvent(ent, ent->client->ps.events[i & (MAX_PS_EVENTS-1)]);
+	}
 }
 
 /*
@@ -3393,6 +3592,77 @@ static int BotPerceptionOpponent(bot_state_t *bs, int i, aas_entityinfo_t *entin
 
 /*
 ==================
+BotPerceptionHear
+
+bot_hearing, at the start of BotPerceptionFrame: sends the engine every
+sound an opponent made since the bot's last think, one PE_HEAR each, with
+the wall and visible set checks. Each command starts from the same memory,
+so of an opponent's sounds the one remembered is the most confident. An
+opponent the bot has in sight needs no hearing.
+==================
+*/
+static void BotPerceptionHear(bot_state_t *bs, peParams_t *params) {
+	static peHear_t cmds[MAX_BOT_SOUNDS];
+	static peResult_t results[MAX_BOT_SOUNDS];
+	static int targets[MAX_BOT_SOUNDS];
+	bot_perception_t *pc = &botperception[bs->client];
+	aas_entityinfo_t entinfo;
+	bot_sound_t *snd;
+	int seq, n, i, ran, best[MAX_CLIENTS];
+
+	if (!BotHearingOn()) {
+		pc->nextsound = botsoundcount;
+		return;
+	}
+	seq = pc->nextsound;
+	if (seq < botsoundcount - MAX_BOT_SOUNDS) seq = botsoundcount - MAX_BOT_SOUNDS;
+	pc->nextsound = botsoundcount;
+	n = 0;
+	for (; seq < botsoundcount; seq++) {
+		peHear_t *c;
+
+		snd = &botsounds[seq % MAX_BOT_SOUNDS];
+		i = snd->source;
+		if (snd->time > level.time || snd->time < level.time - 1000) continue;
+		if (i == bs->client || i >= level.maxclients) continue;
+		if (pc->flags[i] & PER_SPOTTED) continue;
+		if (!BotPerceptionOpponent(bs, i, &entinfo)) continue;
+		c = &cmds[n];
+		memset(c, 0, sizeof(*c));
+		c->hdr.op = PE_HEAR;
+		c->hdr.size = sizeof(*c);
+		c->params = *params;
+		c->time = snd->time;
+		VectorCopy(bs->eye, c->ear);
+		VectorCopy(snd->origin, c->origin);
+		c->kind = snd->kind;
+		c->range = snd->range;
+		c->flags = PEH_TRACE | PEH_PVS;
+		c->seed = bs->client * MAX_GENTITIES + i;
+		c->memory = pc->memory[i];
+		targets[n++] = i;
+	}
+	if (!n) return;
+	ran = BotPerceptionBatch(cmds, n * sizeof(peHear_t), results, sizeof(results));
+	for (i = 0; i < MAX_CLIENTS; i++) best[i] = -1;
+	for (i = 0; i < ran && i < n; i++) {
+		if (!(results[i].flags & PER_HEARD)) continue;
+		pc->heard++;
+		pc->heardtime[targets[i]] = cmds[i].time;
+		if (!(results[i].flags & PER_UPDATED)) continue;
+		if (best[targets[i]] < 0 || results[i].memory.noticeConfidence >= results[best[targets[i]]].memory.noticeConfidence) {
+			best[targets[i]] = i;
+		}
+	}
+	for (i = 0; i < MAX_CLIENTS; i++) {
+		if (best[i] < 0) continue;
+		BotPerceptionStore(pc, i, &results[best[i]]);
+		pc->soundtime[i] = results[best[i]].memory.noticeTime;
+	}
+}
+
+/*
+==================
 BotPerceptionFrame
 
 bot_perception, before the AI nodes run: looks at every opponent through the
@@ -3410,11 +3680,16 @@ void BotPerceptionFrame(bot_state_t *bs) {
 	int i, n, ran;
 
 	if (!BotPerceptionAvailable()) return;
+	pc->soundlook_prev = pc->soundlook;
+	pc->soundlook = 0;
 	if (BotIsDead(bs) || BotIsObserver(bs)) {
 		for (i = 0; i < MAX_CLIENTS; i++) BotPerceptionForget(pc, i);
+		pc->nextsound = botsoundcount;
 		return;
 	}
 	BotPerceptionParams(bs, &params);
+	//what it heard since its last think, into the memory the looks below start from
+	if (bot_hearing.integer) BotPerceptionHear(bs, &params);
 	n = 0;
 	for (i = 0; i < level.maxclients && i < MAX_CLIENTS; i++) {
 		peSee_t *c;
@@ -3448,6 +3723,11 @@ void BotPerceptionFrame(bot_state_t *bs) {
 	ran = BotPerceptionBatch(cmds, n * sizeof(peSee_t), results, sizeof(results));
 	for (i = 0; i < ran && i < n; i++) {
 		BotPerceptionStore(pc, targets[i], &results[i]);
+		//bot_perceptionstats: spotted after turning toward its sound
+		if ((results[i].flags & PER_NEW) && pc->soundturntime[targets[i]] > FloatTime() - 2) {
+			pc->soundfound++;
+			pc->soundturntime[targets[i]] = 0;
+		}
 	}
 }
 
@@ -3542,6 +3822,36 @@ int BotEnemyRemembered(bot_state_t *bs, int ent, vec3_t origin) {
 
 /*
 ==================
+BotKnownFromSound
+
+bot_hearing: where the bot thinks this opponent is came from a sound.
+==================
+*/
+static int BotKnownFromSound(bot_perception_t *pc, int i) {
+	return (pc->flags[i] & PER_KNOWN) && !(pc->flags[i] & PER_SPOTTED) && pc->soundtime[i]
+		&& pc->knowntime[i] == pc->soundtime[i] && pc->memory[i].noticeTime == pc->soundtime[i];
+}
+
+/*
+==================
+BotHeardArea
+
+The area a heard position is in, for a chase goal. A heard position is off
+by up to its error, so it can be in a wall or in the air: then the first
+area on the line from it back to the bot.
+==================
+*/
+static int BotHeardArea(bot_state_t *bs, vec3_t origin) {
+	int areas[8], numareas, areanum;
+
+	areanum = trap_AAS_PointAreaNum(origin);
+	if (areanum) return areanum;
+	numareas = trap_AAS_TraceAreas(origin, bs->origin, areas, NULL, 8);
+	return numareas > 0 ? areas[0] : 0;
+}
+
+/*
+==================
 BotPerceptionLook
 
 bot_perception, for nodes that look where they walk: when the bot has no
@@ -3568,7 +3878,79 @@ int BotPerceptionLook(bot_state_t *bs) {
 	if (VectorLengthSquared(dir) < Square(64)) return qfalse;
 	vectoangles(dir, bs->ideal_viewangles);
 	bs->ideal_viewangles[2] *= 0.5;
+	//bot_perceptionstats: turning toward a sound (bot_hearing)
+	if (BotKnownFromSound(pc, best)) {
+		pc->soundlook = best + 1;
+		if (pc->soundlook_prev != best + 1) {
+			pc->soundturns++;
+			pc->soundturntime[best] = FloatTime();
+		}
+	}
 	return qtrue;
+}
+
+/*
+==================
+BotHearingInvestigate
+
+bot_hearing, for Seek LTG when no enemy is in sight: the opponent the bot
+heard most recently, in the last second, within 1500 units and with
+confidence 0.4 or more, becomes its enemy if it wants to chase it, and its
+last known position is where the sound seemed to come from. Returns qtrue
+for the node to chase it there (Battle Chase), which ends when the bot
+spots it, reaches the spot or forgets it.
+==================
+*/
+int BotHearingInvestigate(bot_state_t *bs) {
+	bot_perception_t *pc = &botperception[bs->client];
+	int i, best, areanum;
+	vec3_t dir;
+
+	if (!BotHearingOn()) return qfalse;
+	best = -1;
+	for (i = 0; i < level.maxclients && i < MAX_CLIENTS; i++) {
+		if (pc->flags[i] & PER_SPOTTED) return qfalse;
+		if (!(pc->flags[i] & PER_KNOWN) || pc->confidence[i] < 0.4) continue;
+		if (!BotKnownFromSound(pc, i) || pc->soundtime[i] < level.time - 1000) continue;
+		VectorSubtract(pc->known[i], bs->origin, dir);
+		if (VectorLengthSquared(dir) > Square(1500)) continue;
+		if (best < 0 || pc->soundtime[i] > pc->soundtime[best]) best = i;
+	}
+	if (best < 0) return qfalse;
+	bs->enemy = best;
+	areanum = BotHeardArea(bs, pc->known[best]);
+	if (!areanum || !BotWantsToChase(bs)) {
+		bs->enemy = -1;
+		return qfalse;
+	}
+	VectorCopy(pc->known[best], bs->lastenemyorigin);
+	bs->lastenemyareanum = areanum;
+	pc->chasesound = pc->soundtime[best];
+	pc->investigations++;
+	return qtrue;
+}
+
+/*
+==================
+BotHearingChase
+
+bot_hearing, for Battle Chase: when the enemy has been heard since the
+chase goal was set, the goal moves to where the new sound came from, and
+the chase goes on from now.
+==================
+*/
+void BotHearingChase(bot_state_t *bs) {
+	bot_perception_t *pc = &botperception[bs->client];
+	int areanum;
+
+	if (bs->enemy < 0 || bs->enemy >= MAX_CLIENTS || !BotHearingOn()) return;
+	if (!BotKnownFromSound(pc, bs->enemy) || pc->soundtime[bs->enemy] <= pc->chasesound) return;
+	pc->chasesound = pc->soundtime[bs->enemy];
+	areanum = BotHeardArea(bs, pc->known[bs->enemy]);
+	if (!areanum) return;
+	VectorCopy(pc->known[bs->enemy], bs->lastenemyorigin);
+	bs->lastenemyareanum = areanum;
+	bs->chase_time = FloatTime();
 }
 
 /*
@@ -3591,17 +3973,43 @@ bot prints:
   to its own enemy, so meant; unknown: of those, to an enemy the bot had
   no memory of (with bot_perception 0, every one). The rest are the view
   passing over someone behind a wall while the bot looks where it goes;
+- heard: sounds of opponents the bot heard (bot_hearing); sound turns:
+  times BotPerceptionLook turned the bot toward an opponent's sound; found:
+  of those, how often it spotted that opponent within 2 seconds;
+  investigations: chases it started toward a sound;
+- unseen fire: an opponent within 1000 units fired while not in view (the
+  truth, as above), whether the bot heard it or not; fire reactions: of
+  those, how often the bot had the shooter in view within 3 seconds, and
+  the mean time to that;
+- ambushes: an opponent started hurting the bot (its first hit in 5
+  seconds) while not in view; heard first: of those, how often the bot had
+  heard that opponent in the 3 seconds before;
 - kills, deaths and score.
 Reads only, so it changes nothing the bot does.
 ==================
 */
+static void BotPerceptionStatsDamaged(int target, int attacker) {
+	bot_perception_t *pc;
+
+	if (target < 0 || target >= MAX_CLIENTS || attacker < 0 || attacker >= MAX_CLIENTS || attacker == target) return;
+	if (!botstates[target] || !botstates[target]->inuse) return;
+	pc = &botperception[target];
+	if (!pc->lastdamaged[attacker] || pc->lastdamaged[attacker] < level.time - 5000) {
+		if (!pc->inview[attacker]) {
+			pc->ambushes++;
+			if (pc->heardtime[attacker] && pc->heardtime[attacker] >= level.time - 3000) pc->ambushes_heard++;
+		}
+	}
+	pc->lastdamaged[attacker] = level.time;
+}
+
 void BotPerceptionStats(bot_state_t *bs) {
 	bot_perception_t *pc = &botperception[bs->client];
 	gclient_t *client = g_entities[bs->client].client;
 	aas_entityinfo_t entinfo;
 	char name[MAX_NETNAME];
 	vec3_t dir, angles, middle, forward;
-	int i, inview, los;
+	int i, inview, los, seq;
 	float now = FloatTime(), dist;
 
 	if (!BotIsDead(bs) && !BotIsObserver(bs)) {
@@ -3664,17 +4072,54 @@ void BotPerceptionStats(bot_state_t *bs) {
 				pc->lookingat[i] = qfalse;
 			}
 			if (inview) pc->lastinview[i] = now;
+			pc->inview[i] = inview;
+			//a shot it didn't see: until it has the shooter in view, for 3 seconds
+			if (pc->firestart[i]) {
+				if (inview) {
+					pc->firereactions++;
+					pc->firereactiontime += now - pc->firestart[i];
+					pc->firestart[i] = 0;
+				}
+				else if (pc->firestart[i] < now - 3) {
+					pc->firestart[i] = 0;
+				}
+			}
+		}
+		//opponents firing unseen nearby
+		for (seq = pc->statsnextsound > botsoundcount - MAX_BOT_SOUNDS ? pc->statsnextsound : botsoundcount - MAX_BOT_SOUNDS;
+			seq < botsoundcount; seq++) {
+			bot_sound_t *snd = &botsounds[seq % MAX_BOT_SOUNDS];
+
+			i = snd->source;
+			if (snd->event != EV_FIRE_WEAPON || i == bs->client || i >= MAX_CLIENTS) continue;
+			if (snd->time < level.time - 1000 || pc->inview[i] || pc->firestart[i]) continue;
+			if (!BotPerceptionOpponent(bs, i, &entinfo)) continue;
+			VectorSubtract(snd->origin, bs->origin, dir);
+			if (VectorLengthSquared(dir) > Square(1000)) continue;
+			pc->unseenfire++;
+			pc->firestart[i] = snd->time * 0.001;
 		}
 	}
+	else {
+		for (i = 0; i < MAX_CLIENTS; i++) {
+			pc->firestart[i] = 0;
+			pc->inview[i] = qfalse;
+		}
+	}
+	pc->statsnextsound = botsoundcount;
 	pc->lastenemy = bs->enemy + 1;
 	if (now < pc->report_time + bot_perceptionstats.integer) return;
 	pc->report_time = now;
 	ClientName(bs->client, name, sizeof(name));
 	G_Printf("bot perception: client %d %s: sights %d, reactions %d, reaction %.3f s, missed %d, "
-		"acquired %d, unseen %d, no los %d, turns to unseen %d, to enemy %d, unknown %d, kills %d, deaths %d, score %d (perception %d)\n",
+		"acquired %d, unseen %d, no los %d, turns to unseen %d, to enemy %d, unknown %d, "
+		"heard %d, sound turns %d, found %d, investigations %d, unseen fire %d, fire reactions %d, fire reaction %.3f s, "
+		"ambushes %d, heard first %d, kills %d, deaths %d, score %d (perception %d, hearing %d)\n",
 		bs->client, name, pc->sights, pc->reactions, pc->reactions ? pc->reactiontime / pc->reactions : 0,
 		pc->missed, pc->acquired, pc->acquired_unseen, pc->acquired_nolos, pc->turns_unseen, pc->turns_enemy, pc->turns_unknown,
-		bs->num_kills, bs->num_deaths, client->ps.persistant[PERS_SCORE], BotPerceptionOn());
+		pc->heard, pc->soundturns, pc->soundfound, pc->investigations, pc->unseenfire, pc->firereactions,
+		pc->firereactions ? pc->firereactiontime / pc->firereactions : 0, pc->ambushes, pc->ambushes_heard,
+		bs->num_kills, bs->num_deaths, client->ps.persistant[PERS_SCORE], BotPerceptionOn(), BotHearingOn());
 }
 
 /*
@@ -5761,6 +6206,7 @@ void BotCheckEvents(bot_state_t *bs, entityState_t *state) {
 		case EV_CHANGE_WEAPON:
 		case EV_FIRE_WEAPON:
 			//FIXME: either add to sound queue or mark player as someone making noise
+			//bot_hearing does: the game queues these sounds as they happen (BotSoundEvent)
 			break;
 		case EV_USE_ITEM0:
 		case EV_USE_ITEM1:
@@ -6210,6 +6656,7 @@ void BotSetupDeathmatchAI(void) {
 	trap_Cvar_Register(&bot_testhealth, "bot_testhealth", "0", CVAR_CHEAT);
 	trap_Cvar_Register(&bot_perception, "bot_perception", "0", 0);
 	trap_Cvar_Register(&bot_perceptionstats, "bot_perceptionstats", "0", 0);
+	trap_Cvar_Register(&bot_hearing, "bot_hearing", "0", 0);
 	trap_Cvar_Register(&g_spSkill, "g_spSkill", "2", 0);
 	//
 	if (gametype == GT_CTF) {
