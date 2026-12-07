@@ -125,6 +125,37 @@ Until #340 the engine could also load Steam Audio's library, for its renderer, r
 
 **The launcher** (`python3 launch.py`; see [the README](../README.md#launcher)) has an option for each of these. Its HRTF file is empty by default, for the shipped tables; a SOFA file there is cooked once into `build/hrtf/` and used instead, and cooked again whenever it is out of date. Its options are listed in `tools/launcher/features.json`.
 
+## Listening with test emitters
+
+`s_emitter` places sounds that stay put in a level and turns them on and off (#387). Use it to hear the occlusion, the pathing, the reflections and the height from different places. It is a client command in the engine, so it works with any game module, CPMA included, in a game or in a demo. It sends nothing to the server.
+
+- **`s_emitter add [aim] [sound] [interval_ms]`** places an emitter where you stand. With `aim`, it goes where the view's line meets the world, 4 units out from the surface. The default is the machine gun firing: its four fire sounds in turn, every 100 ms, the weapon's rate. Any sound can play at any interval, or looped with an interval of 0 (`s_emitter add 0` loops the machine gun). The command prints the emitter's number and position.
+- **`s_emitter toggle <n|all>`**, **`on <n|all>`** and **`off <n|all>`** switch emitters. `toggle all` turns them all off if any is on, and otherwise all on. An emitter switched off stops starting its sound, and the sound already playing finishes. A loop stops at once.
+- **`s_emitter remove <n>`**, **`clear`** and **`list`** take emitters away or list them. There are up to 16, numbered 1 to 16. A number stays the same until that emitter is removed, so it can be bound to a key.
+- **`s_emitter save <name>`** and **`load <name>`** keep a set for each map in the home's `spatial/<map>.<name>.emitters`, beside the level's pathing bake. Use them to repeat the same listening test.
+
+The emitters play through the same calls as the game's sounds. One-shots use `S_StartSound` at a fixed origin, on `CHAN_WEAPON`. Loops are added each frame with `S_AddLoopingSound`, where the cgame adds its entities' loops, so the spatial backend plays them as point sources and not as the map's wide speakers. They play in both mixers (`s_backend base` and `spatial`). Emitter *n* plays as entity 1022 − *n*, so 1021 down to 1006. Each emitter is its own source to the backends, which key their per-source limits, voice stealing and loops by entity. A game that uses those entity numbers for its own loops would share them with the emitters; the game fills entities from the bottom, so this is rare. A machine gun's sound lasts 1.5 s, so at 100 ms a gun has up to 15 sounds playing at once. Both mixers allow 8 per entity, as they do for a real gun.
+
+A new map and a disconnect remove the emitters. `snd_restart` keeps them and loads their sounds again, so you can switch `s_backend` and compare the mixers with the same emitters. The timing follows the client's clock, so the emitters keep firing while a demo plays.
+
+A listening session on q3dm6, with binds:
+
+```
+devmap q3dm6
+// stand by the rail gun and place a gun there, then one on the far wall
+s_emitter add
+s_emitter add aim
+bind F5 "s_emitter toggle 1"
+bind F6 "s_emitter toggle 2"
+bind F7 "s_emitter toggle all"
+bind F8 "s_emitter add aim"
+s_emitter save rail
+// later, or after a restart:
+s_emitter load rail
+```
+
+Walk around a corner, go up a level, stand behind a pillar, and switch each emitter to hear what reaches you. `s_show 2` with the spatial backend lists the voices and loops with their occlusion, so you can see what the backend is doing; the emitters' loops show as `loop 1021 entity` and so on.
+
 ## Testing
 
 `tests/audio/run_audio_tests.py` runs the engine and checks what it renders, by group:

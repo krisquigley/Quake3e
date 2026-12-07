@@ -3,6 +3,7 @@
 - [Movement](#bot-movement-tests-75): `run_bot_speed.py`, `bot_strafejump` (#75).
 - [A fighting retreat](#a-fighting-retreat-373): `run_bot_fight.py`, `bot_fightretreat` (#373).
 - [Perception](#perception-vision-hearing-and-memory-374): `run_bot_perception.py`, `bot_perception`, `bot_hearing` (#374).
+- [Facing the way of travel](#facing-the-way-of-travel-381): `run_bot_facemove.py`, `bot_faceMove` (#381).
 
 ## Bot movement tests (#75)
 
@@ -402,3 +403,156 @@ above). `bot_perceptionstats` adds:
   with `bot_perceptionstats 60`). `bot_hearing 1` without `bot_perception`
   does nothing. With both on, a seed plays the same match every time. In
   CTF on q3ctf1 with both on, bots capture and fight as usual.
+
+## Facing the way of travel (#381)
+
+`bot_faceMove 1` (default 0, experimental) turns a bot's view towards the
+way it travels while its game AI isn't fighting, so it doesn't backpedal or
+strafe along its route. It is engine code (`code/botlib/be_ea.c`), so it
+works under any game code that uses id's bot AI: baseq3, CPMA at skill 1 to
+5, or the melee game.
+
+```
+make release BUILD_CLIENT=0
+tests/bots/run_bot_facemove.py                                   # baseq3, q3dm6 + q3dm17 x 10 seeds: about 15 s
+tests/bots/run_bot_facemove.py --skill 3 --challenge 1 --seeds 20
+tests/bots/run_bot_facemove.py --mod cpma --bots arQon,rat       # CPMA at skill 5: id's AI
+```
+
+### What it does
+
+- **Where.** Every bot's view and movement go through the botlib's
+  elementary actions: the game asks for a view with `EA_View` and a
+  world-space move direction with `EA_Move`, then reads both back with
+  `EA_GetInput` and turns the direction into forward and side input relative
+  to the view (`BotInputToUserCommand` in id's game code). So the view handed
+  back can change without changing the route. Only the copy the game reads
+  changes; the game's own request is kept.
+- **Not fighting** is judged from what the game does, as the botlib can't
+  see the game's state. The game is fighting when
+  - it attacked (`EA_Attack`) in the last 1.5 s, or
+  - in the last second its view aimed within 30° of a player in sight
+    (head, chest or feet, within 3000 units), or turned towards one faster
+    than 90° a second.
+
+  While the game fights, its view goes out unchanged: the moment it aims or
+  fires it has the view back, so its aim and reactions are its own.
+  Teammates count as players: the teams are the game's, which the botlib
+  can't see, so in team games a bot looking at a teammate in sight keeps the
+  game's view. The eye height (26), the player entity type (1) and the dead
+  flag (1) are baseq3's, which CPMA shares; the melee game has to keep them.
+  The tracking, and its traces, run only for bots it is on for, or while
+  `bot_speedstats` reports it; with both off the botlib does no more work
+  than before. Within 0.5 s of an attack the traces are skipped, as the
+  attack alone keeps the bot fighting longer than an aim would.
+- **The game also keeps the view** when movement depends on it: when
+  `BotMoveToGoal` says the movement uses the view (ladders, water jumps, the
+  grapple, rocket and BFG jumps), when the game presses forward, back or a
+  strafe key itself, for a second after either, when the move has a vertical
+  part (swimming, where the pitch steers), and the frame a bot spawns or
+  teleports.
+- **Otherwise** the view turns towards the travel direction: the direction
+  along the route from `BotMoveToGoal` (not the air-strafe direction while
+  strafe-jumping), else the move direction, its angle smoothed over 0.15 s
+  (a reversal turns as fast as a small change). When the
+  game's own view is already within 45° of it (id's bots look ahead along
+  their route), or the bot stands still, the view eases back to the game's.
+  The pitch levels out. It turns by 8 times the remaining angle a second, at
+  most 360° a second: a fast but human turn, never a snap, except back to
+  the game's view when it fights.
+- **A slot starts afresh** when its bot leaves (`BotFreeMoveState`), when a
+  bot first plays in it, after a pause of over half a second, and on a spawn
+  or teleport.
+- **`bot_faceMoveClients`** (default 0, every bot) is a bit mask of the
+  client slots 0–23 it applies to, for comparing bots with it on and off in
+  one match. (The botlib keeps it as a float, exact to 24 bits.)
+- **`bot_speedstats`** prints a second line, whatever `bot_faceMove` is: of
+  the time bots travel (above 100 ups), the share they aren't fighting, and
+  of that the share their view is within 45° of their velocity.
+
+### How it measures
+
+- Deterministic matches as above (`com_deterministic 1`, never
+  `timescale`), `sv_fps 40`, `bot_thinktime 25`, 5 × 60 game seconds.
+- "All": every bot off, then every bot on, from the same seed: the facing
+  share and the speed.
+- "Half": half the bots on (`bot_faceMoveClients`) against half off, twice
+  with the halves swapped: kills and deaths. With every bot on or every bot
+  off, kills can't show bots fighting worse.
+- A map passes when the facing share rises to at least 70%, the bots aren't
+  significantly more than 5% slower (a loss over 5% with a paired t below
+  −2: free-for-all speed also depends on how others fight a bot, below), and
+  in "half" matches the bots with it on don't kill significantly less or die
+  more (t above −2). Over 30 map and setting combinations one "half" result
+  lands past −2 now and then (q3dm17, skill 3, challenge 1: kills t −2.7,
+  while pooled over every setting the difference is under 1%): chance at
+  that many tests.
+
+### Results
+
+Linux x86-64, 20 seeds per map. Facing: the share of the travel time not
+fighting with the view within 45° of the direction of travel, off → on.
+
+| Bots | Skill | `bot_challenge` | q3dm6 facing | q3dm17 facing | Speed q3dm6 / q3dm17 |
+|---|---|---|---|---|---|
+| baseq3: sarge, doom, xaero, hunter | 1 | 0 | 69% → 84% | 62% → 78% | +0.3% / −0.4% |
+| | 1 | 1 | 72% → 84% | 64% → 80% | −2.1% / −0.8% |
+| | 2 | 0 | 67% → 83% | 61% → 74% | −1.4% / −1.2% |
+| | 2 | 1 | 69% → 83% | 62% → 78% | +1.1% / −0.4% |
+| | 3 | 0 | 69% → 84% | 59% → 79% | +1.4% / 0.0% |
+| | 3 | 1 | 71% → 83% | 61% → 79% | −0.1% / −0.4% |
+| | 4 | 0 | 70% → 84% | 62% → 78% | +0.8% / +1.0% |
+| | 4 | 1 | 72% → 83% | 63% → 80% | +0.7% / −0.6% |
+| | 5 | 0 | 72% → 83% | 72% → 83% | −3.0% / −0.6% |
+| | 5 | 1 | 75% → 83% | 72% → 85% | +2.2% / −1.1% |
+| baseq3, `bot_strafejump 1` | 5 | 0 | 67% → 80% | 68% → 80% | −0.8% / +0.5% |
+| CPMA: arQon, rat | 5 | 0 | 33% → 83% | 27% → 80% | +1.4% / +0.2% |
+| | 5 | 1 | 34% → 83% | 26% → 80% | +0.8% / −0.7% |
+| CPMA: sarge, hunter | 5 | 0 | 31% → 82% | 27% → 78% | +3.7% / +0.3% |
+| | 5 | 1 | 31% → 82% | 26% → 78% | +1.5% / −0.5% |
+
+- **Skill and `bot_challenge` barely matter.** With it off, baseq3's bots
+  face their way 59–75% of the time at every skill; CPMA's, running the id
+  AI in CPMA's game code, 26–34%. baseq3's id AI looks ahead along its
+  route when roaming (`code/game/ai_dmnet.c`); CPMA's copy mostly doesn't.
+  (CPMA's own bots don't load at skill 1 or 3.)
+- **On:** about 80% for every setting. The rest is the turn after a bend,
+  knockback, and easing back to the game's view.
+- **Speed:** unchanged overall: over baseq3's skills 1–5 and both maps,
+  266.6 ups off and 266.0 on. Single maps move by up to 3% either way.
+  Strafe-jumping isn't slowed: the view follows the route, not the
+  air-strafe direction, and in the air it only matters on frames with jump
+  held.
+- **Fighting:** in "half" matches over every baseq3 setting the bots with it
+  on made 22,202 kills and died 26,180 times; those with it off, 22,402 and
+  25,969 (q3dm17's deaths include falls). CPMA at skill 5: 2,043 kills and
+  2,533 deaths on, 2,035 and 2,546 off.
+- **Off is unchanged:** deterministic four-bot matches on q3dm6 and q3dm17,
+  seeds 1–3, and a CPMA duel give the same first 150 kills with this build
+  and with main's.
+- **Cost:** with it off and `bot_speedstats` 0 the botlib does what main
+  does (16 bots on q3dm13, deterministic, 400 kills: 2.50 and 2.51 s of
+  CPU against main's 2.50 and 2.51). Tracking for `bot_speedstats` adds
+  about 10% and `bot_faceMove 1` about 20% there, an open map where many
+  players are in sight; the second figure includes the different play.
+
+### Found along the way
+
+- **Fight starts the signal misses.** About 10% of baseq3's fights, and
+  about half of the CPMA id AI's, start with a shot the frame an enemy comes
+  into sight, or at one behind cover, with no aim seen before it. The view
+  goes back to the game's on that frame, a jump of about 50° on average, and
+  the shot is the game's own. Tracing to the chest alone missed more:
+  partly hidden targets are common, so the check traces to the head, chest
+  and feet.
+- **Movement that uses the view.** Without the checks above, facing the
+  route would turn a rocket-jumping bot's aim away from the floor and a
+  climbing bot off its ladder.
+- **Others see where a bot looks.** id's AI reads other players' view angles
+  (is that enemy facing me?), so a bot facing its route changes how others
+  fight it. In free for alls on q3dm6 at skill 5 the bots are 1–3% slower
+  with it on and stand still more (8.8% → 10.7% below 50 ups in one 30-seed
+  run), while in a team game on the same map, travelling only, they were 5%
+  faster. Keeping the game's view when it already looks within 45° of the
+  way of travel halved the loss in one 30-seed run (to 1.4%); the 20-seed
+  run above shows 3.0% (t −2.7).

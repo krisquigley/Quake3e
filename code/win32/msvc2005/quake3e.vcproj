@@ -590,6 +590,10 @@
 				</FileConfiguration>
 			</File>
 			<File
+				RelativePath="..\..\client\snd_emitter.c"
+				>
+			</File>
+			<File
 				RelativePath="..\..\client\snd_main.c"
 				>
 			</File>

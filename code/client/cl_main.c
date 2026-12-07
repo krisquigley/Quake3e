@@ -1125,6 +1125,8 @@ void CL_ClearState( void ) {
 
 //	S_StopAllSounds();
 
+	S_Emitter_Clear();	// test emitters belong to the level they were placed in
+
 	Com_Memset( &cl, 0, sizeof( cl ) );
 }
 

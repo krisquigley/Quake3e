@@ -158,6 +158,8 @@ void BotFreeMoveState(int handle)
 		botimport.Print(PRT_FATAL, "invalid move state %d\n", handle);
 		return;
 	} //end if
+	//the bot leaves: the next bot in its slot starts afresh (bot_faceMove)
+	EA_FaceReset(botmovestates[handle]->client);
 	FreeMemory(botmovestates[handle]);
 	botmovestates[handle] = NULL;
 } //end of the function BotFreeMoveState
@@ -3352,7 +3354,7 @@ static int BotJumpPadReachability(bot_movestate_t *ms, bot_goal_t *goal, int are
 // Returns:					-
 // Changes Globals:		-
 //===========================================================================
-void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, int travelflags)
+static void BotMoveToGoal2(bot_moveresult_t *result, int movestate, bot_goal_t *goal, int travelflags)
 {
 	int reachnum, lastreachnum, foundjumppad, padbelow, ent, resultflags;
 	aas_reachability_t reach, lastreach;
@@ -3851,6 +3853,22 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 	if (result->blocked) ms->reachability_time -= 10 * ms->thinktime;
 	//copy the last origin
 	VectorCopy(ms->origin, ms->lastorigin);
+} //end of the function BotMoveToGoal2
+//===========================================================================
+// Moves the bot along its route, and tells the elementary actions the
+// direction it took for bot_faceMove.
+//===========================================================================
+void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, int travelflags)
+{
+	bot_movestate_t *ms;
+
+	BotMoveToGoal2(result, movestate, goal, travelflags);
+	//BotMoveToGoal2 has already reported a bad handle
+	if (movestate <= 0 || movestate > MAX_CLIENTS) return;
+	ms = botmovestates[movestate];
+	if (ms && !result->failure)
+		EA_RouteDir(ms->client, result->movedir, result->flags &
+			(MOVERESULT_MOVEMENTVIEW|MOVERESULT_SWIMVIEW|MOVERESULT_MOVEMENTVIEWSET|MOVERESULT_MOVEMENTWEAPON));
 } //end of the function BotMoveToGoal
 //===========================================================================
 //

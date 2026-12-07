@@ -297,6 +297,8 @@ typedef struct ea_export_s
 	void	(*EA_EndRegular)(int client, float thinktime);
 	void	(*EA_GetInput)(int client, float thinktime, bot_input_t *input);
 	void	(*EA_ResetInput)(int client);
+	//bot_faceMove (#381), for bot_speedstats: -1 unknown, else 1 fighting + 2 facing the way it travels
+	int		(*EA_FaceMoveState)(int client);
 } ea_export_t;
 
 typedef struct ai_export_s
