@@ -1866,6 +1866,12 @@ int AINode_Seek_LTG(bot_state_t *bs)
 			return qfalse;
 		}
 	}
+	//bot_hearing: go and see who made a sound
+	if (bot_hearing.integer && BotHearingInvestigate(bs)) {
+		trap_BotResetLastAvoidReach(bs->ms);
+		AIEnter_Battle_Chase(bs, "seek ltg: heard enemy");
+		return qfalse;
+	}
 	//
 	BotTeamGoals(bs, qfalse);
 	//get the current long term goal
@@ -2161,6 +2167,7 @@ AIEnter_Battle_Chase
 void AIEnter_Battle_Chase(bot_state_t *bs, char *s) {
 	BotRecordNodeSwitch(bs, "battle chase", "", s);
 	bs->chase_time = FloatTime();
+	if (bot_hearing.integer) BotHearingChaseStart(bs);
 	bs->ainode = AINode_Battle_Chase;
 }
 
@@ -2200,6 +2207,8 @@ int AINode_Battle_Chase(bot_state_t *bs)
 		AIEnter_Seek_LTG(bs, "battle chase: lost track");
 		return qfalse;
 	}
+	//bot_hearing: head for where the enemy was last heard
+	if (bot_hearing.integer) BotHearingChase(bs);
 	//if the enemy is visible
 	if (BotEnemyPerceived(bs, bs->enemy)) {
 		AIEnter_Battle_Fight(bs, "battle chase");

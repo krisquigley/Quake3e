@@ -987,6 +987,8 @@ void ClientThink_real( gentity_t *ent ) {
 	// save results of triggers and client events
 	if (ent->client->ps.eventSequence != oldEventSequence) {
 		ent->eventTime = level.time;
+		// bots hear them (bot_hearing)
+		BotPlayerSoundEvents( ent, oldEventSequence );
 	}
 
 	// swap and latch button actions

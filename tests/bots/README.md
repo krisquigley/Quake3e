@@ -2,7 +2,7 @@
 
 - [Movement](#bot-movement-tests-75): `run_bot_speed.py`, `bot_strafejump` (#75).
 - [A fighting retreat](#a-fighting-retreat-373): `run_bot_fight.py`, `bot_fightretreat` (#373).
-- [Perception](#perception-vision-and-memory-374): `run_bot_perception.py`, `bot_perception` (#374).
+- [Perception](#perception-vision-hearing-and-memory-374): `run_bot_perception.py`, `bot_perception`, `bot_hearing` (#374).
 - [Facing the way of travel](#facing-the-way-of-travel-381): `run_bot_facemove.py`, `bot_faceMove` (#381).
 
 ## Bot movement tests (#75)
@@ -219,22 +219,24 @@ Linux x86-64, 40 seeds × 5 game minutes per map; the hurt bot's totals.
   1–5, give the same
   first 150 kills with this game code and with main's.
 
-## Perception: vision and memory (#374)
+## Perception: vision, hearing and memory (#374)
 
-`run_bot_perception.py` measures what `bot_perception` does: whether bots
-still find enemies through walls or behind them, and how long they take to
-react to someone who comes into view. It plays the same matches with the
-cvar off and on.
+`run_bot_perception.py` measures what `bot_perception` and `bot_hearing`
+do: whether bots still find enemies through walls or behind them, how long
+they take to react to someone who comes into view, and what they do about
+what they hear. It plays the same matches three ways: off, vision
+(`bot_perception 1`) and vision plus hearing (`bot_perception 1`,
+`bot_hearing 1`).
 
 ```
 make release BUILD_CLIENT=0 && make qvm-pk3
-tests/bots/run_bot_perception.py                     # q3dm6, q3dm17, q3tourney2 x 10 seeds: about 5 s
+tests/bots/run_bot_perception.py                     # q3dm6, q3dm17, q3tourney2 x 10 seeds: about 7 s
 tests/bots/run_bot_perception.py --maps q3dm17 --seeds 3 --verbose
 ```
 
 It needs retail `baseq3` and this repo's game code (`zz-quake3e-game.pk3`).
 
-### What the cvar does
+### What `bot_perception` does
 
 Without it a bot takes on any enemy in line of sight within a field of view
 of 90 to 171 degrees, by distance, and in any direction (360 degrees) when
@@ -267,7 +269,44 @@ perceives through the engine's `trap_PerceptionBatch_KQ`
   bot has spotted it. Team mates are still seen in every direction.
 
 `bot_perceptionstats N` prints each bot's totals every N game seconds, with
-the cvar on or off; `run_bot_perception.py` explains the fields.
+the cvars on or off; `run_bot_perception.py` explains the fields.
+
+### What `bot_hearing` adds
+
+With `bot_hearing 1` as well as `bot_perception 1` the bot also hears, through
+the engine's `PE_HEAR` (`trap_PerceptionBatch_KQ` version 2):
+
+- **Sounds.** The game queues every sound a player makes as it happens
+  (`BotSoundEvent` and `BotPlayerSoundEvents` in `ai_dmq3.c`, called from
+  `G_AddEvent` and `ClientThink_real`): footsteps (heard to 400 units in the
+  open), jumps and jump pads (600), landings (700), shots (1300; the
+  gauntlet 500), item pickups (600), pain (800) and taunts (1000), and
+  explosions (1600) and bouncing grenades (500) where they happen. A bot
+  puts an explosion down to its owner only if it heard or saw that owner
+  in the last 2 seconds, so it learns nothing of where the owner is. Id's
+  code ignored all of these
+  (`BotCheckEvents`, the `FIXME` on `EV_FIRE_WEAPON`).
+- **What it hears.** Each think the bot sends the engine the sounds its
+  opponents made since its last one. The engine halves the range through a
+  wall (a straight line through the map's solid brushes) and cuts it to 30%
+  out of the potentially visible set or behind a closed door; the
+  loudness at the ear is `1 - distance / range`. A heard sound goes into the
+  same memory as a hit, roughly where it came from: off by up to 32 units
+  plus 10% to 20% of the distance by loudness, half as much again when
+  muffled (a wall, a closed door, out of the visible set), with confidence
+  0.4 to 0.8. A faint sound doesn't overwrite a louder one heard a moment
+  before, nor an older sound a newer notice.
+- **It turns toward a sound.** Walking with no enemy in sight, it looks
+  where it last heard someone, as it looks where it last saw someone.
+- **It goes to see.** When it heard an opponent in the last second, within
+  1500 units, and wants to chase (`BotWantsToChase`: aggressive enough, not
+  carrying a flag), it chases toward the sound (Battle Chase), and follows
+  newer sounds from it, until it spots it, reaches the spot or forgets it,
+  and for 15 seconds at most. The goal is the area a player would stand in
+  under the heard point, or the first area on the way back to the bot,
+  that has reachabilities and a route from the bot; with none, it doesn't
+  go. It looks at each sound once: a chase that ends at once doesn't start
+  again for the same sound.
 
 ### Results
 
@@ -309,8 +348,67 @@ bots.
   1–5, give the same first 150 kills with this game code and with main's,
   and also with `bot_perceptionstats 60`, which only reads.
 
-Hearing (#374's second part) will feed heard positions into the same
-memory, through `PE_NOTICE`.
+#### With hearing
+
+The same runs with `bot_hearing 1` too (the "vision" rows are the ones
+above). `bot_perceptionstats` adds:
+
+- **Unseen fire:** an opponent within 1000 units fired while not in view
+  (heard or not; often behind a wall); reacted: the bot had the shooter in
+  view within 3 seconds. **Behind:** those of them in line of sight but
+  outside the view, where the bot only had to turn.
+- **Ambushes:** an opponent started hurting the bot (its first hit in 5
+  seconds) while not in view; heard first: the bot had heard it in the 3
+  seconds before.
+- **Sound turns:** turns toward where an opponent was heard; found: the bot
+  spotted it within 2 seconds. **Investigations:** chases toward a sound.
+
+| Map | Cvars | Reaction time | Unseen fire reacted | Behind reacted | Behind, time | Ambushes | Heard first | Sound turns | Found | Investigations | Kills | Deaths |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| q3dm6 | off | 0.125 s | 1385 of 2785 | 391 of 522 | 0.431 s | 472 | — | — | — | — | 681 | 703 |
+| q3dm6 | vision | 0.199 s | 1263 of 2594 | 373 of 648 | 0.622 s | 587 | 0 | — | — | — | 688 | 720 |
+| q3dm6 | hearing | 0.177 s | 1187 of 2439 | 339 of 528 | 0.459 s | 445 | 271 | 956 | 588 | 267 | 684 | 715 |
+| q3dm17 | off | 0.083 s | 3327 of 5089 | 1386 of 1980 | 0.606 s | 1109 | — | — | — | — | 1219 | 1388 |
+| q3dm17 | vision | 0.180 s | 2818 of 4549 | 1334 of 2101 | 0.714 s | 1176 | 0 | — | — | — | 1075 | 1244 |
+| q3dm17 | hearing | 0.170 s | 2925 of 4656 | 1313 of 2061 | 0.610 s | 1187 | 793 | 2077 | 1317 | 181 | 1151 | 1316 |
+| q3tourney2 | off | 0.111 s | 1915 of 3718 | 503 of 740 | 0.492 s | 575 | — | — | — | — | 928 | 955 |
+| q3tourney2 | vision | 0.195 s | 1602 of 3103 | 455 of 760 | 0.599 s | 649 | 0 | — | — | — | 871 | 891 |
+| q3tourney2 | hearing | 0.172 s | 1700 of 3256 | 399 of 677 | 0.559 s | 555 | 383 | 1230 | 814 | 156 | 903 | 929 |
+| all | off | 0.109 s | 6627 of 11592 (57.2%) | 2280 of 3242 (70.3%) | 0.551 s | 2156 | — | — | — | — | 2828 | 3046 |
+| all | vision | 0.190 s | 5683 of 10246 (55.5%) | 2162 of 3509 (61.6%) | 0.674 s | 2412 | 0 | — | — | — | 2634 | 2855 |
+| all | hearing | 0.173 s | 5812 of 10351 (56.1%) | 2051 of 3266 (62.8%) | 0.575 s | 2187 | 1447 (66.2%) | 4263 | 2719 | 604 | 2738 | 2960 |
+
+- **Ambushes are heard first:** two in three of the fights an opponent
+  started out of the bot's view (1447 of 2187), the bot had heard the
+  opponent in the 3 seconds before; with vision alone, none. There are
+  fewer such ambushes (2187 against 2412): a bot that hears someone coming
+  turns, and sees them first.
+- **Shots from behind:** the bot turned to see the shooter within 3
+  seconds of 62.8% of them, against 61.6% with vision alone, and sooner:
+  0.58 against 0.67 seconds. Without perception it was 70.3% in 0.55
+  seconds, by knowing where everyone was. Of all unseen fire nearby, mostly
+  behind walls, the share that gets a reaction hardly changes (56.1%
+  against 55.5%; 57.2% off): a shot behind a wall has to be walked to.
+- **Turns toward sounds:** 4263, and 64% of them (2719) found the
+  opponent within 2 seconds. 604 chases toward a sound.
+- **Reaction time** to someone coming into view is shorter than with vision
+  alone (0.173 against 0.190 seconds): bots that hear someone coming look
+  that way. It is still longer than without perception (0.109 s).
+- **No enemy is taken on unseen**, as with vision alone; a bot that goes
+  after a sound counts it as an investigation, not as an enemy taken on.
+  Turns to an unseen enemy without any memory of it: 5, as with vision
+  alone, against 3618 off.
+- **Play:** kills and deaths come back up to within 3% of off (2738
+  against 2828, 2960 against 3046), from 7% below with vision alone.
+- **No AI node loops** in any configuration (the script counts a bot
+  switching nodes more than 50 times in a think, and fails on more with
+  hearing than without).
+- **With `bot_hearing` at 0 the game code plays exactly as before:** the
+  same first 150 kills as main's game code on q3dm17, q3tourney2, q3dm6 and
+  CTF on q3ctf1, seeds 1–5, with `bot_perception` 0 and with 1 (and both
+  with `bot_perceptionstats 60`). `bot_hearing 1` without `bot_perception`
+  does nothing. With both on, a seed plays the same match every time. In
+  CTF on q3ctf1 with both on, bots capture and fight as usual.
 
 ## Facing the way of travel (#381)
 

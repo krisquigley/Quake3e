@@ -597,6 +597,8 @@ void G_AddEvent( gentity_t *ent, int event, int eventParm ) {
 		ent->s.eventParm = eventParm;
 	}
 	ent->eventTime = level.time;
+	// bots hear it (bot_hearing)
+	BotSoundEvent( ent, event );
 }
 
 
