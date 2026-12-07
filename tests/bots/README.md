@@ -214,7 +214,8 @@ Linux x86-64, 40 seeds × 5 game minutes per map; the hurt bot's totals.
   (1146 against 962): a bot at 40 health that stands and fights a
   full-health one loses more of those fights than it would by running.
 - With the cvar at 0 the game code plays exactly as before: deterministic
-  four-bot matches on q3dm17, q3tourney2 and q3dm6, seeds 1–5, give the same
+  four-bot matches on q3dm17, q3tourney2 and q3dm6, and CTF on q3ctf1, seeds
+  1–5, give the same
   first 150 kills with this game code and with main's.
 
 ## Perception: vision and memory (#374)
@@ -260,6 +261,9 @@ perceives through the engine's `trap_PerceptionBatch_KQ`
 - **It loses track.** Memory fades over 4 seconds; a chase also ends when the bot
   has no idea any more where its enemy is (before, only after 10 seconds or at
   the last seen spot), and it stops aiming at an enemy it has forgotten.
+- **Team modes too.** An enemy flag or cube carrier counts as visible, and
+  an enemy counts in the team AI's tally of visible players, only once the
+  bot has spotted it. Team mates are still seen in every direction.
 
 `bot_perceptionstats N` prints each bot's totals every N game seconds, with
 the cvar on or off; `run_bot_perception.py` explains the fields.
@@ -273,36 +277,36 @@ bots.
 | Map | Cvar | Reactions | Reaction time | Enemies taken on | Unseen | No line of sight | Turns to an unseen enemy | Without memory of it | Kills | Deaths |
 |---|---|---|---|---|---|---|---|---|---|---|
 | q3dm6 | 0 | 972 | 0.125 s | 2250 | 880 | 0 | 1006 | 1006 | 681 | 703 |
-| q3dm6 | 1 | 1308 | 0.196 s | 1547 | 0 | 0 | 165 | 2 | 560 | 593 |
+| q3dm6 | 1 | 1547 | 0.199 s | 1834 | 0 | 0 | 173 | 1 | 688 | 720 |
 | q3dm17 | 0 | 710 | 0.083 s | 7495 | 2505 | 0 | 1412 | 1412 | 1219 | 1388 |
-| q3dm17 | 1 | 2384 | 0.172 s | 5770 | 0 | 0 | 23 | 1 | 1161 | 1306 |
+| q3dm17 | 1 | 2235 | 0.180 s | 5729 | 0 | 0 | 36 | 0 | 1075 | 1244 |
 | q3tourney2 | 0 | 1266 | 0.111 s | 3277 | 1166 | 0 | 1200 | 1200 | 928 | 955 |
-| q3tourney2 | 1 | 1987 | 0.194 s | 2633 | 0 | 0 | 196 | 0 | 904 | 941 |
+| q3tourney2 | 1 | 1929 | 0.195 s | 2518 | 0 | 0 | 182 | 4 | 871 | 891 |
 | all | 0 | 2948 | 0.109 s | 13022 | 4551 | 0 | 3618 | 3618 | 2828 | 3046 |
-| all | 1 | 5679 | 0.185 s | 9950 | 0 | 0 | 384 | 3 | 2625 | 2840 |
+| all | 1 | 5711 | 0.190 s | 10081 | 0 | 0 | 391 | 5 | 2634 | 2855 |
 
 - **No enemy is taken on unseen.** Without the cvar, 35% of the enemies bots
   took on (4551 of 13022) were outside the 120 degree cone where they were
   looking. None was taken on without line of sight, with the cvar or
   without: id's code always needed it, but not in front of the bot.
-- **Reactions take longer:** 0.185 seconds on average from an opponent
+- **Reactions take longer:** 0.190 seconds on average from an opponent
   coming into view to taking it on, against 0.109. A bot reacts more often
-  (5679 against 2948) because it has no enemy more often: it doesn't pick
+  (5711 against 2948) because it has no enemy more often: it doesn't pick
   fights with someone behind it.
 - **Turns to unseen enemies:** without the cvar, a bot turned to an enemy
   that hadn't been in view for 2 seconds 3618 times, every time without
-  having seen it. With it, 384 times, all but 3 to where it remembered the
-  enemy, last seen or roughly where a hit came from. The 3 are chance: a
+  having seen it. With it, 391 times, all but 5 to where it remembered the
+  enemy, last seen or roughly where a hit came from. The 5 are chance: a
   bot that has forgotten its enemy keeps looking where it last aimed, and
   the enemy walked into that line. Turns to any unseen opponent, the view
   passing over someone behind a wall while the bot walks, fall from 17428
-  to 13252.
-- **Play still works:** 7% fewer kills (2625 against 2828), and 7% fewer
+  to 13867.
+- **Play still works:** 7% fewer kills (2634 against 2828), and 6% fewer
   deaths, in the same time.
 - **With the cvar at 0 the game code plays exactly as before:** deterministic
-  four-bot matches on q3dm17, q3tourney2 and q3dm6, seeds 1–5, give the same
-  first 150 kills with this game code and with main's, and also with
-  `bot_perceptionstats 60`, which only reads.
+  four-bot matches on q3dm17, q3tourney2 and q3dm6, and CTF on q3ctf1, seeds
+  1–5, give the same first 150 kills with this game code and with main's,
+  and also with `bot_perceptionstats 60`, which only reads.
 
 Hearing (#374's second part) will feed heard positions into the same
 memory, through `PE_NOTICE`.

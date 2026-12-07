@@ -147,13 +147,17 @@ def main():
 
     maps = [m.strip() for m in args.maps.split(",") if m.strip()]
     seeds = list(range(1, args.seeds + 1))
-    work = tempfile.mkdtemp(prefix="q3perception-", dir=os.path.expanduser("~"))
     start = time.time()
     print(f"{args.bots} at skill {args.skill}: {len(seeds)} seeds, {args.intervals} x {args.interval} game seconds per match")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        jobs = {(m, s, pe): pool.submit(run_match, args, ded, basepath, pk3, work, m, s, pe)
-                for m in maps for s in seeds for pe in ("0", "1")}
-        results = {k: f.result() for k, f in jobs.items()}
+    work = tempfile.mkdtemp(prefix="q3perception-", dir=os.path.expanduser("~"))
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            jobs = {(m, s, pe): pool.submit(run_match, args, ded, basepath, pk3, work, m, s, pe)
+                    for m in maps for s in seeds for pe in ("0", "1")}
+            results = {k: f.result() for k, f in jobs.items()}
+    finally:
+        # also after an exception or Ctrl-C
+        shutil.rmtree(work, ignore_errors=True)
 
     failed = False
     grand = {pe: dict.fromkeys(FIELDS, 0.0) for pe in ("0", "1")}
@@ -196,7 +200,6 @@ def main():
         print("FAIL no reactions")
         failed = True
 
-    shutil.rmtree(work, ignore_errors=True)
     print(f"{'FAILED' if failed else 'all passed'} ({time.time() - start:.0f} s)")
     return 1 if failed else 0
 

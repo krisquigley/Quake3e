@@ -99,7 +99,8 @@ static void PE_Observer( const peParams_t *p, peObserver_t *o ) {
 
 /* confidence left from start after (now - then) ms */
 static float PE_Faded( const peObserver_t *o, float start, int then, int now ) {
-	float age = (float)( now - then ) * 0.001f;
+	/* in double: a module's memory can hold any times, and int subtraction could overflow */
+	float age = (float)( ( (double)now - (double)then ) * 0.001 );
 
 	if ( age < 0.0f ) {
 		age = 0.0f;

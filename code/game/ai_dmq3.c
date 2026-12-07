@@ -3471,6 +3471,9 @@ static void BotPerceptionDamaged(int target, int attacker) {
 	if (!bs || !bs->inuse || !BotPerceptionOn()) return;
 	if (!BotPerceptionOpponent(bs, attacker, &entinfo)) return;
 	if (botperception[target].flags[attacker] & PER_SPOTTED) return;
+	//once per attacker per frame: a shotgun shot is up to 11 hits
+	if ((botperception[target].memory[attacker].flags & PEM_NOTICED)
+		&& botperception[target].memory[attacker].noticeTime == level.time) return;
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.hdr.op = PE_NOTICE;
 	cmd.hdr.size = sizeof(cmd);
@@ -3897,8 +3900,8 @@ int BotEnemyFlagCarrierVisible(bot_state_t *bs) {
 		//if the flag carrier is on the same team
 		if (BotSameTeam(bs, i))
 			continue;
-		//if the flag carrier is not visible
-		vis = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, i);
+		//if the flag carrier is not visible (bot_perception: not spotted)
+		vis = BotEnemyPerceived(bs, i);
 		if (vis <= 0)
 			continue;
 		//
@@ -3937,8 +3940,9 @@ void BotVisibleTeamMatesAndEnemies(bot_state_t *bs, int *teammates, int *enemies
 		VectorSubtract(entinfo.origin, bs->origin, dir);
 		if (VectorLengthSquared(dir) > Square(range))
 			continue;
-		//if the flag carrier is not visible
-		vis = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, i);
+		//if the flag carrier is not visible (bot_perception: an enemy one not spotted)
+		if (BotSameTeam(bs, i)) vis = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, i);
+		else vis = BotEnemyPerceived(bs, i);
 		if (vis <= 0)
 			continue;
 		//if the flag carrier is on the same team
@@ -4006,8 +4010,8 @@ int BotEnemyCubeCarrierVisible(bot_state_t *bs) {
 		//if the flag carrier is on the same team
 		if (BotSameTeam(bs, i))
 			continue;
-		//if the flag carrier is not visible
-		vis = BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, i);
+		//if the flag carrier is not visible (bot_perception: not spotted)
+		vis = BotEnemyPerceived(bs, i);
 		if (vis <= 0)
 			continue;
 		//

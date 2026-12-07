@@ -542,6 +542,24 @@
 			<File
 				RelativePath="..\..\qcommon\perc_vm.c"
 				>
+				<FileConfiguration
+					Name="Debug|Win32"
+					>
+					<Tool
+						Name="VCCLCompilerTool"
+						FloatingPointModel="0"
+						EnableEnhancedInstructionSet="2"
+					/>
+				</FileConfiguration>
+				<FileConfiguration
+					Name="Release|Win32"
+					>
+					<Tool
+						Name="VCCLCompilerTool"
+						FloatingPointModel="0"
+						EnableEnhancedInstructionSet="2"
+					/>
+				</FileConfiguration>
 			</File>
 			<File
 				RelativePath="..\..\skeleton\skel.c"

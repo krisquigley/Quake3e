@@ -91,7 +91,7 @@ list(APPEND SERVER_SRCS ${SKELETON_SRCS})
 # strict IEEE single precision for bit-identical poses (code/skeleton/skel_public.h),
 # and for the sound tracer's bit-identical fields: the tracer, its BVH and the
 # scene's triangles (#357, code/client/snd_tracer.c)
-SET(STRICT_FP_SRCS code/skeleton/skel.c code/client/snd_tracer.c code/client/snd_sp_bvh.c code/client/snd_geometry.c)
+SET(STRICT_FP_SRCS code/skeleton/skel.c code/client/snd_tracer.c code/client/snd_sp_bvh.c code/client/snd_geometry.c code/qcommon/perc_vm.c)
 IF(MSVC)
 	IF(CMAKE_SIZEOF_VOID_P EQUAL 4)
 		SET_SOURCE_FILES_PROPERTIES(${STRICT_FP_SRCS} PROPERTIES COMPILE_OPTIONS "/fp:precise;/arch:SSE2")
