@@ -806,6 +806,11 @@ int trap_SkeletonBatch_KQ( int num, const void *cmds, int cmdBytes, void *result
 	return syscall( num, cmds, cmdBytes, results, resultBytes );
 }
 
+// num comes from trap_GetValue( "trap_PerceptionBatch_KQ" ); see BotPerceptionAvailable in ai_dmq3.c
+int trap_PerceptionBatch_KQ( int num, const void *cmds, int cmdBytes, void *results, int resultBytes ) {
+	return syscall( num, cmds, cmdBytes, results, resultBytes );
+}
+
 // num comes from trap_GetValue( "trap_SetRelevance_KQ" ); see G_SetRelevance in g_main.c
 qboolean trap_SetRelevance_KQ( int num, const char *provider, const char *params ) {
 	return syscall( num, provider, params ) ? qtrue : qfalse;

@@ -123,6 +123,16 @@ void BotFightRetreatFrame(bot_state_t *bs);
 //bot_fightstats
 void BotFightStatsDrop(bot_state_t *bs, char *node);
 void BotFightStats(bot_state_t *bs, float thinktime);
+//bot_perception (#374): a view cone and memory through trap_PerceptionBatch_KQ
+int BotPerceptionOn(void);
+void BotPerceptionReset(int client);
+void BotPerceptionFrame(bot_state_t *bs);
+float BotEnemyPerceived(bot_state_t *bs, int ent);
+float BotEnemySpottedInView(bot_state_t *bs, int ent);
+int BotEnemyRemembered(bot_state_t *bs, int ent, vec3_t origin);
+int BotPerceptionLook(bot_state_t *bs);
+//bot_perceptionstats
+void BotPerceptionStats(bot_state_t *bs);
 //returns a roam goal
 void BotRoamGoal(bot_state_t *bs, vec3_t goal);
 //returns entity visibility in the range [0, 1]
@@ -204,6 +214,8 @@ extern vmCvar_t bot_testrchat;
 extern vmCvar_t bot_challenge;
 extern vmCvar_t bot_fightretreat;
 extern vmCvar_t bot_fightstats;
+extern vmCvar_t bot_perception;
+extern vmCvar_t bot_perceptionstats;
 
 extern bot_goal_t ctf_redflag;
 extern bot_goal_t ctf_blueflag;

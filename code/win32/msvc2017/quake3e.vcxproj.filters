@@ -283,6 +283,9 @@
     <ClCompile Include="..\..\qcommon\skel_vm.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\qcommon\perc_vm.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\skeleton\skel.c">
       <Filter>Source Files</Filter>
     </ClCompile>

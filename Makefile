@@ -247,8 +247,9 @@ SKELDIR=$(MOUNT_DIR)/skeleton
 # fused multiply-add, SSE2 rather than x87 on 32-bit x86), so poses are the
 # same bits on every build; tests/skeleton/run_skeleton_tests.py checks it.
 # The sound tracer's files (TRACER_OBJS) too, so its fields are (#357;
-# tools/tests/tracer_parts.c). On 32-bit x86 these files then need SSE2 when
-# they run, whatever -march says for the rest.
+# tools/tests/tracer_parts.c), and the perception core (qcommon/perc_vm.c,
+# #374), whose spotting and memory the game decides on. On 32-bit x86 these
+# files then need SSE2 when they run, whatever -march says for the rest.
 SKEL_CFLAGS = -fno-fast-math -ffp-contract=off
 ifeq ($(ARCH),x86)
   SKEL_CFLAGS += -msse2 -mfpmath=sse
@@ -1131,6 +1132,7 @@ Q3OBJ = \
   $(B)/client/common.o \
   $(B)/client/phys_vm.o \
   $(B)/client/skel_vm.o \
+  $(B)/client/perc_vm.o \
   $(B)/client/skel.o \
   $(B)/client/cvar.o \
   $(B)/client/files.o \
@@ -1448,6 +1450,7 @@ Q3DOBJ = \
   $(B)/ded/common.o \
   $(B)/ded/phys_vm.o \
   $(B)/ded/skel_vm.o \
+  $(B)/ded/perc_vm.o \
   $(B)/ded/skel.o \
   $(B)/ded/cvar.o \
   $(B)/ded/files.o \
@@ -1562,6 +1565,11 @@ $(addprefix $(B)/client/,$(TRACER_OBJS)): $(B)/client/%.o: $(CDIR)/%.c
 	$(echo_cmd) "CC $<"
 	$(Q)$(CC) $(CFLAGS) $(SKEL_CFLAGS) -o $@ -c $<
 
+# the perception core (see SKEL_CFLAGS)
+$(B)/client/perc_vm.o: $(CMDIR)/perc_vm.c
+	$(echo_cmd) "CC $<"
+	$(Q)$(CC) $(CFLAGS) $(SKEL_CFLAGS) -o $@ -c $<
+
 $(B)/client/%.o: $(CMDIR)/%.c
 	$(DO_CC)
 
@@ -1619,6 +1627,10 @@ $(B)/ded/%.o: $(SDIR)/%.c
 	$(DO_DED_CC)
 
 $(B)/ded/skel.o: $(SKELDIR)/skel.c
+	$(echo_cmd) "DED_CC $<"
+	$(Q)$(CC) $(CFLAGS) $(SKEL_CFLAGS) -DDEDICATED -o $@ -c $<
+
+$(B)/ded/perc_vm.o: $(CMDIR)/perc_vm.c
 	$(echo_cmd) "DED_CC $<"
 	$(Q)$(CC) $(CFLAGS) $(SKEL_CFLAGS) -DDEDICATED -o $@ -c $<
 

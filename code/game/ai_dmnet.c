@@ -1745,6 +1745,10 @@ int AINode_Seek_NBG(bot_state_t *bs) {
 			bs->ideal_viewangles[2] *= 0.5;
 		}
 	}
+	//bot_perception: look where an opponent it lost, or that hit it, was
+	else if (bot_perception.integer && !(bs->flags & BFL_IDEALVIEWSET) && BotPerceptionLook(bs)) {
+		//BotPerceptionLook set the view
+	}
 	else if (!(bs->flags & BFL_IDEALVIEWSET)) {
 		if (!trap_BotGetSecondGoal(bs->gs, &goal)) trap_BotGetTopGoal(bs->gs, &goal);
 		if (trap_BotMovementViewTarget(bs->ms, &goal, bs->tfl, 300, target)) {
@@ -1938,6 +1942,10 @@ int AINode_Seek_LTG(bot_state_t *bs)
 			bs->ideal_viewangles[2] *= 0.5;
 		}
 	}
+	//bot_perception: look where an opponent it lost, or that hit it, was
+	else if (bot_perception.integer && !(bs->flags & BFL_IDEALVIEWSET) && BotPerceptionLook(bs)) {
+		//BotPerceptionLook set the view
+	}
 	else if (!(bs->flags & BFL_IDEALVIEWSET)) {
 		if (trap_BotMovementViewTarget(bs->ms, &goal, bs->tfl, 300, target)) {
 			VectorSubtract(target, bs->origin, dir);
@@ -2091,7 +2099,7 @@ int AINode_Battle_Fight(bot_state_t *bs) {
 		}
 	}
 	//if the enemy is not visible
-	if (!BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy)) {
+	if (!BotEnemyPerceived(bs, bs->enemy)) {
 #ifdef MISSIONPACK
 		if (bs->enemy == redobelisk.entitynum || bs->enemy == blueobelisk.entitynum) {
 			AIEnter_Battle_Chase(bs, "battle fight: obelisk out of sight");
@@ -2187,8 +2195,13 @@ int AINode_Battle_Chase(bot_state_t *bs)
 		AIEnter_Seek_LTG(bs, "battle chase: no enemy");
 		return qfalse;
 	}
+	//bot_perception: an enemy the bot has no idea of any more is lost
+	if (bot_perception.integer && bs->enemy < MAX_CLIENTS && BotPerceptionOn() && !BotEnemyRemembered(bs, bs->enemy, NULL)) {
+		AIEnter_Seek_LTG(bs, "battle chase: lost track");
+		return qfalse;
+	}
 	//if the enemy is visible
-	if (BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy)) {
+	if (BotEnemyPerceived(bs, bs->enemy)) {
 		AIEnter_Battle_Fight(bs, "battle chase");
 		return qfalse;
 	}
@@ -2364,7 +2377,7 @@ int AINode_Battle_Retreat(bot_state_t *bs) {
 		return qfalse;
 	}
 	//update the last time the enemy was visible
-	if (BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy)) {
+	if (BotEnemyPerceived(bs, bs->enemy)) {
 		bs->enemyvisible_time = FloatTime();
 		VectorCopy(entinfo.origin, target);
 		// if not a player enemy
@@ -2541,7 +2554,7 @@ int AINode_Battle_NBG(bot_state_t *bs) {
 	//map specific code
 	BotMapScripts(bs);
 	//update the last time the enemy was visible
-	if (BotEntityVisible(bs->entitynum, bs->eye, bs->viewangles, 360, bs->enemy)) {
+	if (BotEnemyPerceived(bs, bs->enemy)) {
 		bs->enemyvisible_time = FloatTime();
 		VectorCopy(entinfo.origin, target);
 		// if not a player enemy
