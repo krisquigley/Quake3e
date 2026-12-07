@@ -383,7 +383,8 @@ static void PE_Hear( const peHear_t *c, peResult_t *r ) {
 		radius = PE_Param( c->minRadius, PE_DEF_HEAR_RADIUS, 0.0f, 65536.0f ) + error * dist;
 		confidence = PE_Param( c->confidence, PE_DEF_HEAR_CONF, 0.0f, 1.0f ) * ( 0.5f + 0.5f * loudness );
 		left = ( mem.flags & PEM_NOTICED ) ? PE_Faded( &o, mem.noticeConfidence, mem.noticeTime, c->time ) : 0.0f;
-		if ( confidence >= left ) {
+		/* never an older sound over a newer notice */
+		if ( confidence >= left && ( !( mem.flags & PEM_NOTICED ) || c->time >= mem.noticeTime ) ) {
 			r->flags |= PER_UPDATED;
 			PE_Displace( c->origin, radius, c->seed, c->time, mem.noticeOrigin );
 			mem.noticeRadius = radius;

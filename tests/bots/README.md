@@ -281,8 +281,10 @@ the engine's `PE_HEAR` (`trap_PerceptionBatch_KQ` version 2):
   `G_AddEvent` and `ClientThink_real`): footsteps (heard to 400 units in the
   open), jumps and jump pads (600), landings (700), shots (1300; the
   gauntlet 500), item pickups (600), pain (800) and taunts (1000), and
-  explosions (1600) and bouncing grenades (500) as their owner's, only when
-  the owner is within 512 units of them. Id's code ignored all of these
+  explosions (1600) and bouncing grenades (500) where they happen. A bot
+  puts an explosion down to its owner only if it heard or saw that owner
+  in the last 2 seconds, so it learns nothing of where the owner is. Id's
+  code ignored all of these
   (`BotCheckEvents`, the `FIXME` on `EV_FIRE_WEAPON`).
 - **What it hears.** Each think the bot sends the engine the sounds its
   opponents made since its last one. The engine halves the range through a
@@ -290,17 +292,21 @@ the engine's `PE_HEAR` (`trap_PerceptionBatch_KQ` version 2):
   out of the potentially visible set or behind a closed door; the
   loudness at the ear is `1 - distance / range`. A heard sound goes into the
   same memory as a hit, roughly where it came from: off by up to 32 units
-  plus 10% to 20% of the distance by loudness, half as much again through a
-  wall, with confidence 0.4 to 0.8. A faint sound doesn't overwrite a
-  louder one heard a moment before.
+  plus 10% to 20% of the distance by loudness, half as much again when
+  muffled (a wall, a closed door, out of the visible set), with confidence
+  0.4 to 0.8. A faint sound doesn't overwrite a louder one heard a moment
+  before, nor an older sound a newer notice.
 - **It turns toward a sound.** Walking with no enemy in sight, it looks
   where it last heard someone, as it looks where it last saw someone.
 - **It goes to see.** When it heard an opponent in the last second, within
   1500 units, and wants to chase (`BotWantsToChase`: aggressive enough, not
   carrying a flag), it chases toward the sound (Battle Chase), and follows
-  newer sounds from it, until it spots it, reaches the spot or forgets it.
-  It goes once per sound: a chase that ends at once doesn't start again
-  for the same sound.
+  newer sounds from it, until it spots it, reaches the spot or forgets it,
+  and for 15 seconds at most. The goal is the area a player would stand in
+  under the heard point, or the first area on the way back to the bot,
+  that has reachabilities and a route from the bot; with none, it doesn't
+  go. It looks at each sound once: a chase that ends at once doesn't start
+  again for the same sound.
 
 ### Results
 
@@ -359,41 +365,41 @@ above). `bot_perceptionstats` adds:
 
 | Map | Cvars | Reaction time | Unseen fire reacted | Behind reacted | Behind, time | Ambushes | Heard first | Sound turns | Found | Investigations | Kills | Deaths |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| q3dm6 | off | 0.125 s | 1390 of 2784 | 389 of 520 | 0.422 s | 334 | — | — | — | — | 681 | 703 |
-| q3dm6 | vision | 0.199 s | 1273 of 2594 | 373 of 648 | 0.622 s | 460 | 0 | — | — | — | 688 | 720 |
-| q3dm6 | hearing | 0.169 s | 1187 of 2502 | 339 of 513 | 0.433 s | 304 | 242 | 979 | 578 | 326 | 640 | 662 |
-| q3dm17 | off | 0.083 s | 3478 of 5067 | 1396 of 1964 | 0.634 s | 788 | — | — | — | — | 1219 | 1388 |
-| q3dm17 | vision | 0.180 s | 2964 of 4541 | 1365 of 2092 | 0.767 s | 869 | 0 | — | — | — | 1075 | 1244 |
-| q3dm17 | hearing | 0.166 s | 3103 of 4689 | 1376 of 2142 | 0.702 s | 818 | 630 | 2137 | 1356 | 135 | 1171 | 1337 |
-| q3tourney2 | off | 0.111 s | 1950 of 3708 | 500 of 737 | 0.497 s | 494 | — | — | — | — | 928 | 955 |
-| q3tourney2 | vision | 0.195 s | 1627 of 3102 | 458 of 759 | 0.613 s | 539 | 0 | — | — | — | 871 | 891 |
-| q3tourney2 | hearing | 0.169 s | 1826 of 3398 | 461 of 744 | 0.474 s | 492 | 344 | 1291 | 854 | 169 | 929 | 948 |
-| all | off | 0.109 s | 6818 of 11559 (59.0%) | 2285 of 3221 (70.9%) | 0.568 s | 1616 | — | — | — | — | 2828 | 3046 |
-| all | vision | 0.190 s | 5864 of 10237 (57.3%) | 2196 of 3499 (62.8%) | 0.710 s | 1868 | 0 | — | — | — | 2634 | 2855 |
-| all | hearing | 0.168 s | 6116 of 10589 (57.8%) | 2176 of 3399 (64.0%) | 0.612 s | 1614 | 1216 (75.3%) | 4407 | 2788 | 630 | 2740 | 2947 |
+| q3dm6 | off | 0.125 s | 1385 of 2785 | 391 of 522 | 0.431 s | 472 | — | — | — | — | 681 | 703 |
+| q3dm6 | vision | 0.199 s | 1263 of 2594 | 373 of 648 | 0.622 s | 587 | 0 | — | — | — | 688 | 720 |
+| q3dm6 | hearing | 0.177 s | 1187 of 2439 | 339 of 528 | 0.459 s | 445 | 271 | 956 | 588 | 267 | 684 | 715 |
+| q3dm17 | off | 0.083 s | 3327 of 5089 | 1386 of 1980 | 0.606 s | 1109 | — | — | — | — | 1219 | 1388 |
+| q3dm17 | vision | 0.180 s | 2818 of 4549 | 1334 of 2101 | 0.714 s | 1176 | 0 | — | — | — | 1075 | 1244 |
+| q3dm17 | hearing | 0.170 s | 2925 of 4656 | 1313 of 2061 | 0.610 s | 1187 | 793 | 2077 | 1317 | 181 | 1151 | 1316 |
+| q3tourney2 | off | 0.111 s | 1915 of 3718 | 503 of 740 | 0.492 s | 575 | — | — | — | — | 928 | 955 |
+| q3tourney2 | vision | 0.195 s | 1602 of 3103 | 455 of 760 | 0.599 s | 649 | 0 | — | — | — | 871 | 891 |
+| q3tourney2 | hearing | 0.172 s | 1700 of 3256 | 399 of 677 | 0.559 s | 555 | 383 | 1230 | 814 | 156 | 903 | 929 |
+| all | off | 0.109 s | 6627 of 11592 (57.2%) | 2280 of 3242 (70.3%) | 0.551 s | 2156 | — | — | — | — | 2828 | 3046 |
+| all | vision | 0.190 s | 5683 of 10246 (55.5%) | 2162 of 3509 (61.6%) | 0.674 s | 2412 | 0 | — | — | — | 2634 | 2855 |
+| all | hearing | 0.173 s | 5812 of 10351 (56.1%) | 2051 of 3266 (62.8%) | 0.575 s | 2187 | 1447 (66.2%) | 4263 | 2719 | 604 | 2738 | 2960 |
 
-- **Ambushes are heard first:** three in four of the fights an opponent
-  started out of the bot's view (1216 of 1614), the bot had heard the
+- **Ambushes are heard first:** two in three of the fights an opponent
+  started out of the bot's view (1447 of 2187), the bot had heard the
   opponent in the 3 seconds before; with vision alone, none. There are
-  fewer such ambushes (1614 against 1868): a bot that hears someone coming
+  fewer such ambushes (2187 against 2412): a bot that hears someone coming
   turns, and sees them first.
 - **Shots from behind:** the bot turned to see the shooter within 3
-  seconds of 64% of them, against 63% with vision alone, and sooner: 0.61
-  against 0.71 seconds. Without perception it was 71% in 0.57 seconds, by
-  knowing where everyone was. Of all unseen fire nearby, mostly behind
-  walls, the share that gets a reaction hardly changes (57.8% against
-  57.3%; 59.0% off): a shot behind a wall has to be walked to.
-- **Turns toward sounds:** 4407, and 63% of them (2788) found the
-  opponent within 2 seconds. 630 chases toward a sound.
+  seconds of 62.8% of them, against 61.6% with vision alone, and sooner:
+  0.58 against 0.67 seconds. Without perception it was 70.3% in 0.55
+  seconds, by knowing where everyone was. Of all unseen fire nearby, mostly
+  behind walls, the share that gets a reaction hardly changes (56.1%
+  against 55.5%; 57.2% off): a shot behind a wall has to be walked to.
+- **Turns toward sounds:** 4263, and 64% of them (2719) found the
+  opponent within 2 seconds. 604 chases toward a sound.
 - **Reaction time** to someone coming into view is shorter than with vision
-  alone (0.168 against 0.190 seconds): bots that hear someone coming look
+  alone (0.173 against 0.190 seconds): bots that hear someone coming look
   that way. It is still longer than without perception (0.109 s).
 - **No enemy is taken on unseen**, as with vision alone; a bot that goes
   after a sound counts it as an investigation, not as an enemy taken on.
-  Turns to an unseen enemy without any memory of it: 8, against 5 with
-  vision alone and 3618 off.
-- **Play:** kills and deaths come back up to within 3% of off (2740
-  against 2828, 2947 against 3046), from 7% below with vision alone.
+  Turns to an unseen enemy without any memory of it: 5, as with vision
+  alone, against 3618 off.
+- **Play:** kills and deaths come back up to within 3% of off (2738
+  against 2828, 2960 against 3046), from 7% below with vision alone.
 - **No AI node loops** in any configuration (the script counts a bot
   switching nodes more than 50 times in a think, and fails on more with
   hearing than without).

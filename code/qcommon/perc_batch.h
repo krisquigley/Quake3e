@@ -203,8 +203,9 @@ PER_MUFFLED isn't set for one that is out of range anyway. A
 heard sound is remembered as a notice (see PE_NOTICE), displaced from
 origin by up to minRadius + error * (2 - loudness) * distance, half as much
 again when muffled, with confidence * (0.5 + 0.5 * loudness). It replaces
-the memory's notice only when at least as confident as what is left of
-that, so a faint footstep doesn't overwrite a shot heard a moment ago. A
+the memory's notice only when it is no older and at least as confident as
+what is left of that, so a faint footstep doesn't overwrite a shot heard a
+moment ago. A
 field left at 0 takes the default in brackets.
 */
 typedef struct {

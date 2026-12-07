@@ -2167,6 +2167,7 @@ AIEnter_Battle_Chase
 void AIEnter_Battle_Chase(bot_state_t *bs, char *s) {
 	BotRecordNodeSwitch(bs, "battle chase", "", s);
 	bs->chase_time = FloatTime();
+	if (bot_hearing.integer) BotHearingChaseStart(bs);
 	bs->ainode = AINode_Battle_Chase;
 }
 

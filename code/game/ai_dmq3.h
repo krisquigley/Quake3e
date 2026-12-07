@@ -135,6 +135,7 @@ int BotPerceptionLook(bot_state_t *bs);
 int BotHearingOn(void);
 int BotHearingInvestigate(bot_state_t *bs);
 void BotHearingChase(bot_state_t *bs);
+void BotHearingChaseStart(bot_state_t *bs);
 //bot_perceptionstats
 void BotPerceptionStats(bot_state_t *bs);
 //returns a roam goal
