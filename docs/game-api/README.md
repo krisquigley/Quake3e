@@ -139,7 +139,7 @@ Every module has one entry point, `vmMain( command, arg0, arg1, arg2 )`. The eng
 
 Returns `qtrue` (1) and writes a decimal string into `value` if the key is known, otherwise returns `qfalse` (0) and leaves `value` untouched.
 
-**What the value means.** For a `trap_*` key it is the syscall number to call, except `trap_SkeletonBatch_KQ_version`, which is a version number. For `SVF_SELF_PORTAL2_Q3E` it is a flag bit for `entityShared_t.svFlags`.
+**What the value means.** For a `trap_*` key it is the syscall number to call, except `trap_SkeletonBatch_KQ_version` and `trap_PerceptionBatch_KQ_version`, which are version numbers. For `SVF_SELF_PORTAL2_Q3E` it is a flag bit for `entityShared_t.svFlags`.
 
 ### Keys that exist today
 
@@ -154,6 +154,8 @@ Server game, `SV_GetValue` (`code/server/sv_game.c`):
 | `trap_SkeletonBatch_KQ` | `1002` (`G_SKELETON_BATCH`) | Syscall: skeletons and animation poses from IQM models ([game.md](game.md#extensions)) |
 | `trap_SkeletonBatch_KQ_version` | `1` (`SB_VERSION`) | Version of the skeleton batch wire format (`code/skeleton/skel_batch.h`); a module needing later ops checks it |
 | `trap_SetRelevance_KQ` | `1003` (`G_SET_RELEVANCE`) | Syscall: choose the network relevance provider for this map, during `GAME_INIT` ([game.md](game.md#choosing-the-relevance-provider-trap_setrelevance_kq)) |
+| `trap_PerceptionBatch_KQ` | `1004` (`G_PERCEPTION_BATCH`) | Syscall: what AI characters see and remember: a view cone, a spotting delay and fading memory ([game.md](game.md#ai-perception-trap_perceptionbatch_kq)) |
+| `trap_PerceptionBatch_KQ_version` | `1` (`PE_VERSION`) | Version of the perception batch wire format (`code/qcommon/perc_batch.h`); a module needing later ops checks it |
 
 Client game, `CL_GetValue` (`code/client/cl_cgame.c`):
 

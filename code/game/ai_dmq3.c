@@ -4031,7 +4031,8 @@ void BotAimAtEnemy(bot_state_t *bs) {
 	aas_entityinfo_t entinfo;
 	bot_goal_t goal;
 	bsp_trace_t trace;
-	vec3_t target;
+	vec3_t target, rememberedorigin;
+	int remembered;
 
 	//if the bot has no enemy
 	if (bs->enemy < 0) {
@@ -4133,6 +4134,13 @@ void BotAimAtEnemy(bot_state_t *bs) {
 	}
 	//check visibility of enemy
 	enemyvisible = BotEnemyPerceived(bs, bs->enemy);
+	//bot_perception: an enemy out of sight is aimed at where the bot remembers it
+	//(last seen, or roughly where its hit came from), and not at all once the bot has no idea
+	remembered = qfalse;
+	if (!enemyvisible && BotPerceptionOn() && bs->enemy < MAX_CLIENTS) {
+		remembered = BotEnemyRemembered(bs, bs->enemy, rememberedorigin);
+		if (!remembered) return;
+	}
 	//if the enemy is visible
 	if (enemyvisible) {
 		//
@@ -4240,7 +4248,8 @@ void BotAimAtEnemy(bot_state_t *bs) {
 	}
 	else {
 		//
-		VectorCopy(bs->lastenemyorigin, bestorigin);
+		if (remembered) VectorCopy(rememberedorigin, bestorigin);
+		else VectorCopy(bs->lastenemyorigin, bestorigin);
 		bestorigin[2] += 8;
 		//if the bot is skilled enough
 		if (aim_skill > 0.5) {

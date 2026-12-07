@@ -266,8 +266,34 @@ Each forwards to the same-named function on `botlib_export->ai` (or `->aas` / th
 | 1001 | `G_PHYSICS_BATCH` | `trap_PhysicsBatch_KQ` (only advertised when the engine is built with physics, `USE_JOLT`) | `const void *cmds`, `int cmdBytes`, `void *results`, `int resultBytes` | `int`, the number of commands run | Checked (`cmds`, `results`). Runs a buffer of physics commands, in order, against this module's own Jolt world and writes one result record per command. Stops before a command whose result would not fit. The world is created on first use and destroyed when the module unloads, along with its 64 save slots. A malformed command (bad size, unknown op, bad slot) stops the module with `ERR_DROP`. The wire format is `code/physics/phys_batch.h`; `code/game/bg_physics.c` has a builder and a self test. Explicitly numbered. |
 | 1002 | `G_SKELETON_BATCH` | `trap_SkeletonBatch_KQ`; `trap_SkeletonBatch_KQ_version` gives the wire format's version (`SB_VERSION`, 1) | `const void *cmds`, `int cmdBytes`, `void *results`, `int resultBytes` | `int`, the number of commands run | Checked (`cmds`, `results`). Skeletons and animation poses from IQM models, the same in game and cgame (#47). Runs a buffer of commands in order (register a model, look up a joint, read an animation, pose joints in world space) and writes one result record per command. Stops before a command whose result would not fit. Each module has its own list of up to 64 models, freed when it unloads; poses keep no engine state. A malformed command (bad size, unknown op, bad model handle, joint or animation out of range, too many layers or joints) stops the module with `ERR_DROP`. The wire format is `code/skeleton/skel_batch.h`; `code/game/bg_skeleton.c` has a builder and a self test (`skeltest`, `cg_skeltest`). Explicitly numbered. |
 | 1003 | `G_SET_RELEVANCE` | `trap_SetRelevance_KQ` | `const char *provider`, `const char *params` | `qboolean`: `qtrue` if the provider is now in use | Chooses the server's network relevance provider for this map, overriding the cvar `sv_relevance`. Only during `GAME_INIT`; see [Choosing the relevance provider](#choosing-the-relevance-provider-trap_setrelevance_kq). A refused call returns `qfalse` and changes nothing. Explicitly numbered. |
+| 1004 | `G_PERCEPTION_BATCH` | `trap_PerceptionBatch_KQ`; `trap_PerceptionBatch_KQ_version` gives the wire format's version (`PE_VERSION`, 1) | `const void *cmds`, `int cmdBytes`, `void *results`, `int resultBytes` | `int`, the number of commands run | Checked (`cmds`, `results`). What an AI character perceives (#374): a view cone with a spotting delay, and memory of where targets were seen or noticed, fading over a few seconds. Runs a buffer of commands in order and writes one result record per command; stops before a command whose result would not fit. Keeps no engine state: each command carries the module's memory of one observer and target, and its result the updated memory. A malformed command (bad size, unknown op) stops the module with `ERR_DROP`. See [AI perception](#ai-perception-trap_perceptionbatch_kq); the wire format is `code/qcommon/perc_batch.h`. Explicitly numbered. |
 
 `SVF_SELF_PORTAL2_Q3E` is a flag, not a syscall; see [README.md](README.md#keys-that-exist-today).
+
+### AI perception (`trap_PerceptionBatch_KQ`)
+
+What a bot or other AI character has noticed, instead of every entity's true position (#374). The engine does the per-frame maths; the module decides what to do with it, and keeps the memory.
+
+```c
+int trap_PerceptionBatch_KQ( const void *cmds, int cmdBytes, void *results, int resultBytes );	// 1004
+```
+
+Discover the number with `trap_GetValue( buf, size, "trap_PerceptionBatch_KQ" )`; a QVM calls it through a function pointer whose value is `~number`. `BotPerceptionAvailable` in `code/game/ai_dmq3.c` shows both. Commands and results are those of `code/qcommon/perc_batch.h`, plain C89 with no pointers:
+
+| Op | Command | Result (`peResult_t`) |
+|---|---|---|
+| `PE_SEE` | `peSee_t`: parameters, time (ms), eye, view angles, target point, target velocity, visibility (the module's line of sight, 0 to 1), memory | Whether the target is in the view cone, spotted, newly spotted or lost; the angle from the view centre; the distance; what the memory says now; the updated memory |
+| `PE_NOTICE` | `peNotice_t`: parameters, time, eye, the true origin, error (a fraction of the distance), minimum radius, confidence, seed, memory | An imprecise position stored in the memory: where a hit came from, or later a sound. The engine moves the origin by up to `minRadius + error × distance`, from the seed and time |
+| `PE_RECALL` | `peRecall_t`: parameters, time, memory | What the memory says at that time |
+
+- **Vision.** A target in the cone (`fov`, 120° by default) with line of sight is spotted after a delay: `spotTime` (0.25 s) at the centre of view within `spotDistance` (512 units), slower towards the edge of the cone (to `edgeFactor`, 0.35, of the speed), slower in proportion to distance beyond `spotDistance`, faster for a moving target (twice as fast at `motionSpeed`, 320 units/s), and slower for a target that is hard to see (visibility below 1). A spotted target stays spotted while it is in line of sight and within `trackFov` (180°).
+- **Memory.** Where and when the target was last seen, and the last noticed position with its radius. Confidence in each fades to 0 over `memoryTime` (4 s). A target seen recently is spotted again faster: spotting starts from the confidence left. The result's `knownOrigin` is the true position while spotted, else the seen or noticed position with the higher confidence.
+- **No engine state.** The module stores one `peMemory_t` per observer and target (all zero: never perceived) and passes it with every command, so saving or rolling back the game covers it, and there is no limit on observers or targets.
+- **Parameters** (`peParams_t`) travel with every command, so each observer can have its own; a field left at 0 takes its default.
+- **Same results everywhere.** The maths is `DM_*` (`q_math.c`), the same on every platform, and in QVM and native modules.
+- Only in the game module; the cgame doesn't have it.
+
+The Quake III bots use it behind the cvar `bot_perception` (default 0); see `tests/bots/README.md`.
 
 ### Choosing the relevance provider (`trap_SetRelevance_KQ`)
 
