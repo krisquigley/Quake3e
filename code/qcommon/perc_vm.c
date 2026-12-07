@@ -323,6 +323,9 @@ static qboolean PE_OutOfPVS( const vec3_t ear, const vec3_t origin ) {
 	if ( !( pvs[cluster >> 3] & ( 1 << ( cluster & 7 ) ) ) ) {
 		return qtrue;
 	}
+	if ( earArea < 0 || area < 0 ) {
+		return qfalse;
+	}
 	return CM_AreasConnected( earArea, area ) ? qfalse : qtrue;
 }
 

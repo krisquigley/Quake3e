@@ -197,7 +197,9 @@ it carries to this observer:
     range * (1 - occlusion) * (wallFactor if PEH_TRACE finds a wall)
                             * (pvsFactor if PEH_PVS finds it out of the visible set)
 
-and its loudness at the ear, 1 - distance / that (heard when above 0). A
+and its loudness at the ear, 1 - distance / that (heard when above 0).
+The checks are made only while the sound is still within reach, so
+PER_MUFFLED isn't set for one that is out of range anyway. A
 heard sound is remembered as a notice (see PE_NOTICE), displaced from
 origin by up to minRadius + error * (2 - loudness) * distance, half as much
 again when muffled, with confidence * (0.5 + 0.5 * loudness). It replaces
