@@ -473,13 +473,13 @@ static const soundProfile_t s_profiles[] = {
 		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 0" },
 	{ "reflections-low", "HRTF, occlusion, light reflections (fewer positions, shorter tails)",
 		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 1 "
-		"s_reflectionRays 1024 s_reflectionBounces 4 s_reflectionDuration 0.8 s_reflectionInterval 150 s_reflectionSources 6" },
+		"s_reflectionRays 1024 s_reflectionBounces 4 s_reflectionDuration 0.8 s_reflectionInterval 150 s_reflectionSources 6 s_reflectionFillDirection 2" },
 	{ "reflections", "HRTF, occlusion, reflections (default balance)",
 		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 1 "
-		"s_reflectionRays 2048 s_reflectionBounces 8 s_reflectionDuration 1.0 s_reflectionInterval 100 s_reflectionSources 12" },
+		"s_reflectionRays 2048 s_reflectionBounces 8 s_reflectionDuration 1.0 s_reflectionInterval 100 s_reflectionSources 12 s_reflectionFillDirection 2" },
 	{ "reflections-high", "HRTF, occlusion, detailed reflections and long tails (heavy)",
 		"s_backend spatial s_spatialHRTF 1 s_occlusion 1 s_reflections 1 "
-		"s_reflectionRays 4096 s_reflectionBounces 16 s_reflectionDuration 1.5 s_reflectionInterval 50 s_reflectionSources 24" },
+		"s_reflectionRays 4096 s_reflectionBounces 16 s_reflectionDuration 1.5 s_reflectionInterval 50 s_reflectionSources 24 s_reflectionFillDirection 2" },
 };
 
 
